@@ -151,3 +151,29 @@ func TestCloudNameWithoutKnownChecksIsUnresolved(t *testing.T) {
 		t.Fatalf("group %+v", got)
 	}
 }
+
+func TestFlakeGroupsResolveShortReportsAgainstMetadata(t *testing.T) {
+	t.Parallel()
+	const root = "dag+check://go/modules/packages/tests/test"
+	const a = root + "?go-module=.&go-package=a"
+	const b = root + "?go-module=.&go-package=b"
+	r := NewFlakeResolver([]string{a + "&go-test=TestUnique", a + "&go-test=TestShared", b + "&go-test=TestShared"})
+	for _, link := range []string{"dag://?go-test=TestUnique", "dag://?go-package=a&go-test=TestShared", "dag://?check=test&go-module=.&go-package=a&go-test=TestUnique", "dag://?module=go&name=test&go-package=a"} {
+		got, err := r.Link(link)
+		if err != nil || got.Key != a || got.Unresolved {
+			t.Fatalf("%s: %+v, %v", link, got, err)
+		}
+	}
+	if _, err := r.Link("dag://?go-test=TestShared"); !errors.Is(err, ErrBroadFlakeCheck) {
+		t.Fatalf("ambiguous test: %v", err)
+	}
+	one := NewFlakeResolver([]string{a})
+	for _, link := range []string{"dag://?name=test", "dag://?check=test&go-module=."} {
+		if _, err := one.Link(link); !errors.Is(err, ErrBroadFlakeCheck) {
+			t.Fatalf("root %s became a package: %v", link, err)
+		}
+	}
+	if got, err := one.Link("dag://?check=test&go-package=a&go-test=TestUnique"); err != nil || got.Key != a {
+		t.Fatalf("package selection did not resolve its reported test: %+v, %v", got, err)
+	}
+}

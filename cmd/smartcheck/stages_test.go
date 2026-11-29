@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	goRoot    = "dag+check://?check=test"
-	goModule  = goRoot + "&go-module=."
+	goRoot    = "dag+check://go/modules/packages/tests/test"
+	goModule  = goRoot + "?go-module=."
 	packageA  = goModule + "&go-package=a"
 	packageB  = goModule + "&go-package=b"
 	lintRoot  = "dag+check://lint"
@@ -204,13 +204,13 @@ func TestSmartcheckSuppliesScopedGoMembership(t *testing.T) {
 	t.Parallel()
 	dir := newRepository(t)
 	write(t, dir, "README.md", "changed\n")
-	const testRoot = "dag+check://?check=go/modules/packages/tests/test"
-	const staleRoot = "dag+check://?check=go/modules/packages/generate/stale"
+	const testRoot = "dag+check://go/modules/packages/tests/test"
+	const staleRoot = "dag+check://go/modules/packages/generate/stale"
 	d, j := stageFixture()
 	d.topLevel = []string{testRoot, staleRoot, release}
 	d.scoped = map[string][]string{
 		testRoot:  {packageA + "&go-test=TestA", packageA + "&go-test=TestB", packageB + "&go-test=TestA", packageB + "&go-test=TestB"},
-		staleRoot: {"dag+check://?check=stale&go-module=.&go-package=a", "dag+check://?check=stale&go-module=.&go-package=b"},
+		staleRoot: {"dag+check://go/modules/packages/generate/stale?go-module=.&go-package=a", "dag+check://go/modules/packages/generate/stale?go-module=.&go-package=b"},
 		release:   {release},
 	}
 	d.links = nil

@@ -9,19 +9,19 @@ import (
 )
 
 const (
-	realTestRoot  = "dag+check://?check=go/modules/packages/tests/test"
-	realStaleRoot = "dag+check://?check=go/modules/packages/generate/stale"
+	realTestRoot  = "dag+check://go/modules/packages/tests/test"
+	realStaleRoot = "dag+check://go/modules/packages/generate/stale"
 )
 
 func realShapeMembership() map[string][]string {
 	return map[string][]string{
-		realTestRoot: goLinks("dag+check://?check=test"),
+		realTestRoot: goLinks(realTestRoot),
 		realStaleRoot: {
-			"dag+check://?check=stale&go-module=.&go-package=a",
-			"dag+check://?check=stale&go-module=.&go-package=b",
+			"dag+check://go/modules/packages/generate/stale?go-module=.&go-package=a",
+			"dag+check://go/modules/packages/generate/stale?go-module=.&go-package=b",
 		},
-		"dag+check://?check=fixture/standalone":      {"dag+check://?check=fixture/standalone"},
-		"dag+check://?check=dang-sdk/generate/stale": {"dag+check://?check=dang-sdk/generate/stale"},
+		"dag+check://fixture/standalone":      {"dag+check://fixture/standalone"},
+		"dag+check://dang-sdk/generate/stale": {"dag+check://dang-sdk/generate/stale"},
 	}
 }
 
@@ -81,9 +81,9 @@ func TestBreadthScopedAmbiguousAndUnmatchedReachRanking(t *testing.T) {
 	const (
 		a          = "dag+check://?check=go/first/test"
 		b          = "dag+check://?check=go/second/test"
-		standalone = "dag+check://?check=fixture/standalone"
-		ambiguous  = "dag+check://?check=test&go-module=.&go-package=a&go-test=Shared"
-		unmatched  = "dag+check://?check=test&go-module=.&go-package=b&go-test=Unknown"
+		standalone = "dag+check://fixture/standalone"
+		ambiguous  = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a&go-test=Shared"
+		unmatched  = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b&go-test=Unknown"
 	)
 	expanded := []string{ambiguous, unmatched, standalone}
 	scoped := map[string][]string{a: {ambiguous, ambiguous}, b: {ambiguous}, standalone: {standalone}}
@@ -147,7 +147,7 @@ func TestDepthScopedGoHierarchyAndPackageCoverage(t *testing.T) {
 		t.Fatalf("hierarchy %+v", hierarchy)
 	}
 	result, ok := ApplyDepth(systemone.Response{Answers: map[string]systemone.Answer{c.Question: {Kind: systemone.KindChoice, Choice: "go-package"}}}, depth)
-	want := []string{"dag+check://?check=test&go-module=.&go-package=a", "dag+check://?check=test&go-module=.&go-package=b"}
+	want := []string{"dag+check://go/modules/packages/tests/test?go-module=.&go-package=a", "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b"}
 	if !ok || !slices.Equal(result.Links, want) || result.Levels[realTestRoot] != "go-package" {
 		t.Fatalf("depth result %+v, usable %t", result, ok)
 	}
@@ -156,8 +156,8 @@ func TestDepthScopedGoHierarchyAndPackageCoverage(t *testing.T) {
 
 func TestDepthBroadnessUsesScopedCollection(t *testing.T) {
 	t.Parallel()
-	first := goLinks("dag+check://?check=test")
-	second := []string{"dag+check://?check=test&go-module=other&go-package=c&go-test=Other"}
+	first := goLinks(realTestRoot)
+	second := []string{"dag+check://go/modules/packages/tests/test?go-module=other&go-package=c&go-test=Other"}
 	p, _ := scopedFixture(t, map[string][]string{realTestRoot: first, "dag+check://?check=other/tests/test": second})
 	breadth, ok := ApplyBreadth(breadthAnswers(p, map[string]float64{realTestRoot: .9}), p, .5)
 	if !ok {

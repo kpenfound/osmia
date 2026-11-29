@@ -102,7 +102,7 @@ func TestCheckExportsPreserveCallerCandidates(t *testing.T) {
 	fixturekit.Must(t, os.WriteFile(filepath.Join(bin, "dagger"), []byte(strings.Replace(fixturekit.CheckExportDagger,
 		`[ -z "${CI-}${DAGGER_CLOUD_TOKEN-}${GITHUB_TOKEN-}" ] || exit 90`,
 		`[ -z "${GITHUB_TOKEN-}" ] || exit 90
-if [ "$1" = list ]; then
+if [ "$1" = api ] || [ "$1" = list ]; then
  [ -z "${DAGGER_CLOUD_TOKEN-}${CI-}" ] || exit 93
 elif [ -n "${DAGGER_CLOUD_TOKEN-}" ]; then
  [ -z "${CI-}" ] || exit 94

@@ -91,8 +91,6 @@ type Preparation struct {
 
 type CheckResult = api.CheckResult
 
-const listOutputLimit = 4 << 20
-
 func (d DaggerChecks) List(ctx context.Context, dir string, identity Identity) ([]string, error) {
 	return d.list(ctx, dir, identity, true)
 }
@@ -101,8 +99,7 @@ func (d DaggerChecks) ListTopLevel(ctx context.Context, dir string, identity Ide
 	return d.list(ctx, dir, identity, false)
 }
 
-// ListScoped asks Dagger for the membership of a top-level check, using its
-// listed link as a positional selector.
+// ListScoped reads complete metadata for the items of one top-level check.
 func (d DaggerChecks) ListScoped(ctx context.Context, dir string, identity Identity, root string) ([]string, error) {
 	return d.list(ctx, dir, identity, true, root)
 }
@@ -110,21 +107,17 @@ func (d DaggerChecks) ListScoped(ctx context.Context, dir string, identity Ident
 func (d DaggerChecks) list(ctx context.Context, dir string, identity Identity, all bool, roots ...string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	output := &checkOutput{limit: listOutputLimit}
-	args := []string{"list", "checks"}
-	if all {
-		args = append(args, "--all")
-	}
-	args = append(args, "--format=link")
-	args = append(args, roots...)
-	exit, _, err := d.dagger(ctx, dir, identity, false, output, args...)
+	links, err := checkselect.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+		exit, _, err := d.daggerOutput(ctx, dir, identity, false, stdout, stderr, args...)
+		return exit, err
+	})
 	if err != nil {
-		return nil, err
+		return nil, &redactedError{message: lastLines(redact.Secrets(err.Error(), redact.KnownSecrets()...), 5), cause: err}
 	}
-	if exit != 0 || output.truncated {
-		return nil, fmt.Errorf("dagger list checks exited %d: %s", exit, lastLines(redact.Secrets(output.String(), redact.KnownSecrets()...), 5))
+	for i, link := range links {
+		links[i] = redact.Secrets(link, redact.KnownSecrets()...)
 	}
-	return checkselect.Links(redact.Secrets(output.String(), redact.KnownSecrets()...)), nil
+	return links, nil
 }
 
 // Command is the record of the check runs for links: each dagger check in the

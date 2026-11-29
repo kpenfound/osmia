@@ -52,11 +52,71 @@ func (r *FlakeResolver) Link(link string) (FlakeGroup, error) {
 	if a.opaque {
 		return FlakeGroup{Key: strings.TrimSpace(link)}, nil
 	}
+	if strings.HasSuffix(a.base, "://") {
+		groups := map[string]bool{}
+		for _, known := range r.known {
+			b := parseAddress(known)
+			if b.opaque || strings.HasSuffix(b.base, "://") || !matchesReported(a, b) {
+				continue
+			}
+			_, packaged := a.values(goPackageFilter)
+			_, tested := a.values(goTestFilter)
+			if _, hasPackage := b.values(goPackageFilter); hasPackage && !packaged && !tested {
+				return FlakeGroup{}, ErrBroadFlakeCheck
+			}
+			group, _, err := r.cut(b)
+			if err != nil {
+				return FlakeGroup{}, err
+			}
+			groups[group.canonical()] = true
+		}
+		if len(groups) > 1 {
+			return FlakeGroup{}, ErrBroadFlakeCheck
+		}
+		for key := range groups {
+			return FlakeGroup{Key: key}, nil
+		}
+	}
 	group, _, err := r.cut(a)
 	if err != nil {
 		return FlakeGroup{}, err
 	}
 	return FlakeGroup{Key: group.canonical()}, nil
+}
+
+func matchesReported(selector, known *address) bool {
+	path := strings.SplitN(known.base, "://", 2)[1]
+	for _, f := range selector.filters {
+		var values []string
+		switch f.key {
+		case "check", "type:Check":
+			for _, value := range f.values {
+				if path == strings.TrimPrefix(value, "/") || !strings.HasPrefix(value, "/") && strings.HasSuffix(path, "/"+value) {
+					values = append(values, value)
+				}
+			}
+		case "name":
+			for _, value := range f.values {
+				name := strings.ReplaceAll(value, ".", "/")
+				if path == name || strings.HasSuffix(path, "/"+name) {
+					values = append(values, value)
+				}
+			}
+		case "module":
+			values = []string{strings.Split(path, "/")[0]}
+		default:
+			values, _ = known.values(f.key)
+			if f.key == goTestFilter && len(values) == 0 {
+				if _, packaged := selector.values(goPackageFilter); packaged {
+					continue
+				}
+			}
+		}
+		if len(values) == 0 || !slices.ContainsFunc(values, func(value string) bool { return slices.Contains(f.values, value) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // CloudName returns the group of a Dagger Cloud check name. The name is tied

@@ -2254,8 +2254,9 @@ continuation, which counts toward `mason.max_clean_turns` like any other
 classified turn, so the unit is contested once the bound is reached.
 
 Unit and smart session check runs use three stages. `dagger list checks --format=link` supplies top-level checks;
-`dagger list checks --all --format=link` supplies expanded links, with scoped
-listings attributing them to top-level checks. Breadth asks which top-level
+Dagger artifact metadata supplies expanded links with their full check paths
+and every parent collection key, with scoped queries attributing them to
+top-level checks. Shortened display links are not used to derive the hierarchy. Breadth asks which top-level
 checks the change could affect and uses `jev.check_threshold` to keep them.
 If none reaches it, all are kept. Depth chooses the granularity for each kept
 collection; ranking judges the resulting links and runs those at or above

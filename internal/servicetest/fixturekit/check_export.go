@@ -5,8 +5,9 @@ package fixturekit
 const CheckExportDagger = `#!/bin/sh
 set -eu
 [ -z "${CI-}${DAGGER_CLOUD_TOKEN-}${GITHUB_TOKEN-}" ] || exit 90
-if [ "$1" = list ]; then
-  echo 'dag+check://go/test'
+if [ "$1" = list ]; then echo 'dag+check://go/test'; exit 0; fi
+if [ "$1" = api ]; then
+  echo '{"currentWorkspace":{"checks":{"definitions":[],"selection":{"items":[{"path":["go","test"],"dimensionKeys":[]}]}}}}'
   exit 0
 fi
 [ "$*" = 'check --progress=report --fail-fast --parallel 4' ] || exit 91

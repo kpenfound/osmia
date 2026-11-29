@@ -179,6 +179,9 @@ func Narrow(filtered, listed []string, limit int) ([]string, bool) {
 }
 
 func parentLink(link string) (string, bool) {
+	if parseAddress(link).opaque {
+		return "", false
+	}
 	base, query, found := strings.Cut(link, "?")
 	if !found || query == "" {
 		return "", false

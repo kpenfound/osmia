@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/servicetest/daggerfixture"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 )
 
@@ -430,29 +431,33 @@ exit 3
 
 func TestDaggerChecksListings(t *testing.T) {
 	for _, name := range []string{"top-level", "expanded", "scoped"} {
-		args := "list checks --format=link"
 		list := (DaggerChecks{}).ListTopLevel
+		selector := "dag+check://"
 		if name == "expanded" {
-			args, list = "list checks --all --format=link", (DaggerChecks{}).List
+			list = (DaggerChecks{}).List
 		} else if name == "scoped" {
-			const root = "dag+check://?check=go/modules/packages/tests/test"
-			args = "list checks --all --format=link " + root
+			selector = "dag+check://go/packages/tests/test"
 			list = func(ctx context.Context, dir string, identity Identity) ([]string, error) {
-				return (DaggerChecks{}).ListScoped(ctx, dir, identity, root)
+				return (DaggerChecks{}).ListScoped(ctx, dir, identity, selector)
 			}
 		}
 		t.Run(name, func(t *testing.T) {
+			links := []string{"dag+check://go/packages/tests/test?go-package=a&go-test=TestA", "dag+check://release/version"}
+			output := strings.Join(links, "\n")
+			validation := `[ "$*" = 'list checks --format=link' ] || exit 91`
+			if name != "top-level" {
+				output = daggerfixture.MetadataJSON(links)
+				validation = `[ "$1 $2 $3 $4" = 'api query -M --doc' ] && [ -f "$5" ] && [ "$6" = --var ] && [ "$7" = 'root=` + selector + `' ] || exit 91`
+			}
 			bin := t.TempDir()
-			script := `#!/bin/sh
-[ "$*" = "` + args + `" ] || exit 91
+			script := "#!/bin/sh\n" + validation + `
 [ -z "$GITHUB_TOKEN$ANTHROPIC_API_KEY$SSH_AUTH_SOCK$DAGGER_CLOUD_TOKEN" ] || exit 92
 [ -d "$HOME" ] && [ "$HOME" = "$TMPDIR" ] || exit 93
 [ "$NO_COLOR" = 1 ] || exit 94
 [ -f candidate.txt ] || exit 95
-echo '[dagger x-release] running dagger'
-echo 'dag+check://go/packages/tests/test?go-package=a&go-test=TestA'
-echo 'dag+check://release/version'
-`
+echo '[dagger] loading' >&2
+cat <<'OUTPUT'
+` + output + "\nOUTPUT\n"
 			must(t, os.WriteFile(filepath.Join(bin, "dagger"), []byte(script), 0700))
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("GITHUB_TOKEN", "delivery-secret")
@@ -461,12 +466,12 @@ echo 'dag+check://release/version'
 			t.Setenv("DAGGER_CLOUD_TOKEN", "host-cloud-secret")
 			dir := t.TempDir()
 			must(t, os.WriteFile(filepath.Join(dir, "candidate.txt"), []byte("candidate"), 0600))
-			links, err := list(t.Context(), dir, Identity{})
+			got, err := list(t.Context(), dir, Identity{})
 			must(t, err)
-			if !slices.Equal(links, []string{"dag+check://go/packages/tests/test?go-package=a&go-test=TestA", "dag+check://release/version"}) {
-				t.Fatalf("links %q", links)
+			if !slices.Equal(got, links) {
+				t.Fatalf("links %q", got)
 			}
-			must(t, os.WriteFile(filepath.Join(bin, "dagger"), []byte("#!/bin/sh\necho 'Error: no workspace'\nexit 1\n"), 0700))
+			must(t, os.WriteFile(filepath.Join(bin, "dagger"), []byte("#!/bin/sh\necho 'Error: no workspace' >&2\nexit 1\n"), 0700))
 			if _, err := list(t.Context(), dir, Identity{}); err == nil || !strings.Contains(err.Error(), "no workspace") {
 				t.Fatalf("a failed listing returned %v", err)
 			}
@@ -478,7 +483,7 @@ func TestDaggerChecksTopLevelListingFailures(t *testing.T) {
 	t.Run("failure leaves the expanded listing usable and redacts diagnostics", func(t *testing.T) {
 		installLoggingDagger(t, `case "$*" in
 'list checks --format=link') echo 'no workspace listing-private-token'; exit 1;;
-'list checks --all --format=link') echo 'dag+check://release/version';;
+'api query -M --doc '*"root=dag+check://") echo '`+daggerfixture.MetadataJSON([]string{"dag+check://release/version"})+`';;
 *) exit 91;;
 esac
 `)
@@ -494,7 +499,7 @@ esac
 		}
 	})
 	t.Run("oversized listing fails rather than returning partial links", func(t *testing.T) {
-		installLoggingDagger(t, "head -c 4194305 /dev/zero | tr '\\000' x\nprintf '\\ndag+check://release/version\\n'\n")
+		installLoggingDagger(t, "head -c 16777217 /dev/zero | tr '\\000' x\nprintf '\\ndag+check://release/version\\n'\n")
 		links, err := (DaggerChecks{}).ListTopLevel(t.Context(), t.TempDir(), Identity{})
 		if err == nil || links != nil {
 			t.Fatalf("truncated listing returned links %q, error %v", links, err)
@@ -515,7 +520,7 @@ func TestDaggerChecksScopedListingFailures(t *testing.T) {
 	const root = "dag+check://?check=go/modules/packages/tests/test"
 	t.Run("failure is redacted and leaves the full listing usable", func(t *testing.T) {
 		installLoggingDagger(t, `case "$*" in
-'list checks --all --format=link') echo 'dag+check://release/version';;
+'api query -M --doc '*"root=dag+check://") echo '`+daggerfixture.MetadataJSON([]string{"dag+check://release/version"})+`';;
 *) echo 'scoped failure listing-private-token'; exit 7;;
 esac
 `)
@@ -531,7 +536,7 @@ esac
 		}
 	})
 	t.Run("oversized output is a failure", func(t *testing.T) {
-		installLoggingDagger(t, "head -c 4194305 /dev/zero | tr '\\000' x\nprintf '\\ndag+check://release/version\\n'\n")
+		installLoggingDagger(t, "head -c 16777217 /dev/zero | tr '\\000' x\nprintf '\\ndag+check://release/version\\n'\n")
 		links, err := (DaggerChecks{}).ListScoped(t.Context(), t.TempDir(), Identity{}, root)
 		if err == nil || links != nil {
 			t.Fatalf("links %q, error %v", links, err)

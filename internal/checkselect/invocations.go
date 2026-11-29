@@ -94,7 +94,7 @@ func parseAddress(link string) *address {
 	}
 	for pair := range strings.SplitSeq(query, "&") {
 		key, value, keyed := strings.Cut(pair, "=")
-		if !keyed || key == "" || value == "" {
+		if !keyed || key == "" {
 			return &address{base: link, opaque: true}
 		}
 		a.add(key, value)

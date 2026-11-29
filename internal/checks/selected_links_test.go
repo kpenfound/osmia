@@ -19,7 +19,7 @@ func TestDaggerFixtureProcess(t *testing.T) { daggerfixture.Process() }
 
 func TestSelectedLinksReachDaggerExactly(t *testing.T) {
 	const a = fixturekit.SmartPackageA
-	const b = "dag+check://?check=test&go-module=.&go-package=b"
+	const b = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b"
 	for name, links := range map[string][]string{
 		"packages": {a, b}, "tests": {a + "&go-test=T1", a + "&go-test=T2"},
 		"mixed": {a, daggerfixture.TestB}, "correlated": {a + "&go-test=T1", b + "&go-test=T2"},
@@ -45,7 +45,7 @@ func TestDaggerDoubleRefusesDifferentFiltersAndTypes(t *testing.T) {
 	cli := daggerfixture.Install(t, daggerfixture.Config{})
 	for _, links := range [][]string{
 		{fixturekit.SmartPackageA, daggerfixture.TestB},
-		{fixturekit.SmartPackageA, "dag+check://?check=test&go-module=.&go-package=b"},
+		{fixturekit.SmartPackageA, "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b"},
 		{"dag+check://release/version", "dag+lint://release/version"},
 	} {
 		cmd := exec.Command("dagger", checkArgs(links)...)

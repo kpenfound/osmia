@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	TestB   = "dag+check://?check=test&go-module=.&go-package=b&go-test=T1"
+	TestB   = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b&go-test=T1"
 	Version = "dag+check://release/version"
 	Refusal = "addresses with different filters require a union of workspace views; use shared filter flags"
 )
@@ -27,8 +27,8 @@ const (
 // packages, so widening or a cross-product introduces observable extra checks.
 var Leaves = []string{
 	fixturekit.SmartPackageA + "&go-test=T1", fixturekit.SmartPackageA + "&go-test=T2",
-	"dag+check://?check=test&go-module=.&go-package=b&go-test=T1",
-	"dag+check://?check=test&go-module=.&go-package=b&go-test=T2",
+	"dag+check://go/modules/packages/tests/test?go-module=.&go-package=b&go-test=T1",
+	"dag+check://go/modules/packages/tests/test?go-module=.&go-package=b&go-test=T2",
 	Version,
 }
 
@@ -118,10 +118,9 @@ func Validate(links []string) error {
 }
 
 func run(c Config, log string, stdout, stderr io.Writer, args []string) int {
-	if slices.Equal(args, []string{"list", "checks", "--all", "--format=link"}) {
-		for _, link := range c.Links {
-			fmt.Fprintln(stdout, link)
-		}
+	listing, metadata := ListingArgs(args)
+	if metadata && slices.Equal(listing, []string{"list", "checks", "--all", "--format=link"}) {
+		fmt.Fprintln(stdout, MetadataJSON(c.Links))
 		return 0
 	}
 	if len(args) == 0 || args[0] != "check" {
