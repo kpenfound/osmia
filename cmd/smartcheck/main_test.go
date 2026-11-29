@@ -40,14 +40,16 @@ type fakeDagger struct {
 }
 
 func (d *fakeDagger) run(_ context.Context, _ string, stdout, stderr io.Writer, args ...string) (int, error) {
+	args, metadata := daggerfixture.ListingArgs(args)
 	if len(args) > 0 && args[0] == "list" {
 		d.lists = append(d.lists, slices.Clone(args))
 	}
 	if slices.Equal(args, []string{"list", "checks", "--all", "--format=link"}) {
-		fmt.Fprintln(stdout, "Loading modules")
-		for _, l := range d.links {
-			fmt.Fprintln(stdout, l)
+		if !metadata {
+			return 99, nil
 		}
+		fmt.Fprintln(stderr, "Loading modules")
+		fmt.Fprintln(stdout, daggerfixture.MetadataJSON(d.links))
 		return d.listExit, nil
 	}
 	if slices.Equal(args, []string{"list", "checks", "--format=link"}) {
@@ -60,9 +62,10 @@ func (d *fakeDagger) run(_ context.Context, _ string, stdout, stderr io.Writer, 
 		return d.topExit, nil
 	}
 	if len(args) == 5 && slices.Equal(args[:4], []string{"list", "checks", "--all", "--format=link"}) {
-		for _, link := range d.scoped[args[4]] {
-			fmt.Fprintln(stdout, link)
+		if !metadata {
+			return 99, nil
 		}
+		fmt.Fprintln(stdout, daggerfixture.MetadataJSON(d.scoped[args[4]]))
 		return d.scopeExit, nil
 	}
 	if len(args) == 0 || args[0] != "check" {

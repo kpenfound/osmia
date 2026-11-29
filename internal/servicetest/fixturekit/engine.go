@@ -48,6 +48,7 @@ case "$1" in
   esac
   exit 0 ;;
  list) printf 'dag+check://go/test\n'; exit 0 ;;
+ api) echo '{"currentWorkspace":{"checks":{"definitions":[],"selection":{"items":[{"path":["go","test"],"dimensionKeys":[]}]}}}}'; exit 0 ;;
  check) ;;
  *) exit 94 ;;
 esac

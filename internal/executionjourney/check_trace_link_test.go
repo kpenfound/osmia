@@ -65,6 +65,7 @@ func installFakeDagger(t *testing.T, scripts map[string][]string) fakeDagger {
 	script := `#!/bin/sh
 dir='` + dir + `'
 if [ "$1" = list ]; then echo 'dag+check://go/test'; exit 0; fi
+if [ "$1" = api ]; then echo '{"currentWorkspace":{"checks":{"definitions":[],"selection":{"items":[{"path":["go","test"],"dimensionKeys":[]}]}}}}'; exit 0; fi
 case "${DAGGER_ENGINE-}" in
 "") engine=local ;;
 cloud) engine=cloud ;;

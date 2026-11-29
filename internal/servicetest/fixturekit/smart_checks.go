@@ -8,12 +8,12 @@ import (
 )
 
 const (
-	SmartTestRoot   = "dag+check://?check=go/modules/packages/tests/test"
-	SmartStaleRoot  = "dag+check://?check=go/modules/packages/generate/stale"
-	SmartStandalone = "dag+check://?check=fixture/standalone"
-	SmartUncovered  = "dag+check://?check=unknown"
-	SmartPackageA   = "dag+check://?check=test&go-module=.&go-package=a"
-	SmartPackageB   = "dag+check://?check=test&go-module=.&go-package=b"
+	SmartTestRoot   = "dag+check://go/modules/packages/tests/test"
+	SmartStaleRoot  = "dag+check://go/modules/packages/generate/stale"
+	SmartStandalone = "dag+check://fixture/standalone"
+	SmartUncovered  = "dag+check://unknown"
+	SmartPackageA   = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a"
+	SmartPackageB   = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b"
 )
 
 // ScopedFakeChecks supplies Dagger's unexpanded and scoped listings alongside
@@ -49,11 +49,11 @@ func (f *ScopedFakeChecks) ListScoped(_ context.Context, _ string, _ api.CheckId
 	return f.Members[root], f.ScopedErr
 }
 
-// SmartChecks uses the real Dagger shapes: full-path roots, short check names
-// on expanded Go items, a standalone check, and an unmatched expanded link.
+// SmartChecks uses full-path check metadata with every parent key, a
+// standalone check, and an unmatched expanded link.
 func SmartChecks() *ScopedFakeChecks {
 	tests := []string{SmartPackageA + "&go-test=TestOne", SmartPackageA + "&go-test=TestTwo", SmartPackageB + "&go-test=TestOne", SmartPackageB + "&go-test=TestTwo"}
-	stale := []string{"dag+check://?check=stale&go-module=.&go-package=a", "dag+check://?check=stale&go-module=.&go-package=b"}
+	stale := []string{"dag+check://go/modules/packages/generate/stale?go-module=.&go-package=a", "dag+check://go/modules/packages/generate/stale?go-module=.&go-package=b"}
 	links := append(append([]string{SmartStandalone, SmartUncovered}, tests...), stale...)
 	return &ScopedFakeChecks{
 		FakeChecks: &FakeChecks{Links: links, Outcomes: Passing()},

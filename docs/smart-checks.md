@@ -32,29 +32,35 @@ requested tests exist and exercise the behaviour.
    the project's workspace.
 2. **Jev unconfigured.** Without Jev's API key, the run checks everything
    without listing checks or asking Jev.
-3. **List and attribute.** `dagger list checks --all --format=link` lists the
-   export's expanded checks. `dagger list checks --format=link`, without
-   `--all`, lists its top-level checks with collections unexpanded. Dagger
-   defines those top-level checks; Osmia does not infer them from link names.
-   Each listing is bounded by five minutes and 4 MiB of output.
+3. **List and attribute.** `dagger list checks --format=link` supplies the
+   top-level checks with collections unexpanded. Dagger defines those checks;
+   Osmia does not infer them from names. Expanded and scoped listings use
+   `dagger api query -M` to read artifact paths, dimension definitions and
+   `dimensionKeys(all: true)`, without evaluating check values. Each service
+   listing is bounded by five minutes and 16 MiB per output stream.
+
+   Dagger beta.30 display links can omit parent keys and check names: a unique
+   Go test can be only `dag+check://?go-test=TestBuilt`. Those shortened links
+   cannot supply a package hierarchy. Osmia builds full-path selectors from
+   the metadata, retaining every collection key in parent-to-child order.
+   Module and name coordinates identify the check, not collection levels;
+   the full path preserves that identity when a test filter is removed.
    Options exclude broad links: a no-filter or check-name-only root that
    covers other listed links, and any link holding the same checks as such a
    root. This includes a module link in a one-module project or the package
-   link of a collection's only package when narrower tests are listed. Both
-   `dag+check://?check=test&...` and `dag+check://<path>?...` use coverage among
-   listed links, independent of check names. Standalone checks with nothing
-   narrower listed stay options. Links covering each other count as one
+   link of a collection's only package when narrower tests are listed. Coverage
+   is measured among listed links, independent of check names. Standalone
+   checks with nothing narrower listed stay options. Links covering each other count as one
    check. A leaf covers no strictly narrower listed link.
 
-   Membership comes from an additional scoped listing for each top-level
-   check: `dagger list checks --all --format=link '<top-level-link>'`, with the
-   same listing bounds. An expanded link belongs to a top-level check only
-   when exactly one scoped listing returns it. For example, Dagger's
-   `dag+check://?check=go/modules/packages/tests/test` root can contain
-   `dag+check://?check=test&go-module=.&go-package=internal/trace&go-test=TestBuilt`.
-   These links need not share a check name or path. A root whose attributed
-   links differ from its own link is a collection, even with only one item;
-   a standalone check maps to itself. Ambiguous or unmatched expanded links
+   Membership comes from an additional metadata query for each top-level
+   check, using its listed link as the `filterUri` selector with the same
+   bounds. An expanded link belongs to a top-level check only when exactly
+   one scoped query returns it. For example, the
+   `dag+check://go/modules/packages/tests/test` root contains
+   `dag+check://go/modules/packages/tests/test?go-module=.&go-package=internal/trace&go-test=TestBuilt`.
+   A root whose attributed links differ from its own link is a collection,
+   even with only one item; a standalone check maps to itself. Ambiguous or unmatched expanded links
    bypass breadth and depth and go straight to ranking. Attribution never
    drops an expanded option.
 4. **Build the state and judge breadth.** All three stages share the link
@@ -72,7 +78,7 @@ requested tests exist and exercise the behaviour.
 5. **Judge depth.** Task `check-depth`, version 1, asks one Choice per kept
    collection with at least two offerable levels. Levels follow the item
    filters' order in the expanded links: level *k* retains the first *k*
-   item filters, preserving the check name. For Go this is usually
+   item filters, preserving the full check path. For Go this is usually
    `go-module` (when listed), then `go-package`, then `go-test`. A level whose
    links would be broad within the collection is not offered. The question
    still shows the whole hierarchy and why a level is not offered. With only
@@ -88,8 +94,8 @@ requested tests exist and exercise the behaviour.
    a link and its siblings. For example, two tests in `go-package=internal/trace`
    become one package link. Each step collapses the item that removes the
    most links. Coverage is measured against the leaves of the original
-   `--all` listing, including leaves breadth excluded. Narrowing skips broad
-   parents, whether listed or created, and never produces a collection root
+   expanded metadata listing, including leaves breadth excluded. Narrowing
+   skips broad parents, whether listed or created, and never produces a collection root
    or bare `dag+check://`. Links that cannot narrow to 1024 without a broad
    link run every check with reason `too_many_checks`, without asking ranking.
    The cap bounds request time and per-judgment cost; it is not an API limit
@@ -147,7 +153,7 @@ credentials, provider failures and unusable answers:
   dropped.
 - A failed ranking judgment runs every check. Ranking's no-selection case
   uses fallback picks when configured, otherwise it runs every check.
-- A failed `--all` listing remains a full run with reason `unlisted`.
+- A failed expanded metadata listing remains a full run with reason `unlisted`.
 - During a Jev cool-down, each stage falls back immediately without a request.
 
 When the check runner requests CI identity, the export carries the exact pinned
@@ -227,7 +233,7 @@ A full run's `reason` is one of the service's own:
 | Reason | Cause |
 | --- | --- |
 | `unconfigured` | Jev's API key is not set; nothing was listed or asked, and `detail` names the variable |
-| `unlisted` | The expanded `dagger list checks --all --format=link` listing failed or timed out |
+| `unlisted` | The expanded check metadata query failed or timed out |
 | `no_checks` | The project lists no check links |
 | `too_many_checks` | The remaining links cannot narrow to 1024 without a broad link |
 | `change_too_large` | The state with the changed files and shared guides does not fit even without the diff |
@@ -647,21 +653,21 @@ base: main (merge base 1a2b3c4d5e6f)
 changed files:
 - internal/trace/records.go (+12 -3)
 breadth: top-level checks
-  ✓ 0.96 dag+check://?check=go/modules/packages/tests/test
-  ✓ 0.62 dag+check://?check=release/version-round-trip
-depth: dag+check://?check=go/modules/packages/tests/test hierarchy (coarsest first)
+  ✓ 0.96 dag+check://go/modules/packages/tests/test
+  ✓ 0.62 dag+check://release/version-round-trip
+depth: dag+check://go/modules/packages/tests/test hierarchy (coarsest first)
   go-module: 1 links, contains go-package, not offered: covers the whole collection; already kept by stage 1
-    example: dag+check://?check=test&go-module=.
+    example: dag+check://go/modules/packages/tests/test?go-module=.
   go-package: 2 links, contains go-test, offered
-    example: dag+check://?check=test&go-module=.&go-package=internal/service
+    example: dag+check://go/modules/packages/tests/test?go-module=.&go-package=internal/service
   go-test: 4 links, contains none, offered
-    example: dag+check://?check=test&go-module=.&go-package=internal/service&go-test=TestRun
-depth: dag+check://?check=go/modules/packages/tests/test: chosen go-package (probability 0.83)
+    example: dag+check://go/modules/packages/tests/test?go-module=.&go-package=internal/service&go-test=TestRun
+depth: dag+check://go/modules/packages/tests/test: chosen go-package (probability 0.83)
 checks: 5 links, asking about 3
 jev: <model> answered in 1.84s (10234 input, 74 output tokens)
-  ✓ 0.97 dag+check://?check=test&go-module=.&go-package=internal/trace
-  ✓ 0.71 dag+check://?check=test&go-module=.&go-package=internal/service
-    0.12 dag+check://?check=release/version-round-trip
+  ✓ 0.97 dag+check://go/modules/packages/tests/test?go-module=.&go-package=internal/trace
+  ✓ 0.71 dag+check://go/modules/packages/tests/test?go-module=.&go-package=internal/service
+    0.12 dag+check://release/version-round-trip
 selected 2 of 3 at probability 0.50 or more
 ```
 

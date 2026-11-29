@@ -73,18 +73,22 @@ func installNestedDagger(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+func reportedTest(link string) string {
+	return strings.Replace(link, "dag+check://go/modules/packages/tests/test?", "dag://?check=test&", 1)
+}
+
 func TestRealDaggerCLI(t *testing.T) {
 	installNestedDagger(t)
 	const (
-		testOne       = "dag+check://?check=test&go-module=.&go-package=a&go-test=TestOne"
-		packageB      = "dag+check://?check=test&go-module=.&go-package=b"
-		packageA      = "dag+check://?check=test&go-module=.&go-package=a"
-		broken        = "dag+check://?check=test&go-module=.&go-package=broken"
-		noneMatch     = "dag+check://?check=test&go-module=.&go-package=does/not/exist"
-		beside        = "dag+check://?check=test&go-module=.&go-package=neighbour&go-package=order&go-test=TestLast&go-test=TestNeighbour"
+		testOne       = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a&go-test=TestOne"
+		packageB      = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=b"
+		packageA      = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a"
+		broken        = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=broken"
+		noneMatch     = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=does/not/exist"
+		beside        = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=neighbour&go-package=order&go-test=TestLast&go-test=TestNeighbour"
 		last          = "dag://?check=test&go-module=.&go-package=order&go-test=TestLast"
 		neighbourTest = "dag://?check=test&go-module=.&go-package=neighbour&go-test=TestNeighbour"
-		lone          = "dag+check://?check=test&go-module=.&go-package=lone"
+		lone          = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=lone"
 		loneTest      = "dag://?check=test&go-module=.&go-package=lone&go-test=TestLone"
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
@@ -113,6 +117,19 @@ func TestRealDaggerCLI(t *testing.T) {
 			t.Fatalf("exit %d: %s", exit, output.String())
 		}
 	})
+	t.Run("display links omit parents that metadata retains", func(t *testing.T) {
+		var output bytes.Buffer
+		exit, _, err := checks.dagger(ctx, dir, Identity{}, false, &output, "list", "checks", "--all", "--format=link")
+		must(t, err)
+		if exit != 0 || !slices.Contains(checkselect.Links(output.String()), "dag+check://?go-test=TestOne") {
+			t.Fatalf("display listing exited %d: %s", exit, output.String())
+		}
+		links, err := checks.List(ctx, dir, Identity{})
+		must(t, err)
+		if !slices.Contains(links, testOne) {
+			t.Fatalf("metadata lost TestOne's parents: %q", links)
+		}
+	})
 	t.Run("lists every test as a link", func(t *testing.T) {
 		links, err := checks.List(ctx, dir, Identity{})
 		must(t, err)
@@ -126,17 +143,17 @@ func TestRealDaggerCLI(t *testing.T) {
 		links, err := checks.List(ctx, dir, Identity{})
 		must(t, err)
 		wantRoots := []string{
-			"dag+check://?check=dang-sdk/generate/stale",
-			"dag+check://?check=fixture/standalone",
-			"dag+check://?check=go/modules/packages/generate/stale",
-			"dag+check://?check=go/modules/packages/tests/test",
+			"dag+check://dang-sdk/generate/stale",
+			"dag+check://fixture/standalone",
+			"dag+check://go/modules/packages/generate/stale",
+			"dag+check://go/modules/packages/tests/test",
 		}
 		if !slices.Equal(roots, wantRoots) {
 			t.Fatalf("top-level listing %q, want %q", roots, wantRoots)
 		}
 		var stale, tests []string
 		for _, pkg := range []string{"a", "b", "broken", "lone", "neighbour", "order"} {
-			stale = append(stale, "dag+check://?check=stale&go-module=.&go-package="+pkg)
+			stale = append(stale, "dag+check://go/modules/packages/generate/stale?go-module=.&go-package="+pkg)
 		}
 		for _, item := range []struct {
 			pkg, test string
@@ -147,7 +164,7 @@ func TestRealDaggerCLI(t *testing.T) {
 			{"neighbour", "TestNeighbour"},
 			{"order", "TestIdle"}, {"order", "TestLast"},
 		} {
-			tests = append(tests, "dag+check://?check=test&go-module=.&go-package="+item.pkg+"&go-test="+item.test)
+			tests = append(tests, "dag+check://go/modules/packages/tests/test?go-module=.&go-package="+item.pkg+"&go-test="+item.test)
 		}
 		standalone := wantRoots[:2]
 		wantLinks := slices.Concat(standalone, stale, tests)
@@ -183,6 +200,10 @@ func TestRealDaggerCLI(t *testing.T) {
 				t.Errorf("attribution for %s: %+v, want links %q", wantRoots[i], root, want)
 			}
 		}
+		depth := checkselect.Depth(checkselect.BreadthResult{Collections: []checkselect.Root{{Link: wantRoots[3], Links: tests, Collection: true}}})
+		if len(depth.Collections) != 1 || len(depth.Collections[0].Hierarchy) != 3 || depth.Collections[0].Hierarchy[1].Level != "go-package" {
+			t.Fatalf("metadata hierarchy %+v", depth)
+		}
 		t.Logf("top-level listing %q; expanded listing %q; attribution roots %+v; uncovered %q", roots, links, plan.Roots, plan.Uncovered)
 	})
 	t.Run("offers narrow checks from the real listing", func(t *testing.T) {
@@ -192,7 +213,7 @@ func TestRealDaggerCLI(t *testing.T) {
 		if !ok || len(candidates) == 0 {
 			t.Fatalf("no candidates from %q", links)
 		}
-		for _, broad := range []string{"dag+check://?check=test", "dag+check://?check=test&go-module=."} {
+		for _, broad := range []string{"dag+check://test", "dag+check://go/modules/packages/tests/test?go-module=."} {
 			if slices.Contains(candidates, broad) {
 				t.Errorf("broad option %s in %q", broad, candidates)
 			}
@@ -223,9 +244,9 @@ func TestRealDaggerCLI(t *testing.T) {
 				}
 			}
 			want := []string{
-				strings.Replace(testOne, "dag+check", "dag", 1),
-				strings.Replace(packageB, "dag+check", "dag", 1) + "&go-test=TestThree",
-				strings.Replace(packageB, "dag+check", "dag", 1) + "&go-test=TestFour",
+				reportedTest(testOne),
+				reportedTest(packageB) + "&go-test=TestThree",
+				reportedTest(packageB) + "&go-test=TestFour",
 			}
 			slices.Sort(actual)
 			slices.Sort(want)
@@ -261,7 +282,7 @@ func TestRealDaggerCLI(t *testing.T) {
 	})
 	t.Run("a failed check names its link and stops later runs", func(t *testing.T) {
 		result, status, failed, _ := check(t, broken+"&go-test=TestBroken", packageA)
-		if status != ChecksFailed || !slices.Contains(failed, strings.Replace(broken, "dag+check", "dag", 1)+"&go-test=TestBroken") {
+		if status != ChecksFailed || !slices.Contains(failed, reportedTest(broken)+"&go-test=TestBroken") {
 			t.Fatalf("classified %s, %q:\n%s", status, failed, result.Output)
 		}
 		if result.Refusal != "" || !strings.Contains(result.Output, "wrong answer") || strings.Contains(result.Output, "go-test=TestOne") {
@@ -463,14 +484,7 @@ func TestRealDaggerCLIViewRepository(t *testing.T) {
 		return view.Workspace().Directory
 	}
 	mason := coreadapter.ExecutionSettings{Mode: agent.SandboxSbx, Dagger: &agent.Dagger{Engine: "tcp://127.0.0.1:1234", Version: "v0.20.5"}}
-	listsChecks := func(output string) (rows []string) {
-		for _, line := range strings.Split(output, "\n") {
-			if fields := strings.Fields(line); len(fields) >= 2 && !strings.HasPrefix(line, "#") && fields[0] != "MODULE" {
-				rows = append(rows, fields[0]+"/"+fields[1])
-			}
-		}
-		return rows
-	}
+	listsChecks := checkselect.Links
 
 	t.Run("a view without the repository does not find the project", func(t *testing.T) {
 		root := build(t, coreadapter.ExecutionSettings{Mode: agent.SandboxSbx})
@@ -480,7 +494,7 @@ func TestRealDaggerCLIViewRepository(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root, "dagger.toml")); err != nil {
 			t.Fatalf("the control view lacks the project: %v", err)
 		}
-		output, exit := viewCLI(ctx, t, root, "check", "-l")
+		output, exit := viewCLI(ctx, t, root, "check", "-l", "--format=link")
 		t.Logf("dagger check -l without the repository: exit %d\n%s", exit, output)
 		if rows := listsChecks(output); len(rows) != 0 {
 			t.Fatalf("checks %q are listed without the view's repository:\n%s", rows, output)
@@ -495,13 +509,13 @@ func TestRealDaggerCLIViewRepository(t *testing.T) {
 		t.Fatalf("the view is inside the Git repository at %s", enclosing)
 	}
 	t.Run("dagger check lists the project's checks from the view root", func(t *testing.T) {
-		output, exit := viewCLI(ctx, t, root, "check", "-l")
+		output, exit := viewCLI(ctx, t, root, "check", "-l", "--format=link")
 		t.Logf("dagger check -l: exit %d\n%s", exit, output)
 		if exit != 0 {
 			t.Fatalf("dagger check -l exited %d", exit)
 		}
 		rows := listsChecks(output)
-		for _, want := range []string{"go/test", "go/stale", "fixture/standalone", "dang-sdk/stale"} {
+		for _, want := range []string{"dag+check://go/modules/packages/tests/test", "dag+check://go/modules/packages/generate/stale", "dag+check://fixture/standalone", "dag+check://dang-sdk/generate/stale"} {
 			if !slices.Contains(rows, want) {
 				t.Fatalf("dagger check -l lists %q, lacking %s:\n%s", rows, want, output)
 			}

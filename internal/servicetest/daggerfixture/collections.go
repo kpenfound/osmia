@@ -11,12 +11,12 @@ const (
 	PathB    = PathRoot + "?go-package=b"
 )
 
-// CollectionOptions lists parents and leaves in both Dagger link shapes.
+// CollectionOptions lists parents and leaves as full-path metadata selectors.
 // Offered names the narrow options; none of the roots belongs in a question.
 func CollectionOptions() (config Config, offered []string) {
 	config.Leaves = append(slices.Clone(Leaves), PathA, PathB)
 	config.Links = append(slices.Clone(config.Leaves),
-		"dag+check://?check=test", "dag+check://?check=test&go-module=.",
+		fixturekit.SmartTestRoot, fixturekit.SmartTestRoot+"?go-module=.",
 		fixturekit.SmartPackageA, fixturekit.SmartPackageB, PathRoot)
 	offered = append(slices.Clone(config.Leaves), fixturekit.SmartPackageA, fixturekit.SmartPackageB)
 	slices.Sort(offered)

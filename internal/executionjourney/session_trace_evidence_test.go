@@ -36,6 +36,7 @@ set -u
 case "$1" in
  version) echo 'dagger v0.20.5'; exit 0 ;;
  list) printf 'dag+check://go/test\n'; exit 0 ;;
+ api) echo '{"currentWorkspace":{"checks":{"definitions":[],"selection":{"items":[{"path":["go","test"],"dimensionKeys":[]}]}}}}'; exit 0 ;;
  check) ;;
  *) exit 94 ;;
 esac

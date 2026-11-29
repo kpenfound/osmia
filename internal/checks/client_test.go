@@ -57,7 +57,7 @@ func TestDaggerClientEnvironment(t *testing.T) {
 					}
 					var logs bytes.Buffer
 					ctx := ghlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&logs, nil)))
-					for _, operation := range []string{"check", "list", "call", "core"} {
+					for _, operation := range []string{"check", "list", "api", "call", "core"} {
 						var output bytes.Buffer
 						exit, prep, err := d.dagger(ctx, t.TempDir(), id, operation == "check" && token != "", &output, operation)
 						if engine == "cloud" && token == "" {
@@ -202,7 +202,7 @@ func TestDockerCheckHost(t *testing.T) {
 				must(t, err)
 				log, readErr := os.ReadFile(fake.Environments)
 				must(t, readErr)
-				for _, want := range []string{"dagger|list checks --all --format=link|" + address + "|" + host + "\n", "dagger|check --progress=report --fail-fast --parallel 4 dag+check://go/test|" + address + "|" + host + "\n"} {
+				for _, want := range []string{"root=dag+check://|" + address + "|" + host + "\n", "dagger|check --progress=report --fail-fast --parallel 4 dag+check://go/test|" + address + "|" + host + "\n"} {
 					if !strings.Contains(string(log), want) {
 						t.Fatalf("missing %q: %s", want, log)
 					}

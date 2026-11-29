@@ -219,21 +219,9 @@ func (h harness) selection(ctx context.Context, o options) ([]string, error) {
 }
 
 func (h harness) list(ctx context.Context, dir string, all bool, roots ...string) ([]string, error) {
-	args := []string{"list", "checks"}
-	if all {
-		args = append(args, "--all")
-	}
-	args = append(args, "--format=link")
-	args = append(args, roots...)
-	var listing bytes.Buffer
-	exit, err := h.dagger(ctx, dir, &listing, &listing, args...)
-	if err != nil {
-		return nil, fmt.Errorf("dagger list checks: %w", err)
-	}
-	if exit != 0 {
-		return nil, fmt.Errorf("dagger list checks exited %d:\n%s", exit, listing.String())
-	}
-	return checkselect.Links(listing.String()), nil
+	return checkselect.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+		return h.dagger(ctx, dir, stdout, stderr, args...)
+	})
 }
 
 func (h harness) judge(ctx context.Context, client systemone.Client, request systemone.Request) (systemone.Response, error) {
