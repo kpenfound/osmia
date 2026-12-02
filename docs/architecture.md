@@ -101,6 +101,14 @@ also checks the local feature head at the archive boundary through delivery
 reconciliation; a discrepancy keeps documents active and prevents merge-based
 archive. State readers, pane labels
 and ordinary API reads use the recorded evidence without calling the host.
+Maintenance admission and application, final-review results and publication replay
+consume the same delivery-owned terminal facts. Still-open dependency updates
+retain checks, review and fresh per-workstream delivery approval. Terminal write
+responses, lost-response recovery and subsequent observations settle persisted
+publication operations without obsolete writes. See
+[finished pull requests](finished-pull-requests.md) for the owner-visible behavior
+and the records behind an Update pull request action.
+
 Merge-only dependency handling is a Go controller: contract edges resolve on
 the ratified contract, and hard-block and merge-order edges on the recorded
 upstream PR merge. Expected waits have no inbox or notification side effect.

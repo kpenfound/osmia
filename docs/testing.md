@@ -569,6 +569,30 @@ contract: Git/Jujutsu delivered-branch equivalence is an example. A fixture
 should establish its starting state and fail clearly if setup fails; unrelated
 workflow decisions belong in the tests responsible for those decisions.
 
+## Finished pull request journeys
+
+The lifecycle package drives the production service, router, observers and
+operation reconciler with local repositories and a fake pull request host.
+These fixtures do not verify GitHub's network or merge implementation.
+
+| Contract | Journey |
+| --- | --- |
+| Assembly, pushed draft identity, missed open-ready observation, external merge, delivery, restart and manager archive | `TestServiceFastMergeFromAssemblyThroughArchive` |
+| Delivered stream with no workgroup, incoming edge or base dependency, through automatic archive and cleanup | `TestAutoArchiveUngroupedWorkstreamAndItsConversationUntilCleanup` |
+| Own merge first and incoming merge first with follow-up, final review or publication queued across restart | `TestServiceWorkgroupOwnMergeSettlesMaintenanceAcrossRestart` |
+| Dependency reference repair, checks and review, maintenance presentation, fresh member approval and publication while open | `TestArchivedUpstreamMergeOrderRepairAndFreshApprovalAcrossRestart` |
+| Merge during Ready, lost response, unavailable observation, restart and persisted publication settlement | `TestServicePublicationLostResponseConvergesAfterRestart` |
+| Interruption after outcome recording or delivery commit, local publication replay during a host outage and reload | `TestServicePublicationCompletionResumesFromRecordedMerge` |
+| Closed-unmerged, missing/error observations, older identity, mismatched head and newer unpublished work | `TestServiceTerminalObservationDistinguishesUnpublishedWork` |
+
+The connected fixtures assert recorded outcomes and operation results separately
+from fake-host write counts. Completed delivery has one transition and one manager
+notice; repeated API reads perform no host lookup. Classified discrepancies retain
+the branch and active work documents. Unavailable observations remain retryable
+and can complete after a matching observation returns. Workgroup checkpoints hold
+the chosen operation boundary until shutdown, so restart exercises persisted
+intent rather than a second controller manually applying a successful result.
+
 ## Hearsay Compose smoke run
 
 The one test that talks to a real Hearsay is not part of `dagger check`. It is a
