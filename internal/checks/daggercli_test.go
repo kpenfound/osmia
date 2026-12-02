@@ -280,13 +280,19 @@ func TestRealDaggerCLI(t *testing.T) {
 		check(t, packageA, packageB)
 		t.Logf("same cached package selection: two commands %s; one exact grouped command %s", separate, time.Since(started))
 	})
-	t.Run("a failed check names its link and stops later runs", func(t *testing.T) {
+	t.Run("a failed check is retained while later invocations finish", func(t *testing.T) {
 		result, status, failed, _ := check(t, broken+"&go-test=TestBroken", packageA)
-		if status != ChecksFailed || !slices.Contains(failed, reportedTest(broken)+"&go-test=TestBroken") {
-			t.Fatalf("classified %s, %q:\n%s", status, failed, result.Output)
+		if status != ChecksFailed || result.ExitCode == 0 || !slices.Equal(failed, []string{reportedTest(broken) + "&go-test=TestBroken"}) {
+			t.Fatalf("classified %s, exit %d, failed %q:\n%s", status, result.ExitCode, failed, result.Output)
 		}
-		if result.Refusal != "" || !strings.Contains(result.Output, "wrong answer") || strings.Contains(result.Output, "go-test=TestOne") {
+		if result.Refusal != "" || !strings.Contains(result.Output, "wrong answer") {
 			t.Fatalf("refusal %q:\n%s", result.Refusal, result.Output)
+		}
+		_, _, passed := parseCheckReportResults(result.Output)
+		for _, name := range []string{"TestOne", "TestTwo"} {
+			if !slices.Contains(passed, reportedTest(packageA)+"&go-test="+name) {
+				t.Fatalf("later invocation did not pass %s; passed %q:\n%s", name, passed, result.Output)
+			}
 		}
 	})
 	t.Run("a check that passes alone is a flake and the rest of its view runs", func(t *testing.T) {
