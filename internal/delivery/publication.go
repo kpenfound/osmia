@@ -620,11 +620,27 @@ func (p *Publisher) MarkReady(ctx context.Context, stream config.WorkstreamID, o
 		return p.Refuse(ctx, stream, in, fmt.Sprintf("pull request #%d of %s is missing", push.PullRequest, push.Upstream))
 	}
 	pr := prs[i]
-	if err := RecordOwnPullRequestOutcomeFromFind(ctx, p.Repository, p.S.Now(), stream, op.ID, pr.Number, prs); err != nil {
+	identity := DeliveryPublication{PullRequest: push.PullRequest, Upstream: push.Upstream, Fork: push.Fork, Branch: push.Branch}
+	tx, err := p.mergedReadyTransaction(stream, in, pr)
+	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
-	if outcome, finished := PullRequestOutcomeOf(pr); finished {
-		return p.Refuse(ctx, stream, in, fmt.Sprintf("pull request #%d of %s is %s, so it was not marked ready for review", pr.Number, push.Upstream, outcome))
+	reconciled, err := p.S.ReconcileOwnPullRequest(ctx, p.Repository, stream, identity, &pr, tx)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if reconciled.Finished() {
+		if reconciled.Delivered {
+			return p.recordMergedReady(ctx, stream, in, pr)
+		}
+		reason := fmt.Sprintf("pull request #%d is %s; it will not be changed", pr.Number, reconciled.Disposition)
+		if reconciled.Discrepancy != "" {
+			reason += ": " + reconciled.Discrepancy
+		}
+		return p.refuse(ctx, stream, in, reason, reason)
+	}
+	if reconciled.Disposition == OwnPullRequestStale {
+		return p.refuse(ctx, stream, in, "the observed pull request is not the current delivery", "The publication was not applied because its pull request is not the current delivery.")
 	}
 	if pr.HeadCommit != push.Commit {
 		pushes, err := Pushes(p.Repository, stream)
@@ -945,4 +961,35 @@ func MatchingRetargetPR(pr pulls.PullRequest, in PublishInput, branch, commit st
 		return false
 	}
 	return (!in.Draft || pr.Draft) && pr.Number == in.Retarget.Number && pr.URL == in.Retarget.URL && pr.State == "open" && !pr.Merged && pr.HeadRepository == in.Fork && pr.Head == branch && pr.HeadCommit == commit && pr.Base == in.Retarget.Base && pr.Title == in.Retarget.Title && pr.Body == in.Retarget.Description
+}
+
+func (p *Publisher) recordMergedReady(ctx context.Context, stream config.WorkstreamID, in PublishInput, pr pulls.PullRequest) (coreadapter.OperationResult, error) {
+	if recorded, err := p.Outcome(stream, in.Approval); err != nil || recorded != nil {
+		if recorded != nil {
+			return *recorded, err
+		}
+		return coreadapter.OperationResult{}, err
+	}
+	tx, err := p.mergedReadyTransaction(stream, in, pr)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	_, err = p.Repository.Transact(ctx, tx)
+	if errors.Is(err, trace.ErrConflict) {
+		if recorded, readErr := p.Outcome(stream, in.Approval); readErr == nil && recorded != nil {
+			return *recorded, nil
+		}
+	}
+	return coreadapter.OperationResult{Outcome: "succeeded", Evidence: tx.Transition.Reason}, err
+}
+
+func (p *Publisher) mergedReadyTransaction(stream config.WorkstreamID, in PublishInput, pr pulls.PullRequest) (trace.Transaction, error) {
+	state, err := p.Repository.Workflow(stream, PublicationSubject)
+	if err != nil {
+		return trace.Transaction{}, err
+	}
+	id, _ := PublishIDs(in.Approval)
+	reason := fmt.Sprintf("pull request #%d merged; the current pushed delivery is delivered without marking it ready", pr.Number)
+	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: id + "-published", Revision: 1, Project: p.Repository.Project(), Workstream: stream, At: p.S.Now(), Actor: foremanActor, Cause: "own-pr-reconciliation"}
+	return trace.Transaction{ExpectedVersion: state.Version, Transition: trace.Transition{Header: h, Subject: PublicationSubject, From: state.Value, To: fmt.Sprintf("published-%d", in.Approval), Reason: reason}}, nil
 }

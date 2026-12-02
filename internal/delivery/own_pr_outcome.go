@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -104,8 +105,11 @@ func OwnPullRequestOutcomeDocumentFor(repo *trace.Repository, stream config.Work
 	if err != nil {
 		return trace.Document{}, false, err
 	}
+	if prior.PullRequest == pr && prior.Outcome == OwnPullRequestOutcomeMerged {
+		outcome = OwnPullRequestOutcomeMerged
+	}
 	next := OwnPullRequestOutcome{PullRequest: pr, Outcome: outcome}
-	if len(mergeCommit) > 0 {
+	if len(mergeCommit) > 0 && mergeCommit[0] != "" {
 		next.MergeCommit = mergeCommit[0]
 	} else if prior.PullRequest == pr && prior.Outcome == outcome {
 		next.MergeCommit = prior.MergeCommit
@@ -171,12 +175,17 @@ func RecordOwnPullRequestOutcomeFromFind(ctx context.Context, repo *trace.Reposi
 	if number <= 0 {
 		return nil
 	}
+	current, exists, err := CurrentOwnPublication(repo, stream)
+	if err != nil || !exists || current.PullRequest != number {
+		return err
+	}
+
 	for _, pr := range found {
 		if pr.Number != number {
 			continue
 		}
-		if outcome, finished := PullRequestOutcomeOf(pr); finished {
-			return RecordOwnPullRequestOutcome(ctx, repo, at, stream, cause, number, outcome)
+		if _, finished := PullRequestOutcomeOf(pr); finished {
+			return recordOwnPullRequestObservation(ctx, repo, at, stream, cause, pr)
 		}
 		return nil
 	}
@@ -277,4 +286,22 @@ func recordLandedOutcome(ctx context.Context, repo *trace.Repository, at time.Ti
 		return err
 	}
 	return repo.RecordDocuments(ctx, []trace.Document{doc})
+}
+
+func recordOwnPullRequestObservation(ctx context.Context, repo *trace.Repository, at time.Time, stream config.WorkstreamID, cause string, pr pulls.PullRequest) error {
+	outcome, _ := PullRequestOutcomeOf(pr)
+	var err error
+	for range 3 {
+		var doc trace.Document
+		var write bool
+		doc, write, err = OwnPullRequestOutcomeDocumentFor(repo, stream, at, cause, pr.Number, outcome, pr.MergeCommit)
+		if err != nil || !write {
+			return err
+		}
+		err = repo.RecordDocuments(ctx, []trace.Document{doc})
+		if !errors.Is(err, trace.ErrConflict) {
+			return err
+		}
+	}
+	return err
 }
