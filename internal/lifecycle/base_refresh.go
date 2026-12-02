@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -95,6 +96,7 @@ func (b *BaseRefresher) Pass(ctx context.Context) error {
 		if state.Value == AbandonedState {
 			continue
 		}
+		ownOnly := dependency.Base == ""
 		if state.Value == DeliveredState {
 			recorded, err := delivery.RecordedOwnPullRequest(b.Repository, stream)
 			if err != nil {
@@ -112,12 +114,12 @@ func (b *BaseRefresher) Pass(ctx context.Context) error {
 				}
 				continue
 			}
+			ownOnly = ownOnly || recorded.Finished()
 		}
 		observeOwn, err := b.ObserveDeliveredMember(stream, state.Value)
 		if err != nil {
 			return err
 		}
-		ownOnly := dependency.Base == ""
 		observed, revision, err := BaseObservationAt(b.Repository, stream)
 		if err != nil {
 			return err
@@ -220,19 +222,28 @@ func (b *BaseRefresher) Apply(ctx context.Context, op coreadapter.Operation) (co
 		return coreadapter.OperationResult{}, err
 	}
 	ctx = ghlog.WithScope(ctx, ghlog.Scope{Project: string(b.Repository.Project()), Workstream: string(in.Workstream)})
-	result, done, lookupErr := b.CheckOwnPullRequest(ctx, in, op)
-	if lookupErr != nil {
-		return coreadapter.OperationResult{}, lookupErr
-	}
-	if in.OwnOnly && !done {
-		reason := OwnPullRequestOpenReason
-		if err := ctx.Err(); err != nil {
-			return coreadapter.OperationResult{}, err
+	if !in.OwnOnly && b.S.MaintenanceBoundary != nil {
+		reason, err := b.S.MaintenanceBoundary(ctx, b.Repository, in.Workstream)
+		if err != nil {
+			return b.maintenanceObservationFailure(ctx, in, op, err)
 		}
-		return b.CompleteOwnObservation(ctx, in, op, reason)
-	}
-	if done {
-		return result, nil
+		if reason != "" {
+			return b.CompleteOwnObservation(ctx, in, op, reason)
+		}
+	} else {
+		result, done, lookupErr := b.CheckOwnPullRequest(ctx, in, op)
+		if lookupErr != nil {
+			return coreadapter.OperationResult{}, lookupErr
+		}
+		if done {
+			return result, nil
+		}
+		if in.OwnOnly {
+			if err := ctx.Err(); err != nil {
+				return coreadapter.OperationResult{}, err
+			}
+			return b.CompleteOwnObservation(ctx, in, op, OwnPullRequestOpenReason)
+		}
 	}
 	cfg := b.S.About(b.Repository)
 	g, err := featureWorkspaces(cfg, b.Repository).Of(in.Workstream)
@@ -475,4 +486,22 @@ func (b *BaseRefresher) CompleteOwnObservation(ctx context.Context, in BaseRefre
 	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: fmt.Sprintf("base-refresh-%d-checked", in.Check), Revision: 1, Project: b.Repository.Project(), Workstream: in.Workstream, At: b.S.Now(), Actor: foremanActor, Cause: op.ID}
 	_, err = b.Repository.Transact(ctx, trace.Transaction{ExpectedVersion: state.Version, Transition: trace.Transition{Header: h, Subject: BaseRefreshAction, From: state.Value, To: "checked", Reason: reason}})
 	return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, err
+}
+
+func (b *BaseRefresher) maintenanceObservationFailure(ctx context.Context, in BaseRefreshInput, op coreadapter.Operation, failure error) (coreadapter.OperationResult, error) {
+	if ctx.Err() != nil || !errors.Is(failure, delivery.ErrMaintenanceObservationUnavailable) {
+		return coreadapter.OperationResult{}, failure
+	}
+	feature, err := b.Repository.Workflow(in.Workstream, trace.FeatureSubject)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	observe, err := b.ObserveDeliveredMember(in.Workstream, feature.Value)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if observe {
+		return b.CompleteOwnObservation(ctx, in, op, "Own pull request observation is unavailable; retry on the next cadence: "+failure.Error())
+	}
+	return coreadapter.OperationResult{}, failure
 }

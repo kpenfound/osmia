@@ -527,6 +527,12 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		run.Status, run.Error = ChecksSuperseded, reason
 		return c.record(ctx, in, run, captured)
 	}
+	if reason, err := c.s.UnitMaintenanceBoundary(ctx, c.repository, in.Workstream, in.Unit); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if reason != "" {
+		run.Status, run.Error = ChecksSuperseded, reason
+		return c.record(ctx, in, run, captured)
+	}
 	checks, cloud := c.s.Checks, c.s.CloudChecks
 	if checks == nil {
 		return incomplete(errors.New("candidate check runner is unavailable"))

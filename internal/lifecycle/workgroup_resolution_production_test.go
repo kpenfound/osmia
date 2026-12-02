@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,76 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
 )
+
+type resolutionHost interface {
+	pulls.Client
+	pulls.LandedClient
+	pulls.StatusReader
+	Credentialed() bool
+}
+
+type resolutionDeliveryPulls struct {
+	resolutionHost
+	mu           sync.Mutex
+	observations map[resolutionPullRequestKey]pulls.PullRequest
+}
+
+type resolutionPullRequestKey struct {
+	repository, fork, branch string
+}
+
+func (p *resolutionDeliveryPulls) seed(publication api.DeliveryPublication) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observations[resolutionPullRequestKey{publication.Upstream, publication.Fork, publication.Branch}] = pulls.PullRequest{Number: publication.PullRequest, State: "open", Head: publication.Branch, HeadRepository: publication.Fork, Base: publication.Base, HeadCommit: publication.Commit}
+}
+
+func (p *resolutionDeliveryPulls) Find(ctx context.Context, repository, head, branch string) ([]pulls.PullRequest, error) {
+	found, err := p.resolutionHost.Find(ctx, repository, head, branch)
+	if err != nil || len(found) != 0 {
+		return found, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pr, ok := p.observations[resolutionPullRequestKey{repository, head, branch}]
+	if !ok {
+		return nil, nil
+	}
+	return []pulls.PullRequest{pr}, nil
+}
+
+func (p *resolutionDeliveryPulls) Draft(ctx context.Context, repository string, number int) (pulls.PullRequest, error) {
+	client, ok := p.resolutionHost.(pulls.CancellationClient)
+	if !ok {
+		return pulls.PullRequest{}, errors.New("pull request client does not support cancellation disposition")
+	}
+	pr, err := client.Draft(ctx, repository, number)
+	p.recordDisposition(repository, pr, err)
+	return pr, err
+}
+
+func (p *resolutionDeliveryPulls) Close(ctx context.Context, repository string, number int) (pulls.PullRequest, error) {
+	client, ok := p.resolutionHost.(pulls.CancellationClient)
+	if !ok {
+		return pulls.PullRequest{}, errors.New("pull request client does not support cancellation disposition")
+	}
+	pr, err := client.Close(ctx, repository, number)
+	p.recordDisposition(repository, pr, err)
+	return pr, err
+}
+
+func (p *resolutionDeliveryPulls) recordDisposition(repository string, pr pulls.PullRequest, err error) {
+	if err != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, current := range p.observations {
+		if key.repository == repository && current.Number == pr.Number {
+			p.observations[key] = pr
+		}
+	}
+}
 
 type resolutionPulls struct {
 	*fixturekit.FakePulls
@@ -62,6 +133,7 @@ func resolutionApprovedFixture(t *testing.T, configuration journey.ProductionDes
 	if host == nil {
 		host = &fixturekit.FakePulls{}
 	}
+	host = &resolutionDeliveryPulls{resolutionHost: host.(resolutionHost), observations: map[resolutionPullRequestKey]pulls.PullRequest{}}
 	options := configuration.Options
 	configuration.Options = func(opts *journey.Options) {
 		if options != nil {
@@ -90,9 +162,16 @@ func resolutionMembers(f *journey.ProductionDesignFixture) []struct {
 		stream  config.WorkstreamID
 	}{{f.Project, f.Stream1}, {f.Project2, f.Stream2}}
 }
-func deliverResolutionMembers(t *testing.T, f *journey.ProductionDesignFixture) []api.DeliveryPublication {
+func deliverResolutionMembers(t *testing.T, f *journey.ProductionDesignFixture, beforeDelivery ...func(api.DeliveryPublication)) []api.DeliveryPublication {
 	t.Helper()
-	return f.SharedDesign().DeliverResolutionMembers(t, delivery.PublicationDocument, delivery.PublicationPath)
+	host := f.Opts.PullRequests.(*resolutionDeliveryPulls)
+	prepare := func(p api.DeliveryPublication) {
+		host.seed(p)
+		for _, setup := range beforeDelivery {
+			setup(p)
+		}
+	}
+	return f.SharedDesign().DeliverResolutionMembers(t, delivery.PublicationDocument, delivery.PublicationPath, prepare)
 }
 
 func resolutionGroupID(t *testing.T, f *journey.ProductionDesignFixture) config.WorkgroupID {

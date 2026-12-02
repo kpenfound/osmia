@@ -27,6 +27,9 @@ func (s *Service) Lifecycle() *lifecycle.Controller {
 	c.Options.Committee = s.Options.Committee
 	c.Options.PullRequests = s.Options.PullRequests
 	c.Execution = s.Execution
+	c.MaintenanceBoundary = func(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID) (string, error) {
+		return s.Delivery().MaintenanceBoundary(ctx, repo, stream)
+	}
 	c.Intake = s.Intake
 	if s.Options.Reconciliation.Now != nil {
 		c.Now = s.Options.Reconciliation.Now

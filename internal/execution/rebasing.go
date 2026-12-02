@@ -556,6 +556,11 @@ func (r rebaser) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 		}
 		return *result, nil
 	}
+	if reason, err := r.s.UnitMaintenanceBoundary(ctx, r.repository, stream, in.Unit); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if reason != "" {
+		return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, nil
+	}
 	g, err := NewUnitWorkspaces(r.cfg, r.repository).Of(stream)
 	if err != nil {
 		return coreadapter.OperationResult{}, err

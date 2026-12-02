@@ -16,8 +16,10 @@ import (
 // Dependencies supplies the service capabilities used by unit execution.
 // Repository handles are the same handles owned by the running service.
 type Dependencies struct {
-	RefreshBudget    func(context.Context, *trace.Repository) error
-	AcquireCheckSlot func(context.Context, config.ProjectID, config.WorkstreamID, string) (func(), error)
+	MaintenanceFinished func(*trace.Repository, config.WorkstreamID) (bool, error)
+	MaintenanceBoundary func(context.Context, *trace.Repository, config.WorkstreamID) (string, error)
+	RefreshBudget       func(context.Context, *trace.Repository) error
+	AcquireCheckSlot    func(context.Context, config.ProjectID, config.WorkstreamID, string) (func(), error)
 
 	EdgeWaiting func(repo *trace.Repository, stream config.WorkstreamID) (bool, error)
 

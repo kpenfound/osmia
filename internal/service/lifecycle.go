@@ -20,6 +20,7 @@ func (s *Service) lifecycle() *lifecycle.Controller {
 		PollCursor:                pollCursor,
 		ObserveSharedConversation: s.observeSharedConversation,
 		Execution:                 s.execution,
+		MaintenanceBoundary:       s.maintenanceBoundary,
 		Intake:                    s.intake,
 		StartActivity:             s.StartActivity,
 		Abandon:                   s.abandon,

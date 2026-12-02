@@ -14,6 +14,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/hearsay"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
@@ -54,16 +55,44 @@ func (f *publisherFixture) keptKeys() []string {
 	return out
 }
 
+func (f *publisherFixture) keptWorkstreamRecord(stream config.WorkstreamID) hearsay.Record {
+	f.t.Helper()
+	kept, err := f.repo.HearsayKept()
+	fixturekit.Must(f.t, err)
+	for _, k := range kept {
+		if k.Key == "workstream/"+string(stream) && !k.Released {
+			var rec hearsay.Record
+			fixturekit.Must(f.t, json.Unmarshal(k.Data, &rec))
+			return rec
+		}
+	}
+	f.t.Fatal("missing pending workstream record")
+	return hearsay.Record{}
+}
+
 func (f *publisherFixture) recordMerge(stream config.WorkstreamID) {
 	f.t.Helper()
-	record := api.DeliveryPublication{Status: "opened", Upstream: "o/r", Base: "main", Branch: "feature", Commit: "tip", PullRequest: 7, URL: "https://github.com/o/r/pull/7", Title: "Title", Description: "PR-BODY-NEVER-SENT"}
+	f.recordOwnPublication(stream, "PR-BODY-NEVER-SENT", hr(10))
+	fixturekit.ResolutionDocument(f.t, f.repo, stream, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath,
+		delivery.OwnPullRequestOutcome{PullRequest: 7, Outcome: delivery.OwnPullRequestOutcomeMerged, MergeCommit: "m"}, hr(11), ownerActor)
+	f.setFeature(stream, "delivered", "delivered", "delivered", hr(12))
+	recorded, err := delivery.RecordedOwnPullRequest(f.repo, stream)
+	fixturekit.Must(f.t, err)
+	if !recorded.Finished() || !recorded.Reconciled || !recorded.Covered || !recorded.Delivered {
+		f.t.Fatalf("merge fixture lacks current-work evidence: %+v", recorded)
+	}
+}
+
+func (f *publisherFixture) recordOwnPublication(stream config.WorkstreamID, body string, at time.Time) {
+	f.t.Helper()
+	clone := f.cfg.Project.Clone
+	fixturekit.Git(f.t, clone, "-C", clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Delivery")
+	fixturekit.Git(f.t, clone, "-C", clone, "branch", "feature", "HEAD")
+	head := fixturekit.Git(f.t, clone, "-C", clone, "rev-parse", "feature")
+	record := api.DeliveryPublication{Status: "opened", Upstream: "o/r", Fork: "o/r", Base: "main", Branch: "feature", Commit: head, Reviewed: head, PullRequest: 7, URL: "https://github.com/o/r/pull/7", Title: "Title", Description: body}
 	data, err := json.Marshal(record)
 	fixturekit.Must(f.t, err)
-	f.document(stream, "final-publication", 1, "final/publication.json", string(data), hr(10), ownerActor)
-	out, err := json.Marshal(map[string]any{"pull_request": 7, "outcome": "merged", "merge_commit": "m"})
-	fixturekit.Must(f.t, err)
-	f.document(stream, "own-pull-request-outcome", 1, "own-pull-request-outcome.json", string(out), hr(11), ownerActor)
-	f.setFeature(stream, "delivered", "delivered", "delivered", hr(12))
+	f.document(stream, delivery.PublicationDocument, 1, delivery.PublicationPath, string(data), at, ownerActor)
 }
 
 func (f *publisherFixture) decideWork(stream config.WorkstreamID) {
@@ -89,12 +118,16 @@ func TestCleanupKeepsPendingPublicationThroughAnOutageAndARestart(t *testing.T) 
 	fixturekit.RecordHanded(t, f.repo, stream, "stdin", fixturekit.DemoStart)
 	f.decideWork(stream)
 	f.recordMerge(stream)
+	pending := f.workstreamRecord(stream)
 	recoverHooks := f.down()
 
 	if posts, res := f.pass(); len(posts) != 0 || !res.Unreachable {
 		t.Fatalf("a pass during the outage: %v %+v", posts, res)
 	}
 	f.cleanup(stream)
+	if f.keptWorkstreamRecord(stream).Current() != pending.Current() {
+		t.Fatal("cleanup changed the pending merged workstream")
+	}
 	if posted, err := f.repo.HearsayPosted(); err != nil || len(posted) != 0 {
 		t.Fatalf("cleanup recorded digests while Hearsay was down: %v %v", posted, err)
 	}
@@ -118,6 +151,9 @@ func TestCleanupKeepsPendingPublicationThroughAnOutageAndARestart(t *testing.T) 
 	}
 
 	f.restart()
+	if f.keptWorkstreamRecord(stream).Current() != pending.Current() {
+		t.Fatal("restart changed the pending merged workstream")
+	}
 	recoverHooks()
 	posts, res := f.pass()
 	if len(res.Failures) != 0 || res.Unreachable {

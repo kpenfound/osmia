@@ -429,6 +429,11 @@ func (f *foreman) Apply(ctx context.Context, op coreadapter.Operation) (coreadap
 		}
 		return coreadapter.OperationResult{}, errChangeBoundary
 	}
+	if reason, err := f.s.UnitMaintenanceBoundary(ctx, f.repository, stream, in.Unit); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if reason != "" {
+		return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, nil
+	}
 	requested, err := f.RequestedAt(stream, op.ID)
 	if err != nil {
 		return coreadapter.OperationResult{}, err

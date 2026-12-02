@@ -309,6 +309,9 @@ func (r *reviewers) FollowQuestion(ctx context.Context, stream config.Workstream
 }
 
 func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState, paused bool) error {
+	if reason, err := r.s.UnitMaintenanceBoundary(ctx, r.repository, stream, unit); err != nil || reason != "" {
+		return err
+	}
 	agent := reviewerAgent(unit)
 	if result, ok, err := r.StoredResult(stream, unit, state); err != nil {
 		return err

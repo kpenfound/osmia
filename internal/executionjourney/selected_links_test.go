@@ -2,8 +2,6 @@ package executionjourney
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +20,7 @@ import (
 func TestDaggerFixtureProcess(t *testing.T) { daggerfixture.Process() }
 
 func TestSessionSelectedLinksReachDagger(t *testing.T) {
+	t.Setenv("OSMIA_TEST_SELECTED_LINKS_JEV_KEY", "key")
 	for _, picks := range []int{0, 2} {
 		t.Run(string(rune('0'+picks)), func(t *testing.T) {
 			links := []string{fixturekit.SmartPackageA, daggerfixture.TestB}
@@ -31,14 +30,10 @@ func TestSessionSelectedLinksReachDagger(t *testing.T) {
 				score = .4
 			}
 			p := &jevtest.Provider{Results: []jevtest.Result{{Response: systemone.Response{Model: "stub", Answers: map[string]systemone.Answer{"check-0": jevtest.Noul(score), "check-1": jevtest.Noul(score - .1), "check-2": jevtest.Noul(.01)}}}}}
-			t.Setenv("OSMIA_TEST_SELECTED_LINKS_JEV_KEY", "key")
 			s, c, _, project, stream, _, _ := newSessionControlsFixture(t, func(opts *journey.Options) {
 				opts.JevProvider = p.Factory()
 				opts.ReviewChecks = checkrun.DaggerChecks{}
-				path := filepath.Join(opts.Config.Root, "config.toml")
-				top, err := os.ReadFile(path)
-				fixturekit.Must(t, err)
-				fixturekit.Must(t, os.WriteFile(path, fmt.Appendf(top, "\n[jev]\napi_key_env = \"OSMIA_TEST_SELECTED_LINKS_JEV_KEY\"\ncheck_threshold = 0.5\ncheck_fallback_picks = %d\n", picks), 0600))
+				journey.AppendConfig(t, opts, fmt.Sprintf("\n[jev]\napi_key_env = \"OSMIA_TEST_SELECTED_LINKS_JEV_KEY\"\ntimeout = \"1s\"\ncheck_threshold = 0.5\ncheck_fallback_picks = %d\n", picks))
 			})
 			run, err := c.SessionCheck(t.Context(), stream)
 			fixturekit.Must(t, err)

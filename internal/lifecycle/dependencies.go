@@ -25,6 +25,7 @@ import (
 )
 
 type Dependencies struct {
+	MaintenanceBoundary       func(context.Context, *trace.Repository, config.WorkstreamID) (string, error)
 	PollTask                  func(context.Context, *trace.Repository, string, config.WorkstreamID, func(context.Context) error) error
 	PollCursor                func(context.Context, string) config.WorkstreamID
 	ObserveSharedConversation func(trace.Commit)

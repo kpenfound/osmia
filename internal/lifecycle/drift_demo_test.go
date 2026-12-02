@@ -393,6 +393,13 @@ func TestDriftConflictDemonstration(t *testing.T) {
 
 	repository := f.Repository()
 	if requested := intakefixture.TransitionByID(t, repository, stream, "drift-1"); !strings.HasPrefix(requested.Reason, "the owner asked for a drift rebase at ") {
+		transitions, transitionErr := trace.Read[trace.Transition](repository, stream)
+		operations, operationErr := repository.Operations(stream)
+		records, marshalErr := json.MarshalIndent(struct {
+			Transitions []trace.Transition
+			Operations  []trace.OperationRecord
+		}{transitions, operations}, "", "  ")
+		t.Logf("drift records (transitions=%v operations=%v encoding=%v):\n%s", transitionErr, operationErr, marshalErr, records)
 		t.Fatalf("drift rebase 1 asked for with %q", requested.Reason)
 	}
 	if conflicted := intakefixture.TransitionByID(t, repository, stream, "drift-1-conflicted"); conflicted.To != "conflicted-1" || !strings.Contains(conflicted.Reason, fixturekit.MasonWrote+" conflicted") {

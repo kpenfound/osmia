@@ -48,7 +48,7 @@ func (f *ProductionDesign) ScriptResolution(t *testing.T, edge, draftTool string
 	}
 	f.Engine.Mu.Unlock()
 }
-func (f *ProductionDesign) DeliverResolutionMembers(t *testing.T, publicationDocument, publicationPath string) []api.DeliveryPublication {
+func (f *ProductionDesign) DeliverResolutionMembers(t *testing.T, publicationDocument, publicationPath string, beforeDelivery ...func(api.DeliveryPublication)) []api.DeliveryPublication {
 	t.Helper()
 	var out []api.DeliveryPublication
 	for i, m := range []struct {
@@ -70,6 +70,9 @@ func (f *ProductionDesign) DeliverResolutionMembers(t *testing.T, publicationDoc
 		})
 		cfg := f.Config().For(m.project)
 		p := api.DeliveryPublication{Status: "opened", Upstream: cfg.Project.Upstream, Fork: cfg.Project.PushRepository(), Base: "main", Branch: intake.FeatureBranch(m.stream), Commit: fixturekit.Git(t, cfg.Project.Clone, "-C", cfg.Project.Clone, "rev-parse", "refs/heads/"+intake.FeatureBranch(m.stream)), PullRequest: 101 + i, URL: fmt.Sprintf("https://example.invalid/pull/%d", 101+i)}
+		for _, prepare := range beforeDelivery {
+			prepare(p)
+		}
 		fixturekit.ResolutionDocument(t, repo, m.stream, publicationDocument, publicationPath, p, fixturekit.DemoStart, fixturekit.OwnerActor)
 		h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "delivered-for-resolution", Revision: 1, Project: m.project, Workstream: m.stream, At: f.Clock.Now(), Actor: fixturekit.OwnerActor, Cause: "fixture"}
 		_, err = repo.SetFeatureState(context.Background(), h, intake.DeliveredState, "Owner-approved ready PR published")

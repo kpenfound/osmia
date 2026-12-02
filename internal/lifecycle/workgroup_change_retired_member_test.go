@@ -13,19 +13,29 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	"github.com/kpenfound/osmia/internal/amendment"
+	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/plan"
+	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
-func archivedMemberFixture(t *testing.T) (*journey.ProductionDesignFixture, config.WorkstreamID, config.WorkstreamID) {
+func archivedMemberFixture(t *testing.T, hosts ...*cancelPulls) (*journey.ProductionDesignFixture, config.WorkstreamID, config.WorkstreamID) {
 	t.Helper()
 	ctx := context.Background()
-	f := resolutionApprovedFixture(t, journey.ProductionDesignConfiguration{Wait: journey.LifecycleAwait}, "", nil)
-	deliverResolutionMembers(t, f)
+	host := &cancelPulls{FakePulls: &fixturekit.FakePulls{}}
+	if len(hosts) != 0 {
+		host = hosts[0]
+	}
+	f := resolutionApprovedFixture(t, journey.ProductionDesignConfiguration{Wait: journey.LifecycleAwait}, "", host)
+	deliverResolutionMembers(t, f, func(p api.DeliveryPublication) {
+		host.Mu.Lock()
+		defer host.Mu.Unlock()
+		host.Prs = append(host.Prs, pulls.PullRequest{Number: p.PullRequest, State: "open", Head: p.Branch, HeadRepository: p.Fork, HeadCommit: p.Commit, Base: p.Base})
+	})
 	archived, survivor := f.Stream1, f.Stream2
 	repo, err := f.S.Repository(f.Project)
 	fixturekit.Must(t, err)
@@ -170,8 +180,13 @@ func TestArchivedMemberLeavesSurvivorAmendmentToApply(t *testing.T) {
 func TestArchivedMemberLeavesSurvivorCancellationToApply(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f, archived, survivor := archivedMemberFixture(t)
+	host := &cancelPulls{FakePulls: &fixturekit.FakePulls{}}
+	f, archived, survivor := archivedMemberFixture(t, host)
 	defer f.Stop(t)
+	before, found := intakefixture.ArchiveRecord(t, f.S.Store, archived)
+	if !found {
+		t.Fatal("merged member has no archive record")
+	}
 	if _, apiFault := f.S.Lifecycle().RequestChange(ctx, string(f.Origin), lifecycle.ChangeRequest{Key: "cancel-archived", Kind: "cancel", Scope: "workstream", Workstream: archived, Change: "Cancel the archived member."}); apiFault == nil || !strings.Contains(apiFault.Message, "archived and already terminal") {
 		t.Fatalf("cancelling an archived member: %v", apiFault)
 	}
@@ -206,6 +221,17 @@ func TestArchivedMemberLeavesSurvivorCancellationToApply(t *testing.T) {
 	fixturekit.Must(t, err)
 	if feature.Value != intake.AbandonedState {
 		t.Fatalf("survivor was not cancelled: %s", feature.Value)
+	}
+	host.Mu.Lock()
+	drafts, closes := host.drafts, host.closes
+	prs := slices.Clone(host.Prs)
+	host.Mu.Unlock()
+	if drafts != 1 || closes != 0 || len(prs) != 2 || prs[0].Draft || !prs[1].Draft || prs[1].State != "open" {
+		t.Fatalf("survivor draft disposition: drafts=%d closes=%d prs=%+v", drafts, closes, prs)
+	}
+	after, found := intakefixture.ArchiveRecord(t, f.S.Store, archived)
+	if !found || before.State != after.State || before.Resolved != after.Resolved || before.ResolutionEvidence != after.ResolutionEvidence || before.Publication != after.Publication || before.MergeCommit != after.MergeCommit || before.MergeReference != after.MergeReference {
+		t.Fatal("survivor cancellation changed the archived member")
 	}
 }
 

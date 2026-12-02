@@ -605,6 +605,11 @@ func (m *masons) readActive(stream config.WorkstreamID) (building, bool, error) 
 	if err != nil {
 		return building{}, false, err
 	}
+	if (feature.Value == AssembledState || feature.Value == DeliveredState) && m.s.MaintenanceFinished != nil {
+		if finished, err := m.s.MaintenanceFinished(m.repository, stream); err != nil || finished {
+			return building{}, false, err
+		}
+	}
 	maintenance := false
 	if feature.Value == DeliveredState {
 		maintenance, err = m.s.WorkgroupEdgePending(m.repository, stream)
@@ -715,6 +720,9 @@ func (m *masons) Bundle(ctx context.Context, stream config.WorkstreamID, unit st
 }
 
 func (m *masons) start(ctx context.Context, b building, unit string) (started, blocked bool, err error) {
+	if reason, err := m.s.UnitMaintenanceBoundary(ctx, m.repository, b.stream, unit); err != nil || reason != "" {
+		return false, false, err
+	}
 	if held, err := m.s.ChangeHeld(m.repository, b.stream); err != nil || held {
 		return false, false, err
 	}

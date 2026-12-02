@@ -904,6 +904,9 @@ func (s *Service) holds(project config.ProjectID, repository *trace.Repository, 
 		return gone, err
 	}
 	if (c.Thread.Identity.Role == masonRole || c.Thread.Identity.Role == reviewerRole) && c.Turn.Request.Unit != "" {
+		if finished, err := delivery.OwnPullRequestFinished(repository, c.Workstream); err != nil || finished {
+			return true, err
+		}
 		approved, err := repository.GroupApproved(c.Workstream)
 		if err != nil || !approved {
 			return true, err

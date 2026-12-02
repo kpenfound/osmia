@@ -41,9 +41,9 @@ func newFlakeFixture(t *testing.T, key string, outcomes ...fixturekit.CheckOutco
 	t.Helper()
 	checks := &fixturekit.FakeChecks{Outcomes: outcomes}
 	f, _ := newMasonFixturePrepared(t, 1, intakefixture.IndependentPlan, func(opts *Options) { opts.reviewChecks = checks })
-	f.s.cfg.Project.FlakeFixes = true
 	base := strings.TrimSpace(fixturekit.DemoGit(t, f.clone, "-C", f.clone, "rev-parse", "HEAD"))
 	stream, repository := seedBuild(t, f, key, intakefixture.IndependentPlan, config.WorkspacesGit, base)
+	f.s.cfg.Project.FlakeFixes = true
 	seedChecking(t, f, repository, stream, "resume", resumeReport)
 	return f, stream, repository
 }

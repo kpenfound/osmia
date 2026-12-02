@@ -495,13 +495,23 @@ func TestFlakeJoinedDecisionOfAnOwnerArchivedOriginStillSurfacesToTheOpenWorkstr
 func TestFlakeDecisionOfAWorkstreamTheManagerArchivedOnMergeClosesAsMoot(t *testing.T) {
 	t.Parallel()
 	a := newArchivedOrigin(t, "flake-announce-merge-archive")
+	a.l.awaitShed(t, a.other, "concluded-1")
+	a.l.scenario().AcknowledgedDraftOperations(t, a.other)
+	a.l.scenario().AcknowledgedRoundOperations(t, a.other)
 	repo := a.l.repository()
-	fixturekit.RecordDeliveredPublication(t, repo, a.l.s.cfg, a.other, featureBranch(a.other), 7, ownerActor)
+	branch := featureBranch(a.other)
+	fixturekit.DemoGit(t, a.l.clone, "-C", a.l.clone, "branch", branch, "HEAD")
+	publication := fixturekit.RecordDeliveredPublication(t, repo, a.l.s.cfg, a.other, branch, 7, ownerActor)
+	publication.Commit = fixturekit.Git(t, a.l.clone, "-C", a.l.clone, "rev-parse", branch)
+	fixturekit.ResolutionDocument(t, repo, a.other, delivery.PublicationDocument, delivery.PublicationPath, publication, time.Now().UTC(), ownerActor)
 	fixturekit.ResolutionDocument(t, repo, a.other, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath,
 		delivery.OwnPullRequestOutcome{PullRequest: 7, Outcome: delivery.OwnPullRequestOutcomeMerged, MergeCommit: "merge-commit"}, time.Now().UTC(), ownerActor)
 	archive := a.awaitCleaned(t)
 	if archive.Actor != runtime.ArchiveActorManager || archivedBy(archive) != api.ArchivedByManager {
 		t.Fatalf("archive %+v, want the manager's archive-on-merge", archive)
+	}
+	if !archive.Resolved || archive.ResolutionEvidence != "merged" || archive.Publication.Commit != publication.Commit || archive.MergeCommit != "merge-commit" {
+		t.Fatalf("archive did not retain the covered publication: %+v", archive)
 	}
 	if n := len(flakeSurfacings(t, a.l.repository(), a.want)); n != 0 {
 		t.Fatalf("%d surfacings before reconciliation was allowed", n)
