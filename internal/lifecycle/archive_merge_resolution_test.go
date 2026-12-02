@@ -122,7 +122,7 @@ func TestDesignProductionPostCleanupMergeRetiresProjectSpecAcrossRestart(t *test
 	check(false)
 	sink := publications[1]
 	host.Mu.Lock()
-	host.Prs = append(host.Prs, pulls.PullRequest{Number: sink.PullRequest, State: "closed", Merged: true, MergeCommit: "sink-merge", Head: sink.Branch, HeadRepository: sink.Fork})
+	host.Prs = append(host.Prs, pulls.PullRequest{Number: sink.PullRequest, State: "closed", Merged: true, MergeCommit: "sink-merge", Head: sink.Branch, HeadRepository: sink.Fork, Base: sink.Base, HeadCommit: sink.Commit})
 	host.Mu.Unlock()
 	journey.LifecycleAwait(t, f, "last member observed merged and group retired", func() bool {
 		authority, err := trace.OpenWorkgroupAuthority(f.S.Current().Root, group)

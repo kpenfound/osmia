@@ -35,9 +35,12 @@ import (
 
 func TestBrowserProjectPaneStatesAndSingleMemberDrilldown(t *testing.T) {
 	t.Parallel()
-	serviceOptions, _, repo := servicetest.ActivityFixture(t)
+	serviceOptions, cfg, repo := servicetest.ActivityFixture(t)
 	intakefixture.WithWeb(t, serviceOptions.Config.Root, "127.0.0.1:0")
 	opts := journey.Options{Options: serviceOptions}
+	fixturekit.DemoGit(t, cfg.Root.String(), "-C", cfg.Project.Clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Project pane delivery")
+	fixturekit.DemoGit(t, cfg.Root.String(), "-C", cfg.Project.Clone, "branch", "-M", "main")
+	commit := strings.TrimSpace(fixturekit.DemoGit(t, cfg.Root.String(), "-C", cfg.Project.Clone, "rev-parse", "HEAD"))
 	ctx := context.Background()
 	states := []string{intake.HandedState, intake.RatifiedState, intake.BuildingState, intake.BuildingState, intake.DeliveredState, intake.DeliveredState, intake.AbandonedState}
 	labels := []string{"planning", "ready", "building", "paused", "PR open", "delivered (merged)", "cancelled"}
@@ -50,13 +53,15 @@ func TestBrowserProjectPaneStatesAndSingleMemberDrilldown(t *testing.T) {
 		_, err := repo.SetFeatureState(ctx, h, state, "Project pane fixture")
 		fixturekit.Must(t, err)
 		if i == 4 || i == 5 {
-			publication := api.DeliveryPublication{Status: delivery.PublicationOpened, PullRequest: i + 100, URL: fmt.Sprintf("https://example.invalid/pull/%d", i+100)}
+			branch := intake.FeatureBranch(id)
+			fixturekit.DemoGit(t, cfg.Root.String(), "-C", cfg.Project.Clone, "branch", branch, commit)
+			publication := api.DeliveryPublication{Status: delivery.PublicationOpened, Upstream: cfg.Project.Upstream, Fork: cfg.Project.PushRepository(), Branch: branch, Base: "main", Commit: commit, Reviewed: commit, PullRequest: i + 100, URL: fmt.Sprintf("https://example.invalid/pull/%d", i+100)}
 			data, err := json.Marshal(publication)
 			fixturekit.Must(t, err)
 			h.Schema, h.ID = "osmia.trace.document", delivery.PublicationDocument
 			fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{Header: h, Path: delivery.PublicationPath, Content: string(data)}}))
 			if i == 5 {
-				fixturekit.Must(t, delivery.RecordOwnPullRequestOutcome(ctx, repo, fixturekit.DemoStart, id, "fixture", publication.PullRequest, delivery.OwnPullRequestOutcomeMerged))
+				fixturekit.OwnerResolutionDocument(t, repo, id, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath, delivery.OwnPullRequestOutcome{PullRequest: publication.PullRequest, Outcome: delivery.OwnPullRequestOutcomeMerged})
 			}
 		}
 	}
@@ -77,6 +82,13 @@ func TestBrowserProjectPaneStatesAndSingleMemberDrilldown(t *testing.T) {
 	p.Await("a direct workstream link survives reload", `!document.querySelector('[data-view="workstream"]').hidden`)
 	p.Click("#project-home")
 	p.Await("back at projects", `!document.querySelector('[data-view="project-pane"]').hidden`)
+	for i, id := range ids {
+		p.AwaitText(`[data-pane-workstream="`+string(id)+`"] [data-field=state]`, labels[i])
+	}
+	merged, apiErr := s.WorkstreamStatus(string(ids[5]))
+	if apiErr != nil || merged.DisplayState != "delivered (merged)" {
+		t.Fatalf("recorded merged delivery after reload: %+v error=%v", merged, apiErr)
+	}
 	status := s.StatusList()
 	if len(status.Workstreams) != len(ids) {
 		t.Fatalf("workstreams: %+v", status.Workstreams)

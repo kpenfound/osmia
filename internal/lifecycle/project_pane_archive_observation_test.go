@@ -146,7 +146,7 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 			merge := func(i int) {
 				p := publications[i]
 				host.mu.Lock()
-				host.answers[p.Branch] = pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork}
+				host.answers[p.Branch] = pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork, Base: p.Base, HeadCommit: p.Commit}
 				host.mu.Unlock()
 				f.Clock.Advance(10 * time.Minute)
 			}

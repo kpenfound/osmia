@@ -156,7 +156,11 @@ func TestAmendMergedWorkCreatesOneFollowupAndKeepsMerge(t *testing.T) {
 		t.Fatal(result)
 	}
 	pr := p.Pulls.Prs[0]
-	fixturekit.Must(t, delivery.RecordOwnPullRequestOutcome(ctx, p.Repository, p.S.Now(), p.Stream, "owner", pr.Number, delivery.OwnPullRequestOutcomeMerged))
+	identity, _, err := delivery.CurrentOwnPublication(p.Repository, p.Stream)
+	fixturekit.Must(t, err)
+	pr.Merged = true
+	_, err = p.S.Delivery().ReconcileOwnPullRequest(ctx, p.Repository, p.Stream, identity, &pr)
+	fixturekit.Must(t, err)
 	beforeState, err := p.Repository.Workflow(p.Stream, trace.FeatureSubject)
 	fixturekit.Must(t, err)
 	tip := strings.TrimSpace(fixturekit.DemoGit(t, p.Clone, "-C", p.Clone, "rev-parse", intake.FeatureBranch(p.Stream)))

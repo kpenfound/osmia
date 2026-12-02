@@ -24,6 +24,11 @@ func TestMemberResolutionUsesCurrentDocumentRevisions(t *testing.T) {
 		t.Fatal("an earlier pull request retired the member")
 	}
 	docs = append(docs, Document{Header: Header{ID: "own-pull-request-outcome", Revision: 2}, Content: `{"pull_request":43,"outcome":"merged"}`})
+	_, work, err := OwnPullRequestEvidenceKeys(docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs[len(docs)-1].Cause = work + "-covered"
 	evidence, err = MemberResolutionFrom(docs)
 	if err != nil {
 		t.Fatal(err)

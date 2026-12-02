@@ -238,7 +238,7 @@ func TestDesignProductionObservesAllOwnPullRequestsAcrossRestart(t *testing.T) {
 			host.Mu.Lock()
 			host.fail.Store(false)
 			for _, p := range publications {
-				host.Prs = append(host.Prs, pulls.PullRequest{Number: p.PullRequest, State: "open", Head: p.Branch, HeadRepository: p.Fork})
+				host.Prs = append(host.Prs, pulls.PullRequest{Number: p.PullRequest, State: "open", Head: p.Branch, HeadRepository: p.Fork, Base: p.Base, HeadCommit: p.Commit})
 			}
 			host.Mu.Unlock()
 			f.Clock.Advance(10 * time.Minute)

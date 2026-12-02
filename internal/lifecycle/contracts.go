@@ -230,7 +230,6 @@ const UnitPlanned = intake.UnitPlanned
 type AbandonRequest = api.AbandonRequest
 
 var unitName = execution.UnitName
-var pullRequestOutcomeOf = delivery.PullRequestOutcomeOf
 
 type BaseUpstreamResponse = api.BaseUpstreamResponse
 

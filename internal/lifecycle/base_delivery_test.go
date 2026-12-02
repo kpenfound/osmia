@@ -114,21 +114,57 @@ func TestBaseRefreshRetryDoesNotDuplicateObservationAndPassStopsScheduling(t *te
 	}
 	_, err = refresh.Apply(ctx, op)
 	fixturekit.Must(t, err)
-	_, rev, err := lifecycle.BaseObservationAt(p.Repository, p.Stream)
+	base, rev, err := lifecycle.BaseObservationAt(p.Repository, p.Stream)
 	fixturekit.Must(t, err)
-	if rev != 1 {
-		t.Fatalf("retry revision %d", rev)
+	if rev != 1 || !lifecycle.IntegrationRecorded(base, rev) {
+		t.Fatalf("retry observation=%+v revision=%d", base, rev)
 	}
-	fixturekit.Jump(p.Clock, p.S.Now().Add(11*time.Minute))
+	upstream := p.S.Options.PullRequests.(fixturekit.RepositoryPulls)[p.S.Cfg.Project.Upstream]
+	ownFinds, upstreamFinds := p.Pulls.Finds, upstream.Finds
+	transitions, err := trace.Read[trace.Transition](p.Repository, p.Stream)
+	fixturekit.Must(t, err)
+	clock := &fixturekit.FixedClock{}
+	for _, transition := range transitions {
+		if transition.Subject == lifecycle.BaseRefreshAction {
+			clock.At = transition.At
+		}
+	}
+	p.S.Options.Reconciliation.Now = clock.Now
+	interval := p.S.Cfg.Project.PullRequestPollInterval()
+	clock.Advance(interval - time.Nanosecond)
+	fixturekit.Must(t, refresh.Pass(ctx))
+	if next := fixturekit.ActionOperation(t, p.Repository, p.Stream, lifecycle.BaseRefreshAction); next.ID != op.ID {
+		t.Fatal("own pull request observation was scheduled before its cadence")
+	}
+	clock.Advance(time.Nanosecond)
 	fixturekit.Must(t, refresh.Pass(ctx))
 	next := fixturekit.ActionOperation(t, p.Repository, p.Stream, lifecycle.BaseRefreshAction)
-	if next.ID != op.ID {
-		t.Fatal("base-refresh was scheduled again after integration was recorded")
+	if next.ID == op.ID {
+		t.Fatal("open own pull request was not scheduled for observation at its cadence")
 	}
-	_, rev, err = lifecycle.BaseObservationAt(p.Repository, p.Stream)
+	var in lifecycle.BaseRefreshInput
+	fixturekit.Must(t, json.Unmarshal(next.Input, &in))
+	if !in.OwnOnly {
+		t.Fatalf("dependency refresh was scheduled after integration: %+v", in)
+	}
+	for range 2 {
+		result, err := refresh.Apply(ctx, next)
+		fixturekit.Must(t, err)
+		if result.Outcome != "succeeded" {
+			t.Fatal(result)
+		}
+	}
+	fixturekit.Must(t, refresh.Pass(ctx))
+	if latest := fixturekit.ActionOperation(t, p.Repository, p.Stream, lifecycle.BaseRefreshAction); latest.ID != next.ID {
+		t.Fatal("completed own observation was rescheduled before its cadence")
+	}
+	after, rev, err := lifecycle.BaseObservationAt(p.Repository, p.Stream)
 	fixturekit.Must(t, err)
-	if rev != 1 {
-		t.Fatalf("unchanged observation revision %d", rev)
+	if rev != 1 || after != base {
+		t.Fatalf("own observation changed the integrated base: before=%+v after=%+v revision=%d", base, after, rev)
+	}
+	if p.Pulls.Finds != ownFinds+1 || upstream.Finds != upstreamFinds {
+		t.Fatalf("observation lookups: own=%d want=%d dependency=%d want=%d", p.Pulls.Finds, ownFinds+1, upstream.Finds, upstreamFinds)
 	}
 }
 func TestDependentDeliveryMaintenanceGapKeepsImplementationTerminal(t *testing.T) {

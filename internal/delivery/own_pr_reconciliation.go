@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -25,9 +26,12 @@ const (
 
 // OwnPullRequestReconciliation separates a finished PR from proof that the
 // current work was delivered. Discrepancy names work its terminal head does
-// not cover. Delivered is true only for a matching merged delivery.
+// not cover. Reconciled identifies durable classification that stops host
+// polling. Delivered requires a merged outcome covering the current work.
 type OwnPullRequestReconciliation struct {
 	Disposition OwnPullRequestDisposition
+	Reconciled  bool
+	Covered     bool
 	Delivered   bool
 	Discrepancy string
 }
@@ -41,7 +45,8 @@ func (r OwnPullRequestReconciliation) Finished() bool {
 // A nil observation supplies no new evidence. Recorded terminal evidence governs
 // mutation suppression even with a delayed open or missing observation. It makes
 // no host calls. Terminal evidence is retained before completion is attempted,
-// so replay with matching head evidence can repair an interrupted completion.
+// with classification provenance. Covered evidence repairs an interrupted
+// completion without another host lookup; unclassified evidence needs repair.
 // Companion transactions commit atomically with an assembled delivery transition.
 // Callers must not treat Finished alone as proof that unpublished work was delivered.
 func (s *Controller) ReconcileOwnPullRequest(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, identity DeliveryPublication, pr *pulls.PullRequest, with ...trace.Transaction) (OwnPullRequestReconciliation, error) {
@@ -54,27 +59,99 @@ func (s *Controller) ReconcileOwnPullRequest(ctx context.Context, repo *trace.Re
 		result.Disposition = OwnPullRequestStale
 		return result, nil
 	}
-	if pr != nil {
-		if pr.Number != current.PullRequest || pr.HeadRepository != current.Fork || pr.Head != current.Branch {
-			result.Disposition = OwnPullRequestStale
-			return result, nil
-		}
-		if _, finished := PullRequestOutcomeOf(*pr); finished {
-			if err := recordOwnPullRequestObservation(ctx, repo, s.Now(), stream, "own-pr-reconciliation", *pr); err != nil {
-				return result, err
-			}
-		} else if pr.State == "open" {
-			result.Disposition = OwnPullRequestOpen
-		}
-	}
-	outcome, _, err := OwnPullRequestOutcomeAt(repo, stream)
+	recorded, err := RecordedOwnPullRequest(repo, stream)
 	if err != nil {
 		return result, err
 	}
-	if outcome.PullRequest != current.PullRequest || outcome.Outcome != OwnPullRequestOutcomeMerged && outcome.Outcome != OwnPullRequestOutcomeClosed {
+	if pr != nil && !matchesOwnPullRequest(current, *pr) {
+		result.Disposition = OwnPullRequestStale
 		return result, nil
 	}
-	result.Disposition = OwnPullRequestDisposition(outcome.Outcome)
+	terminal := false
+	if pr != nil {
+		_, terminal = PullRequestOutcomeOf(*pr)
+	}
+	if !terminal && !recorded.Finished() {
+		if pr != nil && pr.State == "open" {
+			result.Disposition = OwnPullRequestOpen
+		}
+		return result, nil
+	}
+	if recorded.Reconciled && !recorded.Covered {
+		if terminal {
+			if err := recordOwnPullRequestObservation(ctx, repo, s.Now(), stream, "own-pr-reconciliation", *pr); err != nil {
+				return result, err
+			}
+		}
+		if recorded.Discrepancy != "" {
+			return s.reconcileFinishedOwnPullRequest(ctx, repo, stream, current, nil, recorded, with...)
+		}
+		return recorded, nil
+	}
+	if recorded.Reconciled && recorded.Covered {
+		mergeCommit := ""
+		if pr != nil {
+			mergeCommit = pr.MergeCommit
+		}
+		pr = &pulls.PullRequest{Number: current.PullRequest, URL: current.URL, HeadRepository: current.Fork, Head: current.Branch, HeadCommit: current.Commit, Base: current.Base, Merged: true, State: "closed", MergeCommit: mergeCommit}
+	}
+	if pr == nil {
+		recorded.Discrepancy = "the finished pull request head is unavailable"
+		return recorded, nil
+	}
+	result.Disposition = OwnPullRequestClosed
+	if pr.Merged || recorded.Disposition == OwnPullRequestMerged {
+		result.Disposition = OwnPullRequestMerged
+	}
+	evidenceDocs, err := trace.Read[trace.Document](repo, stream)
+	if err != nil {
+		return result, err
+	}
+	_, work, err := trace.OwnPullRequestEvidenceKeys(evidenceDocs)
+	if err != nil {
+		return result, err
+	}
+	discrepancy, checkErr := s.ownPublicationDiscrepancy(ctx, repo, stream, current, pr)
+	classification := "uncovered"
+	if checkErr == nil && discrepancy == "" {
+		classification = "covered"
+		if result.Disposition == OwnPullRequestClosed {
+			classification = "closed"
+		}
+	}
+	missingHead := pr.HeadCommit == "" && current.Commit != ""
+	missingBase := pr.Base == "" && current.Base != ""
+	mismatchedHead := pr.HeadCommit != "" && pr.HeadCommit != current.Commit
+	mismatchedBase := pr.Base != "" && pr.Base != current.Base
+	if result.Disposition == OwnPullRequestMerged && (missingHead || missingBase) && !mismatchedHead && !mismatchedBase {
+		classification = "pending"
+	}
+	if checkErr != nil {
+		if err := recordOwnPullRequestObservation(ctx, repo, s.Now(), stream, "own-pr-reconciliation", *pr); err != nil {
+			return result, err
+		}
+		return result, checkErr
+	}
+	terminalPR := *pr
+	terminalPR.State, terminalPR.Merged = "closed", result.Disposition == OwnPullRequestMerged
+	if err := s.recordOwnPullRequestClassification(ctx, repo, stream, terminalPR, classification, work); err != nil {
+		return result, err
+	}
+	result.Reconciled = classification != "pending"
+	result.Covered = classification == "covered" && result.Disposition == OwnPullRequestMerged
+	result.Discrepancy = discrepancy
+	if result.Discrepancy != "" || result.Disposition == OwnPullRequestClosed {
+		result, err = s.reconcileFinishedOwnPullRequest(ctx, repo, stream, current, pr, result, with...)
+		if err != nil {
+			return result, err
+		}
+		if s.Step != nil {
+			if err := s.Step("own-pr-outcome-recorded"); err != nil {
+				return result, err
+			}
+		}
+		return result, nil
+	}
 	if s.Step != nil {
 		if err := s.Step("own-pr-outcome-recorded"); err != nil {
 			return result, err
@@ -84,7 +161,11 @@ func (s *Controller) ReconcileOwnPullRequest(ctx context.Context, repo *trace.Re
 }
 
 func (s *Controller) reconcileFinishedOwnPullRequest(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, current DeliveryPublication, pr *pulls.PullRequest, result OwnPullRequestReconciliation, with ...trace.Transaction) (OwnPullRequestReconciliation, error) {
-	discrepancy, err := s.ownPublicationDiscrepancy(ctx, repo, stream, current, pr)
+	discrepancy := result.Discrepancy
+	var err error
+	if discrepancy == "" {
+		discrepancy, err = s.ownPublicationDiscrepancy(ctx, repo, stream, current, pr)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -94,8 +175,16 @@ func (s *Controller) reconcileFinishedOwnPullRequest(ctx context.Context, repo *
 		if result.Disposition == OwnPullRequestClosed {
 			finished = "closed without merging"
 		}
-		err := repo.RecordOperationNotice(ctx, stream, trace.OperationNotice{
-			ID: fmt.Sprintf("own-pr-%d-discrepancy", current.PullRequest), Operation: "own-pr-reconciliation", Actor: foremanActor, At: s.Now(),
+		docs, err := trace.Read[trace.Document](repo, stream)
+		if err != nil {
+			return result, err
+		}
+		identity, _, err := trace.OwnPullRequestEvidenceKeys(docs)
+		if err != nil {
+			return result, err
+		}
+		err = repo.RecordOperationNotice(ctx, stream, trace.OperationNotice{
+			ID: identity + "-discrepancy", Operation: "own-pr-reconciliation", Actor: foremanActor, At: s.Now(),
 			Reason: discrepancy, Body: fmt.Sprintf("Pull request #%d %s, but current work is not confirmed delivered: %s. The terminal evidence and unpublished work are retained; this pull request will not be changed.", current.PullRequest, finished, discrepancy),
 		})
 		return result, err
@@ -146,6 +235,10 @@ func (s *Controller) reconcileFinishedOwnPullRequest(ctx context.Context, repo *
 	return result, nil
 }
 
+func matchesOwnPullRequest(identity DeliveryPublication, pr pulls.PullRequest) bool {
+	return pr.Number == identity.PullRequest && pr.HeadRepository == identity.Fork && pr.Head == identity.Branch
+}
+
 func sameOwnPullRequest(a, b DeliveryPublication) bool {
 	return a.PullRequest > 0 && a.PullRequest == b.PullRequest && a.Upstream == b.Upstream && a.Fork == b.Fork && a.Branch == b.Branch
 }
@@ -193,4 +286,66 @@ func (s *Controller) ownPublicationDiscrepancy(ctx context.Context, repo *trace.
 		return fmt.Sprintf("current feature head %s is not covered by pull request head %s", head, pr.HeadCommit), nil
 	}
 	return "", nil
+}
+
+// RecordedOwnPullRequest reads terminal suppression, durable classification and
+// merge coverage without looking up the host or the local branch. Covered
+// proves the merge covers current work records. Delivered also requires the
+// delivered workflow state. A covered assembled stream can resume locally.
+func RecordedOwnPullRequest(repo *trace.Repository, stream config.WorkstreamID) (OwnPullRequestReconciliation, error) {
+	docs, err := trace.Read[trace.Document](repo, stream)
+	if err != nil {
+		return OwnPullRequestReconciliation{}, err
+	}
+	finished, classified, covered, err := trace.OwnPullRequestClassification(docs)
+	result := OwnPullRequestReconciliation{Disposition: OwnPullRequestUnavailable, Reconciled: classified}
+	if err != nil || !finished {
+		return result, err
+	}
+	outcome, _, err := ownPullRequestOutcomeFrom(docs)
+	if err != nil {
+		return result, err
+	}
+	result.Disposition = OwnPullRequestDisposition(outcome.Outcome)
+	result.Covered = covered && result.Disposition == OwnPullRequestMerged
+	feature, err := repo.Workflow(stream, trace.FeatureSubject)
+	if err != nil {
+		return result, err
+	}
+	result.Delivered = result.Covered && feature.Value == DeliveredState
+	if !covered {
+		result.Discrepancy = "the terminal pull request does not confirm delivery of current work"
+	}
+	return result, nil
+}
+
+func (s *Controller) recordOwnPullRequestClassification(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, pr pulls.PullRequest, classification, work string) error {
+	for range 3 {
+		cause := work + "-" + classification
+		outcome, _ := PullRequestOutcomeOf(pr)
+		doc, write, err := OwnPullRequestOutcomeDocumentFor(repo, stream, s.Now(), cause, pr.Number, outcome, pr.MergeCommit)
+		if err != nil {
+			return err
+		}
+		if !write {
+			if doc.Cause == cause {
+				return nil
+			}
+			doc.Cause, doc.Revision, doc.At = cause, doc.Revision+1, s.Now()
+		}
+		state, err := repo.Workflow(stream, "own-pr-evidence")
+		if err != nil {
+			return err
+		}
+		var txs []trace.Transaction
+		if state.Value != cause {
+			h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: cause, Revision: 1, Project: repo.Project(), Workstream: stream, At: s.Now(), Actor: foremanActor, Cause: PublicationDocument}
+			txs = []trace.Transaction{{ExpectedVersion: state.Version, Transition: trace.Transition{Header: h, Subject: "own-pr-evidence", From: state.Value, To: cause, Reason: "Terminal own pull request classified as " + classification + " for the current publication and work"}}}
+		}
+		_, err = repo.RecordDocumentsWith(ctx, []trace.Document{doc}, txs...)
+		if !errors.Is(err, trace.ErrConflict) {
+			return err
+		}
+	}
+	return trace.ErrConflict
 }

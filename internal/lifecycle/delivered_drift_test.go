@@ -15,6 +15,7 @@ import (
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
+	"github.com/kpenfound/osmia/internal/trace"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -254,6 +255,8 @@ func TestDeliveredDriftClosedPRStopsBeforeRebase(t *testing.T) {
 			journey.AdvanceUpstream(t, p.ShedFixture, map[string]string{"CLOSED.md": "upstream moved\n"})
 			p.Pulls.Prs[0].State = "closed"
 			p.Pulls.Prs[0].Merged = outcome == "merged"
+			p.Pulls.Prs[0].MergeCommit = "drift-observed-merge"
+			p.Pulls.Prs[0].HeadCommit = "different-host-head"
 			fm := cadenceForeman(p.ShedFixture, p.Repository, "1m")
 			_, apiFault := p.S.Lifecycle().RebaseWorkstream(context.Background(), string(p.Stream))
 			if apiFault != nil {
@@ -266,6 +269,22 @@ func TestDeliveredDriftClosedPRStopsBeforeRebase(t *testing.T) {
 			fixturekit.Must(t, err)
 			if !finished {
 				t.Fatal("closure not recorded")
+			}
+			own, _, err := delivery.OwnPullRequestOutcomeAt(p.Repository, p.Stream)
+			fixturekit.Must(t, err)
+			if outcome == "merged" && own.MergeCommit != "drift-observed-merge" {
+				t.Fatalf("merge evidence=%+v", own)
+			}
+			records, err := trace.Read[trace.Transition](p.Repository, p.Stream)
+			fixturekit.Must(t, err)
+			discrepancy := false
+			for _, record := range records {
+				if record.Cause == "own-pr-reconciliation" && record.Subject == trace.OperationNoticeSubject {
+					discrepancy = true
+				}
+			}
+			if !discrepancy {
+				t.Fatal("finished PR head mismatch was not surfaced")
 			}
 			if tip := journey.FeatureTip(t, p.ShedFixture, p.Stream); tip != before {
 				t.Fatal("closed PR was rebased")

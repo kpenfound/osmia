@@ -13,6 +13,7 @@ import (
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/scheduler"
@@ -881,14 +882,17 @@ func (d Drifter) driftBase(ctx context.Context, operation string, stream config.
 		if err != nil {
 			return seal.Base{}, nil, err
 		}
-		if err := recordOwnPullRequestOutcomeFromFind(ctx, d.repository, d.s.Now(), stream, operation, publication.PullRequest, found); err != nil {
-			return seal.Base{}, nil, err
-		}
 		open := false
 		for _, pr := range found {
-			if pr.Number == publication.PullRequest && pr.State == "open" && !pr.Merged {
-				open = true
+			if pr.Number != publication.PullRequest {
+				continue
 			}
+			reconciled, err := d.s.reconcileOwnPullRequest(ctx, d.repository, stream, publication, &pr)
+			if err != nil {
+				return seal.Base{}, nil, err
+			}
+			open = reconciled.Disposition == delivery.OwnPullRequestOpen
+			break
 		}
 		if !open {
 			result, err := d.Skip(ctx, stream, in.Drift, operation, "the delivered pull request is no longer open")

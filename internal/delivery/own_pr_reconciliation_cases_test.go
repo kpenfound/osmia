@@ -276,3 +276,53 @@ func TestConcurrentOwnPullRequestReconciliationCommitsDeliveryOnce(t *testing.T)
 		t.Fatalf("outcome %+v revision %d delivery notices %d", outcome, rev, f.notices("Workstream delivered:"))
 	}
 }
+
+func TestFoundTerminalObservationMustMatchCurrentRepositoryAndBranch(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"repository", "branch"} {
+		t.Run(field, func(t *testing.T) {
+			f := newLandFixture(t)
+			pr := f.pulls.Prs[0]
+			pr.Merged, pr.MergeCommit = true, "stale-merge"
+			if field == "repository" {
+				pr.HeadRepository = "other/fork"
+			} else {
+				pr.Head = "other-branch"
+			}
+			fixturekit.Must(t, RecordOwnPullRequestOutcomeFromFind(context.Background(), f.repo, f.clock.Now(), stream, "late-observation", pr.Number, []pulls.PullRequest{pr}))
+			outcome, rev, err := OwnPullRequestOutcomeAt(f.repo, stream)
+			fixturekit.Must(t, err)
+			finished, err := OwnPullRequestFinished(f.repo, stream)
+			fixturekit.Must(t, err)
+			if rev != 0 || finished {
+				t.Fatalf("stale observation became terminal evidence: %+v revision=%d finished=%v", outcome, rev, finished)
+			}
+		})
+	}
+}
+
+func TestUnclassifiedOutcomeCannotFinishANewRepositorysSameNumber(t *testing.T) {
+	t.Parallel()
+	f := newLandFixture(t)
+	fixturekit.Must(t, RecordOwnPullRequestOutcome(context.Background(), f.repo, f.clock.Now(), stream, "host-observation", 7, OwnPullRequestOutcomeMerged))
+	identity, _, err := CurrentOwnPublication(f.repo, stream)
+	fixturekit.Must(t, err)
+	identity.Upstream, identity.Fork = "other/project", "other/fork"
+	fixturekit.Must(t, (&Publisher{S: f.controller(), Repository: f.repo}).RecordPublication(context.Background(), stream, identity))
+	pr := f.pulls.Prs[0]
+	pr.HeadRepository = identity.Fork
+	result, err := f.controller().ReconcileOwnPullRequest(context.Background(), f.repo, stream, identity, &pr)
+	fixturekit.Must(t, err)
+	if result.Disposition != OwnPullRequestOpen || result.Finished() || result.Delivered || f.feature() != AssembledState {
+		t.Fatalf("unclassified earlier merge completed a different repository's current open PR: %+v state=%s", result, f.feature())
+	}
+	pr.State = "closed"
+	result, err = f.controller().ReconcileOwnPullRequest(context.Background(), f.repo, stream, identity, &pr)
+	fixturekit.Must(t, err)
+	outcome, _, err := OwnPullRequestOutcomeAt(f.repo, stream)
+	fixturekit.Must(t, err)
+	if result.Disposition != OwnPullRequestClosed || result.Delivered || outcome.Outcome != OwnPullRequestOutcomeClosed {
+		t.Fatalf("current closure inherited an unclassified earlier merge: %+v outcome=%+v", result, outcome)
+	}
+
+}

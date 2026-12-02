@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -46,14 +46,23 @@ func OwnPullRequestOutcomeAt(repo *trace.Repository, stream config.WorkstreamID)
 	if err != nil {
 		return OwnPullRequestOutcome{}, 0, err
 	}
-	for _, d := range slices.Backward(docs) {
-		if d.ID == OwnPullRequestOutcomeDocument {
-			var o OwnPullRequestOutcome
-			err := json.Unmarshal([]byte(d.Content), &o)
-			return o, d.Revision, err
+	outcome, document, err := ownPullRequestOutcomeFrom(docs)
+	return outcome, document.Revision, err
+}
+
+func ownPullRequestOutcomeFrom(docs []trace.Document) (OwnPullRequestOutcome, trace.Document, error) {
+	var document trace.Document
+	for _, d := range docs {
+		if d.ID == OwnPullRequestOutcomeDocument && d.Revision > document.Revision {
+			document = d
 		}
 	}
-	return OwnPullRequestOutcome{}, 0, nil
+	var outcome OwnPullRequestOutcome
+	if document.Revision == 0 {
+		return outcome, document, nil
+	}
+	err := json.Unmarshal([]byte(document.Content), &outcome)
+	return outcome, document, err
 }
 
 // CurrentOwnPublication returns stream's latest publication record that has
@@ -81,18 +90,15 @@ func CurrentOwnPublication(repo *trace.Repository, stream config.WorkstreamID) (
 // false when the recorded outcome names an earlier pull request than the
 // current publication's, or the workstream has no pull request of its own.
 func OwnPullRequestFinished(repo *trace.Repository, stream config.WorkstreamID) (bool, error) {
-	current, found, err := CurrentOwnPublication(repo, stream)
+	_, found, err := CurrentOwnPublication(repo, stream)
 	if err != nil || !found {
 		return false, err
 	}
 	if _, landed, err := ReadDeliveryLanding(repo, stream); err != nil || landed {
 		return landed, err
 	}
-	outcome, revision, err := OwnPullRequestOutcomeAt(repo, stream)
-	if err != nil || revision == 0 {
-		return false, err
-	}
-	return outcome.PullRequest == current.PullRequest && (outcome.Outcome == OwnPullRequestOutcomeMerged || outcome.Outcome == OwnPullRequestOutcomeClosed), nil
+	recorded, err := RecordedOwnPullRequest(repo, stream)
+	return recorded.Finished(), err
 }
 
 // OwnPullRequestOutcomeDocumentFor builds the next revision of the own-PR
@@ -101,9 +107,34 @@ func OwnPullRequestFinished(repo *trace.Repository, stream config.WorkstreamID) 
 // recorded outcome already matches pr and outcome, so recording stays
 // idempotent across a restart between the lookup and the record.
 func OwnPullRequestOutcomeDocumentFor(repo *trace.Repository, stream config.WorkstreamID, at time.Time, cause string, pr int, outcome string, mergeCommit ...string) (trace.Document, bool, error) {
-	prior, revision, err := OwnPullRequestOutcomeAt(repo, stream)
+	docs, err := trace.Read[trace.Document](repo, stream)
 	if err != nil {
 		return trace.Document{}, false, err
+	}
+	prior, priorDoc, err := ownPullRequestOutcomeFrom(docs)
+	if err != nil {
+		return trace.Document{}, false, err
+	}
+	revision, priorCause := priorDoc.Revision, priorDoc.Cause
+	identity, _, err := trace.OwnPullRequestEvidenceKeys(docs)
+	if err != nil {
+		return trace.Document{}, false, err
+	}
+	if strings.HasPrefix(priorCause, "own-pr-evidence-") && !strings.HasPrefix(priorCause, identity+"-") {
+		prior = OwnPullRequestOutcome{}
+	}
+	if prior.PullRequest == pr {
+		current, found, err := CurrentOwnPublication(repo, stream)
+		if err != nil {
+			return trace.Document{}, false, err
+		}
+		finished, _, _, err := trace.OwnPullRequestClassification(docs)
+		if err != nil {
+			return trace.Document{}, false, err
+		}
+		if found && current.PullRequest == pr && !finished {
+			prior = OwnPullRequestOutcome{}
+		}
 	}
 	if prior.PullRequest == pr && prior.Outcome == OwnPullRequestOutcomeMerged {
 		outcome = OwnPullRequestOutcomeMerged
@@ -115,11 +146,14 @@ func OwnPullRequestOutcomeDocumentFor(repo *trace.Repository, stream config.Work
 		next.MergeCommit = prior.MergeCommit
 	}
 	if revision > 0 && prior == next {
-		return trace.Document{}, false, nil
+		return priorDoc, false, nil
 	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return trace.Document{}, false, err
+	}
+	if prior.PullRequest == next.PullRequest && prior.Outcome == next.Outcome && strings.HasPrefix(priorCause, identity+"-") && !strings.HasPrefix(cause, "own-pr-evidence-") {
+		cause = priorCause
 	}
 	h := trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: OwnPullRequestOutcomeDocument, Revision: revision + 1, Project: repo.Project(), Workstream: stream, At: at, Actor: foremanActor, Cause: cause}
 	return trace.Document{Header: h, Path: OwnPullRequestOutcomePath, Content: string(data)}, true, nil
@@ -181,7 +215,7 @@ func RecordOwnPullRequestOutcomeFromFind(ctx context.Context, repo *trace.Reposi
 	}
 
 	for _, pr := range found {
-		if pr.Number != number {
+		if !matchesOwnPullRequest(current, pr) {
 			continue
 		}
 		if _, finished := PullRequestOutcomeOf(pr); finished {
