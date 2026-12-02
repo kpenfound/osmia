@@ -138,7 +138,7 @@ var loopGuardActor = trace.Actor{Kind: "service", ID: loopGuardSubject}
 var unitProgress = []string{UnitPlanned, UnitReady, UnitImplementing, UnitWaiting, UnitChecking, UnitReviewing, UnitApproved, UnitMerged}
 
 func lastProgress(repository *trace.Repository, stream config.WorkstreamID) (time.Time, string, error) {
-	records, err := trace.Read[trace.Record](repository, stream)
+	records, err := trace.RecordMetadata(repository, stream)
 	if err != nil {
 		return time.Time{}, "", err
 	}

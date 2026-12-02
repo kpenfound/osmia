@@ -43,7 +43,6 @@ type Config struct {
 }
 
 // Attempt scripts a command's outcome after the CLI has validated its links.
-// A failure reports only the checks up to it, modelling --fail-fast cancellation.
 type Attempt struct {
 	Fail     string
 	Refusal  string
@@ -76,7 +75,7 @@ func Install(t *testing.T, config Config) CLI {
 	binary, err := os.Executable()
 	fixturekit.Must(t, err)
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	script := "#!/bin/sh\nexec " + quote(binary) + " -test.run=^TestDaggerFixtureProcess$ -- osmia-fake-dagger " + quote(path) + " \"$@\"\n"
+	script := "#!/bin/sh\nexec " + quote(binary) + " -test.run=^TestDaggerFixtureProcess$ -test.shuffle=off -- osmia-fake-dagger " + quote(path) + " \"$@\"\n"
 	fixturekit.Must(t, os.WriteFile(filepath.Join(dir, "dagger"), []byte(script), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	leaves := config.Leaves
@@ -226,9 +225,6 @@ func run(c Config, log string, stdout, stderr io.Writer, args []string) int {
 	for _, link := range selected {
 		if link == c.Fail {
 			fmt.Fprintln(stdout, "✘", link, "1s ERROR\n    wrong answer")
-			if c.Attempts != nil {
-				break
-			}
 		} else {
 			fmt.Fprintln(stdout, "✔", link, "1s OK")
 		}

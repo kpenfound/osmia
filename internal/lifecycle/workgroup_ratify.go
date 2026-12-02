@@ -800,7 +800,7 @@ func StageProjectSpecView(members []trace.CrossRepoMember, workspace string, inp
 		return err
 	}
 	for _, m := range members {
-		docs, err := trace.Read[trace.Document](m.Project, m.Workstream)
+		docs, err := trace.Documents(m.Project, m.Workstream, false)
 		if err != nil {
 			return err
 		}
@@ -993,7 +993,7 @@ func (s *Controller) RecordProjectSpecDraft(ctx context.Context, wt *trace.Repos
 // MemberSpecAndPlan returns the member's own latest recorded spec.md and
 // plan.json content.
 func MemberSpecAndPlan(repo *trace.Repository, stream config.WorkstreamID) (specContent, planContent string, err error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return "", "", err
 	}

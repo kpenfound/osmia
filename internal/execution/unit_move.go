@@ -42,7 +42,7 @@ func MoveContest(contest trace.Transition, unit string) bool {
 }
 
 func recordedMoves(repo *trace.Repository, stream config.WorkstreamID, unit string) ([]trace.Document, []UnitMove, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -234,6 +234,20 @@ func (s *Controller) unitMoveRecords(ctx context.Context, repo *trace.Repository
 		}
 		move.Candidate = report.Candidate
 		if to == UnitChecking {
+			if state.Value == UnitChecking && actor.Kind != ownerActor.Kind {
+				m := &masons{s: s, cfg: s.About(repo), repository: repo}
+				_, identity, err := m.CandidateEvidence(ctx, stream, unit)
+				if err != nil {
+					return unitMoveRecord{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the candidate evidence: %v", err)}
+				}
+				latest, history, err := latestCandidateChecks(repo, stream, unit, identity)
+				if err != nil {
+					return unitMoveRecord{}, &APIError{Code: Internal, Message: "cannot read the check history"}
+				}
+				if !mayRepeatPassingChecks(latest, history) {
+					return unitMoveRecord{}, &APIError{Code: Conflict, Message: fmt.Sprintf("check run %d already passed for this candidate, base and selection; reuse %s by moving the unit to reviewing", latest.Run, CheckPath(unit, latest.Run))}
+				}
+			}
 			reason += fmt.Sprintf("; checks run again on candidate %s", report.Candidate)
 		} else {
 			reason += fmt.Sprintf("; its reviewer reviews candidate %s again", report.Candidate)
@@ -275,7 +289,7 @@ func (s *Controller) unitMoveRecords(ctx context.Context, repo *trace.Repository
 }
 
 func approvalRecord(repo *trace.Repository, stream config.WorkstreamID, unit string, identity UnitReviewIdentity, move, by, note string, actor trace.Actor, at time.Time) (trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, ReviewDocument(unit))
 	if err != nil {
 		return trace.Document{}, err
 	}

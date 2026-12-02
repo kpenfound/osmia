@@ -65,7 +65,7 @@ func (r *Repository) RecordCodeInspection(ctx context.Context, scope coreadapter
 }
 
 func (r *Repository) CodeInspection(stream config.WorkstreamID, id string) (CodeInspection, error) {
-	docs, err := Read[Document](r, stream)
+	docs, err := Documents(r, stream, false)
 	if err != nil {
 		return CodeInspection{}, err
 	}

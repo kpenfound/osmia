@@ -496,7 +496,7 @@ func (w *finalWatch) write(ctx context.Context, run *FinalCheckRun) error {
 // ReadFinalCheckRerun returns the rerun recorded for push n of final review
 // k, or nil when none was requested.
 func ReadFinalCheckRerun(repository *trace.Repository, stream config.WorkstreamID, k, push int) (*FinalCheckRerunRecord, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, FinalCheckRerunDocument(k, push))
 	if err != nil {
 		return nil, err
 	}
@@ -616,7 +616,7 @@ func (a *FinalReviewer) IncompleteChecks(stream config.WorkstreamID, k int, comm
 }
 
 func IncompleteFinalChecks(repository *trace.Repository, stream config.WorkstreamID, k int, commit string) (int, FinalCheckRun, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, FinalChecksDocument(k))
 	if err != nil {
 		return 0, FinalCheckRun{}, err
 	}

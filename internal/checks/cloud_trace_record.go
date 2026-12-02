@@ -105,7 +105,7 @@ func (f TraceFetcher) Lookup(stream config.WorkstreamID, traceID, check string) 
 			return TraceFetch{}, false, err
 		}
 	}
-	docs, err := trace.Read[trace.Document](f.Repository, stream)
+	docs, err := trace.Documents(f.Repository, stream, false)
 	if err != nil {
 		return TraceFetch{}, false, err
 	}

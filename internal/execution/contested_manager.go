@@ -51,7 +51,7 @@ func UnitContest(repo *trace.Repository, stream config.WorkstreamID, unit string
 }
 
 func ManagerDecisions(repo *trace.Repository, stream config.WorkstreamID, unit string) ([]trace.Document, []ManagerContestDecision, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, nil, err
 	}

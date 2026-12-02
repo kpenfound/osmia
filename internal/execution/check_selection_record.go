@@ -39,7 +39,7 @@ func CheckSelectionPath(unit string, run int) string {
 }
 
 func (c *checkers) latestSelection(in checkInput, run *UnitCheckRun) (UnitCheckSelection, trace.Document, bool, error) {
-	docs, err := trace.Read[trace.Document](c.repository, in.Workstream)
+	docs, err := trace.DocumentsByID(c.repository, in.Workstream, CheckSelectionDocument(in.Unit, in.Run))
 	if err != nil {
 		return UnitCheckSelection{}, trace.Document{}, false, err
 	}

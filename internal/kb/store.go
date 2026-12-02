@@ -44,7 +44,7 @@ func Store(ctx context.Context, r *trace.Repository, m Map, at time.Time, actor 
 }
 
 func latest(r *trace.Repository) (string, int, error) {
-	documents, err := trace.Read[trace.Document](r, "")
+	documents, err := trace.Documents(r, "", false)
 	if err != nil {
 		return "", 0, err
 	}

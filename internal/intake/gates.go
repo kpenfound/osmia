@@ -197,7 +197,7 @@ func GateSection(b *strings.Builder, name, text string, limit int) {
 }
 
 func documentAt(repository *trace.Repository, stream config.WorkstreamID, id string, revision int) (string, bool) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, id)
 	if err != nil {
 		return "", false
 	}
@@ -369,7 +369,7 @@ func (s *Controller) objectionGates(repository *trace.Repository, stream config.
 		}
 		entry := entry
 		reached := e.OpenedAt
-		if docs, err := trace.Read[trace.Document](repository, stream); err == nil && kind == jev.KindEscalatedObjection {
+		if docs, err := trace.Documents(repository, stream, false); err == nil && kind == jev.KindEscalatedObjection {
 			for _, d := range docs {
 				if d.Path == shed.ManagerPath(round) {
 					reached = d.At

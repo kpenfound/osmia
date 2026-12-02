@@ -3,7 +3,9 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -39,14 +41,18 @@ func bases(records []Record) (map[config.WorkstreamID]WorkstreamBase, error) {
 }
 
 func (r *Repository) WorkstreamBase(stream config.WorkstreamID) (WorkstreamBase, error) {
-	records, streams, err := r.scanAll()
+	target, err := r.scoped(stream)
 	if err != nil {
 		return WorkstreamBase{}, err
 	}
-	if !slices.Contains(streams, stream) {
-		return WorkstreamBase{}, fmt.Errorf("unknown workstream")
+	d, err := target.latestDocumentByID(stream, "workstream-base", "base.json")
+	if errors.Is(err, fs.ErrNotExist) {
+		return WorkstreamBase{Workstream: stream}, nil
 	}
-	all, err := bases(records)
+	if err != nil {
+		return WorkstreamBase{}, err
+	}
+	all, err := bases([]Record{d})
 	if err != nil {
 		return WorkstreamBase{}, err
 	}
@@ -59,18 +65,29 @@ func (r *Repository) WorkstreamBase(stream config.WorkstreamID) (WorkstreamBase,
 // SetWorkstreamBase validates the graph and document-state gate in the same
 // transaction as the owner revision. Sealed workstreams keep their declared base.
 func (r *Repository) SetWorkstreamBase(ctx context.Context, stream, base config.WorkstreamID, revision int, at time.Time) (WorkstreamBase, error) {
-	records, streams, err := r.scanAll()
+	streams, err := r.Workstreams()
 	if err != nil {
 		return WorkstreamBase{}, err
 	}
-	for _, record := range records {
-		if d, ok := record.(Document); ok && d.Workstream == stream && strings.HasPrefix(d.Path, "shed/round-") && strings.HasSuffix(d.Path, "/ratification.json") {
+	if !slices.Contains(streams, stream) {
+		return WorkstreamBase{}, fmt.Errorf("unknown workstream")
+	}
+	docs, err := Documents(r, stream, false, "shed/round-")
+	if err != nil {
+		return WorkstreamBase{}, err
+	}
+	for _, d := range docs {
+		if strings.HasSuffix(d.Path, "/ratification.json") {
 			return WorkstreamBase{}, fmt.Errorf("%w: the owner has ratified this workstream's base", ErrConflict)
 		}
 	}
-	all, err := bases(records)
-	if err != nil {
-		return WorkstreamBase{}, err
+	all := map[config.WorkstreamID]WorkstreamBase{}
+	for _, id := range streams {
+		base, err := r.WorkstreamBase(id)
+		if err != nil {
+			return WorkstreamBase{}, err
+		}
+		all[id] = base
 	}
 	current := all[stream]
 	if current.Revision != revision {

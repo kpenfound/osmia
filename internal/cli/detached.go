@@ -93,7 +93,8 @@ func reportServeFailure(stderr io.Writer, err error, at time.Time) {
 		fmt.Fprintln(stderr, "fix the cause above, then start the service again")
 		return
 	}
-	fmt.Fprintln(stderr, "service startup failed; run osmia doctor to find the cause, and stop any existing owner before starting another")
+	fmt.Fprintf(stderr, "service startup failed: %s\n", failureText(err))
+	fmt.Fprintln(stderr, "run osmia doctor to find the cause, and stop any existing owner before starting another")
 }
 
 func logServeFailure(logger *slog.Logger, err error) {
@@ -101,7 +102,7 @@ func logServeFailure(logger *slog.Logger, err error) {
 		logger.Error("service stopped after a failure", "error", failureText(stopped.err), "guidance", "fix the cause above, then start the service again")
 		return
 	}
-	logger.Error("service startup failed", "guidance", "run osmia doctor to find the cause, and stop any existing owner before starting another")
+	logger.Error("service startup failed", "error", failureText(err), "guidance", "run osmia doctor to find the cause, and stop any existing owner before starting another")
 }
 
 func newServiceLogger(w io.Writer) *slog.Logger {
@@ -140,7 +141,7 @@ var credentialURL = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@`)
 const maxFailureText = 4000
 
 func failureText(err error) string {
-	text := credentialURL.ReplaceAllString(err.Error(), "${1}[redacted]@")
+	text := credentialURL.ReplaceAllString(redact.Secrets(err.Error(), redact.KnownSecrets()...), "${1}[redacted]@")
 	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
 		text = strings.ReplaceAll(text, token, "[redacted]")
 	}

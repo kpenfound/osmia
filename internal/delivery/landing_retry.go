@@ -45,7 +45,7 @@ type LandingRoute struct {
 // ReadLandingRoute returns the latest record of the workstream's landing route,
 // and whether one is recorded.
 func ReadLandingRoute(repository *trace.Repository, stream config.WorkstreamID) (LandingRoute, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, LandingRouteDocument)
 	if err != nil {
 		return LandingRoute{}, false, err
 	}

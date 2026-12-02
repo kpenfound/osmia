@@ -42,7 +42,7 @@ func WorkstreamMoveDocument(n int) string {
 // WorkstreamMoves returns the workstream's recorded moves in the order they
 // were recorded.
 func WorkstreamMoves(repo *trace.Repository, stream config.WorkstreamID) ([]WorkstreamMove, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func ReviewMoves(repo *trace.Repository, stream config.WorkstreamID) ([]Workstre
 // Foreman reassembles it once a revision filed after the move is decided and
 // its units land, or once it is moved to assembled.
 func ReopenHeld(repo *trace.Repository, stream config.WorkstreamID) (bool, error) {
-	records, err := trace.Read[trace.Record](repo, stream)
+	records, err := trace.RecordMetadata(repo, stream)
 	if err != nil {
 		return false, err
 	}

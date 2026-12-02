@@ -17,7 +17,7 @@ const MaxFinalRounds = 3
 // NextRevision returns the revision the next record of a workstream
 // document takes.
 func NextRevision(repository *trace.Repository, stream config.WorkstreamID, id string) (int, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, id)
 	if err != nil {
 		return 0, err
 	}

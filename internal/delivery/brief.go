@@ -56,7 +56,7 @@ func BriefPath(k int) string { return fmt.Sprintf("final/brief-%d.json", k) }
 // given number and report revision, and whether there is one. A brief
 // recorded for any other review is never returned.
 func ReadBrief(repository *trace.Repository, stream config.WorkstreamID, review, reviewRevision int) (Brief, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, BriefDocument(review))
 	if err != nil {
 		return Brief{}, false, err
 	}
@@ -90,7 +90,7 @@ type RecordedBrief struct {
 // for, oldest review first, each with the time its review's first brief was
 // recorded.
 func Briefs(repository *trace.Repository, stream config.WorkstreamID) ([]RecordedBrief, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

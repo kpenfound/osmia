@@ -313,7 +313,7 @@ func shedRoundOf(x router.Exit) (int, error) {
 }
 
 func ownerShedDocument(repo *trace.Repository, project config.ProjectID, stream config.WorkstreamID, id, path, content string, at time.Time, actor trace.Actor) (trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return trace.Document{}, err
 	}

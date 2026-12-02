@@ -75,7 +75,7 @@ const changePath = "units/%s/change.json"
 func ChangeDocument(unit string) string { return trace.UnitSubject(unit) + "-change" }
 
 func ReadUnitChange(repository *trace.Repository, stream config.WorkstreamID, unit string) (string, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, ChangeDocument(unit))
 	if err != nil {
 		return "", err
 	}

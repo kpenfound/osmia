@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -40,6 +43,28 @@ func toolPayload(raw []byte) ToolPayload {
 		out.Content = string(raw)
 	}
 	return out
+}
+
+// IsToolAudit identifies the documents written by BeginTool and its completion.
+func IsToolAudit(d Document) bool {
+	return strings.HasPrefix(d.ID, "tool-") && d.Path == "tools/"+d.ID+".json" && d.Actor.Kind == "agent"
+}
+
+// ToolAudits loads audit bodies for the named turn request IDs.
+func ToolAudits(r *Repository, stream config.WorkstreamID, requests []string) ([]Document, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	records, err := target.indexedRecords(func(c *recordCache) []Record { return c.byType[reflect.TypeFor[Document]()] }, func(v Record) bool {
+		d := v.(Document)
+		return d.Workstream == stream && IsToolAudit(d) && slices.Contains(requests, d.Cause)
+	})
+	var out []Document
+	for _, record := range records {
+		out = append(out, record.(Document))
+	}
+	return out, err
 }
 
 // ToolCallID gives an idempotent operation a stable identity across retries of

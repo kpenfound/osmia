@@ -30,7 +30,7 @@ type Unit struct {
 
 // Read returns every recorded follow-up in review order.
 func Read(repo *trace.Repository, stream config.WorkstreamID) ([]Unit, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, DocumentID)
 	if err != nil {
 		return nil, err
 	}

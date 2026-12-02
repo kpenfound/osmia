@@ -168,6 +168,19 @@ func (c *Controller) Ensure(ctx context.Context) error {
 	return c.create(ctx, version, CacheVolumeName)
 }
 
+// Probe checks the managed container's daemon without creating or starting a
+// container. A missing container is valid. Other modes need no Docker probe.
+func (c *Controller) Probe(ctx context.Context) error {
+	if err := ValidateDockerSelectors(c.config.Address, c.options.Getenv); err != nil {
+		return err
+	}
+	if c.config.Mode != config.DaggerEngineManaged {
+		return nil
+	}
+	_, err := c.inspect(ctx)
+	return err
+}
+
 // Restart recreates the managed container at the expected version, preserving
 // its named cache volume. Callers must exclude active engine work throughout.
 func (c *Controller) Restart(ctx context.Context) error {
@@ -248,8 +261,8 @@ func (c *Controller) Status(ctx context.Context) (Status, error) {
 		s.ExpectedVersion = s.CLIVersion
 	}
 	snapshot := func() (Status, error) {
-		s.VersionMismatch = s.Version != "" && s.CLIVersion != "" && s.Version != s.CLIVersion
-		s.ConfiguredVersionMismatch = s.Version != "" && s.ExpectedVersion != "" && s.Version != s.ExpectedVersion
+		s.VersionMismatch = s.Version != "" && s.CLIVersion != "" && releaseIdentity(s.Version) != releaseIdentity(s.CLIVersion)
+		s.ConfiguredVersionMismatch = s.Version != "" && s.ExpectedVersion != "" && releaseIdentity(s.Version) != releaseIdentity(s.ExpectedVersion)
 		return s, nil
 	}
 	if c.config.Mode == config.DaggerEngineManaged {
@@ -295,7 +308,7 @@ func (c *Controller) inspect(ctx context.Context) (*containerInfo, error) {
 	out, err := c.invoke(ctx, "docker", false, "container", "inspect", config.ManagedDaggerEngineName)
 	if err != nil {
 		message := strings.ToLower(err.Error())
-		if strings.Contains(message, "no such container:") || strings.Contains(message, "no such object:") {
+		if strings.Contains(message, "no such container:") || strings.Contains(message, "no such object:") || (strings.Contains(message, "no container with name or id ") && strings.HasSuffix(strings.TrimSpace(message), "found: no such container")) {
 			return nil, nil
 		}
 		return nil, err
@@ -318,6 +331,11 @@ func release(s string) string {
 		return ""
 	}
 	return "v" + strings.TrimPrefix(found, "v")
+}
+
+func releaseIdentity(version string) string {
+	identity, _, _ := strings.Cut(version, "+")
+	return identity
 }
 
 func imageRelease(image string) string {

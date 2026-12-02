@@ -156,7 +156,7 @@ func (w stallWatch) journal(ctx context.Context, p *stallPass, j changeJournal, 
 }
 
 func changeRevisionTimes(repository *trace.Repository, host config.WorkstreamID) (map[string]time.Time, error) {
-	docs, err := trace.Read[trace.Document](repository, host)
+	docs, err := trace.Documents(repository, host, false)
 	if err != nil {
 		return nil, err
 	}

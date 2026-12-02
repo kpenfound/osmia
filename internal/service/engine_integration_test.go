@@ -156,7 +156,7 @@ func TestManagedEngineUnitChecksRunInTheManagedContainer(t *testing.T) {
 	eachEngineUnitCase(t, []engineUnitCase{managedAuthenticated, managedAnonymous}, func(t *testing.T, _ engineUnitCase, r engineUnitRun) {
 		env, err := os.ReadFile(r.fake.Environments)
 		fixturekit.Must(t, err)
-		for _, want := range []string{"docker|container inspect osmia-dagger-engine||tcp://host-docker:2375", "registry.dagger.io/engine:v0.20.5||tcp://host-docker:2375", "dagger|check --progress=report --fail-fast --parallel 4|docker-container://osmia-dagger-engine|tcp://host-docker:2375"} {
+		for _, want := range []string{"docker|container inspect osmia-dagger-engine||tcp://host-docker:2375", "registry.dagger.io/engine:v0.20.5||tcp://host-docker:2375", "dagger|check --progress=report --parallel 4|docker-container://osmia-dagger-engine|tcp://host-docker:2375"} {
 			if !strings.Contains(string(env), want) {
 				t.Fatalf("missing %q: %s", want, env)
 			}

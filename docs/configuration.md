@@ -1071,6 +1071,9 @@ organization = "my-org"
 engine the owner operates. `cloud` selects a Dagger Cloud engine. A mason in
 `sbx` runs Dagger on the same engine; see [Dagger for masons](#dagger-for-masons).
 
+Engine version comparisons ignore `+build` metadata and retain prerelease
+identifiers. Status displays the complete release, including metadata.
+
 The two tokens do different jobs, and one does not stand in for the other. A
 compute token runs Cloud engines but cannot rerun Cloud checks or read traces;
 an API token does those but cannot run engines. Cloud authentication is
@@ -1100,6 +1103,8 @@ with a single `checks_timeout`.
 
 The key does nothing when `engine` is already `cloud`: checks keep running on
 that Cloud engine, with no separate local attempt, escalation or routing.
+Check records and their evidence attribute these runs to `cloud`. Runs on
+other configured engines are attributed to `local`.
 Masons stay on the configured engine and do not receive the token. How unit
 and session check runs use the fallback is described under
 [Cloud fallback](smart-checks.md#cloud-fallback).

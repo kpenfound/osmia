@@ -41,7 +41,7 @@ type BaseRefresher struct {
 }
 
 func BaseObservationAt(repo *trace.Repository, stream config.WorkstreamID) (BaseObservation, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, BaseObservationDocument)
 	if err != nil {
 		return BaseObservation{}, 0, err
 	}
@@ -405,7 +405,7 @@ func UpstreamDeliveryPending(repo *trace.Repository, cfg *config.Config, stream 
 	if finished, err := ownPullRequestFinished(repo, stream); err != nil || finished {
 		return false, err
 	}
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, publicationDocument, DriftDocument)
 	if err != nil {
 		return false, err
 	}

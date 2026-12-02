@@ -223,6 +223,64 @@ func TestEnsureInspectionFailureLeavesContainerUntouched(t *testing.T) {
 	}
 }
 
+func TestEnsureContainerInspectionErrors(t *testing.T) {
+	for _, test := range []struct {
+		name, message string
+		missing       bool
+	}{
+		{"docker container", "Error: No such container: osmia-dagger-engine", true},
+		{"docker object", "Error: No such object: osmia-dagger-engine", true},
+		{"podman", `no container with name or ID "osmia-dagger-engine" found: no such container`, true},
+		{"daemon", "Cannot connect to the Docker daemon", false},
+		{"permission", "permission denied while connecting to the Docker daemon socket", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var commands []string
+			o := Options{
+				LookPath: func(name string) (string, error) { return name, nil },
+				Getenv:   func(string) string { return "" },
+				Command: func(_ context.Context, _ string, _ []string, args ...string) (string, error) {
+					commands = append(commands, strings.Join(args, " "))
+					if args[0] == "container" {
+						return "", errors.New(test.message)
+					}
+					return "", nil
+				},
+			}
+			err := New(managed("v1.0.0-beta.30"), o).Ensure(t.Context())
+			if test.missing {
+				must(t, err)
+				if len(commands) != 2 || !strings.HasPrefix(commands[1], "run --detach") {
+					t.Fatalf("commands: %v", commands)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.message) || len(commands) != 1 {
+				t.Fatalf("error %v, commands %v", err, commands)
+			}
+		})
+	}
+}
+
+func TestStatusReleaseIdentity(t *testing.T) {
+	for _, test := range []struct {
+		version  string
+		mismatch bool
+	}{
+		{"v1.0.0-beta.17+0b5f50da", false},
+		{"v1.0.0-beta.30+0b5f50da", true},
+		{"v1.0.0+0b5f50da", true},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			o, dir := fakeHost(t)
+			running(t, dir, test.version, true)
+			s, err := New(managed("v1.0.0-beta.17+configured"), o).Status(t.Context())
+			must(t, err)
+			if !s.Reachable || s.Version != test.version || s.ExpectedVersion != "v1.0.0-beta.17+configured" || s.VersionMismatch != test.mismatch || s.ConfiguredVersionMismatch != test.mismatch {
+				t.Fatalf("status: %+v", s)
+			}
+		})
+	}
+}
+
 func TestStatusEveryMode(t *testing.T) {
 	for _, mode := range []string{"managed", "auto", "tcp://engine:1234", "cloud"} {
 		t.Run(mode, func(t *testing.T) {

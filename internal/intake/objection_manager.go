@@ -155,7 +155,7 @@ func (s *Controller) objectionDocument(repository *trace.Repository, stream conf
 	if err != nil {
 		return trace.Document{}, &APIError{Code: Validation, Message: "the decision cannot be recorded: " + err.Error()}
 	}
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return trace.Document{}, failed
 	}

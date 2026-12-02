@@ -70,7 +70,7 @@ func assignmentHeld(r *trace.Repository, stream config.WorkstreamID, unit, role 
 	if err != nil {
 		return false, err
 	}
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return false, err
 	}

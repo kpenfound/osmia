@@ -312,7 +312,7 @@ type recorded struct {
 }
 
 func occurrenceRecords(repo *trace.Repository, stream config.WorkstreamID, kind DecisionKind, key string) ([]recorded, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}

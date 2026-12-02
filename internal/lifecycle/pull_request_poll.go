@@ -55,7 +55,7 @@ func (p *PullRequestAttempts) Forget(project config.ProjectID, stream config.Wor
 // EdgePollRequest uses trace order so a request and observation with equal
 // clock timestamps still consume the immediate check exactly once.
 func EdgePollRequest(repo *trace.Repository, stream config.WorkstreamID) (request string, pending bool, err error) {
-	records, err := trace.Read[trace.Record](repo, stream)
+	records, err := trace.RecordMetadata(repo, stream)
 	if err != nil {
 		return "", false, err
 	}

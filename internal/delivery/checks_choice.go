@@ -78,7 +78,7 @@ func (c ChecksChoice) Concerns(push Push) bool {
 // ReadChecksChoice returns the latest record of the choice about push n, and
 // whether one is recorded.
 func ReadChecksChoice(repository *trace.Repository, stream config.WorkstreamID, push int) (ChecksChoiceRecord, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, ChecksChoiceDocument(push))
 	if err != nil {
 		return ChecksChoiceRecord{}, false, err
 	}
@@ -156,7 +156,7 @@ func (s *Controller) closeObsoleteChecksChoices(ctx context.Context, repository 
 }
 
 func completedChecksOf(repository *trace.Repository, stream config.WorkstreamID, push Push) (FinalCheckRun, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return FinalCheckRun{}, false, err
 	}
@@ -329,7 +329,7 @@ func (s *Controller) RerunChecksNow(ctx context.Context, repository *trace.Repos
 	if cfg == nil {
 		return ChecksRerunRecord{}, "", errors.New("the project's configuration is unavailable")
 	}
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return ChecksRerunRecord{}, "", err
 	}

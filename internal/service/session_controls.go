@@ -199,7 +199,7 @@ func sessionCheckRecordPath(run int) string { return fmt.Sprintf("session-checks
 var sessionCheckRecordPattern = regexp.MustCompile(`^session-checks/checks-[0-9]+\.json$`)
 
 func SessionCheckRuns(repo *trace.Repository, stream config.WorkstreamID) ([]SessionCheckRun, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func sessionCheckStartPath(run int) string {
 var sessionCheckStartPattern = regexp.MustCompile(`^session-checks/checks-[0-9]+-started\.json$`)
 
 func sessionCheckStarts(repo *trace.Repository, stream config.WorkstreamID) ([]SessionCheckStart, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +480,7 @@ func (s *Service) sessionCheck(ctx context.Context, raw string) (SessionCheckRun
 	}
 	chosen := selection
 	evidence := newSessionTraceEvidence(ctx, repository, project, stream, SessionCheckStart{Run: run, Commit: head, Kind: sessionCheckKind(chosen), Selection: &chosen, StartedAt: startedAt}, s.now, s.log())
-	result, selection, engines, checkErr := checkrun.RunSelectionWithFallback(checkrun.WithTraceObserver(ctx, evidence.see), checks, cloud, timeout, remembered, dir, identity, selection)
+	result, selection, engines, checkErr := checkrun.RunSelectionWithFallback(checkrun.WithTraceObserver(ctx, evidence.see), checks, cloud, cfg.Dagger.Resolve().Mode, timeout, remembered, dir, identity, selection)
 	latestLink := evidence.finish()
 	if result.TraceURL == "" {
 		result.TraceURL = latestLink

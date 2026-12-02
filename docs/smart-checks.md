@@ -120,11 +120,12 @@ requested tests exist and exercise the behaviour.
    covers another. `go-package=a` and `go-package=b` become
    `go-package=a&go-package=b`, but `go-package=a&go-test=T` and `go-package=b`
    need separate runs, because together they would run only `T`.
-9. **Run.** `dagger check --progress=report --fail-fast --parallel 4` runs once
-   for each group, one after another, or once with no link to run every check.
-   The first run that does not pass stops the rest and decides the result. All
-   the runs share one export and the project's `checks_timeout`, and at most
-   four checks run concurrently.
+9. **Run.** `dagger check --progress=report --parallel 4` runs once for each
+   group, one after another, or once with no link to run every check. Reported
+   failures do not stop later groups; their failures are combined in the result.
+   An incomplete invocation, refusal or cancellation stops the run. All groups
+   share one export and the project's `checks_timeout`, and at most four checks
+   run concurrently.
 10. **Run everything if refused.** Refusal is judged on one command: it exits
     with an error before starting any check, without losing its engine
     session. A later command can be refused even after earlier commands
@@ -276,7 +277,7 @@ When removing broad links or narrowing reduces the list, `listed` also explains
 that those 37 are narrowed from 214 listed links. An absent total stays
 unknown; no total is inferred.
 
-The factory runs checks with `--progress=report --fail-fast --parallel 4`. It records the
+The factory runs checks with `--progress=report --parallel 4`. It records the
 complete combined output beside the check record in `checks-<n>-output.txt`
 and names that document in `output_path` with its `output_revision`. The
 agent-facing `output` holds up to 16 KiB of extracted failure diagnostics, excluding passing check blocks
@@ -292,7 +293,10 @@ Dagger printed.
 
 Dagger's report lists the checks that failed, under `RUN LOCALLY`. The factory
 reruns each of them once by its own link, in the same export and within the
-same `checks_timeout`, and records every report in the captured output:
+same `checks_timeout`, and records every report in the captured output. A
+report with more than ten failed checks is treated as a broken build and is
+not rerun:
+
 
 - **It passes.** The check is flaky and counts as a pass. Its link is in the
   record's `flaky` list and the feed, and the transition, the thread entry and
@@ -303,10 +307,8 @@ same `checks_timeout`, and records every report in the captured output:
 - **The rerun reports no result**, because it timed out or lost its engine.
   Nothing contradicts the failure, so the check stays failed.
 
-`--fail-fast` can cancel checks that the report then leaves out, so a passed
-rerun does not show that the whole run passed. The factory runs the same
-selection again with `--skip` for each flaky link, which reuses cached passes,
-runs what was cancelled and gives any new failure its own rerun. A flaky check
+The factory finishes the selection with `--skip` for each flaky link. This
+reuses cached passes and gives any remaining failure its own rerun. A flaky check
 is skipped there because Dagger would otherwise replay its cached failure. If
 it was the only check selected, Dagger reports that no checks matched and there
 is nothing left to run.
@@ -317,6 +319,12 @@ check's link selects less than the run that failed, as a test's link does within
 its package or the whole project. A check whose link is the address that failed,
 such as a selected test run alone or a check with no filters, replays its
 failure and stays failed.
+
+A clean passing unit check run cannot be repeated by the manager or a
+`checks_passed` routing judgment for the same candidate, base, diff and
+selection. A flaky pass permits one confirmation run with those same inputs.
+Changed inputs and explicit owner moves remain eligible. Recovery of a held
+`checks_passed` route reuses the recorded pass.
 
 ### After a flake is recorded
 

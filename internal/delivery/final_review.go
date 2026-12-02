@@ -1235,7 +1235,7 @@ func CheckFindings(sealed []FinalCriterion, input []FinalFinding) ([]FinalFindin
 
 // Documents returns the review's sealed spec and plan revisions.
 func (a *FinalReviewer) Documents(stream config.WorkstreamID, report FinalReport) (spec, graph trace.Document, err error) {
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false)
 	if err != nil {
 		return spec, graph, err
 	}
@@ -1349,7 +1349,7 @@ func (a *FinalReviewer) Stage(ctx context.Context, cfg *config.Config, stream co
 		paths = append(paths, finalChecksView)
 	}
 
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1678,7 +1678,7 @@ func FinalRoundsWithBlocking(repository *trace.Repository, stream config.Workstr
 
 // FinalReports returns every recorded final report in the order recorded.
 func FinalReports(repository *trace.Repository, stream config.WorkstreamID) ([]FinalReport, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1699,7 +1699,7 @@ func FinalReports(repository *trace.Repository, stream config.WorkstreamID) ([]F
 // LatestFinalReport returns the workstream's latest final report, and
 // whether one is recorded.
 func LatestFinalReport(repository *trace.Repository, stream config.WorkstreamID) (FinalReport, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return FinalReport{}, false, err
 	}
@@ -1719,7 +1719,7 @@ func LatestFinalReport(repository *trace.Repository, stream config.WorkstreamID)
 // FinalReportBaseStale reports whether the recorded seal's upstream base
 // moved after the latest final report was written.
 func FinalReportBaseStale(repository *trace.Repository, stream config.WorkstreamID) (bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return false, err
 	}
@@ -1799,7 +1799,7 @@ func (a *FinalReviewer) FinalGate(ctx context.Context, stream config.WorkstreamI
 			return report, "the base workstream moved or integrated upstream; a new final review and owner approval are required", nil
 		}
 	}
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false)
 	if err != nil {
 		return report, "", err
 	}

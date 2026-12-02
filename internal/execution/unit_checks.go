@@ -102,7 +102,7 @@ func (r UnitCheckRun) Matches(identity UnitReviewIdentity) bool {
 }
 
 func unitReport(repo *trace.Repository, stream config.WorkstreamID, unit string) (UnitReport, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, ReportDocument(unit))
 	if err != nil {
 		return UnitReport{}, 0, err
 	}
@@ -297,9 +297,17 @@ func (c *checkers) pass(ctx context.Context, stream config.WorkstreamID, unit st
 	if open := c.openFlakeFixes(run); open != "" {
 		reason += "; " + open
 	}
-	_, err := c.s.raise(ctx, true, UnitExitInput{
+	history, err := CheckRuns(c.repository, stream)
+	if err != nil {
+		return err
+	}
+	targets := []string{UnitReviewing}
+	if mayRepeatPassingChecks(run, history) {
+		targets = append(targets, UnitChecking)
+	}
+	_, err = c.s.raise(ctx, true, UnitExitInput{
 		Repo: c.repository, Stream: stream, Unit: unit, State: state, Trigger: TriggerChecksPassed, Cause: CheckDocumentID(unit, run.Run),
-		Default: UnitReviewing, Targets: []string{UnitReviewing, UnitChecking}, Actor: ChecksActor,
+		Default: UnitReviewing, Targets: targets, Actor: ChecksActor,
 		ID: id, HeaderCause: CheckDocumentID(unit, run.Run), Reason: reason, Events: []trace.Event{trace.Progress(id, "unit", fmt.Sprintf("Unit %s is reviewing: %s.", unit, reason))},
 		Note:     reason,
 		Evidence: router.Evidence{Facts: map[string]any{"run": run.Run, "flaky": len(run.Flaky) > 0}, Records: []router.Entry{{Kind: "check run", ID: CheckDocumentID(unit, run.Run), Text: reason}}},
@@ -318,7 +326,7 @@ func (c *checkers) Fail(ctx context.Context, stream config.WorkstreamID, unit st
 	if !run.Matches(identity) {
 		return c.block(ctx, stream, unit, fmt.Sprintf("unit %s stays checking: check run %d does not match its candidate's diff", unit, run.Run))
 	}
-	docs, err := trace.Read[trace.Document](c.repository, stream)
+	docs, err := trace.DocumentsByID(c.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return err
 	}
@@ -579,7 +587,7 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		}
 	}
 	traces := c.watchTraces(ctx, in, run)
-	result, ran, engines, err := checkrun.RunSelectionWithFallback(traces.observed(ctx), checks, cloud, timeout, remembered, dir, c.checkIdentity(in), selection)
+	result, ran, engines, err := checkrun.RunSelectionWithFallback(traces.observed(ctx), checks, cloud, c.cfg.Dagger.Resolve().Mode, timeout, remembered, dir, c.checkIdentity(in), selection)
 	traces.stop()
 	if ctx.Err() != nil {
 		return coreadapter.OperationResult{}, ctx.Err()
@@ -676,7 +684,7 @@ func checkResult(run UnitCheckRun) coreadapter.OperationResult {
 }
 
 func CheckRuns(repo *trace.Repository, stream config.WorkstreamID) ([]UnitCheckRun, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}

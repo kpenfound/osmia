@@ -31,7 +31,7 @@ func (s *Controller) EngineeringRevision(r *trace.Repository, stream config.Work
 	if rounds >= MaxFinalRounds {
 		return refuse(fmt.Sprintf("final reviews have found blocking problems %d times; further revisions of the assembled plan require an owner decision", rounds))
 	}
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, plan.SpecDocument, plan.PlanDocument)
 	if err != nil {
 		return &APIError{Code: Internal, Message: err.Error()}
 	}

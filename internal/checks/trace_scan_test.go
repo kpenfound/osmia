@@ -289,7 +289,7 @@ printf 'CHECKS  ✔ 1 passed\n'
 
 func TestDaggerChecksKeepTheLatestLinkAcrossAttempts(t *testing.T) {
 	const (
-		flags = "check --progress=report --fail-fast --parallel 4 "
+		flags = "check --progress=report --parallel 4 "
 		view  = "dag+check://?check=test&go-package=p"
 		a     = "dag://?check=test&go-package=p&go-test=A"
 		skipA = flags + "--skip " + a + " " + view
@@ -395,7 +395,7 @@ func TestFallbackResultLinksToTheCloudRunOrKeepsTheLocalLink(t *testing.T) {
 			cloud := fake(printedBy(c.cloud, passed))
 			var heard recordedTraces
 			ctx := WithTraceObserver(t.Context(), heard.observe)
-			result, _, attribution, err := RunSelectionWithFallback(ctx, local, cloud, testBudget, Remembered{}, t.TempDir(), Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}, Judgment: "j"})
+			result, _, attribution, err := RunSelectionWithFallback(ctx, local, cloud, "", testBudget, Remembered{}, t.TempDir(), Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}, Judgment: "j"})
 			must(t, err)
 			if len(attribution.CloudRuns()) != 1 {
 				t.Fatalf("attribution %+v", attribution)
@@ -424,7 +424,7 @@ func TestFallbackHearsALinkARunnerReturnsWithoutStreaming(t *testing.T) {
 			}
 			var heard recordedTraces
 			ctx := WithTraceObserver(t.Context(), heard.observe)
-			got, _, _, err := RunSelectionWithFallback(ctx, local, cloud, testBudget, Remembered{}, t.TempDir(), Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}, Judgment: "j"})
+			got, _, _, err := RunSelectionWithFallback(ctx, local, cloud, "", testBudget, Remembered{}, t.TempDir(), Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}, Judgment: "j"})
 			must(t, err)
 			if got.TraceURL != traceOne || !slices.Equal(heard.heard(), []string{traceOne}) {
 				t.Fatalf("trace %q heard %q", got.TraceURL, heard.heard())
@@ -453,7 +453,7 @@ exit 7
 			cloud := DaggerChecks{Engine: "cloud", CloudToken: "trace-token"}
 			var heard recordedTraces
 			ctx := WithTraceObserver(t.Context(), heard.observe)
-			result, _, attribution, err := RunSelectionWithFallback(ctx, local, cloud, time.Minute, Remembered{}, t.TempDir(), Identity{}, FullSelection("unlisted", ""))
+			result, _, attribution, err := RunSelectionWithFallback(ctx, local, cloud, "", time.Minute, Remembered{}, t.TempDir(), Identity{}, FullSelection("unlisted", ""))
 			must(t, err)
 			if len(attribution.CloudRuns()) != 1 || result.ExitCode != 0 {
 				t.Fatalf("exit %d, attribution %+v", result.ExitCode, attribution)

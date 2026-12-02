@@ -247,7 +247,7 @@ func (f *foreman) afterRefusal(ctx context.Context, b building, unit string, rev
 }
 
 func (f *foreman) approval(stream config.WorkstreamID, unit string, revision int) (trace.Document, UnitReviewResult, bool, error) {
-	docs, err := trace.Read[trace.Document](f.repository, stream)
+	docs, err := trace.DocumentsByID(f.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return trace.Document{}, UnitReviewResult{}, false, err
 	}
@@ -573,7 +573,7 @@ func (f *foreman) Message(stream config.WorkstreamID, in LandInput, review trace
 	if !found {
 		return "", fmt.Errorf("workstream %s has no seal", stream)
 	}
-	docs, err := trace.Read[trace.Document](f.repository, stream)
+	docs, err := trace.DocumentsByID(f.repository, stream, plan.SpecDocument)
 	if err != nil {
 		return "", err
 	}
@@ -645,7 +645,7 @@ func (f *foreman) record(ctx context.Context, stream config.WorkstreamID, in Lan
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
-	docs, err := trace.Read[trace.Document](f.repository, stream)
+	docs, err := trace.DocumentsByID(f.repository, stream, LandingDocument(in.Unit))
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}

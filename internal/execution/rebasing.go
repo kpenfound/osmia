@@ -240,7 +240,7 @@ func (f *foreman) RequestRebase(ctx context.Context, stream config.WorkstreamID,
 }
 
 func (f *foreman) landedBy(stream config.WorkstreamID, commit string) (string, error) {
-	docs, err := trace.Read[trace.Document](f.repository, stream)
+	docs, err := trace.Documents(f.repository, stream, false)
 	if err != nil {
 		return "", err
 	}
@@ -254,7 +254,7 @@ func (f *foreman) landedBy(stream config.WorkstreamID, commit string) (string, e
 }
 
 func (m *masons) Conflicts(stream config.WorkstreamID, unit string) ([]string, UnitRebase, error) {
-	docs, err := trace.Read[trace.Document](m.repository, stream)
+	docs, err := trace.Documents(m.repository, stream, false)
 	if err != nil {
 		return nil, UnitRebase{}, err
 	}
@@ -690,7 +690,7 @@ func (r rebaser) record(ctx context.Context, stream config.WorkstreamID, in Reba
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
-	docs, err := trace.Read[trace.Document](r.repository, stream)
+	docs, err := trace.Documents(r.repository, stream, false)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}

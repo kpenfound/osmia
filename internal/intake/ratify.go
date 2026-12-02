@@ -28,7 +28,7 @@ func (d *Debate) PresentPacket(ctx context.Context, stream config.WorkstreamID, 
 	if err != nil {
 		return err
 	}
-	documents, err := trace.Read[trace.Document](d.Repository, stream)
+	documents, err := trace.Documents(d.Repository, stream, false)
 	if err != nil {
 		return err
 	}

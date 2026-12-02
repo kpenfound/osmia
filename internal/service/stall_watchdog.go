@@ -413,7 +413,7 @@ func (p stallProgress) unitOf(subject string) (string, bool) {
 }
 
 func readStallProgress(repository *trace.Repository, stream config.WorkstreamID) (stallProgress, error) {
-	records, err := trace.Read[trace.Record](repository, stream)
+	records, err := trace.RecordMetadata(repository, stream)
 	if err != nil {
 		return stallProgress{}, err
 	}

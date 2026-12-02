@@ -19,7 +19,7 @@ import (
 )
 
 func StageManagerDocuments(r *trace.Repository, stream config.WorkstreamID, workspace string) ([]string, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func StageManagerDocuments(r *trace.Repository, stream config.WorkstreamID, work
 			paths = append(paths, top)
 		}
 	}
-	activity, err := unitActivity(r, stream, docs)
+	activity, err := unitActivity(r, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func clip(text string) string {
 	return text[:activityText] + "…"
 }
 
-func unitActivity(r *trace.Repository, stream config.WorkstreamID, docs []trace.Document) (map[string]UnitActivity, error) {
+func unitActivity(r *trace.Repository, stream config.WorkstreamID) (map[string]UnitActivity, error) {
 	threads, err := r.Threads(stream)
 	if err != nil {
 		return nil, err
@@ -117,11 +117,21 @@ func unitActivity(r *trace.Repository, stream config.WorkstreamID, docs []trace.
 	if err != nil {
 		return nil, err
 	}
-	refused := map[string][]ActivityRefusal{}
-	for _, d := range docs {
-		if !strings.HasPrefix(d.Path, "tools/") {
+	var requests []string
+	for _, th := range threads {
+		if th.Identity.Unit == "" {
 			continue
 		}
+		for _, q := range th.Turns[max(len(th.Turns)-activityTurns, 0):] {
+			requests = append(requests, q.Request.ID)
+		}
+	}
+	audits, err := trace.ToolAudits(r, stream, requests)
+	if err != nil {
+		return nil, err
+	}
+	refused := map[string][]ActivityRefusal{}
+	for _, d := range audits {
 		var call trace.ToolCall
 		if json.Unmarshal([]byte(d.Content), &call) != nil || call.Output == nil && !call.Failed {
 			continue

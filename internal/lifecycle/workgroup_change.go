@@ -107,7 +107,7 @@ func ChangeID(key string) string {
 	return strings.TrimPrefix(trace.EventID("change-key", key), "event_")[:32]
 }
 func ReadChanges(repo *trace.Repository, host config.WorkstreamID) ([]WorkgroupChange, error) {
-	docs, err := trace.Read[trace.Document](repo, host)
+	docs, err := trace.Documents(repo, host, false)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +695,7 @@ func ChangeRepositoryHeld(repo *trace.Repository, stream config.WorkstreamID, op
 		}
 	}
 	if op.Action == SealAction {
-		docs, err := trace.Read[trace.Document](repo, stream)
+		docs, err := trace.Documents(repo, stream, false)
 		if err != nil {
 			return true, err
 		}

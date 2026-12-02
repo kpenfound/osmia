@@ -162,10 +162,7 @@ func (s *Service) workgroupFeed(ctx context.Context, raw string) (WorkgroupFeedR
 		return WorkgroupFeedResponse{}, api
 	}
 	defer a.close()
-	generations := []func() uint64{a.manager.Generation, s.storeGeneration}
-	for _, m := range a.members {
-		generations = append(generations, m.Project.Generation)
-	}
+	generations := []func() uint64{func() uint64 { return a.manager.GenerationFor(a.host) }, s.storeGeneration}
 	out, err := readview.Consistent(func() (WorkgroupFeedResponse, error) {
 		designed, err := s.designHistory(a.manager, a.host)
 		if err != nil {
@@ -228,22 +225,35 @@ func (s *Service) workgroupFeed(ctx context.Context, raw string) (WorkgroupFeedR
 		}
 		summaries := []WorkgroupMemberSummary{}
 		for _, m := range a.members {
-			summary, err := s.workgroupMemberSummary(m)
+			type memberRead struct {
+				summary WorkgroupMemberSummary
+				actions []actionIdentity
+				briefs  []FeedEntry
+			}
+			member, err := readview.Consistent(func() (memberRead, error) {
+				var out memberRead
+				var err error
+				out.summary, err = s.workgroupMemberSummary(m)
+				if err != nil || out.summary.Archived {
+					return out, err
+				}
+				_, err = managerActionsWithIdentity(a.manager, m.Workstream, func(e ConversationEntry, stream config.WorkstreamID) {
+					out.actions = append(out.actions, actionIdentity{e, stream})
+				})
+				if err != nil {
+					return out, err
+				}
+				out.briefs, err = briefEntries(m.Project, m.Workstream)
+				return out, err
+			}, func() uint64 { return m.Project.GenerationFor(m.Workstream) }, func() uint64 { return a.manager.GenerationFor(m.Workstream) }, s.storeGeneration)
 			if err != nil {
 				return WorkgroupFeedResponse{}, err
 			}
-			summaries = append(summaries, summary)
-			if summary.Archived {
-				continue
+			summaries = append(summaries, member.summary)
+			for _, action := range member.actions {
+				emit(action.Entry, action.Member)
 			}
-			if _, err := managerActionsWithIdentity(a.manager, m.Workstream, emit); err != nil {
-				return WorkgroupFeedResponse{}, err
-			}
-			briefs, err := briefEntries(m.Project, m.Workstream)
-			if err != nil {
-				return WorkgroupFeedResponse{}, err
-			}
-			for _, b := range briefs {
+			for _, b := range member.briefs {
 				b.Workstream, b.Repo = m.Workstream, m.Project.Project()
 				entries = append(entries, b)
 			}

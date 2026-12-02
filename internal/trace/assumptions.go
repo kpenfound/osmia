@@ -97,7 +97,7 @@ func applicableAssumptions(all []Assumption, stream config.WorkstreamID) []Assum
 }
 
 func readAssumptions(r *Repository, stream config.WorkstreamID) ([]Assumption, error) {
-	records, err := Read[Document](r, stream)
+	records, err := Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}

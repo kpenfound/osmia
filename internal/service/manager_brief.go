@@ -95,7 +95,7 @@ func (c *runtimeControls) deliveryBrief(repo *trace.Repository, scope coreadapte
 
 func previewScreenshots(repo *trace.Repository, own config.WorkstreamID, target *trace.Repository, stream config.WorkstreamID) delivery.ScreenshotCheck {
 	return func(commit string, screenshots []string) (string, error) {
-		docs, err := trace.Read[trace.Document](repo, own)
+		docs, err := trace.Documents(repo, own, false)
 		if err != nil {
 			return "", err
 		}

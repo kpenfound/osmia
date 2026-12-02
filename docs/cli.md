@@ -1113,6 +1113,16 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
     `api_key_env` and the like), so it passes whether or not the variable is
     set. It does not check the host, such as whether a clone exists or a port is
     free.
+- `config probe-engine [--config <path>] [--docker-host <address>]` loads the
+  same candidate file as `config validate` and runs the managed engine's
+  read-only container inspection. A missing or stopped container passes;
+  daemon connection, permission and malformed-response errors fail with the
+  redacted cause. It creates no container or root and does not contact the
+  running service. Cloud and other non-managed modes need no Docker probe.
+  `--docker-host` supplies the host explicitly without changing the process
+  environment. Exit 0 means the probe passed, 1 means loading or probing failed,
+  and 2 means invalid arguments. This checks startup prerequisites, not Cloud
+  authentication, provider credentials or engine protocol compatibility.
 - `sandbox build` builds the `osmia:latest` [sbx template](configuration.md#docker-sandboxes-sbx)
   and `sandbox check` reports whether the template saved now can run Fable 5.2.
   Both run on the host that owns the sbx templates, as the user that runs

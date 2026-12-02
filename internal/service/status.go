@@ -127,7 +127,7 @@ func (s *Service) statusesSnapshot() ([]WorkstreamStatus, map[config.WorkstreamI
 				rows = append(rows, workstreamActivity{status: archivedView, lastActivity: a.ArchivedAt, createdAt: a.ArchivedAt})
 			}
 			return projectStatusResult{rows, projectUnreadable}, nil
-		}, active.repository.Generation, s.storeGeneration)
+		}, func() uint64 { return active.repository.GenerationFor("") }, s.storeGeneration)
 		if err != nil {
 			var wrapped apiErrAsError
 			if errors.As(err, &wrapped) {
@@ -170,9 +170,37 @@ type projectStatusResult struct {
 }
 
 func (s *Service) projectStatuses(active *activeProject) ([]workstreamActivity, map[config.WorkstreamID]Diagnostic, *APIError) {
+	streams, err := active.repository.Workstreams()
+	if err != nil {
+		return nil, nil, &APIError{Code: Internal, Message: err.Error()}
+	}
+	var out []workstreamActivity
+	unreadable := map[config.WorkstreamID]Diagnostic{}
+	for _, stream := range streams {
+		result, err := readview.Consistent(func() (projectStatusResult, error) {
+			list, diagnostics, api := s.projectStreamStatus(active, stream)
+			if api != nil {
+				return projectStatusResult{}, apiErrAsError{Api: api}
+			}
+			return projectStatusResult{list, diagnostics}, nil
+		}, func() uint64 { return active.repository.GenerationFor(stream) }, s.storeGeneration)
+		if err != nil {
+			var wrapped apiErrAsError
+			if errors.As(err, &wrapped) {
+				return nil, nil, wrapped.Api
+			}
+			return nil, nil, &APIError{Code: Internal, Message: err.Error()}
+		}
+		out = append(out, result.list...)
+		maps.Copy(unreadable, result.unreadable)
+	}
+	return out, unreadable, nil
+}
+
+func (s *Service) projectStreamStatus(active *activeProject, stream config.WorkstreamID) ([]workstreamActivity, map[config.WorkstreamID]Diagnostic, *APIError) {
 	out := []workstreamActivity{}
 	unreadable := map[config.WorkstreamID]Diagnostic{}
-	list, err := active.repository.Statuses()
+	list, err := active.repository.StatusesFor(stream)
 	if err != nil {
 		return nil, nil, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the workstream status of project %s; check the trace repository", active.id)}
 	}

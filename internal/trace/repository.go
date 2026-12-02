@@ -1,7 +1,6 @@
 package trace
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -11,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -60,6 +60,8 @@ type Repository struct {
 	spanObserver           atomic.Pointer[func(CommitDetail)]
 	db                     *sql.DB
 	reads                  *sql.DB
+	statementsMu           sync.Mutex
+	statements             map[string]*sql.Stmt
 	cache                  recordCache
 	createdMu              sync.Mutex
 	created                map[config.WorkstreamID]time.Time
@@ -230,7 +232,7 @@ func (r *Repository) ProjectFor(stream config.WorkstreamID) (*Repository, error)
 				return member.Project, nil
 			}
 		}
-		return nil, fmt.Errorf("workgroup %s has no live repo context", group.ID)
+		return nil, &NoLiveWorkgroupContextError{Workgroup: group.ID}
 	}
 	if _, err := r.MemberRetired(stream); err != nil {
 		return nil, err
@@ -651,33 +653,42 @@ type manifestRecord struct {
 }
 
 type checkedManifest struct {
-	data           []byte
+	generation     int64
 	schema, stream string
 	manifest       manifestRecord
 }
 
 func (r *Repository) readManifest(name, schema string, stream config.WorkstreamID) (manifestRecord, error) {
-	data, err := r.file(name)
+	r.manifestsMu.Lock()
+	defer r.manifestsMu.Unlock()
+	if r.reads == nil {
+		return manifestRecord{}, ErrLocked
+	}
+	stmt, err := r.readStatement("SELECT generation FROM file_generation WHERE id = 1")
 	if err != nil {
 		return manifestRecord{}, err
 	}
-	r.manifestsMu.Lock()
+	var generation int64
+	if err := stmt.QueryRowContext(context.Background()).Scan(&generation); err != nil {
+		return manifestRecord{}, err
+	}
 	c, ok := r.manifests[name]
-	r.manifestsMu.Unlock()
-	if ok && c.schema == schema && c.stream == string(stream) && bytes.Equal(c.data, data) {
+	if ok && c.generation == generation && c.schema == schema && c.stream == string(stream) {
 		return c.manifest, nil
+	}
+	data, err := r.file(name)
+	if err != nil {
+		return manifestRecord{}, err
 	}
 	m, err := r.decodeManifest(name, data, schema, stream)
 	if err != nil {
 		return manifestRecord{}, err
 	}
 	r.manifestDecodes.Add(1)
-	r.manifestsMu.Lock()
 	if r.manifests == nil {
 		r.manifests = map[string]checkedManifest{}
 	}
-	r.manifests[name] = checkedManifest{data: bytes.Clone(data), schema: schema, stream: string(stream), manifest: m}
-	r.manifestsMu.Unlock()
+	r.manifests[name] = checkedManifest{generation: generation, schema: schema, stream: string(stream), manifest: m}
 	return m, nil
 }
 
@@ -1017,6 +1028,22 @@ func (r *Repository) Generation() uint64 {
 	}
 	return total
 }
+
+// GenerationFor reports commits to this repository's own trace and the named
+// workstream, excluding unrelated workstreams. Read errors remain the caller's
+// responsibility; an unavailable scope contributes no child generation.
+func (r *Repository) GenerationFor(stream config.WorkstreamID) uint64 {
+	total := r.generation.Load()
+	if stream == "" {
+		return total
+	}
+	target, err := r.questionRead(stream)
+	if err == nil && target != r {
+		total += target.generation.Load()
+	}
+	return total
+}
+
 func recordKey(v Record) string {
 	h := v.header()
 	return string(h.Workstream) + "/" + kind(v) + "/" + h.ID
@@ -1212,10 +1239,12 @@ func Read[T Record](r *Repository, stream config.WorkstreamID) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := target.records(func(v Record) bool {
-		_, ok := v.(T)
-		return ok && v.header().Workstream == stream
-	})
+	records, err := target.indexedRecords(func(c *recordCache) []Record {
+		if reflect.TypeFor[T]() == reflect.TypeFor[Record]() {
+			return c.records
+		}
+		return c.byType[reflect.TypeFor[T]()]
+	}, func(v Record) bool { return v.header().Workstream == stream })
 	if stream != "" && target.stream != stream {
 		err = errors.Join(err, fmt.Errorf("unknown workstream %s", stream))
 	}
@@ -1233,11 +1262,20 @@ func Get[T Record](r *Repository, stream config.WorkstreamID, id string, revisio
 	if !key(id) || revision < 1 {
 		return zero, fmt.Errorf("invalid record identity or revision")
 	}
-	records, err := Read[T](r, stream)
-	for _, v := range records {
-		if v.header().ID == id && v.header().Revision == revision {
-			return v, err
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return zero, err
+	}
+	records, err := target.indexedRecords(func(c *recordCache) []Record {
+		if reflect.TypeFor[T]() == reflect.TypeFor[Record]() {
+			return c.records
 		}
+		return c.byID[string(stream)+"/"+kind(zero)+"/"+id]
+	}, func(v Record) bool {
+		return v.header().Workstream == stream && v.header().ID == id && v.header().Revision == revision
+	})
+	for _, v := range records {
+		return v.(T), err
 	}
 	return zero, errors.Join(err, fs.ErrNotExist)
 }

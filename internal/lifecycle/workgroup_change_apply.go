@@ -447,7 +447,7 @@ func (s *Controller) SettleChangeRequester(ctx context.Context, c WorkgroupChang
 func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Repository, row amendment.StreamImpact, c *WorkgroupChange) error {
 	stream := row.Workstream
 	cause := WorkgroupChangeDocument(c.ID)
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return err
 	}
@@ -649,7 +649,7 @@ func (s *Controller) PlanChangeMember(ctx context.Context, repo *trace.Repositor
 	if _, _, found, err := seal.Latest(repo, stream); err != nil || found {
 		return err
 	}
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return err
 	}
@@ -715,7 +715,7 @@ func (s *Controller) CreateChangeFollowup(ctx context.Context, wt *trace.Reposit
 			return false, err
 		}
 	}
-	docs, err := trace.Read[trace.Document](repo, id)
+	docs, err := trace.DocumentsByID(repo, id, handedDocument)
 	if err != nil {
 		return false, err
 	}

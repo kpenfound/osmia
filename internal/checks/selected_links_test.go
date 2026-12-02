@@ -60,7 +60,7 @@ func TestDaggerDoubleRefusesDifferentFiltersAndTypes(t *testing.T) {
 	}
 }
 
-func TestSelectedRunStopsWithOneTruthfulResult(t *testing.T) {
+func TestSelectedRunCombinesInvocationResults(t *testing.T) {
 	links := []string{fixturekit.SmartPackageA, daggerfixture.TestB, daggerfixture.Version}
 	for name, c := range map[string]struct {
 		cfg         daggerfixture.Config
@@ -68,7 +68,7 @@ func TestSelectedRunStopsWithOneTruthfulResult(t *testing.T) {
 		exit, parts int
 	}{
 		"passed":    {daggerfixture.Config{}, ChecksPassed, 0, 3},
-		"failed":    {daggerfixture.Config{Fail: daggerfixture.TestB}, ChecksFailed, 3, 3},
+		"failed":    {daggerfixture.Config{Fail: daggerfixture.TestB}, ChecksFailed, 3, 4},
 		"no report": {daggerfixture.Config{ExitOn: "go-package=b"}, ChecksIncomplete, 7, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestSelectedRunStopsWithOneTruthfulResult(t *testing.T) {
 			if len(starts) != c.parts {
 				t.Fatalf("starts %+v", starts)
 			}
-			if c.status != ChecksPassed && strings.Contains(strings.Join(result.Command, " "), daggerfixture.Version) {
+			if c.status == ChecksIncomplete && strings.Contains(strings.Join(result.Command, " "), daggerfixture.Version) {
 				t.Fatalf("record includes unstarted command: %q", result.Command)
 			}
 			if c.status == ChecksFailed && !slices.Equal(failed, []string{daggerfixture.TestB}) {
@@ -139,6 +139,21 @@ func TestSelectedRunSharesDeadlineAndCancellation(t *testing.T) {
 				t.Fatalf("expected first start/end and interrupted second start: %+v", cli.Events(t))
 			}
 		})
+	}
+}
+
+func TestSelectedRunReportsFailuresAcrossInvocations(t *testing.T) {
+	cli := daggerfixture.Install(t, daggerfixture.Config{Attempts: []daggerfixture.Attempt{
+		{Fail: daggerfixture.TestB}, {Fail: daggerfixture.TestB},
+		{Fail: daggerfixture.Version}, {Fail: daggerfixture.Version},
+	}})
+	result, err := (DaggerChecks{}).Check(t.Context(), t.TempDir(), Identity{}, []string{daggerfixture.TestB, daggerfixture.Version})
+	must(t, err)
+	if status, failed, _ := ClassifyChecks(result, err); status != ChecksFailed || !slices.Equal(failed, []string{daggerfixture.TestB, daggerfixture.Version}) {
+		t.Fatalf("status %s failed %v: %s", status, failed, result.Output)
+	}
+	if len(cli.Events(t)) != 8 {
+		t.Fatalf("invocations: %+v", cli.Events(t))
 	}
 }
 

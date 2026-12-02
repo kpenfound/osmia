@@ -325,7 +325,7 @@ func (s Spec) WallClock() (time.Duration, bool) {
 // SealedSpec returns the climb spec of the given recorded revision of the
 // workstream's spec slot, as the building loop reads it. Defaults are applied.
 func SealedSpec(repository *trace.Repository, stream config.WorkstreamID, revision int, d Defaults) (Spec, trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, SpecDocument)
 	if err != nil {
 		return Spec{}, trace.Document{}, err
 	}

@@ -224,7 +224,7 @@ func decodeFile(data []byte, out any, what string) error {
 }
 
 func shedFiles(repository *trace.Repository, stream config.WorkstreamID, name string) (map[string]trace.Document, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

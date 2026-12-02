@@ -809,7 +809,7 @@ func (d *Drafter) Previous(stream config.WorkstreamID, n int) (trace.Transition,
 
 // Latest returns the latest revision of each of the workstream's documents.
 func (d *Drafter) Latest(stream config.WorkstreamID) (map[string]trace.Document, error) {
-	docs, err := trace.Read[trace.Document](d.Repository, stream)
+	docs, err := trace.Documents(d.Repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

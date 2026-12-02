@@ -20,7 +20,7 @@ func (s *Service) feedList(raw string) (FeedResponse, *APIError) {
 	if api != nil {
 		return FeedResponse{}, api
 	}
-	manager, _, _, closeManager, err := s.managerRepositoryForRead(context.Background(), repository, stream)
+	manager, host, _, closeManager, err := s.managerRepositoryForRead(context.Background(), repository, stream)
 	if err != nil {
 		return FeedResponse{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot resolve the workgroup of workstream %s; check the trace repository", stream)}
 	}
@@ -37,7 +37,7 @@ func (s *Service) feedList(raw string) (FeedResponse, *APIError) {
 		out = append(out, recoveries...)
 		slices.SortStableFunc(out, func(a, b FeedEntry) int { return a.At.Compare(b.At) })
 		return out, nil
-	}, repository.Generation, manager.Generation)
+	}, func() uint64 { return repository.GenerationFor(stream) }, func() uint64 { return manager.GenerationFor(host) }, s.storeGeneration)
 	if err != nil {
 		return FeedResponse{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the feed of workstream %s; check the trace repository", stream)}
 	}

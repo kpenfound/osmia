@@ -86,7 +86,7 @@ func (s *Controller) OwnerDocuments(w http.ResponseWriter, r *http.Request, h Do
 		switch r.Method {
 		case http.MethodGet:
 			var docs []trace.Document
-			docs, err = trace.Read[trace.Document](repo, stream)
+			docs, err = trace.Documents(repo, stream, false)
 			out = map[string]trace.Document{}
 			for _, d := range docs {
 				if d.ID == "spec" || d.ID == "plan" || d.ID == "handed" {

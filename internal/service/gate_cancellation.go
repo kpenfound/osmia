@@ -35,7 +35,7 @@ func (s *Service) cancellationGates(ctx context.Context, repository *trace.Repos
 }
 
 func changePresentedAt(repository *trace.Repository, stream config.WorkstreamID, c lifecycle.WorkgroupChange) time.Time {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, workgroupChangeDocument(c.ID))
 	if err != nil {
 		return time.Time{}
 	}

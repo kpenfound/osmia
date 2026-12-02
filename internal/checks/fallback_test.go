@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/config"
 )
 
 const (
@@ -95,7 +96,7 @@ func runFallback(t *testing.T, local, cloud ReviewChecks, remembered Remembered,
 	if len(links) == 0 {
 		selection = FullSelection("unlisted", "")
 	}
-	return RunSelectionWithFallback(t.Context(), local, cloud, testBudget, remembered, t.TempDir(), Identity{}, selection)
+	return RunSelectionWithFallback(t.Context(), local, cloud, "", testBudget, remembered, t.TempDir(), Identity{}, selection)
 }
 
 func TestWithoutCloudRunsSelectionUnderOneBudget(t *testing.T) {
@@ -126,7 +127,7 @@ func TestWithoutCloudRunsSelectionUnderOneBudget(t *testing.T) {
 			defer cancel()
 			want, wantSelection, wantErr := RunSelection(bounded, direct, "dir", Identity{}, selection)
 			wrapped := fake(c.script)
-			got, gotSelection, attribution, gotErr := RunSelectionWithFallback(t.Context(), wrapped, nil, testBudget, Remembered{}, "dir", Identity{}, selection)
+			got, gotSelection, attribution, gotErr := RunSelectionWithFallback(t.Context(), wrapped, nil, "", testBudget, Remembered{}, "dir", Identity{}, selection)
 			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotSelection, wantSelection) || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
 				t.Fatalf("got %+v %+v %v\nwant %+v %+v %v", got, gotSelection, gotErr, want, wantSelection, wantErr)
 			}
@@ -148,6 +149,41 @@ func TestWithoutCloudRunsSelectionUnderOneBudget(t *testing.T) {
 			for _, call := range wrapped.calls {
 				if !call.deadline.Equal(wrapped.calls[0].deadline) {
 					t.Fatalf("deadlines differ: %v", wrapped.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestConfiguredEngineAttributionWithoutFallback(t *testing.T) {
+	for _, mode := range []config.DaggerEngineMode{config.DaggerEngineCloud, config.DaggerEngineManaged, config.DaggerEngineAuto, config.DaggerEngineAddress} {
+		t.Run(string(mode), func(t *testing.T) {
+			for _, links := range [][]string{nil, {linkA, linkV}} {
+				selection := api.CheckSelection{Mode: SelectionSelected, Links: links}
+				if links == nil {
+					selection = FullSelection("unlisted", "")
+				}
+				runner := fake(func(_ context.Context, call fakeCall) (CheckResult, error) { return passes(call.links...), nil })
+				result, ran, attribution, err := RunSelectionWithFallback(t.Context(), runner, nil, mode, testBudget, Remembered{}, t.TempDir(), Identity{}, selection)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := api.CheckEngineLocal
+				if mode == config.DaggerEngineCloud {
+					want = api.CheckEngineCloud
+				}
+				if len(attribution.Runs) == 0 {
+					t.Fatal("missing attribution")
+				}
+				for _, run := range attribution.Runs {
+					if run.Engine != want || run.Reason != "" {
+						t.Fatalf("attribution: %+v", attribution)
+					}
+				}
+				evidence := LocalEvidence(ran, attribution, result.Output, "checks/output", 1, "")
+				recorded := RecordedEvidence(RecordedLocalRun{Selection: &ran, Engines: attribution}, nil)
+				if evidence.Engine != want || recorded.Engine != want || attribution.UsedCloud() != (mode == config.DaggerEngineCloud) {
+					t.Fatalf("evidence: %+v, recorded: %+v, attribution: %+v", evidence, recorded, attribution)
 				}
 			}
 		})
@@ -377,10 +413,10 @@ func TestReportedFailureStaysLocal(t *testing.T) {
 	if status != ChecksFailed || !slices.Equal(failed, []string{"dag://a"}) || result.ExitCode != 1 {
 		t.Fatalf("%s %q %d", status, failed, result.ExitCode)
 	}
-	if len(cloud.calls) != 0 {
-		t.Fatalf("cloud calls %+v", cloud.calls)
+	if len(cloud.calls) != 1 || !slices.Equal(cloud.calls[0].links, []string{linkV}) {
+		t.Fatalf("only the independent remembered check runs on cloud: %+v", cloud.calls)
 	}
-	if attribution.UsedCloud() {
+	if len(attribution.Runs) != 2 || attribution.Runs[0].Engine != api.CheckEngineLocal || attribution.Runs[1].Engine != api.CheckEngineCloud {
 		t.Fatalf("attribution %+v", attribution.Runs)
 	}
 }
@@ -396,7 +432,7 @@ func TestNoCloudAttemptWhenCancelledOrNotPrepared(t *testing.T) {
 			return unfinished(), ctx.Err()
 		})
 		cloud := fake(always(passes(), nil))
-		_, _, _, err := RunSelectionWithFallback(ctx, local, cloud, testBudget, Remembered{}, "dir", Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}})
+		_, _, _, err := RunSelectionWithFallback(ctx, local, cloud, "", testBudget, Remembered{}, "dir", Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}})
 		if !errors.Is(err, context.Canceled) || len(cloud.calls) != 0 {
 			t.Fatalf("err %v, cloud calls %+v", err, cloud.calls)
 		}
@@ -406,7 +442,7 @@ func TestNoCloudAttemptWhenCancelledOrNotPrepared(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		cloud := fake(always(passes(), nil))
-		_, _, _, err := RunSelectionWithFallback(ctx, fake(blocked()), cloud, time.Minute, Remembered{}, "dir", Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}})
+		_, _, _, err := RunSelectionWithFallback(ctx, fake(blocked()), cloud, "", time.Minute, Remembered{}, "dir", Identity{}, api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA}})
 		if !errors.Is(err, context.DeadlineExceeded) || len(cloud.calls) != 0 {
 			t.Fatalf("err %v, cloud calls %+v", err, cloud.calls)
 		}
@@ -437,7 +473,7 @@ func TestRefusedLinksRunEveryCheckLocallyWithoutCloud(t *testing.T) {
 	selection := api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA, linkV}, Candidates: 5, Judgment: "j"}
 	listed := 9
 	selection.Listed = &listed
-	result, ran, attribution, err := RunSelectionWithFallback(t.Context(), local, cloud, testBudget, Remembered{}, "dir", Identity{}, selection)
+	result, ran, attribution, err := RunSelectionWithFallback(t.Context(), local, cloud, "", testBudget, Remembered{}, "dir", Identity{}, selection)
 	must(t, err)
 	if len(cloud.calls) != 0 {
 		t.Fatalf("cloud calls %+v", cloud.calls)
@@ -654,7 +690,7 @@ func TestPassedChecksReadTheReport(t *testing.T) {
 }
 
 func TestDaggerChecksSkipPassedChecks(t *testing.T) {
-	const flags = "check --progress=report --fail-fast --parallel 4 "
+	const flags = "check --progress=report --parallel 4 "
 	t.Run("filtered links", func(t *testing.T) {
 		log := installLoggingDagger(t, "printf 'CHECKS  ✔ 1 passed\\n'\n")
 		result, err := (DaggerChecks{}).CheckSkipping(t.Context(), t.TempDir(), Identity{}, []string{linkA}, []string{"dag://a1", "dag://a2"})

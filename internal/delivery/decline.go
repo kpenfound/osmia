@@ -41,7 +41,7 @@ func DeclinedPullRequestComment() string {
 // ReadDecline returns the recorded decline of the evaluator-only pull request,
 // and whether the owner declined it.
 func ReadDecline(repository *trace.Repository, stream config.WorkstreamID) (Decline, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DeclineDocument)
 	if err != nil {
 		return Decline{}, false, err
 	}

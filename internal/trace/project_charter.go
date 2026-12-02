@@ -9,4 +9,4 @@ func (r *Repository) CharterRepository() (*Repository, error) {
 }
 
 // ProjectDocuments reads the project's document history.
-func (r *Repository) ProjectDocuments() ([]Document, error) { return Read[Document](r, "") }
+func (r *Repository) ProjectDocuments() ([]Document, error) { return Documents(r, "", false) }

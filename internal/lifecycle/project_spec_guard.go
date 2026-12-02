@@ -76,7 +76,7 @@ func MemberSliceRefreshAllowed(slice trace.Slice, spec, _ string) bool {
 	return ChangedContractCriterion(slice, spec) == 0
 }
 func ReadProjectSpecDraftInput(wt *trace.Repository, host config.WorkstreamID) (ProjectSpecDraftInput, int, error) {
-	docs, err := trace.Read[trace.Document](wt, host)
+	docs, err := trace.DocumentsByID(wt, host, ProjectSpecDraftInputDocument)
 	if err != nil {
 		return ProjectSpecDraftInput{}, 0, err
 	}
@@ -157,7 +157,7 @@ func (s *Controller) SnapshotProjectSpecDraft(members []trace.CrossRepoMember, s
 	return input, nil
 }
 func ProjectSpecDraftRecorded(wt *trace.Repository, turn string) (bool, error) {
-	docs, err := trace.Read[trace.Document](wt, "")
+	docs, err := trace.DocumentsByID(wt, "", trace.ProjectSpecsDocument)
 	if err != nil {
 		return false, err
 	}

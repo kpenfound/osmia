@@ -55,7 +55,7 @@ func (r *Repository) WithMemberQuestionSnapshot(stream config.WorkstreamID, comm
 	if err != nil {
 		return err
 	}
-	records, _, err := member.scan()
+	records, err := member.records(nil)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func (r *Repository) PreserveMemberQuestionSnapshot(ctx context.Context, group W
 	if err != nil {
 		return err
 	}
-	docs, err := Read[Document](r, group.Members[0])
+	docs, err := Documents(r, group.Members[0], false)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func (r *Repository) retiredQuestionHistory(stream config.WorkstreamID) (*member
 	if !ok {
 		return nil, ErrConflict
 	}
-	docs, err := Read[Document](r, g.Members[0])
+	docs, err := Documents(r, g.Members[0], false)
 	if err != nil {
 		return nil, err
 	}

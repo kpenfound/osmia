@@ -39,7 +39,7 @@ type DriftHistory struct {
 
 // History reads the workstream's drift history from its trace.
 func (f *Foreman) History(stream config.WorkstreamID) (DriftHistory, error) {
-	records, err := trace.Read[trace.Record](f.repository, stream)
+	records, err := trace.RecordMetadata(f.repository, stream)
 	if err != nil {
 		return DriftHistory{}, err
 	}

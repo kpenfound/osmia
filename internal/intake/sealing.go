@@ -138,7 +138,7 @@ func (z *Sealer) Reconcile(ctx context.Context, stream config.WorkstreamID) erro
 // workstream, the one of the latest round at its latest recorded revision,
 // and whether there is one.
 func LatestRatification(repository *trace.Repository, stream config.WorkstreamID) (Ratification, bool, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false, "shed/round-")
 	if err != nil {
 		return Ratification{}, false, err
 	}
@@ -477,7 +477,7 @@ func (z *Sealer) Documents(stream config.WorkstreamID, pin shed.Pin) (spec, grap
 	if err != nil {
 		return trace.Document{}, trace.Document{}, err
 	}
-	docs, err := trace.Read[trace.Document](z.Repository, stream)
+	docs, err := trace.Documents(z.Repository, stream, false)
 	if err != nil {
 		return trace.Document{}, trace.Document{}, err
 	}
@@ -575,7 +575,7 @@ func Units(n int) string {
 // Restart recovery reuses it even if the dependency integrates meanwhile.
 func (z *Sealer) SelectedBase(ctx context.Context, stream config.WorkstreamID, number int, operation string, g workspace.Provider) (seal.Base, error) {
 	id := fmt.Sprintf("seal-base-%d", number)
-	docs, err := trace.Read[trace.Document](z.Repository, stream)
+	docs, err := trace.DocumentsByID(z.Repository, stream, id)
 	if err != nil {
 		return seal.Base{}, err
 	}

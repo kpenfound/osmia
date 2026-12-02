@@ -132,7 +132,7 @@ func (p dispatchPass) Deferral(b building, unit string) (UnitDispatch, error) {
 }
 
 func latestDispatches(repository *trace.Repository, stream config.WorkstreamID) (map[string]trace.Document, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

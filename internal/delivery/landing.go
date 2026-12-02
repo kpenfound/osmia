@@ -529,7 +529,7 @@ func LandingInFlight(repository *trace.Repository, stream config.WorkstreamID) (
 // ReadLandingIntent returns the latest record of landing attempt n's intent, and
 // whether one is recorded.
 func ReadLandingIntent(repository *trace.Repository, stream config.WorkstreamID, n int) (LandingIntent, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, LandingIntentDocument)
 	if err != nil {
 		return LandingIntent{}, false, err
 	}
@@ -551,7 +551,7 @@ func ReadLandingIntent(repository *trace.Repository, stream config.WorkstreamID,
 // ReadDeliveryLanding returns the workstream's recorded landing, and whether
 // one is recorded.
 func ReadDeliveryLanding(repository *trace.Repository, stream config.WorkstreamID) (DeliveryLanding, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, LandingDocument)
 	if err != nil {
 		return DeliveryLanding{}, false, err
 	}

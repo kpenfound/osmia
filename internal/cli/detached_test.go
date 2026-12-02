@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/engine"
 	"github.com/kpenfound/osmia/internal/issues"
+	"github.com/kpenfound/osmia/internal/redact"
 	"github.com/kpenfound/osmia/internal/service"
 )
 
@@ -138,11 +139,12 @@ func TestServeFailureNamesARuntimeFailure(t *testing.T) {
 	}
 }
 
-func TestServeFailureAtStartupHidesTheFailureAndPointsToDoctor(t *testing.T) {
+func TestServeFailureAtStartupReportsTheCauseAndPointsToDoctor(t *testing.T) {
+	redact.Register("startup-report-secret")
 	t.Setenv("GITHUB_TOKEN", "ghp_secret")
 	var out strings.Builder
-	reportServeFailure(&out, errors.New("config.toml: token = \"ghp_secret\""), time.Date(2026, 10, 3, 19, 58, 13, 0, time.UTC))
-	if got := out.String(); strings.Contains(got, "ghp_secret") || strings.Contains(got, "config.toml") || !strings.Contains(got, "osmia doctor") {
+	reportServeFailure(&out, errors.New("config.toml: token = \"ghp_secret\", startup-report-secret"), time.Date(2026, 10, 3, 19, 58, 13, 0, time.UTC))
+	if got := out.String(); strings.Contains(got, "ghp_secret") || strings.Contains(got, "startup-report-secret") || !strings.Contains(got, "config.toml") || !strings.Contains(got, "osmia doctor") {
 		t.Fatalf("startup failure: %q", got)
 	}
 }
@@ -181,12 +183,13 @@ func TestLogServeFailureRedactsCredentials(t *testing.T) {
 	}
 }
 
-func TestLogServeFailureAtStartupHidesTheFailureAndPointsToDoctor(t *testing.T) {
+func TestLogServeFailureAtStartupReportsTheCauseAndPointsToDoctor(t *testing.T) {
+	redact.Register("startup-log-secret")
 	t.Setenv("GITHUB_TOKEN", "ghp_secret")
 	var buf bytes.Buffer
-	logServeFailure(newServiceLogger(&buf), errors.New("config.toml: token = \"ghp_secret\""))
+	logServeFailure(newServiceLogger(&buf), errors.New("config.toml: token = \"ghp_secret\", startup-log-secret"))
 	text := buf.String()
-	if strings.Contains(text, "ghp_secret") || strings.Contains(text, "config.toml") || !strings.Contains(text, "osmia doctor") {
+	if strings.Contains(text, "ghp_secret") || strings.Contains(text, "startup-log-secret") || !strings.Contains(text, "config.toml") || !strings.Contains(text, "osmia doctor") {
 		t.Fatalf("startup failure: %s", text)
 	}
 }

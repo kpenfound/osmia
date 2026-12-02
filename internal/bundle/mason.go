@@ -86,8 +86,8 @@ type UnitCriterion struct {
 }
 
 // AmendmentNotice tells a unit's roles about an approved amendment that
-// reworks the unit, because it changed the meaning of a criterion the unit
-// serves, or that changed the unit's plan entry while its criteria kept
+// reworks the unit's criteria, task, acceptance, constraints, boundaries or
+// dependencies, or that changed other fields of its plan entry while its criteria kept
 // their meaning. It is read from the amendment's application record: the
 // revisions it sealed, the changed criteria, and the request and the decision
 // note as they were recorded.
@@ -96,6 +96,7 @@ type AmendmentNotice struct {
 	Source    string   `json:"source"`
 	Amendment string   `json:"amendment"`
 	Rework    bool     `json:"rework"`
+	Changes   []string `json:"changes,omitempty"`
 	Seal      int      `json:"seal"`
 	Spec      int      `json:"spec"`
 	Plan      int      `json:"plan"`
@@ -220,6 +221,12 @@ func (f Files) Mason(ctx context.Context, project config.ProjectID, stream confi
 		}
 		n := AmendmentNotice{Actor: a.Actor, Source: amendment.Path(a.Amendment), Amendment: a.Amendment, Rework: slices.Contains(a.Rework, u.ID), Seal: a.To.Seal, Spec: a.To.Spec, Plan: a.To.Plan,
 			Criteria: slices.Clone(a.Criteria), Citations: slices.Clone(a.Citations), Change: a.Change, Reason: a.Reason, Note: a.Note}
+		if n.Rework {
+			n.Changes, err = amendment.UnitChanges(repo, stream, a, u.ID)
+			if err != nil {
+				return Mason{}, err
+			}
+		}
 		m.Amendments = append(m.Amendments, n)
 	}
 	provider := f.Provider
@@ -238,7 +245,7 @@ func (f Files) Mason(ctx context.Context, project config.ProjectID, stream confi
 }
 
 func latest(repo *trace.Repository, stream config.WorkstreamID, id string) (trace.Document, error) {
-	documents, err := trace.Read[trace.Document](repo, stream)
+	documents, err := trace.DocumentsByID(repo, stream, id)
 	if err != nil {
 		return trace.Document{}, err
 	}
@@ -251,7 +258,7 @@ func latest(repo *trace.Repository, stream config.WorkstreamID, id string) (trac
 }
 
 func revision(repo *trace.Repository, stream config.WorkstreamID, id string, rev int) (trace.Document, error) {
-	documents, err := trace.Read[trace.Document](repo, stream)
+	documents, err := trace.DocumentsByID(repo, stream, id)
 	if err != nil {
 		return trace.Document{}, err
 	}
@@ -373,7 +380,7 @@ func (m Mason) RenderAmendments() string {
 		}
 		line("- %s: the %s approved amendment %s; seal %d governs %s revision %d and %s revision %d", n.Source, actor, n.Amendment, n.Seal, plan.SpecPath, n.Spec, plan.PlanPath, n.Plan)
 		if n.Rework {
-			line("  It changed this unit's assignment or criteria, so the unit is built again against the amended task and acceptance.")
+			line("  It changed this unit's %s, so the unit is built again against the amended task and acceptance.", strings.Join(n.Changes, ", "))
 		} else {
 			line("  It changed this unit's entry in the plan; the criteria the unit serves keep their meaning.")
 		}

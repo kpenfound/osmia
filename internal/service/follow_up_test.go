@@ -387,6 +387,45 @@ func wholeWorkgroupFollowUpPastArchivedMember(t *testing.T, cross bool) {
 
 // A follow-up that cannot fire does not hold back a later one of the same
 // thread, and fires on a later pass.
+func TestFollowUpWithoutLiveContextSettlesAcrossRestart(t *testing.T) {
+	k := newFollowUpKit(t)
+	scope := k.turn(t, "message_1", "Check back twice.")
+	tool, _ := k.tools(scope)
+	intakefixture.Handle(t, tool, `{"after":"10m","reason":"whole thread"}`)
+	intakefixture.Handle(t, tool, `{"after":"20m","reason":"named","workstream":"`+string(k.stream)+`"}`)
+	k.finish(t, "message_1")
+	k.at = k.at.Add(time.Hour)
+	calls := 0
+	f := followUps{now: k.now, window: config.DefaultStallAfter, profile: followUpProfile,
+		system: func(context.Context, *trace.Repository, config.WorkstreamID) (string, string, error) {
+			calls++
+			if calls == 1 {
+				return "", "", &trace.NoLiveWorkgroupContextError{Workgroup: "wg_retired"}
+			}
+			return "system", "context", nil
+		}}
+	fixturekit.Must(t, f.pass(t.Context(), k.repo, []config.WorkstreamID{k.stream}))
+	if len(k.followUpTurns(t)) != 1 || len(k.pending(t)) != 0 {
+		t.Fatal("settled follow-up blocked another")
+	}
+	fixturekit.Must(t, k.repo.Close())
+	var err error
+	k.repo, err = trace.Open(k.root, k.project)
+	fixturekit.Must(t, err)
+	fixturekit.Must(t, f.pass(t.Context(), k.repo, []config.WorkstreamID{k.stream}))
+	records, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	settled := 0
+	for _, record := range records.latest {
+		if record.State == followUpCancelled && strings.Contains(record.Reason, "no live repo context") {
+			settled++
+		}
+	}
+	if calls != 2 || settled != 1 {
+		t.Fatalf("calls %d settled %d", calls, settled)
+	}
+}
+
 func TestAFailingFollowUpDoesNotBlockALaterOne(t *testing.T) {
 	t.Parallel()
 	k := newFollowUpKit(t)

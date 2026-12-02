@@ -208,7 +208,7 @@ func Latest(repository *trace.Repository, stream config.WorkstreamID) (Seal, tra
 // PreparedLatest reads historical seal preparation, for the service sealer
 // and group reconciliation. It does not authorize admission or contract release.
 func PreparedLatest(repository *trace.Repository, stream config.WorkstreamID) (Seal, trace.Document, bool, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.DocumentRevisions(repository, stream, Path)
 	if err != nil {
 		return Seal{}, trace.Document{}, false, err
 	}

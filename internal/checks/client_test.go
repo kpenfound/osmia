@@ -202,7 +202,7 @@ func TestDockerCheckHost(t *testing.T) {
 				must(t, err)
 				log, readErr := os.ReadFile(fake.Environments)
 				must(t, readErr)
-				for _, want := range []string{"root=dag+check://|" + address + "|" + host + "\n", "dagger|check --progress=report --fail-fast --parallel 4 dag+check://go/test|" + address + "|" + host + "\n"} {
+				for _, want := range []string{"root=dag+check://|" + address + "|" + host + "\n", "dagger|check --progress=report --parallel 4 dag+check://go/test|" + address + "|" + host + "\n"} {
 					if !strings.Contains(string(log), want) {
 						t.Fatalf("missing %q: %s", want, log)
 					}

@@ -201,7 +201,7 @@ func amendmentTool(repository *trace.Repository, agent string, scope coreadapter
 				return nil, err
 			}
 		}
-		documents, err := trace.Read[trace.Document](repository, target)
+		documents, err := trace.DocumentRevisions(repository, target, "seal.json")
 		if err != nil {
 			return nil, err
 		}

@@ -231,7 +231,7 @@ func (h HandIn) Record(ctx context.Context, content *string) (HandInResponse, bo
 	var doc *trace.Document
 	var handed, skipped bool
 	if exists {
-		docs, err := trace.Read[trace.Document](repository, stream)
+		docs, err := trace.Documents(repository, stream, false)
 		if err != nil {
 			return h.Failed("reading")
 		}

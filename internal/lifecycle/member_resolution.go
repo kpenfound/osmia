@@ -52,7 +52,7 @@ func MemberEvidenceFrom(docs []trace.Document) (MemberEvidence, error) {
 	return e, nil
 }
 func ReadMemberEvidence(repo *trace.Repository, stream config.WorkstreamID) (MemberEvidence, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return MemberEvidence{}, err
 	}

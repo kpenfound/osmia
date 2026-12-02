@@ -82,7 +82,7 @@ type EdgeObservation struct {
 // the document revision it holds (0 when none is recorded yet) and when it
 // was recorded.
 func EdgeObservationAt(repo *trace.Repository, stream config.WorkstreamID) (EdgeObservation, int, time.Time, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, EdgeObservationDocument)
 	if err != nil {
 		return EdgeObservation{}, 0, time.Time{}, err
 	}
