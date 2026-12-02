@@ -297,8 +297,15 @@ func (s *Controller) presentDelivery(ctx context.Context, project config.Project
 	if len(published) > 0 {
 		publication = &published[len(published)-1]
 	}
+	finished, err := OwnPullRequestFinished(repository, stream)
+	if err != nil {
+		return DeliveryPresentation{}, &APIError{Code: Internal, Message: "cannot read pull request outcome"}
+	}
+	if finished && feature.Value != DeliveredState {
+		return DeliveryPresentation{}, &APIError{Code: Conflict, Message: "the current pull request is finished; any unpublished work is retained"}
+	}
 	maintenance := false
-	if feature.Value == DeliveredState {
+	if feature.Value == DeliveredState && !finished {
 		maintenance, err = s.UpstreamDeliveryPending(repository, s.About(repository), stream)
 		if err != nil {
 			return DeliveryPresentation{}, &APIError{Code: Internal, Message: "cannot read dependency integration"}
@@ -545,6 +552,9 @@ func (s *Controller) ApproveDeliveryBy(ctx context.Context, raw string, req Deli
 // DeliveryGate checks the approval against the current review and the exact
 // description publication proposes to send.
 func (s *Controller) DeliveryGate(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, description string) (DeliveryApproval, string, error) {
+	if finished, err := OwnPullRequestFinished(repository, stream); err != nil || finished {
+		return DeliveryApproval{}, "the current pull request is finished; it will not be updated or marked ready", err
+	}
 	if privateCheckTrace(description) {
 		return DeliveryApproval{}, "pull request descriptions must not include private Dagger Cloud trace links", nil
 	}

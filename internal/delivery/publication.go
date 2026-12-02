@@ -386,6 +386,13 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 		return coreadapter.OperationResult{}, errors.New("the project is not active")
 	}
 	client := p.S.PullRequests
+	observed, settled, err := p.observePublication(ctx, stream, in)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if settled != nil {
+		return *settled, nil
+	}
 	if !pulls.Credentialed(client) {
 		return coreadapter.OperationResult{}, ErrNoPullRequestCredential
 	}
@@ -421,7 +428,7 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 		return p.Refuse(ctx, stream, in, "publication requires a fresh delivery maintenance review of its current base")
 	}
 	if !in.Maintenance {
-		return p.MarkReady(ctx, stream, op, in, approval, report, cfg)
+		return p.markReady(ctx, stream, op, in, approval, report, cfg, observed)
 	}
 	g, err := featureWorkspaces(cfg, p.Repository).Of(stream)
 	if err != nil {
@@ -490,12 +497,19 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 	if exists && tip != published && !slices.ContainsFunc(prior, func(d DeliveryPublication) bool { return d.Commit == tip && d.Branch == branch && d.Fork == in.Fork }) {
 		return p.Refuse(ctx, stream, in, fmt.Sprintf("feature branch %s of %s is at %s, which no publication of this workstream pushed", branch, in.Fork, tip))
 	}
-	before, err := client.Find(ctx, in.Upstream, in.Fork, branch)
-	if err != nil {
-		return coreadapter.OperationResult{}, err
+	var before []pulls.PullRequest
+	if observed != nil && observed.identity.Upstream == in.Upstream && observed.identity.Fork == in.Fork && observed.identity.Branch == branch {
+		before = observed.prs
+	} else {
+		before, err = client.Find(ctx, in.Upstream, in.Fork, branch)
+		if err != nil {
+			return coreadapter.OperationResult{}, err
+		}
 	}
-	if err := RecordOwnPullRequestOutcomeFromFind(ctx, p.Repository, p.S.Now(), stream, op.ID, OwnPullRequestNumber(in, prior), before); err != nil {
+	if result, err := p.reconcileCurrentPublicationFind(ctx, stream, in, before); err != nil {
 		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
 	}
 	if in.Retarget != nil && len(before) == 0 {
 		return p.Refuse(ctx, stream, in, "the delivered pull request is missing")
@@ -523,6 +537,11 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
+	if result, err := p.reconcileCurrentPublicationFind(ctx, stream, in, found); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
 	if len(found) == 1 && pullRequestHeadBehind(found[0], in, branch, title, approval.Description, published, prior) {
 		return coreadapter.OperationResult{}, fmt.Errorf("pull request #%d of %s is still at %s after %s was pushed to %s", found[0].Number, in.Upstream, found[0].HeadCommit, published, branch)
 	}
@@ -537,8 +556,14 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			if err := p.S.Step("publish-retargeting"); err != nil {
 				return coreadapter.OperationResult{}, err
 			}
-			if _, err := client.Update(ctx, in.Upstream, in.Retarget.Number, pulls.Update{Base: in.Base, Title: title, Body: approval.Description}); err != nil {
+			updated, writeErr := client.Update(ctx, in.Upstream, in.Retarget.Number, pulls.Update{Base: in.Base, Title: title, Body: approval.Description})
+			if err := p.S.Step("publish-retarget-response"); err != nil {
 				return coreadapter.OperationResult{}, err
+			}
+			if result, err := p.reconcileCurrentPublicationWrite(ctx, stream, in, updated, writeErr); err != nil {
+				return coreadapter.OperationResult{}, err
+			} else if result != nil {
+				return *result, nil
 			}
 			if err := p.S.Step("publish-retargeted"); err != nil {
 				return coreadapter.OperationResult{}, err
@@ -565,14 +590,24 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			return coreadapter.OperationResult{}, fmt.Errorf("cannot verify pull request from %s:%s after creation", in.Fork, branch)
 		}
 	}
+	if result, err := p.reconcileCurrentPublicationFind(ctx, stream, in, found); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
 	if len(found) != 1 || !MatchingPublicationPR(found[0], in, branch, title, approval.Description, published) {
 		return p.RefusePR(ctx, stream, in, branch, published, found)
 	}
 	pr := found[0]
 	if !in.Draft && pr.Draft {
-		ready, err := client.Ready(ctx, in.Upstream, pr.Number)
-		if err != nil {
+		ready, writeErr := client.Ready(ctx, in.Upstream, pr.Number)
+		if err := p.S.Step("publish-ready-response"); err != nil {
 			return coreadapter.OperationResult{}, err
+		}
+		if result, err := p.reconcileCurrentPublicationWrite(ctx, stream, in, ready, writeErr); err != nil {
+			return coreadapter.OperationResult{}, err
+		} else if result != nil {
+			return *result, nil
 		}
 		if err := p.S.Step("publish-ready"); err != nil {
 			return coreadapter.OperationResult{}, err
@@ -588,15 +623,24 @@ func (p *Publisher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 // review and records the workstream delivered with the approval. It pushes
 // nothing and opens no pull request: a reviewed commit with no recorded push is
 // refused with that reason, so it only ever acts on a pushed and watched
-// commit. The pull request must be open, against the pushed base and at the
-// pushed commit. When a merge-order dependency has
-// not merged it changes nothing on the pull request, which stays a draft, and
+// commit. An open pull request must match the pushed base and commit.
+// A finished current pull request is reconciled without further host writes.
+// When a merge-order dependency has not merged it changes nothing on the pull request, which stays a draft, and
 // records the workstream delivered with the approval applied: the merge calls
 // for a dependency update and a fresh review of the delivered workstream, and
 // the owner's fresh approval then marks the pull request ready. A restart
 // repeats only what the pull request does not show yet, so the description is
 // updated and the pull request marked ready once.
 func (p *Publisher) MarkReady(ctx context.Context, stream config.WorkstreamID, op coreadapter.Operation, in PublishInput, approval DeliveryApproval, report FinalReport, cfg *config.Config) (coreadapter.OperationResult, error) {
+	if result, err := p.Outcome(stream, in.Approval); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
+	return p.markReady(ctx, stream, op, in, approval, report, cfg, nil)
+}
+
+func (p *Publisher) markReady(ctx context.Context, stream config.WorkstreamID, op coreadapter.Operation, in PublishInput, approval DeliveryApproval, report FinalReport, cfg *config.Config, observed *publicationObservation) (coreadapter.OperationResult, error) {
 	client := p.S.PullRequests
 	if report.Upstream == nil {
 		return p.Refuse(ctx, stream, in, "final review records no delivery base")
@@ -611,37 +655,29 @@ func (p *Publisher) MarkReady(ctx context.Context, stream config.WorkstreamID, o
 	if !found {
 		return p.Refuse(ctx, stream, in, fmt.Sprintf("final review %d records no push of the reviewed commit %s to a pull request, so there is no draft pull request whose checks were watched; nothing was pushed, opened or marked ready. The final review pushes and watches the commit, and waits for a GitHub credential when the service was started without GITHUB_TOKEN", report.Review, report.Commit))
 	}
-	prs, err := client.Find(ctx, push.Upstream, push.Fork, push.Branch)
-	if err != nil {
-		return coreadapter.OperationResult{}, err
-	}
-	i := slices.IndexFunc(prs, func(pr pulls.PullRequest) bool { return pr.Number == push.PullRequest })
-	if i < 0 {
-		return p.Refuse(ctx, stream, in, fmt.Sprintf("pull request #%d of %s is missing", push.PullRequest, push.Upstream))
-	}
-	pr := prs[i]
 	identity := DeliveryPublication{PullRequest: push.PullRequest, Upstream: push.Upstream, Fork: push.Fork, Branch: push.Branch}
-	tx, err := p.mergedReadyTransaction(stream, in, pr)
+	var prs []pulls.PullRequest
+	if observed != nil && sameOwnPullRequest(observed.identity, identity) {
+		prs = observed.prs
+	} else {
+		if result, err := p.reconcileRecordedPublication(ctx, stream, in, identity); err != nil {
+			return coreadapter.OperationResult{}, err
+		} else if result != nil {
+			return *result, nil
+		}
+		prs, err = client.Find(ctx, push.Upstream, push.Fork, push.Branch)
+		if err != nil {
+			return coreadapter.OperationResult{}, err
+		}
+	}
+	current, settled, err := p.reconcilePublicationFind(ctx, stream, in, identity, prs)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
-	reconciled, err := p.S.ReconcileOwnPullRequest(ctx, p.Repository, stream, identity, &pr, tx)
-	if err != nil {
-		return coreadapter.OperationResult{}, err
+	if settled != nil {
+		return *settled, nil
 	}
-	if reconciled.Finished() {
-		if reconciled.Delivered {
-			return p.recordMergedReady(ctx, stream, in, pr)
-		}
-		reason := fmt.Sprintf("pull request #%d is %s; it will not be changed", pr.Number, reconciled.Disposition)
-		if reconciled.Discrepancy != "" {
-			reason += ": " + reconciled.Discrepancy
-		}
-		return p.refuse(ctx, stream, in, reason, reason)
-	}
-	if reconciled.Disposition == OwnPullRequestStale {
-		return p.refuse(ctx, stream, in, "the observed pull request is not the current delivery", "The publication was not applied because its pull request is not the current delivery.")
-	}
+	pr := *current
 	if pr.HeadCommit != push.Commit {
 		pushes, err := Pushes(p.Repository, stream)
 		if err != nil {
@@ -664,16 +700,29 @@ func (p *Publisher) MarkReady(ctx context.Context, stream config.WorkstreamID, o
 	}
 	title, description := approval.Title, approval.Description
 	if pr.Title != title || pr.Body != description {
-		if _, err := client.Update(ctx, push.Upstream, pr.Number, pulls.Update{Base: pr.Base, Title: title, Body: description}); err != nil {
+		updated, writeErr := client.Update(ctx, push.Upstream, pr.Number, pulls.Update{Base: pr.Base, Title: title, Body: description})
+		if err := p.S.Step("ready-update-response"); err != nil {
 			return coreadapter.OperationResult{}, err
 		}
+		if result, err := p.reconcilePublicationWrite(ctx, stream, in, identity, updated, writeErr); err != nil {
+			return coreadapter.OperationResult{}, err
+		} else if result != nil {
+			return *result, nil
+		}
+		pr = updated
 		if err := p.S.Step("ready-described"); err != nil {
 			return coreadapter.OperationResult{}, err
 		}
 	}
 	if pr.Draft {
-		if _, err := client.Ready(ctx, push.Upstream, pr.Number); err != nil {
+		ready, writeErr := client.Ready(ctx, push.Upstream, pr.Number)
+		if err := p.S.Step("ready-response"); err != nil {
 			return coreadapter.OperationResult{}, err
+		}
+		if result, err := p.reconcilePublicationWrite(ctx, stream, in, identity, ready, writeErr); err != nil {
+			return coreadapter.OperationResult{}, err
+		} else if result != nil {
+			return *result, nil
 		}
 		if err := p.S.Step("ready-marked"); err != nil {
 			return coreadapter.OperationResult{}, err
@@ -925,16 +974,29 @@ func (p *Publisher) deliver(ctx context.Context, stream config.WorkstreamID, in 
 	return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, nil
 }
 
-// Refuse records why the approval was refused, tells the manager, and
-// returns the refusal as the operation's result. The workstream stays
-// assembled; approving again asks for another application.
+// Refuse records why the approval was refused and tells the manager.
+// A finished pull request receives a terminal notice. An open pull request
+// can be approved again to request another application.
 func (p *Publisher) Refuse(ctx context.Context, stream config.WorkstreamID, in PublishInput, reason string) (coreadapter.OperationResult, error) {
+	if finished, err := OwnPullRequestFinished(p.Repository, stream); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if finished {
+		body := "The current pull request is finished and will not be changed. The publication was not applied: " + reason
+		return p.refuse(ctx, stream, in, body, body)
+	}
+
 	recorded := fmt.Sprintf("owner approval %d was not applied: %s", in.Approval, reason)
 	body := fmt.Sprintf("The pull request was not marked ready for review: %s. The workstream stays assembled until the owner marks it ready again.", reason)
 	return p.refuse(ctx, stream, in, recorded, body)
 }
 
 func (p *Publisher) refuse(ctx context.Context, stream config.WorkstreamID, in PublishInput, recorded, body string) (coreadapter.OperationResult, error) {
+	if result, err := p.Outcome(stream, in.Approval); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
+
 	transition, _ := PublishIDs(in.Approval)
 	id := transition + "-refused"
 	state, err := p.Repository.Workflow(stream, PublicationSubject)

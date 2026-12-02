@@ -232,6 +232,7 @@ func TestSameRepositoryMaintenanceRefusesExternalPREdits(t *testing.T) {
 			p := sameRepositoryMaintenance(t)
 			approveMaintenance(t, p)
 			before, _ := p.ForkBranch(t)
+			original := p.Pulls.Prs[0]
 			switch change {
 			case "body":
 				p.Pulls.Prs[0].Body = "external edit"
@@ -244,8 +245,15 @@ func TestSameRepositoryMaintenanceRefusesExternalPREdits(t *testing.T) {
 			case "missing":
 				p.Pulls.Prs = []pulls.PullRequest{}
 			}
-			result, err := p.Publisher().Apply(context.Background(), fixturekit.ActionOperation(t, p.Repository, p.Stream, lifecycle.PublishUpstreamAction))
-			fixturekit.Must(t, err)
+			op := fixturekit.ActionOperation(t, p.Repository, p.Stream, lifecycle.PublishUpstreamAction)
+			result, err := p.Publisher().Apply(context.Background(), op)
+			if change == "missing" {
+				if err == nil || result.Outcome != "" {
+					t.Fatalf("unavailable pull request settled publication: %+v %v", result, err)
+				}
+			} else {
+				fixturekit.Must(t, err)
+			}
 			after, _ := p.ForkBranch(t)
 			if result.Outcome == "succeeded" || before != after || p.Pulls.Updates != 0 {
 				t.Fatalf("unsafe publication: %+v", result)
@@ -265,6 +273,20 @@ func TestSameRepositoryMaintenanceRefusesExternalPREdits(t *testing.T) {
 			default:
 				if revision != 0 {
 					t.Fatalf("own-PR outcome recorded without a merged or closed pull request: %+v revision %d", outcome, revision)
+				}
+			}
+			if change == "missing" {
+				p.Reopen(t)
+				in, err := delivery.DecodePublish(op)
+				fixturekit.Must(t, err)
+				if settled, err := (&delivery.Publisher{Repository: p.Repository}).Outcome(p.Stream, in.Approval); err != nil || settled != nil {
+					t.Fatalf("unavailable publication was permanently recorded: %+v %v", settled, err)
+				}
+				p.Pulls.Prs = []pulls.PullRequest{original}
+				result, err := p.Publisher().Apply(context.Background(), op)
+				fixturekit.Must(t, err)
+				if result.Outcome != "succeeded" || p.Pulls.Updates != 1 {
+					t.Fatalf("available pull request did not resume publication: %+v", result)
 				}
 			}
 		})

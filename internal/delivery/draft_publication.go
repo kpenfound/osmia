@@ -247,7 +247,15 @@ func (a *FinalReviewer) PublishDraft(ctx context.Context, cfg *config.Config, st
 		current = found[0]
 	}
 	if outcome, finished := PullRequestOutcomeOf(current); finished {
-		if err := RecordOwnPullRequestOutcome(ctx, a.Repository, a.S.Now(), stream, op.ID, current.Number, outcome); err != nil {
+		identity, found, err := CurrentOwnPublication(a.Repository, stream)
+		if err != nil {
+			return "", err
+		}
+		if found {
+			if _, err := a.S.ReconcileOwnPullRequest(ctx, a.Repository, stream, identity, &current); err != nil {
+				return "", err
+			}
+		} else if err := recordOwnPullRequestObservation(ctx, a.Repository, a.S.Now(), stream, op.ID, current); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("pull request #%d of %s is %s, and %s was pushed to %s before that was seen", current.Number, upstream, outcome, published, branch), nil
@@ -288,21 +296,34 @@ func (a *FinalReviewer) OwnPullRequest(ctx context.Context, client pulls.Client,
 	}
 	number := 0
 	if hasRecord {
+		if recorded.Upstream != upstream || recorded.Fork != fork || recorded.Branch != branch {
+			return nil, "the recorded pull request belongs to a different publication target, so nothing was pushed", nil
+		}
 		number = recorded.PullRequest
 	}
-	if err := RecordOwnPullRequestOutcomeFromFind(ctx, a.Repository, a.S.Now(), stream, cause, number, found); err != nil {
-		return nil, "", err
-	}
 	if number > 0 {
-		i := slices.IndexFunc(found, func(p pulls.PullRequest) bool { return p.Number == number })
-		if i < 0 {
-			return nil, fmt.Sprintf("pull request #%d of %s is missing", number, upstream), nil
+		var pr *pulls.PullRequest
+		if i := slices.IndexFunc(found, func(p pulls.PullRequest) bool { return p.Number == number }); i >= 0 {
+			pr = &found[i]
 		}
-		pr := found[i]
-		if outcome, finished := PullRequestOutcomeOf(pr); finished {
-			return nil, fmt.Sprintf("pull request #%d of %s is %s, so nothing was pushed to it", pr.Number, upstream, outcome), nil
+		reconciled, err := a.S.ReconcileOwnPullRequest(ctx, a.Repository, stream, recorded, pr)
+		if err != nil {
+			return nil, "", err
 		}
-		return &pr, "", nil
+		if reconciled.Finished() {
+			reason := fmt.Sprintf("pull request #%d of %s is %s, so nothing was pushed to it", number, upstream, reconciled.Disposition)
+			if reconciled.Discrepancy != "" {
+				reason += ": " + reconciled.Discrepancy
+			}
+			return nil, reason, nil
+		}
+		if pr == nil {
+			return nil, "", fmt.Errorf("pull request #%d of %s is unavailable; publication will retry", number, upstream)
+		}
+		if reconciled.Disposition == OwnPullRequestStale {
+			return nil, "the observed pull request is not the current delivery", nil
+		}
+		return pr, "", nil
 	}
 	pr, reason := adoptablePullRequest(found, fork, base, branch)
 	return pr, reason, nil

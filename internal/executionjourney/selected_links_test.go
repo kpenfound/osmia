@@ -1,6 +1,9 @@
 package executionjourney
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,10 +13,9 @@ import (
 	"github.com/kpenfound/agentcore/jev/jevtest"
 	"github.com/kpenfound/agentcore/jev/systemone"
 	checkrun "github.com/kpenfound/osmia/internal/checks"
-	"github.com/kpenfound/osmia/internal/config"
-	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/daggerfixture"
+	"github.com/kpenfound/osmia/internal/servicetest/journey"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -24,16 +26,20 @@ func TestSessionSelectedLinksReachDagger(t *testing.T) {
 		t.Run(string(rune('0'+picks)), func(t *testing.T) {
 			links := []string{fixturekit.SmartPackageA, daggerfixture.TestB}
 			cli := daggerfixture.Install(t, daggerfixture.Config{Links: append(slices.Clone(links), daggerfixture.Version)})
-			s, c, _, project, stream, _, _ := newSessionControlsFixture(t)
-			inspect := service.InspectForTest(s.Core())
-			inspect.SetReviewChecks(nil)
 			score := .9
 			if picks > 0 {
 				score = .4
 			}
 			p := &jevtest.Provider{Results: []jevtest.Result{{Response: systemone.Response{Model: "stub", Answers: map[string]systemone.Answer{"check-0": jevtest.Noul(score), "check-1": jevtest.Noul(score - .1), "check-2": jevtest.Noul(.01)}}}}}
-			settings := config.Jev{URL: config.DefaultJevURL, Model: config.DefaultJevModel, APIKeyEnv: config.DefaultJevAPIKeyEnv, Timeout: "1s", CheckThreshold: .5, CheckFallbackPicks: picks}
-			inspect.SetJudge(&jev.Judge{Config: func() config.Jev { return settings }, Provider: p.Factory(), Getenv: func(string) string { return "key" }, Now: s.Now})
+			t.Setenv("OSMIA_TEST_SELECTED_LINKS_JEV_KEY", "key")
+			s, c, _, project, stream, _, _ := newSessionControlsFixture(t, func(opts *journey.Options) {
+				opts.JevProvider = p.Factory()
+				opts.ReviewChecks = checkrun.DaggerChecks{}
+				path := filepath.Join(opts.Config.Root, "config.toml")
+				top, err := os.ReadFile(path)
+				fixturekit.Must(t, err)
+				fixturekit.Must(t, os.WriteFile(path, fmt.Appendf(top, "\n[jev]\napi_key_env = \"OSMIA_TEST_SELECTED_LINKS_JEV_KEY\"\ncheck_threshold = 0.5\ncheck_fallback_picks = %d\n", picks), 0600))
+			})
 			run, err := c.SessionCheck(t.Context(), stream)
 			fixturekit.Must(t, err)
 			if run.Status != checkrun.ChecksPassed || run.Kind != "smart" || !slices.Equal(run.Selection.Links, links) || !slices.Equal(run.Checks, links) || run.Selection.FallbackPicks != picks || len(p.Requests()) != 1 {
