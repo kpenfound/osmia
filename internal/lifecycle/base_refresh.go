@@ -3,11 +3,13 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/ghlog"
 	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -94,20 +96,30 @@ func (b *BaseRefresher) Pass(ctx context.Context) error {
 		if state.Value == AbandonedState {
 			continue
 		}
+		ownOnly := dependency.Base == ""
 		if state.Value == DeliveredState {
-			finished, err := ownPullRequestFinished(b.Repository, stream)
+			recorded, err := delivery.RecordedOwnPullRequest(b.Repository, stream)
 			if err != nil {
 				return err
 			}
-			if finished {
+			if recorded.Reconciled {
+				if recorded.Discrepancy != "" {
+					identity, _, err := delivery.CurrentOwnPublication(b.Repository, stream)
+					if err != nil {
+						return err
+					}
+					if _, err := b.S.reconcileOwnPullRequest(ctx, b.Repository, stream, identity, nil); err != nil {
+						return err
+					}
+				}
 				continue
 			}
+			ownOnly = ownOnly || recorded.Finished()
 		}
 		observeOwn, err := b.ObserveDeliveredMember(stream, state.Value)
 		if err != nil {
 			return err
 		}
-		ownOnly := dependency.Base == ""
 		observed, revision, err := BaseObservationAt(b.Repository, stream)
 		if err != nil {
 			return err
@@ -210,19 +222,28 @@ func (b *BaseRefresher) Apply(ctx context.Context, op coreadapter.Operation) (co
 		return coreadapter.OperationResult{}, err
 	}
 	ctx = ghlog.WithScope(ctx, ghlog.Scope{Project: string(b.Repository.Project()), Workstream: string(in.Workstream)})
-	result, done, lookupErr := b.CheckOwnPullRequest(ctx, in, op)
-	if lookupErr != nil {
-		return coreadapter.OperationResult{}, lookupErr
-	}
-	if in.OwnOnly && !done {
-		reason := OwnPullRequestOpenReason
-		if err := ctx.Err(); err != nil {
-			return coreadapter.OperationResult{}, err
+	if !in.OwnOnly && b.S.MaintenanceBoundary != nil {
+		reason, err := b.S.MaintenanceBoundary(ctx, b.Repository, in.Workstream)
+		if err != nil {
+			return b.maintenanceObservationFailure(ctx, in, op, err)
 		}
-		return b.CompleteOwnObservation(ctx, in, op, reason)
-	}
-	if done {
-		return result, nil
+		if reason != "" {
+			return b.CompleteOwnObservation(ctx, in, op, reason)
+		}
+	} else {
+		result, done, lookupErr := b.CheckOwnPullRequest(ctx, in, op)
+		if lookupErr != nil {
+			return coreadapter.OperationResult{}, lookupErr
+		}
+		if done {
+			return result, nil
+		}
+		if in.OwnOnly {
+			if err := ctx.Err(); err != nil {
+				return coreadapter.OperationResult{}, err
+			}
+			return b.CompleteOwnObservation(ctx, in, op, OwnPullRequestOpenReason)
+		}
 	}
 	cfg := b.S.About(b.Repository)
 	g, err := featureWorkspaces(cfg, b.Repository).Of(in.Workstream)
@@ -274,15 +295,11 @@ func (b *BaseRefresher) Apply(ctx context.Context, op coreadapter.Operation) (co
 	return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, nil
 }
 
-// CheckOwnPullRequest looks up a delivered workstream's own pull request
-// once, before resolveBase's upstream fetch and the parent's PR lookup, and
-// durably records a merged or closed outcome. done is true only
-// when it recorded the outcome; the caller then ends the run without
-// calling resolveBase. An open PR, an outcome already recorded for the
-// Current PR, a recorded integration outside own-only observation,
-// a workstream with no PR of its own,
-// or no PullRequests client all skip the lookup, so the run continues as it
-// did before this check existed.
+// CheckOwnPullRequest observes a delivered stream's current own PR before
+// dependency lookup. Shared delivery reconciliation records terminal evidence
+// and current-work coverage. Classified terminal identities need no host call;
+// missing and failed observations remain retryable at the configured cadence.
+// done reports whether this operation's own observation has settled.
 func (b *BaseRefresher) CheckOwnPullRequest(ctx context.Context, in BaseRefreshInput, op coreadapter.Operation) (coreadapter.OperationResult, bool, error) {
 	feature, err := b.Repository.Workflow(in.Workstream, trace.FeatureSubject)
 	if err != nil || feature.Value != DeliveredState {
@@ -292,8 +309,17 @@ func (b *BaseRefresher) CheckOwnPullRequest(ctx context.Context, in BaseRefreshI
 	if err != nil || !hasPR {
 		return coreadapter.OperationResult{}, false, err
 	}
-	if finished, err := ownPullRequestFinished(b.Repository, in.Workstream); err != nil || finished {
+	recorded, err := delivery.RecordedOwnPullRequest(b.Repository, in.Workstream)
+	if err != nil {
 		return coreadapter.OperationResult{}, false, err
+	}
+	if recorded.Reconciled {
+		outcome, _, err := delivery.OwnPullRequestOutcomeAt(b.Repository, in.Workstream)
+		if err != nil {
+			return coreadapter.OperationResult{}, false, err
+		}
+		result, err := b.CompleteOwnPullRequestOutcome(ctx, in, op, outcome.PullRequest, outcome.Outcome, outcome.MergeCommit)
+		return result, true, err
 	}
 	observed, revision, err := BaseObservationAt(b.Repository, in.Workstream)
 	if err != nil {
@@ -325,23 +351,27 @@ func (b *BaseRefresher) CheckOwnPullRequest(ctx context.Context, in BaseRefreshI
 		if pr.Number != publication.PullRequest {
 			continue
 		}
-		outcome, finished := pullRequestOutcomeOf(pr)
-		if !finished {
-			return coreadapter.OperationResult{}, false, nil
+		if _, terminal := delivery.PullRequestOutcomeOf(pr); terminal {
+			if err := b.S.Step("own-pr-outcome-found"); err != nil {
+				return coreadapter.OperationResult{}, false, err
+			}
 		}
-		if err := b.S.Step("own-pr-outcome-found"); err != nil {
+		reconciled, err := b.S.reconcileOwnPullRequest(ctx, b.Repository, in.Workstream, publication, &pr)
+		if err != nil {
 			return coreadapter.OperationResult{}, false, err
 		}
-		result, err := b.CompleteOwnPullRequestOutcome(ctx, in, op, publication.PullRequest, outcome, pr.MergeCommit)
+		if !reconciled.Finished() {
+			return coreadapter.OperationResult{}, false, nil
+		}
+		result, err := b.CompleteOwnPullRequestOutcome(ctx, in, op, publication.PullRequest, string(reconciled.Disposition), pr.MergeCommit)
 		return result, true, err
 	}
 	return coreadapter.OperationResult{}, false, nil
 }
 
-// CompleteOwnPullRequestOutcome records, in one commit, the own-PR outcome
-// Document and the base-refresh's completing "checked" transition, so a
-// restart between the lookup and this commit re-looks-up the pull request
-// and still yields one recorded outcome.
+// CompleteOwnPullRequestOutcome settles a base-refresh's terminal observation
+// with one checked transition and notice. It retains shared reconciliation's
+// outcome provenance and includes an outcome revision only when needed.
 func (b *BaseRefresher) CompleteOwnPullRequestOutcome(ctx context.Context, in BaseRefreshInput, op coreadapter.Operation, pr int, outcome string, mergeCommit ...string) (coreadapter.OperationResult, error) {
 	at := b.S.Now()
 	doc, ok, err := ownPullRequestOutcomeDocumentFor(b.Repository, in.Workstream, at, op.ID, pr, outcome, mergeCommit...)
@@ -355,8 +385,8 @@ func (b *BaseRefresher) CompleteOwnPullRequestOutcome(ctx context.Context, in Ba
 	reason := fmt.Sprintf("pull request #%d is %s; the workstream's own pull request outcome is recorded and this check makes no further remote call", pr, outcome)
 	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: fmt.Sprintf("base-refresh-%d-checked", in.Check), Revision: 1, Project: b.Repository.Project(), Workstream: in.Workstream, At: at, Actor: foremanActor, Cause: op.ID}
 	tx := trace.Transaction{ExpectedVersion: state.Version, Transition: trace.Transition{Header: h, Subject: BaseRefreshAction, From: state.Value, To: "checked", Reason: reason}}
+	tx.Events = []trace.Event{trace.Notice(h.ID, "base", reason)}
 	if ok {
-		tx.Events = []trace.Event{trace.Notice(h.ID, "base", reason)}
 		_, err = b.Repository.RecordDocumentsWith(ctx, []trace.Document{doc}, tx)
 	} else {
 		_, err = b.Repository.Transact(ctx, tx)
@@ -439,29 +469,14 @@ func UpstreamDeliveryPending(repo *trace.Repository, cfg *config.Config, stream 
 	return WorkgroupEdgePending(repo, stream)
 }
 
-// ObserveDeliveredMember extends own-PR observation to workgroup members whose
-// dependency maintenance has nothing left to observe.
+// ObserveDeliveredMember reports whether a delivered workstream has its own
+// pull request to observe, independently of membership and dependencies.
 func (b *BaseRefresher) ObserveDeliveredMember(stream config.WorkstreamID, state string) (bool, error) {
 	if state != DeliveredState {
 		return false, nil
 	}
 	_, found, err := currentOwnPublication(b.Repository, stream)
-	if err != nil || !found {
-		return false, err
-	}
-	id, err := b.Repository.CrossRepoWorkgroupOf(stream)
-	if err != nil {
-		return false, err
-	}
-	if id != "" {
-		return true, nil
-	}
-	groups, _, err := trace.Workgroups(b.Repository)
-	if err != nil {
-		return false, err
-	}
-	_, found = trace.WorkgroupOf(groups, stream)
-	return found, nil
+	return found, err
 }
 func (b *BaseRefresher) CompleteOwnObservation(ctx context.Context, in BaseRefreshInput, op coreadapter.Operation, reason string) (coreadapter.OperationResult, error) {
 	state, err := b.Repository.Workflow(in.Workstream, BaseRefreshAction)
@@ -471,4 +486,22 @@ func (b *BaseRefresher) CompleteOwnObservation(ctx context.Context, in BaseRefre
 	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: fmt.Sprintf("base-refresh-%d-checked", in.Check), Revision: 1, Project: b.Repository.Project(), Workstream: in.Workstream, At: b.S.Now(), Actor: foremanActor, Cause: op.ID}
 	_, err = b.Repository.Transact(ctx, trace.Transaction{ExpectedVersion: state.Version, Transition: trace.Transition{Header: h, Subject: BaseRefreshAction, From: state.Value, To: "checked", Reason: reason}})
 	return coreadapter.OperationResult{Outcome: "succeeded", Evidence: reason}, err
+}
+
+func (b *BaseRefresher) maintenanceObservationFailure(ctx context.Context, in BaseRefreshInput, op coreadapter.Operation, failure error) (coreadapter.OperationResult, error) {
+	if ctx.Err() != nil || !errors.Is(failure, delivery.ErrMaintenanceObservationUnavailable) {
+		return coreadapter.OperationResult{}, failure
+	}
+	feature, err := b.Repository.Workflow(in.Workstream, trace.FeatureSubject)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	observe, err := b.ObserveDeliveredMember(in.Workstream, feature.Value)
+	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if observe {
+		return b.CompleteOwnObservation(ctx, in, op, "Own pull request observation is unavailable; retry on the next cadence: "+failure.Error())
+	}
+	return coreadapter.OperationResult{}, failure
 }

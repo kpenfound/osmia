@@ -20,6 +20,16 @@ import (
 
 func TestAutoArchiveSoloWorkstreamAndItsConversationUntilCleanup(t *testing.T) {
 	t.Parallel()
+	testAutoArchiveSolo(t, true)
+}
+
+func TestAutoArchiveUngroupedWorkstreamAndItsConversationUntilCleanup(t *testing.T) {
+	t.Parallel()
+	testAutoArchiveSolo(t, false)
+}
+
+func testAutoArchiveSolo(t *testing.T, grouped bool) {
+	t.Helper()
 	ctx := context.Background()
 	opts, clone := journey.ProjectFixture(t)
 	host := &branchLookups{FakePulls: &fixturekit.FakePulls{}}
@@ -33,17 +43,32 @@ func TestAutoArchiveSoloWorkstreamAndItsConversationUntilCleanup(t *testing.T) {
 	repo := s.Sole().Repository
 	member := config.WorkstreamID("w_00000000000000000000000000000992")
 	fixturekit.Must(t, repo.CreateWorkstream(ctx, member, s.Now(), intake.OwnerActor))
-	_, err = trace.CreateWorkgroup(ctx, repo, []config.WorkstreamID{member}, s.Now(), intake.OwnerActor, "fixture")
-	fixturekit.Must(t, err)
-	publication := api.DeliveryPublication{Status: delivery.PublicationOpened, Upstream: "owner/osmia", Fork: "owner/fork", Base: "main", Branch: intake.FeatureBranch(member), Commit: "feature-tip", PullRequest: 7, URL: "https://github.com/owner/osmia/pull/7"}
+	if grouped {
+		_, err = trace.CreateWorkgroup(ctx, repo, []config.WorkstreamID{member}, s.Now(), intake.OwnerActor, "fixture")
+		fixturekit.Must(t, err)
+	} else {
+		groups, _, err := trace.Workgroups(repo)
+		fixturekit.Must(t, err)
+		group, err := repo.CrossRepoWorkgroupOf(member)
+		fixturekit.Must(t, err)
+		base, err := repo.WorkstreamBase(member)
+		fixturekit.Must(t, err)
+		if len(groups) != 0 || group != "" || base.Base != "" {
+			t.Fatalf("standalone fixture has membership or dependency: groups=%v cross-repo=%s base=%+v", groups, group, base)
+		}
+	}
+	fixturekit.Git(t, clone, "-C", clone, "-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "--allow-empty", "-m", "Published feature")
+	fixturekit.Git(t, clone, "-C", clone, "branch", intake.FeatureBranch(member), "HEAD")
+	tip := fixturekit.Git(t, clone, "-C", clone, "rev-parse", "HEAD")
+	publication := api.DeliveryPublication{Status: delivery.PublicationOpened, Upstream: "owner/osmia", Fork: "owner/fork", Base: "main", Branch: intake.FeatureBranch(member), Commit: tip, PullRequest: 7, URL: "https://github.com/owner/osmia/pull/7"}
 	journey.ResolutionDocument(t, repo, member, delivery.PublicationDocument, delivery.PublicationPath, publication)
+	host.Mu.Lock()
+	host.Prs = append(host.Prs, mergedPullRequest(publication, "solo-merge"))
+	host.Mu.Unlock()
 	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "delivered", Revision: 1, Project: added.Project.ID, Workstream: member, At: s.Now(), Actor: intake.OwnerActor, Cause: "fixture"}
 	_, err = repo.SetFeatureState(ctx, h, intake.DeliveredState, "pull request published")
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, s.RefreshRuntime())
-	host.Mu.Lock()
-	host.Prs = append(host.Prs, mergedPullRequest(publication, "solo-merge"))
-	host.Mu.Unlock()
 
 	changes, closeChanges := journey.ServiceChanges(t, s)
 	defer closeChanges()
@@ -61,7 +86,7 @@ func TestAutoArchiveSoloWorkstreamAndItsConversationUntilCleanup(t *testing.T) {
 	}
 	gate.Await(t)
 	if a.Actor != runtime.ArchiveActorManager || a.State != intake.DeliveredState || a.DeliveryLink != publication.URL || a.ResolutionEvidence != "merged" || !a.Resolved ||
-		a.Publication != (runtime.ArchivePublication{Upstream: "owner/osmia", Fork: "owner/fork", Branch: intake.FeatureBranch(member), Commit: "feature-tip", PullRequest: 7}) ||
+		a.Publication != (runtime.ArchivePublication{Upstream: "owner/osmia", Fork: "owner/fork", Branch: intake.FeatureBranch(member), Commit: tip, PullRequest: 7}) ||
 		a.MergeCommit != "solo-merge" || a.MergeReference != "owner/osmia#7" {
 		t.Fatalf("automatic archive=%+v", a)
 	}

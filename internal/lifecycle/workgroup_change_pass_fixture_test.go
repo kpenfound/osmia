@@ -233,7 +233,7 @@ func (c *changePass) scriptChangeTurns() {
 
 func (c *changePass) recordSurvivorPullRequestMerged(t *testing.T) {
 	t.Helper()
-	fixturekit.Must(t, delivery.RecordOwnPullRequestOutcome(context.Background(), c.survivorRepo(t), c.f.S.Now(), c.survivor, "owner", 7, delivery.OwnPullRequestOutcomeMerged))
+	fixturekit.OwnerResolutionDocument(t, c.survivorRepo(t), c.survivor, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath, delivery.OwnPullRequestOutcome{PullRequest: 7, Outcome: delivery.OwnPullRequestOutcomeMerged})
 }
 
 func (c *changePass) requestAndPresent(t *testing.T) {

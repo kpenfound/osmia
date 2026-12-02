@@ -53,6 +53,7 @@ func (m *MergeArchiver) Pass(ctx context.Context) error {
 		if err := m.S.Step("auto-archive-selected"); err != nil {
 			return err
 		}
+
 		_, api := m.S.ArchiveOnMerge(string(stream))
 		if api == nil {
 			m.logRefusal(stream, "")

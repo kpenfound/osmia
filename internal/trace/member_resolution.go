@@ -22,18 +22,20 @@ func MemberDocumentsActive(r *Repository, stream config.WorkstreamID) (bool, err
 }
 
 // MemberResolutionEvidence contains the facts that retire a member's documents.
-// An opened publication counts only when its own current pull request merged.
+// An own PR merge counts only with coverage of the current work records.
 type MemberResolutionEvidence struct {
 	OwnerMerge         bool
 	Publication        int
 	OutcomePullRequest int
 	Outcome            string
+	Covered            bool
 }
 
 // OwnPullRequestMerged reports that the current publication's own pull
-// request is recorded merged. An owner-recorded merge alone is not one.
+// request is recorded merged with current work coverage. An owner-recorded
+// merge alone is not one.
 func (e MemberResolutionEvidence) OwnPullRequestMerged() bool {
-	return e.Publication > 0 && e.Publication == e.OutcomePullRequest && e.Outcome == "merged"
+	return e.Publication > 0 && e.Publication == e.OutcomePullRequest && e.Outcome == "merged" && e.Covered
 }
 
 func (e MemberResolutionEvidence) Merged() bool {
@@ -53,6 +55,15 @@ func (e MemberResolutionEvidence) Resolution(state string) string {
 // MemberResolutionFrom reads the resolution fields from a document snapshot.
 // Other publication fields remain owned by the service's delivery machinery.
 func MemberResolutionFrom(docs []Document) (MemberResolutionEvidence, error) {
+	e, err := memberResolutionDocuments(docs)
+	if err != nil {
+		return e, err
+	}
+	_, _, e.Covered, err = OwnPullRequestClassification(docs)
+	return e, err
+}
+
+func memberResolutionDocuments(docs []Document) (MemberResolutionEvidence, error) {
 	var e MemberResolutionEvidence
 	latest := map[string]Document{}
 	for _, d := range docs {

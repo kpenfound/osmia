@@ -2,25 +2,29 @@ package bundle_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/bundle"
 	"github.com/kpenfound/osmia/internal/plan"
+	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
 func TestMasonActiveBundleRefusesResolvedMemberAndRetainsHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name, state, publication, outcome string
-		owner, retired                    bool
+		name, state, publication, outcome  string
+		owner, retired, covered, newerWork bool
 	}{
 		{name: "cancelled", state: "abandoned", retired: true},
 		{name: "owner merged", state: "delivered", owner: true, retired: true},
-		{name: "current merge", state: "delivered", publication: `{"status":"opened","pull_request":42}`, outcome: `{"pull_request":42,"outcome":"merged"}`, retired: true},
+		{name: "current merge", state: "delivered", publication: `{"status":"opened","pull_request":42}`, outcome: `{"pull_request":42,"outcome":"merged"}`, covered: true, retired: true},
+		{name: "unclassified merge", state: "delivered", publication: `{"status":"opened","pull_request":42}`, outcome: `{"pull_request":42,"outcome":"merged"}`},
+		{name: "new work after merge", state: "delivered", publication: `{"status":"opened","pull_request":42}`, outcome: `{"pull_request":42,"outcome":"merged"}`, covered: true, newerWork: true},
 		{name: "ready", state: "delivered", publication: `{"status":"opened","pull_request":42}`},
 		{name: "closed", state: "delivered", publication: `{"status":"opened","pull_request":42}`, outcome: `{"pull_request":42,"outcome":"closed"}`},
-		{name: "stale merge", state: "delivered", publication: `{"status":"opened","pull_request":43}`, outcome: `{"pull_request":42,"outcome":"merged"}`},
+		{name: "stale merge", state: "delivered", publication: `{"status":"opened","pull_request":43}`, outcome: `{"pull_request":42,"outcome":"merged"}`, covered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := sealed(t)
@@ -31,10 +35,17 @@ func TestMasonActiveBundleRefusesResolvedMemberAndRetainsHistory(t *testing.T) {
 			}
 			for _, d := range []trace.Document{document("final-publication", "final/publication.json", tc.publication), document("own-pull-request-outcome", "own-pull-request-outcome.json", tc.outcome)} {
 				if d.Content != "" {
+					if tc.covered && d.ID == "own-pull-request-outcome" {
+						fixturekit.ResolutionDocument(t, f.repo, first, d.ID, d.Path, json.RawMessage(d.Content), timestamp, owner)
+						continue
+					}
 					if err := f.repo.RecordDocuments(ctx, []trace.Document{d}); err != nil {
 						t.Fatal(err)
 					}
 				}
+			}
+			if tc.newerWork {
+				f.revise(t, "final-report", "final/report.json", `{"commit":"unpublished-head"}`)
 			}
 			if tc.owner {
 				if err := f.repo.RecordDocuments(ctx, []trace.Document{document("final-merge", "final/merge.json", `{}`)}); err != nil {

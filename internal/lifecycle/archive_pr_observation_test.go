@@ -71,7 +71,7 @@ func TestDesignProductionArchivedOwnPullRequestsWithoutObservers(t *testing.T) {
 				host.Mu.Lock()
 				defer host.Mu.Unlock()
 				p := publications[i]
-				host.Prs = append(host.Prs, pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork})
+				host.Prs = append(host.Prs, pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork, Base: p.Base, HeadCommit: p.Commit})
 				f.Clock.Advance(10 * time.Minute)
 			}
 			awaitFirstMerge := func() {

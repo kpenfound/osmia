@@ -202,6 +202,9 @@ func (a abandonable) Apply(ctx context.Context, op coreadapter.Operation) (corea
 			return coreadapter.OperationResult{}, err
 		}
 	}
+	if err := a.settleMaintenanceTurn(ctx, in, th); err != nil {
+		return coreadapter.OperationResult{}, err
+	}
 	role, profile, unit := describeQueuedTurn(th, in.Turn)
 	if a.cfg != nil && (role == masonRole || role == sessionRole) && a.cfg.RoleExecution(masonRole).Dagger != nil {
 		release, err := a.s.checkSlots.startEngineTurn(ctx, EngineTurn{Project: running.project, Workstream: in.Workstream, Unit: unit, Agent: in.Agent, Turn: in.Turn})

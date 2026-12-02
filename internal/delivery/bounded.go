@@ -46,6 +46,7 @@ type reading struct {
 	push      Push
 	reference string
 	record    DeliveryPublication
+	result    *coreadapter.OperationResult
 }
 
 // GiveUp ends a publication that has failed past the limit and has no recorded
@@ -71,11 +72,27 @@ func (p *Publisher) GiveUp(ctx context.Context, op coreadapter.Operation, why re
 		}
 		return *result, nil
 	}
+	observed, result, observationErr := p.observePublication(ctx, stream, in)
+	if observationErr == nil && result != nil {
+		return *result, nil
+	}
+	if observationErr != nil {
+		finished, err := OwnPullRequestFinished(p.Repository, stream)
+		if err != nil {
+			return coreadapter.OperationResult{}, err
+		}
+		if observed != nil || finished {
+			return coreadapter.OperationResult{}, observationErr
+		}
+	}
 	var found reading
 	if in.Maintenance {
 		found, err = p.readMaintenance(ctx, stream, op, in)
 	} else {
 		found, err = p.readReady(ctx, stream, op, in)
+	}
+	if err == nil && found.result != nil {
+		return *found.result, nil
 	}
 	note := fmt.Sprintf("The publication of owner approval %d failed repeatedly (%s) but its effect is already on the pull request, so it is recorded as done and not repeated.", in.Approval, why.Summary())
 	if err == nil && found.verdict != verdictAbsent {
@@ -144,11 +161,9 @@ func (p *Publisher) readReady(ctx context.Context, stream config.WorkstreamID, o
 	if !found {
 		return reading{evidence: fmt.Sprintf("pull request #%d of %s is missing", push.PullRequest, push.Upstream)}, nil
 	}
-	if err := RecordOwnPullRequestOutcomeFromFind(ctx, p.Repository, p.S.Now(), stream, op.ID, pr.Number, prs); err != nil {
-		return reading{}, err
-	}
-	if outcome, finished := PullRequestOutcomeOf(pr); finished {
-		return reading{evidence: fmt.Sprintf("pull request #%d of %s is %s", pr.Number, push.Upstream, outcome)}, nil
+	identity := DeliveryPublication{PullRequest: push.PullRequest, Upstream: push.Upstream, Fork: push.Fork, Branch: push.Branch}
+	if result, err := p.reconcilePublication(ctx, stream, in, identity, &pr); err != nil || result != nil {
+		return reading{result: result}, err
 	}
 	if pr.HeadCommit != push.Commit {
 		return reading{evidence: fmt.Sprintf("pull request #%d of %s is at %s, not the pushed commit %s", pr.Number, push.Upstream, pr.HeadCommit, push.Commit)}, nil
@@ -216,6 +231,9 @@ func (p *Publisher) readMaintenance(ctx context.Context, stream config.Workstrea
 	prs, err := client.Find(ctx, in.Upstream, in.Fork, record.Branch)
 	if err != nil {
 		return reading{}, err
+	}
+	if result, err := p.reconcileCurrentPublicationFind(ctx, stream, in, prs); err != nil || result != nil {
+		return reading{result: result}, err
 	}
 	title := approval.Title
 	if len(prs) != 1 || !MatchingPublicationPR(prs[0], in, record.Branch, title, approval.Description, record.Commit) {

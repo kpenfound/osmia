@@ -6,6 +6,7 @@ import (
 	fmt "fmt"
 	reflect "reflect"
 	slices "slices"
+	"strings"
 	sync "sync"
 	testing "testing"
 	time "time"
@@ -23,6 +24,7 @@ import (
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
+	"github.com/kpenfound/osmia/internal/thread"
 	trace "github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -56,9 +58,56 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 			host := &paneArchivePulls{FakePulls: &fixturekit.FakePulls{}, answers: map[string]pulls.PullRequest{}, observed: map[string]int{}}
 			var f *journey.ProductionDesignFixture
 			var publications []api.DeliveryPublication
-			configuration := journey.ProductionDesignConfiguration{Wait: journey.LifecycleAwait}
+			initialTurns := map[config.WorkstreamID]trace.TurnRequest{}
+			var queued fixturekit.Latch
+			t.Cleanup(queued.Release)
+			beforeDelivery := func(p api.DeliveryPublication) {
+				if graph != "edgeless" {
+					host.mu.Lock()
+					host.answers[p.Branch] = pulls.PullRequest{Number: p.PullRequest, State: "open", Head: p.Branch, HeadRepository: p.Fork, Base: p.Base, HeadCommit: p.Commit}
+					host.mu.Unlock()
+				}
+				if graph != "edgeless" && graph != "single" {
+					return
+				}
+				for _, m := range resolutionMembers(f) {
+					if intake.FeatureBranch(m.stream) != p.Branch {
+						continue
+					}
+					repo, err := f.S.Repository(m.project)
+					fixturekit.Must(t, err)
+					journey.LifecycleAwait(t, f, "initial mason queued before delivery", func() bool {
+						threads, err := repo.Threads(m.stream)
+						fixturekit.Must(t, err)
+						for _, th := range threads {
+							if th.Identity.Role != intake.MasonRole || len(th.Turns) == 0 {
+								continue
+							}
+							q := th.Turns[0]
+							if q.Claim != nil || q.Response != nil || !q.CompletedAt.IsZero() {
+								t.Fatalf("initial mason ran before delivery: %+v", q)
+							}
+							initialTurns[m.stream] = q.Request
+							return true
+						}
+						return false
+					})
+				}
+			}
+			configuration := journey.ProductionDesignConfiguration{Wait: journey.LifecycleAwait, Options: func(opts *journey.Options) {
+				opts.PullRequests = host
+				journey.AppendConfig(t, opts, "\n[roles.mason]\nsandbox = \"container\"\nimage = \"fixture-image\"\n")
+			}, Checkpoint: func(ctx context.Context, step string) error {
+				if strings.HasPrefix(step, "mason-turn-queued:") {
+					select {
+					case <-queued.Done():
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			}}
 			if graph == "single" {
-				configuration.Options = func(opts *journey.Options) { opts.PullRequests = host }
 				f = journey.NewConfiguredProductionDesignFixture(t, configuration)
 				f.Stream1 = f.Origin
 				f.StartOwner(t)
@@ -80,7 +129,8 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 				repo, err := f.S.Repository(f.Project)
 				fixturekit.Must(t, err)
 				cfg := f.S.Current().For(f.Project)
-				p := api.DeliveryPublication{Status: delivery.PublicationOpened, Upstream: cfg.Project.Upstream, Fork: cfg.Project.PushRepository(), Base: "main", Branch: intake.FeatureBranch(f.Origin), Commit: "feature-tip", PullRequest: 101}
+				p := api.DeliveryPublication{Status: delivery.PublicationOpened, Upstream: cfg.Project.Upstream, Fork: cfg.Project.PushRepository(), Base: "main", Branch: intake.FeatureBranch(f.Origin), Commit: fixturekit.Git(t, cfg.Project.Clone, "-C", cfg.Project.Clone, "rev-parse", "refs/heads/"+intake.FeatureBranch(f.Origin)), PullRequest: 101}
+				beforeDelivery(p)
 				journey.ResolutionDocument(t, repo, f.Origin, delivery.PublicationDocument, delivery.PublicationPath, p)
 				h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "delivered-for-pane", Revision: 1, Project: f.Project, Workstream: f.Origin, At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: "fixture"}
 				_, err = repo.SetFeatureState(ctx, h, intake.DeliveredState, "Owner-approved ready PR published")
@@ -92,12 +142,57 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 					edge = ""
 				}
 				f = resolutionApprovedFixture(t, configuration, edge, host)
-				publications = deliverResolutionMembers(t, f)
+				publications = deliverResolutionMembers(t, f, beforeDelivery)
 			}
 			defer f.Stop(t)
 			members := resolutionMembers(f)
 			if graph == "single" {
 				members = members[:1]
+			}
+			queued.Release()
+			if graph == "edgeless" || graph == "single" {
+				for _, m := range members {
+					repo, err := f.S.Repository(m.project)
+					fixturekit.Must(t, err)
+					state, err := repo.Workflow(m.stream, trace.FeatureSubject)
+					fixturekit.Must(t, err)
+					if state.Value != intake.DeliveredState {
+						t.Fatalf("initial turn released without delivery: %+v", state)
+					}
+					req := initialTurns[m.stream]
+					journey.LifecycleAwait(t, f, "initial build acknowledged after delivery", func() bool {
+						th, err := repo.Thread(m.stream, req.AgentID)
+						fixturekit.Must(t, err)
+						q := th.Turns[0]
+						ops, err := repo.Operations(m.stream)
+						fixturekit.Must(t, err)
+						for _, op := range ops {
+							in, err := thread.DecodeTurn(op.Operation)
+							if err != nil || in.Workstream != m.stream || in.Agent != req.AgentID || in.Turn != req.TurnID {
+								continue
+							}
+							for _, action := range op.History {
+								if action.Failure != "" {
+									t.Fatalf("initial build failed after delivery: %s", action.Failure)
+								}
+							}
+							if q.CompletedAt.IsZero() || q.Response == nil {
+								return false
+							}
+							if q.Response.Failure != "" || q.Response.Result.Cancelled {
+								t.Fatalf("initial turn %s failed: %s (cancelled=%v)", q.Request.TurnID, q.Response.Failure, q.Response.Result.Cancelled)
+							}
+							if op.Result == nil || !op.Acknowledged {
+								return false
+							}
+							if op.Result.Outcome != "idle" {
+								t.Fatalf("initial turn did not settle idle: %+v", op.Result)
+							}
+							return true
+						}
+						return false
+					})
+				}
 			}
 			initial, err := f.C.Status(ctx, f.Stream1)
 			fixturekit.Must(t, err)
@@ -146,7 +241,7 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 			merge := func(i int) {
 				p := publications[i]
 				host.mu.Lock()
-				host.answers[p.Branch] = pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork}
+				host.answers[p.Branch] = pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: fmt.Sprintf("merged-%d", i), Head: p.Branch, HeadRepository: p.Fork, Base: p.Base, HeadCommit: p.Commit}
 				host.mu.Unlock()
 				f.Clock.Advance(10 * time.Minute)
 			}

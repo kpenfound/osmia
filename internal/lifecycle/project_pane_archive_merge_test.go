@@ -178,7 +178,7 @@ func TestProjectPanePostCleanupMergeAcrossRestart(t *testing.T) {
 	check(true, false)
 	sink := publications[1]
 	host.Mu.Lock()
-	host.Prs = append(host.Prs, pulls.PullRequest{Number: sink.PullRequest, State: "closed", Merged: true, MergeCommit: "sink-merge", Head: sink.Branch, HeadRepository: sink.Fork})
+	host.Prs = append(host.Prs, pulls.PullRequest{Number: sink.PullRequest, State: "closed", Merged: true, MergeCommit: "sink-merge", Head: sink.Branch, HeadRepository: sink.Fork, Base: sink.Base, HeadCommit: sink.Commit})
 	host.Mu.Unlock()
 	f.Clock.Advance(10 * time.Minute)
 	journey.LifecycleAwait(t, f, "last pane member merged and group resolved", func() bool {

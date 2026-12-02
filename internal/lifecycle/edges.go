@@ -315,6 +315,9 @@ func WorkgroupMergeOrderResolved(repo *trace.Repository, stream config.Workstrea
 // ready, later same-repo delivery maintenance requires a new workstream
 // for repairs even though the edge's merge remains recorded.
 func WorkgroupEdgePending(repo *trace.Repository, stream config.WorkstreamID) (bool, error) {
+	if finished, err := ownPullRequestFinished(repo, stream); err != nil || finished {
+		return false, err
+	}
 	resolved, err := WorkgroupMergeOrderResolved(repo, stream)
 	if err != nil {
 		return false, err
@@ -525,6 +528,9 @@ func dependencyUpdateID(resolved string) string {
 // recorded one after the other, so work that reads the workstream's branch
 // must wait for the unit rather than read the branch without the update.
 func DependencyUpdateDue(repo *trace.Repository, stream config.WorkstreamID) (bool, error) {
+	if finished, err := ownPullRequestFinished(repo, stream); err != nil || finished {
+		return false, err
+	}
 	resolved, err := WorkgroupMergeOrderResolved(repo, stream)
 	if err != nil || resolved == "" {
 		return false, err
@@ -538,6 +544,9 @@ func DependencyUpdateDue(repo *trace.Repository, stream config.WorkstreamID) (bo
 }
 
 func (s *Controller) EdgeUpdatePass(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID) error {
+	if finished, err := ownPullRequestFinished(repo, stream); err != nil || finished {
+		return err
+	}
 	resolved, err := WorkgroupMergeOrderResolved(repo, stream)
 	if err != nil || resolved == "" {
 		return err

@@ -47,12 +47,13 @@ type publishInputs struct {
 }
 
 type publishStream struct {
-	status      trace.WorkstreamStatus
-	documents   []trace.Document
-	transitions []trace.Transition
-	evidence    lifecycle.MemberEvidence
-	group       *trace.PublishedWorkgroup
-	approved    bool
+	status        trace.WorkstreamStatus
+	documents     []trace.Document
+	transitions   []trace.Transition
+	evidence      lifecycle.MemberEvidence
+	finishedOwnPR bool
+	group         *trace.PublishedWorkgroup
+	approved      bool
 
 	questions     []trace.QuestionState
 	rulings       []trace.Ruling
@@ -221,6 +222,9 @@ func readPublishStream(repo *trace.Repository, status trace.WorkstreamStatus) (*
 		return nil, err
 	}
 	if stream.evidence, err = lifecycle.MemberEvidenceFrom(stream.documents); err != nil {
+		return nil, err
+	}
+	if stream.finishedOwnPR, _, _, err = trace.OwnPullRequestClassification(stream.documents); err != nil {
 		return nil, err
 	}
 	if stream.approved, err = repo.GroupApproved(id); err != nil {
@@ -616,9 +620,9 @@ func (st *publishStream) description() string {
 	case e.Published:
 		state := "open"
 		switch {
-		case e.Merged():
+		case st.finishedOwnPR && e.Outcome.Outcome == "merged":
 			state = "merged"
-		case e.Outcome.PullRequest == e.Publication.PullRequest && e.Outcome.Outcome == "closed":
+		case st.finishedOwnPR && e.Outcome.Outcome == "closed":
 			state = "closed without merging"
 		}
 		parts = append(parts, fmt.Sprintf("Pull request: %s (%s).", e.Publication.URL, state))

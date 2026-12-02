@@ -9,6 +9,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -74,6 +75,21 @@ func (s *Controller) archive(raw string, req archiveRequest) (ArchiveResponse, *
 		if err := s.Step("auto-archive-prepared"); err != nil {
 			return ArchiveResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
+		identity, found, err := delivery.CurrentOwnPublication(repository, stream)
+		if err != nil {
+			return ArchiveResponse{}, &APIError{Code: Internal, Message: err.Error()}
+		}
+		if !found {
+			return ArchiveResponse{}, &APIError{Code: Conflict, Message: "The current own pull request is unavailable"}
+		}
+		checked, err := s.reconcileOwnPullRequest(context.Background(), repository, stream, identity, nil)
+		if err != nil {
+			return ArchiveResponse{}, &APIError{Code: Internal, Message: err.Error()}
+		}
+		if !checked.Delivered {
+			return ArchiveResponse{}, &APIError{Code: Conflict, Message: "The merged pull request does not cover current work"}
+		}
+
 	}
 	if !intake.Finished(state.Value) {
 		current := state.Value

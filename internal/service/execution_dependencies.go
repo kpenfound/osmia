@@ -6,6 +6,7 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -34,6 +35,7 @@ func (s *Service) executionWithChecks(checks, cloud ReviewChecks) *execution.Con
 			}
 			return cfg, out
 		},
+		MaintenanceBoundary: s.maintenanceBoundary, MaintenanceFinished: delivery.OwnPullRequestFinished,
 		EdgeWaiting: edgeWaiting, ChangeHeld: changeHeld, ChangeRepositoryHeld: changeRepositoryHeld,
 		WorkgroupEdgePending: workgroupEdgePending, CarryBase: func(r *trace.Repository, w config.WorkstreamID, onto string) (string, bool, error) {
 			d, found, err := lifecycle.CarryDrift(r, w, onto)
@@ -70,3 +72,7 @@ func (s *Service) ruleContested(ctx context.Context, rawStream, unit string, req
 }
 
 var captureFiles = execution.CaptureFiles
+
+func (s *Service) maintenanceBoundary(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID) (string, error) {
+	return s.delivery().MaintenanceBoundary(ctx, repo, stream)
+}

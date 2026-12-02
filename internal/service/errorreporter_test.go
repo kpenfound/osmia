@@ -219,11 +219,27 @@ func TestErrorReporterCapsIssuesAndComments(t *testing.T) {
 	r := newReporterRig(t, section(reportRepo, "max_issues_per_hour = 1", "max_issues_per_day = 2", "max_comments_per_day = 1"), nil)
 	r.opFail("a.operation", "first failure")
 	r.awaitIssues(reportRepo, 1)
+	r.awaitResolved()
 	r.opFail("b.operation", "second failure")
 	r.quiet(reportRepo, 1)
 
+	hold := r.gh.Inject(fixturekit.Fault{Kind: fixturekit.FaultCreate, Effect: fixturekit.HoldAfterApply, Applied: make(chan struct{}, 1), Release: make(chan struct{})})
+	t.Cleanup(func() {
+		select {
+		case <-hold.Release:
+		default:
+			close(hold.Release)
+		}
+	})
 	r.clock.Advance(61 * time.Minute)
 	r.opFail("b.operation", "second failure")
+	intakefixture.AwaitCheck(t, hold.Applied)
+	pending := r.state().Intents
+	if len(pending) != 1 || pending[0].Repository != reportRepo {
+		t.Fatalf("the issue response has no pending create: %+v", pending)
+	}
+	close(hold.Release)
+	r.awaitResolved()
 	issues := r.awaitIssues(reportRepo, 2)
 	if !strings.Contains(issues[1].Body, "Skipped over a cap:** 1") {
 		t.Fatalf("the issue after the cap does not report the skipped count:\n%s", issues[1].Body)
@@ -239,6 +255,9 @@ func TestErrorReporterCapsIssuesAndComments(t *testing.T) {
 	r.quiet(reportRepo, 2)
 	if n := len(r.gh.Comments(reportRepo, 2)); n != 0 {
 		t.Fatalf("a comment over the cap: %d", n)
+	}
+	if rec := r.state().Record(reportRepo, pending[0].Fingerprint); rec == nil || rec.SkippedCaps != 1 {
+		t.Fatalf("the capped comment was not recorded before the day advanced: %+v", rec)
 	}
 	r.clock.Advance(24 * time.Hour)
 	r.opFail("b.operation", "second failure")

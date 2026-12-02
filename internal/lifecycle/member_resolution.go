@@ -17,11 +17,17 @@ type MemberEvidence struct {
 	Outcome     ownPullRequestOutcome
 	Merge       DeliveryMerge
 	OwnerMerge  bool
+	Covered     bool
 }
 
 func MemberEvidenceFrom(docs []trace.Document) (MemberEvidence, error) {
 	var e MemberEvidence
+	resolution, err := trace.MemberResolutionFrom(docs)
+	if err != nil {
+		return e, err
+	}
 	latest := map[string]trace.Document{}
+	e.Covered = resolution.Covered
 	for _, d := range docs {
 		if d.Revision > latest[d.ID].Revision {
 			latest[d.ID] = d
@@ -63,7 +69,7 @@ func (e MemberEvidence) ResolutionEvidence() trace.MemberResolutionEvidence {
 	if e.Published {
 		pr = e.Publication.PullRequest
 	}
-	return trace.MemberResolutionEvidence{OwnerMerge: e.OwnerMerge, Publication: pr, OutcomePullRequest: e.Outcome.PullRequest, Outcome: e.Outcome.Outcome}
+	return trace.MemberResolutionEvidence{OwnerMerge: e.OwnerMerge, Publication: pr, OutcomePullRequest: e.Outcome.PullRequest, Outcome: e.Outcome.Outcome, Covered: e.Covered}
 }
 func (e MemberEvidence) Merged() bool {
 	return e.ResolutionEvidence().Merged()

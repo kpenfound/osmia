@@ -51,13 +51,64 @@ until all members resolve (merged or cancelled). A ready but unmerged PR keeps
 its member unresolved. Traces and decisions remain until archive.
 The same snapshot-based predicate governs live resolution, archive pins and
 pane labels: cancellation/abandonment, or delivery with an owner merge record
-or merged outcome matching the current publication's PR. Archive records pin
-`resolution_evidence`; missing merge or cancel evidence holds the group
+or a merged outcome with verified coverage of the current publication and work.
+Archive records pin `resolution_evidence`; missing merge or cancel evidence holds the group
 unresolved even after cleanup. One-member groups use the same predicate,
-separately from their existing delivery cleanup. Every delivered member's
-current PR is observed at most once per configured `pull_request_poll` interval
-until a matching merged or closed outcome is recorded, including members
-without same-repo bases.
+separately from their existing delivery cleanup. Assembled pushes and delivered
+own PRs are observed independently of workgroup membership and base dependencies,
+including workstreams with no workgroup at all. Observation uses the configured
+`pull_request_poll` interval and existing bounded network capacity. An unavailable
+or missing observation supplies no terminal evidence and retries on that cadence.
+A draft that becomes ready and merges between observations can complete delivery
+without a readiness request or a host write.
+
+Delivery owns terminal interpretation. `ReconcileOwnPullRequest` consumes an
+already fetched observation together with the identity used for that lookup.
+A publication change during the lookup cannot give its result to a different PR.
+Reconciliation checks the exact publication identity, pushed
+head, base, latest review, unfinished publications and local feature head.
+`RecordedOwnPullRequest` reads the outcome and its reconciliation provenance
+without a host lookup or local branch read. `Finished()` suppresses mutation of
+the exact terminal identity; `Reconciled` stops redundant host polling;
+`Covered` proves the merge covers the current work records.
+`Delivered` also requires the delivered workflow state. An assembled stream
+with covered evidence still resumes reconciliation to commit its delivery move.
+Maintenance and publication callers must not use terminal suppression alone as
+proof that current work was delivered.
+
+The replay contract starts with `RecordedOwnPullRequest` before fetching
+another observation. For reconciled, covered evidence, passing nil to
+`ReconcileOwnPullRequest` resumes any incomplete delivery transition and checks
+that the local feature head still matches. Nil supplies no new host evidence
+and does not erase verified coverage. A reconciled closure or uncovered merge
+keeps mutation suppressed without proving successful delivery; fetching its
+terminal PR again cannot establish delivery of outstanding work. Unclassified
+or incomplete evidence remains eligible for bounded scheduled repair using a
+matching observation. Callers use the returned coverage and delivery facts to
+describe completion, keeping outstanding work visible.
+
+The existing outcome document links to an evidence transaction committed with it.
+Its transaction identity binds the classification to the PR repository, fork,
+branch and number and to the publication, review, drift, spec and plan revisions.
+A classified closure or discrepancy stops host polling while retaining the
+terminal outcome, merge commit and outstanding work. A merged observation missing
+its head or base retains terminal suppression and retries for coverage at the
+configured cadence. Unclassified outcomes remain eligible for repair. An
+unclassified outcome whose PR number belongs to several recorded repository or
+branch identities needs a fresh observation before it can supply current
+terminal evidence. Changed work records invalidate coverage. Automatic archive
+also checks the local feature head at the archive boundary through delivery
+reconciliation; a discrepancy keeps documents active and prevents merge-based
+archive. State readers, pane labels
+and ordinary API reads use the recorded evidence without calling the host.
+Maintenance admission and application, final-review results and publication replay
+consume the same delivery-owned terminal facts. Still-open dependency updates
+retain checks, review and fresh per-workstream delivery approval. Terminal write
+responses, lost-response recovery and subsequent observations settle persisted
+publication operations without obsolete writes. See
+[finished pull requests](finished-pull-requests.md) for the owner-visible behavior
+and the records behind an Update pull request action.
+
 Merge-only dependency handling is a Go controller: contract edges resolve on
 the ratified contract, and hard-block and merge-order edges on the recorded
 upstream PR merge. Expected waits have no inbox or notification side effect.

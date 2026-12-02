@@ -14,7 +14,6 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/intake"
-	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/thread"
@@ -823,12 +822,15 @@ func DriftRebaseNotes(repository *trace.Repository, stream config.WorkstreamID) 
 
 // Skip records that drift rebase k changed nothing, and why.
 func (d Drifter) Skip(ctx context.Context, stream config.WorkstreamID, k int, operation, why string) (coreadapter.OperationResult, error) {
+	return d.skip(ctx, stream, k, operation, fmt.Sprintf("drift rebase %d changed nothing: %s", k, why))
+}
+
+func (d Drifter) skip(ctx context.Context, stream config.WorkstreamID, k int, operation, reason string) (coreadapter.OperationResult, error) {
 	state, err := d.repository.Workflow(stream, DriftSubject)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
 	transition, _ := DriftIDs(k)
-	reason := fmt.Sprintf("drift rebase %d changed nothing: %s", k, why)
 	tx := trace.Transaction{ExpectedVersion: state.Version, Transition: codeDefault(trace.Transition{Header: d.header(transition+"-"+DriftSkipped, stream, "", operation, d.s.Now()), Subject: DriftSubject, From: state.Value, To: fmt.Sprintf("%s-%d", DriftSkipped, k), Reason: reason})}
 	if _, err := d.repository.Transact(ctx, tx); err != nil {
 		if errors.Is(err, trace.ErrConflict) {
@@ -842,6 +844,14 @@ func (d Drifter) Skip(ctx context.Context, stream config.WorkstreamID, k int, op
 }
 
 func (d Drifter) driftBase(ctx context.Context, operation string, stream config.WorkstreamID, in DriftInput) (seal.Base, *coreadapter.OperationResult, error) {
+	if d.s.MaintenanceBoundary != nil {
+		if reason, err := d.s.MaintenanceBoundary(ctx, d.repository, stream); err != nil {
+			return seal.Base{}, nil, err
+		} else if reason != "" {
+			result, err := d.skip(ctx, stream, in.Drift, operation, fmt.Sprintf("drift rebase %d stopped: %s; any earlier branch changes are retained", in.Drift, reason))
+			return seal.Base{}, &result, err
+		}
+	}
 	previous, found, err := d.Latest(stream, in.Drift)
 	if err != nil {
 		return seal.Base{}, nil, err
@@ -864,36 +874,6 @@ func (d Drifter) driftBase(ctx context.Context, operation string, stream config.
 	} else if !exists {
 		result, err := d.Skip(ctx, stream, in.Drift, operation, fmt.Sprintf("the clone has no feature branch %s", featureBranch(stream)))
 		return seal.Base{}, &result, err
-	}
-	feature, err := d.repository.Workflow(stream, trace.FeatureSubject)
-	if err != nil {
-		return seal.Base{}, nil, err
-	}
-	if feature.Value == DeliveredState {
-		publication, _, err := currentOwnPublication(d.repository, stream)
-		if err != nil {
-			return seal.Base{}, nil, err
-		}
-		if !pulls.Credentialed(d.s.Options.PullRequests) {
-			return seal.Base{}, nil, errNoPullRequestCredential
-		}
-		found, err := d.s.Options.PullRequests.Find(ctx, publication.Upstream, publication.Fork, publication.Branch)
-		if err != nil {
-			return seal.Base{}, nil, err
-		}
-		if err := recordOwnPullRequestOutcomeFromFind(ctx, d.repository, d.s.Now(), stream, operation, publication.PullRequest, found); err != nil {
-			return seal.Base{}, nil, err
-		}
-		open := false
-		for _, pr := range found {
-			if pr.Number == publication.PullRequest && pr.State == "open" && !pr.Merged {
-				open = true
-			}
-		}
-		if !open {
-			result, err := d.Skip(ctx, stream, in.Drift, operation, "the delivered pull request is no longer open")
-			return seal.Base{}, &result, err
-		}
 	}
 	_, _, found, err = seal.Latest(d.repository, stream)
 	if err != nil {

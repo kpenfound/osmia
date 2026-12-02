@@ -435,6 +435,9 @@ func (a *FinalReviewer) holdsForWork(stream config.WorkstreamID) (bool, error) {
 // workstream is asked for a maintenance review only while upstream delivery
 // maintenance is pending.
 func (a *FinalReviewer) Request(ctx context.Context, stream config.WorkstreamID) error {
+	if finished, err := OwnPullRequestFinished(a.Repository, stream); err != nil || finished {
+		return err
+	}
 	observed, _, err := a.S.BaseObservationAt(a.Repository, stream)
 	if err != nil || observed {
 		return err
@@ -652,7 +655,12 @@ func (a *FinalReviewer) Inspect(ctx context.Context, op coreadapter.Operation) (
 // conflicts leaves the branch where it was. The service then signs the rebased
 // commit and pushes it to the pull request, opening that as a draft when the
 // workstream has none (PublishDraft); a pull request that is merged or closed
-// fails the review with the reason, and nothing is pushed. The service then
+// fails publication with the reason, and nothing is pushed. A delivered
+// maintenance review reconciles the own pull request before preparing or
+// applying a rebase, starting the reader and recording the report. Finished
+// evidence settles obsolete maintenance while retaining unpublished work.
+// Maintenance pushes nothing and its publication requires fresh owner approval.
+// For an assembled delivery, the service then
 // watches the Dagger Cloud statuses of the pushed commit (FinalChecks) and
 // records the result in final/checks-<k>.json, which a retry reads back; the
 // review's operation retries until a completed result exists.
@@ -679,6 +687,11 @@ func (a *FinalReviewer) Apply(ctx context.Context, op coreadapter.Operation) (co
 		if err != nil {
 			return coreadapter.OperationResult{}, err
 		}
+		return *result, nil
+	}
+	if result, err := a.maintenanceOutcome(ctx, stream, in.Maintenance); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
 		return *result, nil
 	}
 	ctx = workspace.WithOperation(ctx, string(stream)+"/"+op.ID)
@@ -769,6 +782,11 @@ func (a *FinalReviewer) Apply(ctx context.Context, op coreadapter.Operation) (co
 	}
 
 	report.Upstream = &rebase.Upstream
+	if result, err := a.maintenanceOutcome(ctx, stream, in.Maintenance); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
 	if !adopted {
 		reason, err := landing.MoveFeatureRebase(ctx, g, stream, rebase, now.Commit)
 		if err != nil {
@@ -821,6 +839,11 @@ func (a *FinalReviewer) Rebase(stream config.WorkstreamID, k int) (FinalRebase, 
 // and records the report it left. It abandons a turn a previous service stop
 // interrupted and starts a new turn, carrying checks, while attempts remain.
 func (a *FinalReviewer) Read(ctx context.Context, cfg *config.Config, stream config.WorkstreamID, in FinalReviewInput, report FinalReport, checks FinalCheckRun) (coreadapter.OperationResult, error) {
+	if result, err := a.maintenanceOutcome(ctx, stream, in.Maintenance); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
 	if err := a.S.EnsureCommittee(ctx, a.Repository, stream, 1); err != nil {
 		return coreadapter.OperationResult{}, err
 	}
@@ -1378,6 +1401,16 @@ func (a *FinalReviewer) Stage(ctx context.Context, cfg *config.Config, stream co
 // returns the review's result. A review already recorded returns its result
 // and records nothing more.
 func (a *FinalReviewer) Record(ctx context.Context, stream config.WorkstreamID, report FinalReport) (coreadapter.OperationResult, error) {
+	if result, err := a.Outcome(stream, report.Review); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
+	if result, err := a.maintenanceOutcome(ctx, stream, report.Maintenance); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
 	content, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return coreadapter.OperationResult{}, err

@@ -176,8 +176,8 @@ func TestMarkingReadyRefusesAStaleApprovalBeforeAnySideEffect(t *testing.T) {
 			if err != nil || result.Outcome != "failed" {
 				t.Fatalf("publication %+v: %v", result, err)
 			}
-			if tip, _ := p.ForkBranch(t); tip != p.Pushed || p.Pulls.Finds != p.Finds || p.Pulls.Creates != 1 || p.Pulls.Updates != 0 || p.Pulls.Readies != 0 {
-				t.Fatalf("a stale approval touched the fork or pull requests: %d finds, %d creates, %d updates, %d ready calls", p.Pulls.Finds, p.Pulls.Creates, p.Pulls.Updates, p.Pulls.Readies)
+			if tip, _ := p.ForkBranch(t); tip != p.Pushed || p.Pulls.Finds != p.Finds+1 || p.Pulls.Creates != 1 || p.Pulls.Updates != 0 || p.Pulls.Readies != 0 {
+				t.Fatalf("a stale approval changed delivery or skipped its observation: %d finds, %d creates, %d updates, %d ready calls", p.Pulls.Finds, p.Pulls.Creates, p.Pulls.Updates, p.Pulls.Readies)
 			}
 			if got := p.Feature(t); got != intake.AssembledState {
 				t.Fatalf("the workstream is %s", got)
@@ -235,7 +235,7 @@ func TestMarkingReadyRecoveryRecordsOneDurableResult(t *testing.T) {
 	}
 }
 
-func TestMarkingReadyRefusesConflictingRemoteStateUntilApprovedAgain(t *testing.T) {
+func TestMarkingReadyProtectsConflictingRemoteState(t *testing.T) {
 	t.Parallel()
 	t.Run("foreign branch", func(t *testing.T) {
 		t.Parallel()
@@ -280,11 +280,19 @@ func TestMarkingReadyRefusesConflictingRemoteStateUntilApprovedAgain(t *testing.
 		p.Pulls.Prs = []pulls.PullRequest{{Number: 7, URL: "https://github.com/dagger/dagger/pull/7", State: "open", Head: intake.FeatureBranch(p.Stream), HeadRepository: "owner/dagger", HeadCommit: p.Pushed, Base: "main", Body: "Someone else's description"}}
 		op := p.Request(t)
 		result, err := p.Publisher().Apply(ctx, op)
-		if err != nil || result.Outcome != "failed" || !strings.Contains(result.Evidence, fmt.Sprintf("#%d", own.Number)) {
-			t.Fatalf("publication %+v: %v", result, err)
+		if err == nil || result.Outcome != "" || !strings.Contains(err.Error(), fmt.Sprintf("#%d", own.Number)) {
+			t.Fatalf("missing current pull request must remain retryable: publication %+v: %v", result, err)
+		}
+		if observation, err := p.Publisher().Inspect(ctx, op); err != nil || observation.State != coreadapter.EffectAbsent || observation.Result != nil {
+			t.Fatalf("missing observation settled publication: %+v %v", observation, err)
 		}
 		if tip, _ := p.ForkBranch(t); tip != p.Pushed || p.Pulls.Creates != 1 || p.Pulls.Readies != 0 || p.Feature(t) != intake.AssembledState {
 			t.Fatalf("the fork branch is at %s; %d creates; %d ready calls; the workstream is %s", tip, p.Pulls.Creates, p.Pulls.Readies, p.Feature(t))
+		}
+		p.Pulls.Prs = []pulls.PullRequest{own}
+		result, err = p.Publisher().Apply(ctx, op)
+		if err != nil || result.Outcome != "succeeded" || p.Pulls.Readies != 1 || p.Feature(t) != intake.DeliveredState {
+			t.Fatalf("restored observation could not resume the approval: %+v %v", result, err)
 		}
 	})
 }

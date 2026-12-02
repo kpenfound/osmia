@@ -118,7 +118,7 @@ func (s *autoArchiveSteps) await(t *testing.T, phase string) {
 }
 
 func mergedPullRequest(p api.DeliveryPublication, commit string) pulls.PullRequest {
-	return pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: commit, Head: p.Branch, HeadRepository: p.Fork}
+	return pulls.PullRequest{Number: p.PullRequest, State: "closed", Merged: true, MergeCommit: commit, Head: p.Branch, HeadRepository: p.Fork, HeadCommit: p.Commit, Base: p.Base}
 }
 
 func archiveEntries(entries []api.ConversationEntry, member config.WorkstreamID) []api.ConversationEntry {

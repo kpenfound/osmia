@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/hearsay"
 	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
@@ -324,11 +323,7 @@ func TestPublishProjectDeclaresItsRepoOnlyWhenItOptedIn(t *testing.T) {
 func TestPublishCarriesPullRequestAndNeverItsBody(t *testing.T) {
 	f := newPublisherFixture(t)
 	const prBody = "PR-BODY-SECRET-DESCRIPTION"
-	record := api.DeliveryPublication{Status: "opened", Upstream: "o/r", Base: "main", Branch: "feature", Commit: "tip", PullRequest: 7, URL: "https://github.com/o/r/pull/7", Title: "Title", Description: prBody}
-	data, err := json.Marshal(record)
-	fixturekit.Must(t, err)
-	h := trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: "final-publication", Revision: 1, Project: f.repo.Project(), Workstream: fixturekit.Stream, At: fixturekit.DemoStart.Add(time.Hour), Actor: ownerActor, Cause: "fixture"}
-	fixturekit.Must(t, f.repo.RecordDocuments(context.Background(), []trace.Document{{Header: h, Path: "final/publication.json", Content: string(data)}}))
+	f.recordOwnPublication(fixturekit.Stream, prBody, hr(1))
 	f.setFeature(fixturekit.Stream, "delivered", "delivered", "delivered", fixturekit.DemoStart.Add(2*time.Hour))
 
 	posts, _ := f.pass()
@@ -342,10 +337,8 @@ func TestPublishCarriesPullRequestAndNeverItsBody(t *testing.T) {
 		}
 	}
 
-	out, err := json.Marshal(map[string]any{"pull_request": 7, "outcome": "merged", "merge_commit": "m"})
-	fixturekit.Must(t, err)
-	oh := trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: "own-pull-request-outcome", Revision: 1, Project: f.repo.Project(), Workstream: fixturekit.Stream, At: fixturekit.DemoStart.Add(3 * time.Hour), Actor: ownerActor, Cause: "fixture"}
-	fixturekit.Must(t, f.repo.RecordDocuments(context.Background(), []trace.Document{{Header: oh, Path: "own-pull-request-outcome.json", Content: string(out)}}))
+	fixturekit.ResolutionDocument(t, f.repo, fixturekit.Stream, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath,
+		delivery.OwnPullRequestOutcome{PullRequest: 7, Outcome: delivery.OwnPullRequestOutcomeMerged, MergeCommit: "m"}, hr(3), ownerActor)
 	posts, _ = f.pass()
 	if len(posts) != 1 || !strings.Contains(posts[0].Str("description"), "(merged)") || posts[0].Str("state") != "completed" {
 		t.Fatalf("merge posted %v", posts)

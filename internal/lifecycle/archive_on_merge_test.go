@@ -44,6 +44,8 @@ func newAutoArchiveFixture(t *testing.T, key string) *autoArchiveFixture {
 	fixturekit.Must(t, err)
 	t.Cleanup(func() { store.Close() })
 	s := &journey.Service{Cfg: cfg, Store: store, Options: opts}
+	fixturekit.Git(t, cfg.Project.Clone, "-C", cfg.Project.Clone, "-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "--allow-empty", "-m", "Fixture")
+	fixturekit.Git(t, cfg.Project.Clone, "-C", cfg.Project.Clone, "branch", intake.FeatureBranch(fixturekit.Stream), "HEAD")
 	s.SetSole(journey.RuntimeFor(repo))
 	return &autoArchiveFixture{t: t, cfg: cfg, repo: repo, store: store, s: s, host: host}
 }
@@ -59,7 +61,10 @@ func (f *autoArchiveFixture) mustPass() {
 
 func (f *autoArchiveFixture) deliver(pr int) api.DeliveryPublication {
 	f.t.Helper()
-	return fixturekit.RecordDeliveredPublication(f.t, f.repo, f.cfg, fixturekit.Stream, intake.FeatureBranch(fixturekit.Stream), pr, execution.ForemanActor)
+	p := fixturekit.RecordDeliveredPublication(f.t, f.repo, f.cfg, fixturekit.Stream, intake.FeatureBranch(fixturekit.Stream), pr, execution.ForemanActor)
+	p.Commit = fixturekit.Git(f.t, f.cfg.Project.Clone, "-C", f.cfg.Project.Clone, "rev-parse", "HEAD")
+	journey.ResolutionDocument(f.t, f.repo, fixturekit.Stream, delivery.PublicationDocument, delivery.PublicationPath, p)
+	return p
 }
 
 func (f *autoArchiveFixture) outcome(pr int, outcome string) {
@@ -129,6 +134,10 @@ func TestAutoArchiveRecordsTheManagerAndMatchesTheOwnersArchive(t *testing.T) {
 	if byOwner.Actor != "" || lifecycle.ArchivedBy(byOwner) != "owner" {
 		t.Fatalf("owner archive=%+v", byOwner)
 	}
+	if manager.Publication.Commit != fixturekit.Git(t, auto.cfg.Project.Clone, "-C", auto.cfg.Project.Clone, "rev-parse", "HEAD") || byOwner.Publication.Commit != fixturekit.Git(t, owner.cfg.Project.Clone, "-C", owner.cfg.Project.Clone, "rev-parse", "HEAD") {
+		t.Fatal("archive did not pin its published commit")
+	}
+	manager.Publication.Commit, byOwner.Publication.Commit = "", ""
 	manager.Actor, manager.ArchivedAt, byOwner.ArchivedAt = "", time.Time{}, time.Time{}
 	if !reflect.DeepEqual(manager, byOwner) {
 		t.Fatalf("automatic archive differs from the owner's:\n%+v\n%+v", manager, byOwner)
@@ -290,8 +299,8 @@ func TestAutoArchiveEvidenceIsOnlyTheCurrentPublicationsMergedOutcome(t *testing
 		e     lifecycle.MemberEvidence
 		merge bool
 	}{
-		{"merged current", lifecycle.MemberEvidence{Published: true, Publication: api.DeliveryPublication{PullRequest: 3}, Outcome: delivery.OwnPullRequestOutcome{PullRequest: 3, Outcome: delivery.OwnPullRequestOutcomeMerged}}, true},
-		{"merged earlier", lifecycle.MemberEvidence{Published: true, Publication: api.DeliveryPublication{PullRequest: 4}, Outcome: delivery.OwnPullRequestOutcome{PullRequest: 3, Outcome: delivery.OwnPullRequestOutcomeMerged}}, false},
+		{"merged current", lifecycle.MemberEvidence{Covered: true, Published: true, Publication: api.DeliveryPublication{PullRequest: 3}, Outcome: delivery.OwnPullRequestOutcome{PullRequest: 3, Outcome: delivery.OwnPullRequestOutcomeMerged}}, true},
+		{"merged earlier", lifecycle.MemberEvidence{Covered: true, Published: true, Publication: api.DeliveryPublication{PullRequest: 4}, Outcome: delivery.OwnPullRequestOutcome{PullRequest: 3, Outcome: delivery.OwnPullRequestOutcomeMerged}}, false},
 		{"owner merge only", lifecycle.MemberEvidence{OwnerMerge: true, Merge: api.DeliveryMerge{Upstream: seal.Base{Commit: "c"}}}, false},
 		{"unpublished outcome", lifecycle.MemberEvidence{Outcome: delivery.OwnPullRequestOutcome{PullRequest: 3, Outcome: delivery.OwnPullRequestOutcomeMerged}}, false},
 	} {

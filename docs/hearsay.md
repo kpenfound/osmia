@@ -78,6 +78,12 @@ live Hearsay code entity.
 | A plan-only amendment, decided by the manager | `decision` | work |
 | A ruling, an answer, an amendment decision or a discovery disposition that Jev decided ([Jev's decisions](#jevs-decisions)) | `decision` | work |
 
+The workstream description uses recorded terminal evidence for the current
+publication to say whether it merged or closed without merging. A merged pull
+request can leave newer work unresolved. Successful merge resolution and archive
+still require evidence covering the current work. Publishing reads these records
+without looking up the pull request on GitHub.
+
 **manager decisions** (all `decision`, work source, inferred)
 
 - Logged assumptions: the judgment calls the manager made without asking.

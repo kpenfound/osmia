@@ -46,6 +46,11 @@ type archivedUpstream struct {
 
 func newArchivedUpstream(t *testing.T) *archivedUpstream {
 	t.Helper()
+	return newArchivedUpstreamAt(t, nil)
+}
+
+func newArchivedUpstreamAt(t *testing.T, checkpoint func(context.Context, string) error) *archivedUpstream {
+	t.Helper()
 	a := &archivedUpstream{
 		host:    &fixturekit.FakePulls{SyncHead: true},
 		cleanup: &journey.LifecycleCleanupGate{Reached: make(chan struct{})},
@@ -57,6 +62,11 @@ func newArchivedUpstream(t *testing.T) *archivedUpstream {
 		Wait:                 journey.LifecycleAwait,
 		OpenPullRequestsStay: true,
 		Checkpoint: func(ctx context.Context, step string) error {
+			if checkpoint != nil {
+				if err := checkpoint(ctx, step); err != nil {
+					return err
+				}
+			}
 			if step == "edge-merge-observed" && a.interrupt.Load() {
 				a.observed.Store(true)
 				<-ctx.Done()
@@ -406,6 +416,26 @@ func TestArchivedUpstreamMergeOrderRepairAndFreshApprovalAcrossRestart(t *testin
 
 	first, draft, beforeRevision, fresh := a.repairAfterTheUpstreamMerge(t)
 	down := a.dependent(t)
+	if !fresh.Maintenance || !fresh.Report.Maintenance {
+		t.Fatalf("dependency update has no maintenance presentation: %+v", fresh)
+	}
+	reviews, err := down.Operations(f.Stream2)
+	fixturekit.Must(t, err)
+	reviewFound := false
+	for _, record := range reviews {
+		if record.Operation.ID != fresh.Report.Operation {
+			continue
+		}
+		in, err := delivery.DecodeFinalReview(record.Operation)
+		fixturekit.Must(t, err)
+		if record.Operation.Action != lifecycle.DeliveryReviewAction || !in.Maintenance || in.Review != fresh.Report.Review || in.EdgeResolved != fresh.Report.EdgeResolved || record.Result == nil || record.Result.Outcome != "succeeded" {
+			t.Fatalf("maintenance presentation lacks a completed recorded review: %+v input=%+v", record, in)
+		}
+		reviewFound = true
+	}
+	if !reviewFound {
+		t.Fatal("maintenance presentation names no recorded final review operation")
+	}
 	assertBaseRefreshesBounded(t, down, f.Stream2)
 	assertMergedEdgeReviewsFollowTheUpdate(t, down, f.Stream2)
 	if fresh.Report.Commit == first.Report.Commit || fresh.Report.EdgeResolved == "" {
@@ -451,9 +481,25 @@ func TestArchivedUpstreamMergeOrderRepairAndFreshApprovalAcrossRestart(t *testin
 	if ready.PullRequest != draft.PullRequest || ready.Commit == draft.Commit {
 		t.Fatalf("ready publication lost PR identity or content update: %+v", ready)
 	}
+	journey.LifecycleAwait(t, f, "approved maintenance publication is durably settled", func() bool {
+		records, err := down.Operations(f.Stream2)
+		fixturekit.Must(t, err)
+		for _, record := range records {
+			if record.Operation.ID != ready.Operation {
+				continue
+			}
+			in, err := delivery.DecodePublish(record.Operation)
+			fixturekit.Must(t, err)
+			if record.Operation.Action != lifecycle.PublishUpstreamAction || !in.Maintenance || in.Commit != freshApproval.Commit || in.Approval != ready.Approval || in.DescriptionHash != freshApproval.DescriptionHash {
+				t.Fatalf("publication lacks this member's fresh approval: %+v input=%+v", record, in)
+			}
+			return record.Result != nil && record.Result.Outcome == "succeeded" && record.Acknowledged
+		}
+		return false
+	})
 	a.host.Mu.Lock()
 	for _, pr := range a.host.Prs {
-		if pr.Number == ready.PullRequest && (pr.Draft || pr.Body != freshApproval.Description) {
+		if pr.Number == ready.PullRequest && (pr.Draft || pr.State != "open" || pr.Merged || pr.Body != freshApproval.Description) {
 			t.Fatalf("the pull request is not ready with the approved text: %+v", pr)
 		}
 	}

@@ -161,7 +161,7 @@ func exerciseCrossRepoMergeOrder(t *testing.T, repair, baseMaintenance bool) {
 	}
 
 	a := &journey.FinalReviewer{S: f.S, Repository: repository}
-	fixturekit.Must(t, delivery.RecordOwnPullRequestOutcome(ctx, repo2, f.S.Now(), upstream, "fixture", pull.Prs[0].Number, delivery.OwnPullRequestOutcomeMerged))
+	fixturekit.OwnerResolutionDocument(t, repo2, upstream, delivery.OwnPullRequestOutcomeDocument, delivery.OwnPullRequestOutcomePath, delivery.OwnPullRequestOutcome{PullRequest: pull.Prs[0].Number, Outcome: delivery.OwnPullRequestOutcomeMerged, MergeCommit: pull.Prs[0].MergeCommit})
 	if done, err := lifecycle.Resolved(repo2, upstream); err != nil || !done {
 		t.Fatalf("merged upstream is not resolved: %v, %v", done, err)
 	}
