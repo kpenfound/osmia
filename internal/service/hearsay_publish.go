@@ -175,7 +175,7 @@ func collectPublishInputs(ctx context.Context, repo *trace.Repository, cfg *conf
 	publish := cfg.Hearsay.Publish
 	in := &publishInputs{cfg: cfg, owner: cfg.Hearsay.Principal, workSource: publish.WorkSource, ownerSource: publish.OwnerSource, project: repo.Project()}
 	var err error
-	if in.documents, err = trace.Read[trace.Document](repo, ""); err != nil {
+	if in.documents, err = trace.Documents(repo, "", false); err != nil {
 		return nil, err
 	}
 	for _, d := range in.documents {
@@ -215,7 +215,7 @@ func readPublishStream(repo *trace.Repository, status trace.WorkstreamStatus) (*
 	id := status.Workstream
 	stream := &publishStream{status: status}
 	var err error
-	if stream.documents, err = trace.Read[trace.Document](repo, id); err != nil {
+	if stream.documents, err = trace.Documents(repo, id, false); err != nil {
 		return nil, err
 	}
 	if stream.transitions, err = trace.Read[trace.Transition](repo, id); err != nil {

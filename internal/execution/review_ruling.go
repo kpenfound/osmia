@@ -41,7 +41,7 @@ type masonRuling struct {
 }
 
 func LatestMasonRuling(repo *trace.Repository, stream config.WorkstreamID, unit string) (masonRuling, bool, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return masonRuling{}, false, err
 	}
@@ -78,7 +78,7 @@ func LatestMasonRuling(repo *trace.Repository, stream config.WorkstreamID, unit 
 }
 
 func LatestContestedRuling(repo *trace.Repository, stream config.WorkstreamID, unit string, bounces int) (ContestedRuling, bool, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return ContestedRuling{}, false, err
 	}

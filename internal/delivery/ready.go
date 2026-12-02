@@ -30,7 +30,7 @@ const (
 // ReadyAt returns the recorded marking of the workstream's pull request ready
 // for review, and whether one is recorded.
 func ReadyAt(repository *trace.Repository, stream config.WorkstreamID) (DeliveryReady, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, ReadyDocument)
 	if err != nil {
 		return DeliveryReady{}, false, err
 	}

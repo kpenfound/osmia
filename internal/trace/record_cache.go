@@ -7,21 +7,29 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/kpenfound/osmia/internal/config"
 )
 
 type recordCache struct {
-	mu        sync.Mutex
-	loaded    bool
-	seq       int64
-	records   []Record
-	errs      []error
-	latest    map[string]Record
-	documents map[string]string
-	origins   map[config.WorkstreamID]*conversationImport
+	mu          sync.Mutex
+	loaded      bool
+	seq         int64
+	records     []Record
+	byType      map[reflect.Type][]Record
+	byPath      map[string][]Record
+	paths       []string
+	documentSeq map[string]map[int]int64
+	byID        map[string][]Record
+	bodies      map[string]map[int]int64
+	errs        []error
+	latest      map[string]Record
+	documents   map[string]string
+	origins     map[config.WorkstreamID]*conversationImport
 }
 
 func (r *Repository) decodeRow(body string) (Record, error) {
@@ -44,9 +52,15 @@ func (r *Repository) refresh() error {
 	}
 	if !c.loaded {
 		c.loaded = true
+		c.byType, c.byPath, c.byID, c.bodies = map[reflect.Type][]Record{}, map[string][]Record{}, map[string][]Record{}, map[string]map[int]int64{}
+		c.documentSeq = map[string]map[int]int64{}
 		c.latest, c.documents, c.origins = map[string]Record{}, map[string]string{}, map[config.WorkstreamID]*conversationImport{}
 	}
-	rows, err := r.reads.QueryContext(ctx, "SELECT seq, path, body FROM records WHERE seq > ? ORDER BY seq", c.seq)
+	stmt, err := r.readStatement("SELECT seq, path, body FROM records WHERE seq > ? ORDER BY seq")
+	if err != nil {
+		return err
+	}
+	rows, err := stmt.QueryContext(ctx, c.seq)
 	if err != nil {
 		return err
 	}
@@ -81,8 +95,34 @@ func (r *Repository) refresh() error {
 			c.errs = append(c.errs, fmt.Errorf("%s#%d: %w", name, seq, err))
 			continue
 		}
+		switch value := v.(type) {
+		case Document:
+			if IsToolAudit(value) {
+				value.Content = ""
+				v = value
+				c.rememberBody(v, seq)
+			}
+		case TurnRequest:
+			value.SystemPrompt, value.Context, value.Prompt, value.History = "", "", "", ""
+			v = value
+			c.rememberBody(v, seq)
+		}
 		c.latest[recordKey(v)] = v
 		c.records = append(c.records, v)
+		c.byType[reflect.TypeOf(v)] = append(c.byType[reflect.TypeOf(v)], v)
+		c.byID[recordKey(v)] = append(c.byID[recordKey(v)], v)
+		if d, ok := v.(Document); ok {
+			p := scopePath(d.Header) + d.Path
+			if _, found := c.byPath[p]; !found {
+				i, _ := slices.BinarySearch(c.paths, p)
+				c.paths = slices.Insert(c.paths, i, p)
+			}
+			c.byPath[p] = append(c.byPath[p], v)
+			if c.documentSeq[recordKey(v)] == nil {
+				c.documentSeq[recordKey(v)] = map[int]int64{}
+			}
+			c.documentSeq[recordKey(v)][d.Revision] = seq
+		}
 	}
 	return rows.Err()
 }
@@ -96,17 +136,78 @@ func (r *Repository) checkManifest() error {
 	return err
 }
 
-func (r *Repository) records(keep func(Record) bool) ([]Record, error) {
+func (c *recordCache) rememberBody(v Record, seq int64) {
+	id := recordKey(v)
+	if c.bodies[id] == nil {
+		c.bodies[id] = map[int]int64{}
+	}
+	c.bodies[id][v.header().Revision] = seq
+}
+
+func (r *Repository) materialize(v Record) (Record, error) {
+	if seq := r.cache.bodies[recordKey(v)][v.header().Revision]; seq != 0 {
+		var body string
+		stmt, err := r.readStatement("SELECT body FROM records WHERE seq = ?")
+		if err != nil {
+			return nil, err
+		}
+		if err := stmt.QueryRowContext(context.Background(), seq).Scan(&body); err != nil {
+			return nil, err
+		}
+		return r.decodeRow(body)
+	}
+	return cloneRecord(v), nil
+}
+
+// RecordMetadata returns independent records in commit order without tool-audit
+// contents or turn-request prompts, context and history. Other fields are intact.
+func RecordMetadata(r *Repository, stream config.WorkstreamID) ([]Record, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	records, err := target.metadata()
+	records = slices.DeleteFunc(records, func(v Record) bool { return v.header().Workstream != stream })
+	return records, err
+}
+
+func (r *Repository) metadata() ([]Record, error) {
 	c := &r.cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := r.refresh(); err != nil {
 		return nil, err
 	}
+	var out []Record
+	for _, record := range c.records {
+		out = append(out, cloneRecord(record))
+	}
+	return out, errors.Join(c.errs...)
+}
+
+func (r *Repository) records(keep func(Record) bool) ([]Record, error) {
+	return r.indexedRecords(nil, keep)
+}
+
+func (r *Repository) indexedRecords(selectRecords func(*recordCache) []Record, keep func(Record) bool) ([]Record, error) {
+	c := &r.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := r.refresh(); err != nil {
+		return nil, err
+	}
+	source := c.records
+	if selectRecords != nil {
+		source = selectRecords(c)
+	}
 	var records []Record
-	for _, v := range c.records {
+	for _, v := range source {
 		if keep == nil || keep(v) {
-			records = append(records, cloneRecord(v))
+			value, err := r.materialize(v)
+			if err != nil {
+				return nil, err
+			}
+			records = append(records, value)
 		}
 	}
 	return records, errors.Join(c.errs...)
@@ -127,11 +228,118 @@ func (r *Repository) cachedDocument(scope config.WorkstreamID, path string) (Doc
 		return Document{}, false, nil
 	}
 	d, ok := c.latest[recordKey(Document{Header: Header{Workstream: scope, ID: id}})].(Document)
-	return d, ok, nil
+	if !ok {
+		return Document{}, false, nil
+	}
+	value, err := r.materialize(d)
+	if err != nil {
+		return Document{}, false, err
+	}
+	return value.(Document), true, nil
+}
+
+// Documents returns document revisions matching path prefixes in commit order.
+// With no prefixes it returns every document. Audits are included only when
+// includeAudits is true. Returned records are independent of the cache.
+func Documents(r *Repository, stream config.WorkstreamID, includeAudits bool, prefixes ...string) ([]Document, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	records, err := target.indexedRecords(func(c *recordCache) []Record {
+		if len(prefixes) == 0 {
+			return c.byType[reflect.TypeFor[Document]()]
+		}
+		var records []Record
+		seen := map[string]bool{}
+		for _, prefix := range prefixes {
+			prefix = scopePath(Header{Workstream: stream}) + prefix
+			i, _ := slices.BinarySearch(c.paths, prefix)
+			for ; i < len(c.paths) && strings.HasPrefix(c.paths[i], prefix); i++ {
+				path := c.paths[i]
+				if !seen[path] {
+					records = append(records, c.byPath[path]...)
+					seen[path] = true
+				}
+			}
+		}
+		slices.SortFunc(records, func(a, b Record) int {
+			x, y := c.documentSeq[recordKey(a)][a.header().Revision], c.documentSeq[recordKey(b)][b.header().Revision]
+			if x < y {
+				return -1
+			}
+			if x > y {
+				return 1
+			}
+			return 0
+		})
+		return records
+	}, func(v Record) bool {
+		d := v.(Document)
+		return d.Workstream == stream && (includeAudits || !IsToolAudit(d)) && (len(prefixes) == 0 || slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(d.Path, prefix) }))
+	})
+	var out []Document
+	for _, record := range records {
+		out = append(out, record.(Document))
+	}
+	return out, err
+}
+
+// DocumentsByID returns the revisions of one document in commit order.
+func DocumentsByID(r *Repository, stream config.WorkstreamID, ids ...string) ([]Document, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	records, err := target.indexedRecords(func(c *recordCache) []Record {
+		var records []Record
+		for _, id := range ids {
+			records = append(records, c.byID[string(stream)+"/"+kind(Document{})+"/"+id]...)
+		}
+		slices.SortFunc(records, func(a, b Record) int {
+			x, y := c.documentSeq[recordKey(a)][a.header().Revision], c.documentSeq[recordKey(b)][b.header().Revision]
+			if x < y {
+				return -1
+			}
+			if x > y {
+				return 1
+			}
+			return 0
+		})
+		return records
+	}, nil)
+	var out []Document
+	for _, record := range records {
+		out = append(out, record.(Document))
+	}
+	return out, err
+}
+
+// DocumentRevisions returns a path's revisions in commit order.
+func DocumentRevisions(r *Repository, stream config.WorkstreamID, path string) ([]Document, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	records, err := target.indexedRecords(func(c *recordCache) []Record { return c.byPath[scopePath(Header{Workstream: stream})+path] }, nil)
+	var out []Document
+	for _, record := range records {
+		out = append(out, record.(Document))
+	}
+	return out, err
+}
+
+// LatestDocument returns the latest revision at path, if recorded.
+func LatestDocument(r *Repository, stream config.WorkstreamID, path string) (Document, bool, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return Document{}, false, err
+	}
+	return target.cachedDocument(stream, path)
 }
 
 func (r *Repository) scan() ([]Record, []config.WorkstreamID, error) {
-	records, err := r.records(nil)
+	records, err := r.metadata()
 	var streams []config.WorkstreamID
 	if r.stream != "" {
 		streams = []config.WorkstreamID{r.stream}
@@ -141,6 +349,8 @@ func (r *Repository) scan() ([]Record, []config.WorkstreamID, error) {
 
 func (r *Repository) resetCache() {
 	r.cache.loaded, r.cache.seq, r.cache.records, r.cache.errs, r.cache.latest, r.cache.documents, r.cache.origins = false, 0, nil, nil, nil, nil, nil
+	r.cache.byType, r.cache.byPath, r.cache.byID, r.cache.bodies = nil, nil, nil, nil
+	r.cache.paths, r.cache.documentSeq = nil, nil
 	r.manifestsMu.Lock()
 	r.manifests = nil
 	r.manifestsMu.Unlock()
@@ -212,7 +422,11 @@ func (r *Repository) latestDocumentByID(scope config.WorkstreamID, id, path stri
 	}
 	var body string
 	var revision int
-	err = target.reads.QueryRowContext(context.Background(), latestDocumentByIDQuery, scopePath(Header{Workstream: scope})+"documents.jsonl", id).Scan(&body, &revision)
+	stmt, err := target.readStatement(latestDocumentByIDQuery)
+	if err != nil {
+		return Document{}, err
+	}
+	err = stmt.QueryRowContext(context.Background(), scopePath(Header{Workstream: scope})+"documents.jsonl", id).Scan(&body, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Document{}, fs.ErrNotExist
 	}

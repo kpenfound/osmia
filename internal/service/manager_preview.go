@@ -246,7 +246,7 @@ func (c *runtimeControls) preview(cfg *config.Config, repo *trace.Repository, sc
 }
 
 func latestPreviewDocument(repo *trace.Repository, stream config.WorkstreamID, id string) (trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, id)
 	var latest trace.Document
 	for _, doc := range docs {
 		if doc.ID == id && doc.Revision > latest.Revision {
@@ -332,7 +332,7 @@ func reconcilePreviewImage(ctx context.Context, repo, target *trace.Repository, 
 }
 
 func restorePreviewImages(ctx context.Context, cfg *config.Config, controls *runtimeControls, repo *trace.Repository, scope coreadapter.Scope, view isolation.View, now func() time.Time) error {
-	docs, err := trace.Read[trace.Document](repo, config.WorkstreamID(scope.Workstream))
+	docs, err := trace.Documents(repo, config.WorkstreamID(scope.Workstream), false)
 	if err != nil {
 		return err
 	}

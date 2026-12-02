@@ -139,7 +139,7 @@ func remoteFileTool(r *trace.Repository, scope coreadapter.Scope, now func() tim
 		id := fmt.Sprintf("source-%x", sha256.Sum256([]byte(f.Repository+"\n"+f.Commit+"\n"+f.Path)))
 		content, _ := json.MarshalIndent(f, "", "  ")
 		stream := config.WorkstreamID(scope.Workstream)
-		docs, err := trace.Read[trace.Document](r, stream)
+		docs, err := trace.DocumentsByID(r, stream, id)
 		if err != nil {
 			return nil, err
 		}

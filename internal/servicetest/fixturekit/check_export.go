@@ -10,7 +10,7 @@ if [ "$1" = api ]; then
   echo '{"currentWorkspace":{"checks":{"definitions":[],"selection":{"items":[{"path":["go","test"],"dimensionKeys":[]}]}}}}'
   exit 0
 fi
-[ "$*" = 'check --progress=report --fail-fast --parallel 4' ] || exit 91
+[ "$*" = 'check --progress=report --parallel 4' ] || exit 91
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   echo EXPORT_HEAD
   git rev-parse HEAD

@@ -54,7 +54,7 @@ type recoveryCard struct {
 }
 
 func readRecoveryRecords(repo *trace.Repository, stream config.WorkstreamID) (map[string]recoveryRecord, map[string]int, []string, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -38,7 +38,7 @@ func hearsayKeptPath(parts []string) bool {
 // has kept, released entries included. r must be the project's own
 // repository.
 func (r *Repository) HearsayKept() (map[string]KeptRecord, error) {
-	docs, err := Read[Document](r, "")
+	docs, err := Documents(r, "", false)
 	kept := map[string]KeptRecord{}
 	latest := map[string]Document{}
 	for _, d := range docs {
@@ -67,7 +67,7 @@ func (r *Repository) KeepHearsay(ctx context.Context, entries []KeptRecord, at t
 	if len(entries) == 0 {
 		return nil
 	}
-	docs, err := Read[Document](r, "")
+	docs, err := Documents(r, "", false)
 	if err != nil {
 		return err
 	}

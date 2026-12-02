@@ -180,7 +180,7 @@ func readSealedSpec(repo *trace.Repository, stream config.WorkstreamID) (sealedS
 		return out, nil
 	}
 	out.Seal, out.Revision = latest.Seal, latest.Revision.Spec
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, plan.SpecDocument)
 	if err != nil {
 		return out, err
 	}
@@ -400,7 +400,7 @@ func (s *Controller) upstreamEvidence(repo *trace.Repository, c dependencyCase, 
 }
 
 func latestPlanUnits(repo *trace.Repository, stream config.WorkstreamID) []plan.Unit {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, plan.PlanDocument)
 	if err != nil {
 		return nil
 	}

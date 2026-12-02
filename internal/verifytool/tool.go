@@ -446,7 +446,7 @@ func Dagger(cfg *config.Config) checks.DaggerChecks {
 // Operations returns the verify calls recorded in stream's trace, each at its
 // latest revision, in the order they were first recorded.
 func Operations(repo *trace.Repository, stream config.WorkstreamID) ([]Operation, map[string]trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false, "tools/verify-")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -549,7 +549,7 @@ func writeOperation(ctx context.Context, repo *trace.Repository, doc *trace.Docu
 }
 
 func latestDocuments(repo *trace.Repository, stream config.WorkstreamID) (map[string]trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false, "tools/verify-")
 	latest := map[string]trace.Document{}
 	for _, doc := range docs {
 		if doc.Revision >= latest[doc.ID].Revision {
@@ -560,8 +560,14 @@ func latestDocuments(repo *trace.Repository, stream config.WorkstreamID) (map[st
 }
 
 func latestDocument(repo *trace.Repository, stream config.WorkstreamID, id string) (trace.Document, error) {
-	docs, err := latestDocuments(repo, stream)
-	return docs[id], err
+	docs, err := trace.DocumentsByID(repo, stream, id)
+	var latest trace.Document
+	for _, d := range docs {
+		if d.Revision >= latest.Revision {
+			latest = d
+		}
+	}
+	return latest, err
 }
 
 // FinishTool completes the trace record of a verify call with its output. It

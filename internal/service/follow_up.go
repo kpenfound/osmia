@@ -100,7 +100,7 @@ func followUpWindow(cfg *config.Config) time.Duration {
 
 func readFollowUps(r *trace.Repository, stream config.WorkstreamID) (followUpRecords, error) {
 	out := followUpRecords{latest: map[string]followUp{}, revision: map[string]int{}, turns: map[string]bool{}, acted: map[string]bool{}}
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return out, err
 	}
@@ -366,7 +366,13 @@ func (f followUps) stream(ctx context.Context, r *trace.Repository, host config.
 			continue
 		}
 		if err := f.fire(ctx, r, host, th, x, recs.revision[id], now); err != nil {
-			failed = append(failed, fmt.Errorf("follow-up %s: %w", id, err))
+			if errors.Is(err, trace.ErrNoLiveWorkgroupContext) {
+				x.State, x.Replaces, x.Reason = followUpCancelled, x.Reason, err.Error()
+				err = recordFollowUp(ctx, r, host, recs.revision[id]+1, x, followUpActor, x.ID, now)
+			}
+			if err != nil {
+				failed = append(failed, fmt.Errorf("follow-up %s: %w", id, err))
+			}
 		}
 	}
 	return errors.Join(failed...)

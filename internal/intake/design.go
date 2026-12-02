@@ -99,7 +99,7 @@ type designMode struct {
 // defaults to its host project; a new-project session defaults to no existing
 // project, so the host project is never in the list unless the brief names it.
 func LatestDesignBrief(repository *trace.Repository, stream config.WorkstreamID) (DesignBriefRecord, int, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DesignDraftDocument, DesignModeDocument)
 	if err != nil {
 		return DesignBriefRecord{}, 0, err
 	}
@@ -141,7 +141,7 @@ type designTitleRecord struct {
 // its revision. A session that was never titled has the empty title and
 // revision 0.
 func LatestDesignTitle(repository *trace.Repository, stream config.WorkstreamID) (string, int, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DesignTitleDocument)
 	if err != nil {
 		return "", 0, err
 	}
@@ -554,7 +554,7 @@ func (s *Controller) DesignMessage(ctx context.Context, raw string, req DesignMe
 	if _, _, _, api := s.DesignTrace(raw); api != nil {
 		return ConversationEntry{}, api
 	}
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.DocumentsByID(repository, stream, HandedDocument, DesignStartIntentDocument)
 	if err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: "cannot read the design session's documents"}
 	}
@@ -1009,7 +1009,7 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 		revision = requests[0].BriefRevision
 	}
 	if !found {
-		docs, err := trace.Read[trace.Document](repository, stream)
+		docs, err := trace.DocumentsByID(repository, stream, HandedDocument)
 		if err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}

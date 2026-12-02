@@ -121,7 +121,7 @@ func RecordSessionEntry(ctx context.Context, repository *trace.Repository, proje
 }
 
 func SessionEntriesSince(repository *trace.Repository, stream config.WorkstreamID, cutoff time.Time) ([]SessionEntry, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

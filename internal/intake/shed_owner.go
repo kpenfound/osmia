@@ -127,7 +127,7 @@ func FeatureState(value string) string {
 // Document returns the latest recorded revision of one of the workstream's
 // shed files, and whether it is recorded.
 func (o *ShedOwner) Document(path string) (trace.Document, bool, error) {
-	docs, err := trace.Read[trace.Document](o.Repository, o.Stream)
+	docs, err := trace.Documents(o.Repository, o.Stream, false)
 	if err != nil {
 		return trace.Document{}, false, err
 	}

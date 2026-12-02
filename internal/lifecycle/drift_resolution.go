@@ -188,7 +188,7 @@ func (d Drifter) Records(stream config.WorkstreamID, k int) ([]DriftRebase,
 // DriftRebases returns the recorded revisions of drift/rebase.json for
 // Drift rebase k of the workstream, in order.
 func DriftRebases(repository *trace.Repository, stream config.WorkstreamID, k int) ([]DriftRebase, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DriftDocument)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +261,7 @@ func CarryDrift(repository *trace.Repository, stream config.WorkstreamID, onto s
 // candidate under review descends from, or nil when it rebased cleanly or
 // onto another commit.
 func UnitRebaseConflicts(repository *trace.Repository, stream config.WorkstreamID, unit, base string) ([]string, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, rebaseDocument(unit))
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func UnitRebaseConflicts(repository *trace.Repository, stream config.WorkstreamI
 // rebase, clean and onto the feature branch a drift rebase moved, made that
 // candidate.
 func UnitDrift(repository *trace.Repository, stream config.WorkstreamID, unit string) (trace.UpstreamMove, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return trace.UpstreamMove{}, false, err
 	}
@@ -822,7 +822,7 @@ func (d Drifter) SealedSpec(stream config.WorkstreamID) (string, error) {
 	if !found {
 		return "", fmt.Errorf("workstream %s has no seal", stream)
 	}
-	docs, err := trace.Read[trace.Document](d.repository, stream)
+	docs, err := trace.DocumentsByID(d.repository, stream, plan.SpecDocument)
 	if err != nil {
 		return "", err
 	}

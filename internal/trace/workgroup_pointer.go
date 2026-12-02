@@ -26,7 +26,7 @@ const CrossRepoWorkgroupSubject = "cross-repo-workgroup"
 // draft join retracted its solitary group before publishing its locator.
 // It grants a joining hold only, never membership or a replacement group.
 func (r *Repository) PendingCrossRepoWorkgroup(stream config.WorkstreamID) (config.WorkgroupID, error) {
-	docs, err := Read[Document](r, "")
+	docs, err := Documents(r, "", false)
 	if err != nil {
 		return "", err
 	}

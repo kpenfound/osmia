@@ -88,8 +88,8 @@ type masonReports struct {
 	// which lets a done report declare lever invocations. Nil means it has not.
 	Verification func() bool
 	mu           sync.Mutex
-	accepted map[string]reportedDone
-	refused  map[string]string
+	accepted     map[string]reportedDone
+	refused      map[string]string
 }
 
 func (r *masonReports) refuse(key, reason string) (json.RawMessage, error) {
@@ -459,7 +459,7 @@ func (m *masons) finishReport(ctx context.Context, b building, unit string) (mov
 	if err != nil {
 		return false, false, nil, err
 	}
-	docs, err := trace.Read[trace.Document](m.repository, b.stream)
+	docs, err := trace.DocumentsByID(m.repository, b.stream, ReportDocument(unit))
 	if err != nil {
 		return false, false, nil, err
 	}

@@ -111,7 +111,7 @@ func (i DesignStartIntent) StartKind() string {
 }
 
 func DesignStartIntentOf(r *trace.Repository, stream config.WorkstreamID) (DesignStartIntent, bool, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, DesignStartIntentDocument)
 	if err != nil {
 		return DesignStartIntent{}, false, err
 	}
@@ -126,7 +126,7 @@ func DesignStartIntentOf(r *trace.Repository, stream config.WorkstreamID) (Desig
 }
 
 func (s *Controller) PreparePinnedDesignStart(ctx context.Context, r *trace.Repository, stream config.WorkstreamID, intent DesignStartIntent) error {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, HandedDocument)
 	if err != nil {
 		return err
 	}
@@ -171,7 +171,7 @@ type DesignSelection struct {
 }
 
 func DesignSelectionOf(r *trace.Repository, stream config.WorkstreamID) (DesignSelection, bool, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, DesignSelectionDocument)
 	if err != nil {
 		return DesignSelection{}, false, err
 	}
@@ -202,7 +202,7 @@ func (s *Controller) DesignStartPending(r *trace.Repository, stream config.Works
 		}
 		return true, nil
 	}
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, DesignStartIntentDocument)
 	if err != nil {
 		return false, err
 	}
@@ -235,7 +235,7 @@ func (s *Controller) DesignStartPass(ctx context.Context, r *trace.Repository) e
 			continue
 		}
 		if feature.Value == "" {
-			docs, err := trace.Read[trace.Document](r, stream)
+			docs, err := trace.DocumentsByID(r, stream, DesignStartIntentDocument)
 			if err != nil {
 				return err
 			}
@@ -375,7 +375,7 @@ func (s *Controller) ReconcileDesignStart(ctx context.Context, r *trace.Reposito
 		if err := s.Step("design-member-allocated"); err != nil {
 			return err
 		}
-		docs, err := trace.Read[trace.Document](repo, member.Workstream)
+		docs, err := trace.DocumentsByID(repo, member.Workstream, HandedDocument)
 		if err != nil {
 			return err
 		}

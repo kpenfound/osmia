@@ -148,7 +148,7 @@ func OpenAttempt(r *trace.Repository, stream config.WorkstreamID) (Journal, bool
 
 // LastStarted returns the number of the highest attempt that was started, or 0.
 func LastStarted(r *trace.Repository, stream config.WorkstreamID) (int, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return 0, err
 	}

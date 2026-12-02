@@ -1,17 +1,26 @@
 package trace
 
-// Costs returns the cost records of every workstream in one scan. It fails on
-// any damaged record rather than report a partial total.
+// Costs returns cost records from the project and its live workstreams.
+// It fails on damaged records rather than report a partial total.
 func (r *Repository) Costs() ([]Cost, error) {
-	records, _, err := r.scanAll()
+	out, err := Read[Cost](r, "")
 	if err != nil {
 		return nil, err
 	}
-	var out []Cost
-	for _, v := range records {
-		if c, ok := v.(Cost); ok {
-			out = append(out, c)
+	streams, err := r.Workstreams()
+	if err != nil {
+		return nil, err
+	}
+	for _, stream := range streams {
+		costs, err := Read[Cost](r, stream)
+		if err != nil {
+			retired, checked := r.retiredRead(stream, err)
+			if retired {
+				continue
+			}
+			return nil, checked
 		}
+		out = append(out, costs...)
 	}
 	return out, nil
 }

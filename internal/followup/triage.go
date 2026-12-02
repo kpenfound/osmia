@@ -55,7 +55,7 @@ func (t Triage) ByJev() bool { return t.DecidedBy == trace.DecidedByJev }
 // ReadTriage returns every recorded triage decision in the order recorded, and
 // the revision of the document that holds them.
 func ReadTriage(repo *trace.Repository, stream config.WorkstreamID) ([]Triage, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, TriageDocumentID)
 	if err != nil {
 		return nil, 0, err
 	}

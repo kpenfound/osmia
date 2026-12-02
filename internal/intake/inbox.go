@@ -44,7 +44,7 @@ func (s *Controller) Inbox(ctx context.Context) (InboxResponse, *APIError) {
 				return nil, ApiErrAsError{api}
 			}
 			return es, nil
-		}, active.Repository.Generation, s.StoreGeneration)
+		}, func() uint64 { return active.Repository.GenerationFor("") }, s.StoreGeneration)
 		if err != nil {
 			var wrapped ApiErrAsError
 			if errors.As(err, &wrapped) {
@@ -186,7 +186,11 @@ func (s *Controller) ProjectInbox(ctx context.Context, active *Project) ([]Inbox
 	if err != nil {
 		return nil, failed
 	}
-	escalations, err := repository.Inbox()
+	sources := []func() uint64{func() uint64 { return repository.GenerationFor("") }, s.StoreGeneration}
+	for _, w := range statuses {
+		sources = append(sources, func() uint64 { return repository.GenerationFor(w.Workstream) })
+	}
+	escalations, err := readview.Consistent(repository.Inbox, sources...)
 	if err != nil {
 		return nil, failed
 	}
@@ -210,10 +214,20 @@ func (s *Controller) ProjectInbox(ctx context.Context, active *Project) ([]Inbox
 		if gone[w.Workstream] {
 			continue
 		}
-		entries, err := s.OpenDecisions(ctx, repository, w)
-		if err == nil {
-			err = s.Step("inbox-decisions")
-		}
+		entries, err := readview.Consistent(func() ([]InboxEntry, error) {
+			current, err := repository.StatusesFor(w.Workstream)
+			if err != nil || len(current) == 0 {
+				return nil, err
+			}
+			if current[0].State == AbandonedState {
+				return nil, nil
+			}
+			entries, err := s.OpenDecisions(ctx, repository, current[0])
+			if err == nil {
+				err = s.Step("inbox-decisions")
+			}
+			return entries, err
+		}, func() uint64 { return repository.GenerationFor(w.Workstream) }, s.StoreGeneration)
 		if err != nil {
 			return nil, failed
 		}

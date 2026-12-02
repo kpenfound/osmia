@@ -105,7 +105,7 @@ func TestServiceDockerSessionChecks(t *testing.T) {
 	}
 	log, err := os.ReadFile(fake.Environments)
 	fixturekit.Must(t, err)
-	if !strings.Contains(string(log), "dagger|check --progress=report --fail-fast --parallel 4|docker-container://osmia-dagger-engine|tcp://engine.example.ts.net:2375\n") {
+	if !strings.Contains(string(log), "dagger|check --progress=report --parallel 4|docker-container://osmia-dagger-engine|tcp://engine.example.ts.net:2375\n") {
 		t.Fatalf("session check environment: %s", log)
 	}
 }

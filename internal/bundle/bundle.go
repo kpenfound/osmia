@@ -284,7 +284,7 @@ func (f Files) Assemble(ctx context.Context, project config.ProjectID, scope Sco
 		} else if view != nil {
 			b.ProjectSpec = view
 		}
-		documents, err := trace.Read[trace.Document](repo, scope.Workstream)
+		documents, err := trace.Documents(repo, scope.Workstream, false)
 		if err != nil {
 			return Bundle{}, err
 		}

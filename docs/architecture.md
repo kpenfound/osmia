@@ -120,6 +120,43 @@ See
 [design §4.5](design.md#45-where-they-live) and
 [§5.1](design.md#51-feature-states).
 
+## Trace reads and bookkeeping
+
+Schema version 2 stores Hearsay watch cursors in `memory_cursors`, keyed by
+watch key, and posted digests in `hearsay_posted`, keyed by posted ID. Cursor
+updates do not append document revisions. Workstream notices commit before
+the cursor advances; seen-event records and the cursor commit together.
+Retries preserve the expected-cursor conflict and reuse recorded notices.
+An empty posted digest clears an entry, and unchanged entries write nothing.
+
+On opening a version-1 database, the service validates the bookkeeping
+revisions, copies their latest values and deletes those revisions in one
+transaction with the schema-version update. An interrupted migration either
+commits entirely or repeats on the next open. Back up the complete SQLite
+database, not just exported record rows: the bookkeeping tables are part of
+its state. Deleted pages remain available for SQLite to reuse.
+
+Record caches keep per-type commit order and indexes by document identity,
+scoped path and path prefix. Reads return independent values. Tool-audit
+bodies and turn-request prompts stay in SQLite and load by sequence when
+requested; a document under `tools/` is not necessarily a tool audit. Record
+validation and revision checks run before a record enters the cache. The
+manager activity view loads audits for the turns it displays; factory
+context does not load audits.
+
+Checked manifests remain cached until a file write, cache reset or reopen.
+SQLite triggers advance `file_generation` on every insert, update or delete in
+`files`, including writes through another connection. Readers check that small
+counter before reusing a manifest. Prepared hot-read statements belong to the
+repository and close with it.
+Consistent single-workstream reads watch that trace and the project/runtime
+state they use, rather than every sibling trace. Independent status and
+workgroup member reads retry separately.
+
+A follow-up whose workgroup has no live repository context is cancelled with
+that reason in its trace. Other follow-ups continue, and other failures
+remain retryable.
+
 ## Responsibilities
 
 | Part | Owns | Main code |

@@ -24,7 +24,7 @@ const (
 // trace refuses to open until it is repaired or restored.
 var ErrIntegrity = errors.New("trace database failed its integrity check")
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schema = `
 CREATE TABLE commits (
@@ -125,7 +125,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
+	if _, err := tx.ExecContext(ctx, schema+bookkeepingSchema); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
@@ -201,6 +201,10 @@ func (r *Repository) openLocked(create bool) error {
 		}
 	case version == 0:
 		return fmt.Errorf("%s: trace database has no schema", path)
+	case version == 1:
+		if err := r.migrateBookkeeping(ctx); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	if err := checkStoreFiles(r.directory); err != nil {
 		return err
@@ -227,7 +231,13 @@ func (r *Repository) acquire() error {
 }
 
 func (r *Repository) closeDatabases() error {
+	r.statementsMu.Lock()
+	defer r.statementsMu.Unlock()
 	var errs []error
+	for _, stmt := range r.statements {
+		errs = append(errs, stmt.Close())
+	}
+	r.statements = nil
 	if r.reads != nil {
 		errs = append(errs, r.reads.Close())
 		r.reads = nil

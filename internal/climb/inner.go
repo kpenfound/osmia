@@ -151,7 +151,7 @@ func (a ApprovalRecord) EpochNumber() int {
 }
 
 func latestDocument(r *trace.Repository, stream config.WorkstreamID, id string) (trace.Document, bool, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.DocumentsByID(r, stream, id)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return trace.Document{}, false, nil

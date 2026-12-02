@@ -219,7 +219,7 @@ func ReadAttempt(r *trace.Repository, stream config.WorkstreamID, n int) (Attemp
 // ReadAttempts returns every recorded attempt of the workstream, in attempt
 // order.
 func ReadAttempts(r *trace.Repository, stream config.WorkstreamID) ([]Attempt, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func ReadAttempts(r *trace.Repository, stream config.WorkstreamID) ([]Attempt, e
 }
 
 func latestAttempt(r *trace.Repository, stream config.WorkstreamID, path string) (trace.Document, bool, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return trace.Document{}, false, nil

@@ -9,7 +9,7 @@ import (
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
-var ErrNoLiveWorkgroupContext = fmt.Errorf("%w: no live member remains to supply context", trace.ErrMemberRetired)
+var ErrNoLiveWorkgroupContext = trace.ErrNoLiveWorkgroupContext
 
 // ManagerRepository returns the original shared authority, its manager host and
 // the live member supplying context. Ordinary workstreams keep their local

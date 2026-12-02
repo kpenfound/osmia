@@ -36,7 +36,7 @@ type workDiscovery struct {
 var discoveryOutcomes = map[string]string{"assigned": "assign", "declined": "decline", "suggestion": "retain"}
 
 func discoveries(r *trace.Repository, stream config.WorkstreamID) (map[string]workDiscovery, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -135,10 +135,6 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 		if intake.Finished(st.Value) {
 			return priorityRefusal("terminal workstreams accept no discovered work")
 		}
-		docs, err := trace.Read[trace.Document](target, stream)
-		if err != nil {
-			return nil, err
-		}
 		var prior trace.Document
 		requestedID := in.ID
 		if in.ID == "" {
@@ -146,6 +142,10 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 				return priorityRefusal("key, description and criterion are all required to record new work")
 			}
 			in.ID = fmt.Sprintf("discovery-%x", sha256.Sum256([]byte(scope.Thread+"\n"+in.Key)))
+		}
+		docs, err := trace.DocumentsByID(target, stream, in.ID)
+		if err != nil {
+			return nil, err
 		}
 		for _, d := range docs {
 			if d.ID == in.ID && d.Revision > prior.Revision {
@@ -307,7 +307,7 @@ func unitDiscoveries(r *trace.Repository, stream config.WorkstreamID, unit strin
 }
 
 func discoveryEntries(r *trace.Repository, stream config.WorkstreamID) ([]intake.InboxEntry, error) {
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}

@@ -94,7 +94,7 @@ func (s *Controller) HandBackDrift(ctx context.Context, repo *trace.Repository, 
 // workstream since the owner last asked for one of its drift rebases or
 // handed one back.
 func ManagerHandbacks(repo *trace.Repository, stream config.WorkstreamID) (int, error) {
-	records, err := trace.Read[trace.Record](repo, stream)
+	records, err := trace.RecordMetadata(repo, stream)
 	if err != nil {
 		return 0, err
 	}
@@ -122,7 +122,7 @@ func ManagerHandbacks(repo *trace.Repository, stream config.WorkstreamID) (int, 
 // DriftHandbackNote is what the mason and the reviewer of drift rebase k
 // are told of the handback it answers, or "" when it answers none.
 func DriftHandbackNote(repo *trace.Repository, stream config.WorkstreamID, k int) (string, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, DriftHandbackDocument(k))
 	if err != nil {
 		return "", err
 	}

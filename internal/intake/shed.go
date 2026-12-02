@@ -566,7 +566,7 @@ func LatestPin(repository *trace.Repository, stream config.WorkstreamID) (shed.P
 	if err != nil {
 		return shed.Pin{}, err
 	}
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return shed.Pin{}, err
 	}
@@ -1327,7 +1327,7 @@ func (d *Debate) Pinned(stream config.WorkstreamID, in RoundInput) (spec, graph 
 	if err != nil {
 		return spec, graph, err
 	}
-	docs, err := trace.Read[trace.Document](d.Repository, stream)
+	docs, err := trace.Documents(d.Repository, stream, false, kind.Documents.SpecPath, plan.PlanPath, "amendments/")
 	if err != nil {
 		return spec, graph, err
 	}
@@ -1421,7 +1421,7 @@ func (d *Debate) Stage(ctx context.Context, clone string, stream config.Workstre
 		files[plan.PlanPath] = planDoc.Content
 		paths = append(paths, plan.PlanPath)
 	}
-	docs, err := trace.Read[trace.Document](d.Repository, stream)
+	docs, err := trace.Documents(d.Repository, stream, false, "handed/", "shed/")
 	if err != nil {
 		return nil, err
 	}

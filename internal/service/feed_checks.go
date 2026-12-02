@@ -18,7 +18,7 @@ var finalCheckPathPattern = regexp.MustCompile(`^final/checks-[0-9]+\.json$`)
 var unitSelectionPathPattern = regexp.MustCompile(`^units/[^/]+/checks-[0-9]+-selection\.json$`)
 
 func feedChecks(repository *trace.Repository, stream config.WorkstreamID) ([]FeedEntry, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

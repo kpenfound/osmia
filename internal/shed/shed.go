@@ -216,7 +216,7 @@ func Parse(data []byte) (Record, error) {
 // round and member. A record whose
 // content disagrees with its path is an error.
 func Records(repository *trace.Repository, stream config.WorkstreamID) ([]Record, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

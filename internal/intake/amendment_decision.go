@@ -66,7 +66,7 @@ func AmendmentRulingTurn(id string) string { return "amendment_" + id + "_ruling
 // AmendmentSealMatches compares the sealed documents in force at a recorded
 // seal revision with the current seal. An upstream base move keeps that identity.
 func AmendmentSealMatches(repository *trace.Repository, stream config.WorkstreamID, revision int, current seal.Seal) (bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, seal.DocumentID)
 	if err != nil {
 		return false, err
 	}
@@ -86,7 +86,7 @@ func AmendmentSealMatches(repository *trace.Repository, stream config.Workstream
 // AmendmentDecisions returns the recorded decisions on an amendment, oldest
 // first.
 func AmendmentDecisions(repository *trace.Repository, stream config.WorkstreamID, id string) ([]AmendmentDecision, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentRevisions(repository, stream, AmendmentDecisionPath(id))
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +152,7 @@ func ReadAmendment(repository *trace.Repository, stream config.WorkstreamID, id 
 	if c.Round, err = CurrentAmendmentRound(repository, stream, id); err != nil {
 		return AmendmentCase{}, false, err
 	}
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false, "amendments/"+id+"/")
 	if err != nil {
 		return AmendmentCase{}, false, err
 	}
@@ -653,7 +653,7 @@ func (a AmendmentDebate) Reseal(ctx context.Context, stream config.WorkstreamID,
 	if !kind.Documents.Planned() {
 		return a.resealClimb(ctx, stream, req, state, d, cause, current, sealDoc, unapplied)
 	}
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false)
 	if err != nil {
 		return err
 	}
@@ -958,7 +958,7 @@ func (a AmendmentDebate) ResumeUnit(ctx context.Context, stream config.Workstrea
 // names it and the amendment's application, which moves no unit because the
 // kind has none. The seal keeps its base, branch and workspace.
 func (a AmendmentDebate) resealClimb(ctx context.Context, stream config.WorkstreamID, req trace.Amendment, state trace.WorkflowState, d AmendmentDecision, cause string, current seal.Seal, sealDoc trace.Document, unapplied func(string) error) error {
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false)
 	if err != nil {
 		return err
 	}

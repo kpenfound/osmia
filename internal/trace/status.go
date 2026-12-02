@@ -208,6 +208,12 @@ func (r *Repository) Statuses() ([]WorkstreamStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	return r.StatusesFor(ids...)
+}
+
+// StatusesFor reports only the named workstreams, in the supplied order.
+// Retired members are omitted; damaged records still fail the read.
+func (r *Repository) StatusesFor(ids ...config.WorkstreamID) ([]WorkstreamStatus, error) {
 	var out []WorkstreamStatus
 	for _, stream := range ids {
 		s, err := r.scoped(stream)
@@ -230,7 +236,7 @@ func (r *Repository) Statuses() ([]WorkstreamStatus, error) {
 			}
 			continue
 		}
-		records, _, verr := s.scan()
+		records, verr := s.metadata()
 		var view *workflowView
 		var manifest manifestRecord
 		if verr == nil {

@@ -855,7 +855,7 @@ func (p *Publisher) RefusePR(ctx context.Context, stream config.WorkstreamID, in
 
 // ApprovalAt returns revision k of the workstream's final/delivery.json.
 func ApprovalAt(repository *trace.Repository, stream config.WorkstreamID, k int) (DeliveryApproval, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DeliveryDocument)
 	if err != nil {
 		return DeliveryApproval{}, err
 	}
@@ -872,7 +872,7 @@ func ApprovalAt(repository *trace.Repository, stream config.WorkstreamID, k int)
 // Publications returns every recorded revision of the workstream's
 // final/publication.json, oldest first.
 func Publications(repository *trace.Repository, stream config.WorkstreamID) ([]DeliveryPublication, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, PublicationDocument)
 	if err != nil {
 		return nil, err
 	}

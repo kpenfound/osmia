@@ -72,7 +72,7 @@ func factoryContext(r *trace.Repository, scope coreadapter.Scope) coreadapter.To
 			if in.Offset < 0 || in.Start < 1 || in.Lines < 1 || in.Lines > 1000 {
 				return nil, errors.New("invalid range: start and lines must be at least 1, lines at most 1000, and offset not negative")
 			}
-			docs, err := trace.Read[trace.Document](target, stream)
+			docs, err := trace.Documents(target, stream, false)
 			if err != nil {
 				return nil, err
 			}
@@ -160,7 +160,7 @@ func assignmentContext(r *trace.Repository, scope coreadapter.Scope) (string, er
 	if discovered != "" {
 		out += "\nNecessary discovered work assigned to this unit (account for it in implementation and verification):\n" + discovered
 	}
-	docs, err := trace.Read[trace.Document](r, stream)
+	docs, err := trace.Documents(r, stream, false)
 	if err != nil {
 		return "", err
 	}

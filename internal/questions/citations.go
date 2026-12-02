@@ -45,7 +45,7 @@ func Resolve(ctx context.Context, repository *trace.Repository, stream config.Wo
 		return &Unresolved{Citation: citation, Reason: fmt.Sprintf(format, args...)}
 	}
 	if id, ok := strings.CutPrefix(citation, "source#"); ok {
-		docs, err := trace.Read[trace.Document](repository, stream)
+		docs, err := trace.DocumentsByID(repository, stream, id)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func Resolve(ctx context.Context, repository *trace.Repository, stream config.Wo
 		return unresolved("this workstream has no recorded remote source %s", id)
 	}
 	if id, ok := strings.CutPrefix(citation, "trace#"); ok {
-		docs, err := trace.Read[trace.Document](repository, stream)
+		docs, err := trace.DocumentsByID(repository, stream, id)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func Resolve(ctx context.Context, repository *trace.Repository, stream config.Wo
 }
 
 func latestDocument(repository *trace.Repository, stream config.WorkstreamID, path string) (string, bool, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.DocumentRevisions(repository, stream, path)
 	if err != nil {
 		return "", false, err
 	}

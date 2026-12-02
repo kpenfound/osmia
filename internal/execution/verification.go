@@ -24,7 +24,7 @@ import (
 // It runs no lever. A unit without a review result, or whose reviewer ran
 // nothing, places nothing.
 func PlaceReviewerVerification(repo *trace.Repository, stream config.WorkstreamID, unit string, view isolation.View) error {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, ReviewDocument(unit))
 	if err != nil {
 		return err
 	}
@@ -68,12 +68,12 @@ type UnitVerification struct {
 // candidate's feature map, recorded when the unit passes unit review. Flags
 // says whether the diff touched the lever's source or the map directory.
 type FeatureAssociation struct {
-	Unit      string                `json:"unit"`
-	Review    int                   `json:"review"`
-	Candidate string                `json:"candidate"`
-	Base      string                `json:"base"`
-	Features  []AssociatedFeature   `json:"features"`
-	Flows     []string              `json:"flows"`
+	Unit      string              `json:"unit"`
+	Review    int                 `json:"review"`
+	Candidate string              `json:"candidate"`
+	Base      string              `json:"base"`
+	Features  []AssociatedFeature `json:"features"`
+	Flows     []string            `json:"flows"`
 	Touched   VerificationTouched `json:"touched"`
 }
 
@@ -99,7 +99,7 @@ func verificationPath(unit string) string { return "units/" + unit + "/verificat
 func featuresPath(unit string) string { return "units/" + unit + "/features.json" }
 
 func latestDocumentOf(repo *trace.Repository, stream config.WorkstreamID, id string) (trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, id)
 	if err != nil {
 		return trace.Document{}, err
 	}
@@ -130,7 +130,7 @@ func ReadFeatureAssociation(repo *trace.Repository, stream config.WorkstreamID, 
 // each unit of stream whose candidate passed unit review, in the order the
 // units' records were first written.
 func ReadFeatureAssociations(repo *trace.Repository, stream config.WorkstreamID) ([]FeatureAssociation, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +389,9 @@ func (r *reviewers) recordFeatureAssociation(ctx context.Context, stream config.
 }
 
 // UnitMeasureDocument is the trace record ID of a unit's verification measure.
-func UnitMeasureDocument(unit string) string { return trace.UnitSubject(unit) + "-verification-measure" }
+func UnitMeasureDocument(unit string) string {
+	return trace.UnitSubject(unit) + "-verification-measure"
+}
 
 func (r *reviewers) recordUnitMeasure(ctx context.Context, stream config.WorkstreamID, unit string, result UnitReviewResult) error {
 	if !r.verifying() {

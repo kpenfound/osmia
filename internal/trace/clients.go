@@ -147,7 +147,7 @@ func ClientEventID(kind, turn string, n int) string {
 // nothing and reports false.
 func (r *Repository) RecordClientEvent(ctx context.Context, stream config.WorkstreamID, unit string, n int, e ClientEvent) (bool, error) {
 	id := ClientEventID(e.Kind, e.Turn, n)
-	existing, err := Read[Document](r, stream)
+	existing, err := Documents(r, stream, false)
 	if err != nil {
 		return false, err
 	}
@@ -169,7 +169,7 @@ func (r *Repository) RecordClientEvent(ctx context.Context, stream config.Workst
 // ClientEvents returns the client events recorded for turn in stream, oldest
 // first.
 func (r *Repository) ClientEvents(stream config.WorkstreamID, turn string) ([]ClientEvent, error) {
-	docs, err := Read[Document](r, stream)
+	docs, err := Documents(r, stream, false)
 	if err != nil {
 		return nil, err
 	}

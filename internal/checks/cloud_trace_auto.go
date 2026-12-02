@@ -46,7 +46,7 @@ func (f TraceFetcher) LookupFailure(stream config.WorkstreamID, traceID, check s
 	if err := ValidateTraceID(traceID); err != nil {
 		return TraceFailureRecord{}, false, err
 	}
-	docs, err := trace.Read[trace.Document](f.Repository, stream)
+	docs, err := trace.Documents(f.Repository, stream, false)
 	if err != nil {
 		return TraceFailureRecord{}, false, err
 	}

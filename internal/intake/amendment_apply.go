@@ -13,7 +13,6 @@ import (
 	"github.com/kpenfound/osmia/internal/bundle"
 	"github.com/kpenfound/osmia/internal/climb"
 	"github.com/kpenfound/osmia/internal/config"
-	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/followup"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -66,7 +65,7 @@ func ClassifyAmendment(req trace.Amendment, d AmendmentDecision, affectedDoc, se
 // record, and that document; a document of revision zero when the amendment
 // has none.
 func (a AmendmentDebate) Application(stream config.WorkstreamID, id string) (amendment.Application, trace.Document, error) {
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.DocumentRevisions(a.Repository, stream, amendment.Path(id))
 	if err != nil {
 		return amendment.Application{}, trace.Document{}, err
 	}
@@ -142,7 +141,11 @@ func (a AmendmentDebate) ApplyAmendment(ctx context.Context, stream config.Works
 					merged = append(merged, unit)
 				}
 			case UnitImplementing, UnitChecking, UnitReviewing, UnitApproved:
-				units = append(units, a.AmendUnit(stream, app, unit, st, group.Rework, header))
+				tx, err := a.AmendUnit(stream, app, unit, st, group.Rework, header)
+				if err != nil {
+					return err
+				}
+				units = append(units, tx)
 				if group.Rework {
 					reworked = append(reworked, unit)
 				} else {
@@ -242,18 +245,16 @@ func (a AmendmentDebate) ApplyAmendment(ctx context.Context, stream config.Works
 // state it is in: a reworked unit moves to implementing; a notified unit
 // stays implementing or checking, or moves to reviewing from reviewing or
 // approved.
-func (a AmendmentDebate) AmendUnit(stream config.WorkstreamID, app amendment.Application, unit string, st trace.WorkflowState, rework bool, header func(id, unit string) trace.Header) trace.Transaction {
+func (a AmendmentDebate) AmendUnit(stream config.WorkstreamID, app amendment.Application, unit string, st trace.WorkflowState, rework bool, header func(id, unit string) trace.Header) (trace.Transaction, error) {
 	id := AmendmentUnitID(unit, app.Amendment, rework)
 	to, reason := UnitImplementing, ""
 	switch {
 	case rework:
-		changed := app.Criteria
-		if u, err := SealedUnit(a.Repository, coreadapter.Scope{Workstream: string(stream), Unit: unit}); err == nil {
-			if addressed := slices.DeleteFunc(LandingCriteria(u), func(c string) bool { return !slices.Contains(app.Criteria, c) }); len(addressed) > 0 {
-				changed = addressed
-			}
+		changed, err := amendment.UnitChanges(a.Repository, stream, app, unit)
+		if err != nil {
+			return trace.Transaction{}, err
 		}
-		reason = fmt.Sprintf("unit %s returns to implementing from %s: amendment %s changed the meaning of %s, which it serves; its mason builds it again against seal %d, spec revision %d and plan revision %d", unit, st.Value, app.Amendment, List(changed), app.To.Seal, app.To.Spec, app.To.Plan)
+		reason = fmt.Sprintf("unit %s returns to implementing from %s: amendment %s changed its %s; its mason builds it again against seal %d, spec revision %d and plan revision %d", unit, st.Value, app.Amendment, strings.Join(changed, ", "), app.To.Seal, app.To.Spec, app.To.Plan)
 	case st.Value == UnitImplementing:
 		reason = fmt.Sprintf("unit %s stays implementing: amendment %s changed its plan entry, and the criteria it serves keep their meaning; its mason's next turn carries the notice and the amended bundle", unit, app.Amendment)
 	case st.Value == UnitChecking:
@@ -264,7 +265,7 @@ func (a AmendmentDebate) AmendUnit(stream config.WorkstreamID, app amendment.App
 		reason = fmt.Sprintf("unit %s returns to review from %s: amendment %s changed its plan entry, and the criteria it serves keep their meaning; its review is taken again against plan revision %d with the notice", unit, st.Value, app.Amendment, app.To.Plan)
 	}
 	return trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: header(id, unit), Subject: trace.UnitSubject(unit), From: st.Value, To: to, Reason: reason},
-		Events: []trace.Event{trace.Notice(id, "unit", "Unit "+unit+": "+reason+".")}}
+		Events: []trace.Event{trace.Notice(id, "unit", "Unit "+unit+": "+reason+".")}}, nil
 }
 
 // Followups returns one follow-up unit for every changed criterion that a
@@ -345,7 +346,10 @@ func (a AmendmentDebate) Follow(ctx context.Context, stream config.WorkstreamID,
 		if st.Value != UnitImplementing && st.Value != UnitChecking && st.Value != UnitReviewing && st.Value != UnitApproved {
 			continue
 		}
-		tx := a.AmendUnit(stream, app, unit, st, rework, func(id, unit string) trace.Header { return a.AmendmentHeader(id, stream, unit, cause) })
+		tx, err := a.AmendUnit(stream, app, unit, st, rework, func(id, unit string) trace.Header { return a.AmendmentHeader(id, stream, unit, cause) })
+		if err != nil {
+			return err
+		}
 		if _, err := a.Repository.Transact(ctx, tx); err != nil && !errors.Is(err, trace.ErrConflict) {
 			return err
 		}

@@ -66,7 +66,7 @@ func TestRunSelection(t *testing.T) {
 			if result.ExitCode != 3 || result.TraceURL != "https://dagger.cloud/full" || result.Refusal != "" {
 				t.Fatalf("result %+v", result)
 			}
-			if !strings.Contains(result.Output, "Error: no checks matched\n") || !strings.Contains(result.Output, "$ dagger check --progress=report --fail-fast --parallel 4\n") {
+			if !strings.Contains(result.Output, "Error: no checks matched\n") || !strings.Contains(result.Output, "$ dagger check --progress=report --parallel 4\n") {
 				t.Fatalf("output lacks the refused run or the full command:\n%s", result.Output)
 			}
 			if status, failed, _ := ClassifyChecks(result, nil); status != ChecksFailed || !slices.Equal(failed, []string{"dag://failed"}) {
@@ -246,7 +246,7 @@ func TestRefusalPreservesStageEvidence(t *testing.T) {
 			if useCloud {
 				cloud = &scriptedChecks{}
 			}
-			_, full, _, err := RunSelectionWithFallback(t.Context(), local, cloud, time.Second, Remembered{}, t.TempDir(), Identity{}, selection)
+			_, full, _, err := RunSelectionWithFallback(t.Context(), local, cloud, "", time.Second, Remembered{}, t.TempDir(), Identity{}, selection)
 			must(t, err)
 			if full.Mode != SelectionFull || full.BreadthJudgment != "breadth" || full.DepthJudgment != "depth" || full.Judgment != "rank" || full.Roots == nil || *full.Roots != 5 || !slices.Equal(full.KeptRoots, selection.KeptRoots) || full.Levels["a"] != "go-package" {
 				t.Fatalf("refused selection lost stage evidence: %+v", full)

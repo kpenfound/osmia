@@ -34,6 +34,8 @@ type WorkflowChange struct {
 }
 
 type change struct {
+	watch    *watchUpdate
+	posted   map[string]PostedRecord
 	replace  []string
 	records  []Record
 	files    map[string][]byte
@@ -152,6 +154,9 @@ func (r *Repository) publish(ctx context.Context, c change) error {
 		}
 		path(name)
 	}
+	if err := writeBookkeeping(ctx, tx, c); err != nil {
+		return err
+	}
 	var persisted *cachedWorkflow
 	var workflow *WorkflowChange
 	if c.workflow != nil {
@@ -166,14 +171,23 @@ func (r *Repository) publish(ctx context.Context, c change) error {
 	if err := r.boundary(boundaryBeforeCommit); err != nil {
 		return err
 	}
-	if len(c.replace) > 0 {
+	if len(c.replace) > 0 || len(c.files) > 0 {
 		r.cache.mu.Lock()
 	}
+	if len(c.files) > 0 {
+		r.manifestsMu.Lock()
+	}
 	err = tx.Commit()
-	if len(c.replace) > 0 {
+	if len(c.files) > 0 {
 		if err == nil {
-			r.resetCache()
+			r.manifests = nil
 		}
+		r.manifestsMu.Unlock()
+	}
+	if len(c.replace) > 0 && err == nil {
+		r.resetCache()
+	}
+	if len(c.replace) > 0 || len(c.files) > 0 {
 		r.cache.mu.Unlock()
 	}
 	if err != nil {

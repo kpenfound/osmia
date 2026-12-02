@@ -42,7 +42,7 @@ type OwnPullRequestOutcome struct {
 // OwnPullRequestOutcomeAt reads the latest recorded own-PR outcome of
 // stream, and the document revision it holds, 0 when none is recorded yet.
 func OwnPullRequestOutcomeAt(repo *trace.Repository, stream config.WorkstreamID) (OwnPullRequestOutcome, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, OwnPullRequestOutcomeDocument)
 	if err != nil {
 		return OwnPullRequestOutcome{}, 0, err
 	}

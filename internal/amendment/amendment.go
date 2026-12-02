@@ -6,7 +6,6 @@ package amendment
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -113,7 +112,7 @@ func Classify(criteria, units []string, before, after plan.Plan) (rework, notify
 		case was && !is:
 			removed = append(removed, id)
 		case !was:
-		case changed(old) || changed(now) || old.Task != now.Task || !reflect.DeepEqual(old.Acceptance, now.Acceptance) || !reflect.DeepEqual(old.Constraints, now.Constraints) || !reflect.DeepEqual(old.Boundaries, now.Boundaries) || !reflect.DeepEqual(old.DependsOn, now.DependsOn):
+		case len(ReworkChanges(criteria, old, now)) > 0:
 			rework = append(rework, id)
 		default:
 			notify = append(notify, id)
@@ -130,7 +129,7 @@ func (a Application) Names(unit string) bool {
 // Read returns the latest revision of every recorded application of the
 // workstream, in the order the amendments were resealed.
 func Read(repository *trace.Repository, stream config.WorkstreamID) ([]Application, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false, "amendments/", "tools/amendment-group-")
 	if err != nil {
 		return nil, err
 	}

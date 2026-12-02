@@ -60,7 +60,7 @@ func (w EdgeWaivers) Waives(upstream config.WorkstreamID, edgeType string) bool 
 // EdgeWaiversAt reads the latest recorded waivers of stream and the document
 // revision they were read at (0 when none is recorded).
 func EdgeWaiversAt(repo *trace.Repository, stream config.WorkstreamID) (EdgeWaivers, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, EdgeWaiverDocument)
 	if err != nil {
 		return EdgeWaivers{}, 0, err
 	}

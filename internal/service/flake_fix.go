@@ -255,7 +255,7 @@ func flakeHandIn(repository *trace.Repository, workstream config.WorkstreamID) (
 		return flakeHandInState{}, "", err
 	}
 	state := flakeHandInState{handed: slices.ContainsFunc(transitions, func(t trace.Transition) bool { return t.ID == intake.HandInTransition })}
-	docs, err := trace.Read[trace.Document](repository, workstream)
+	docs, err := trace.Documents(repository, workstream, false)
 	if err != nil {
 		return flakeHandInState{}, "", err
 	}

@@ -69,7 +69,7 @@ func AmendmentReplyPrefix(id string, round int) string {
 // AmendmentRecords returns the committee's records of every debate round of
 // an amendment, ordered by round and member.
 func AmendmentRecords(repo *trace.Repository, stream config.WorkstreamID, id string) ([]shed.Record, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false, "amendments/"+id+"/round-")
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +746,7 @@ func (a AmendmentDebate) ReplyTurns(stream config.WorkstreamID, id string, n int
 }
 
 func (a AmendmentDebate) Present(ctx context.Context, stream config.WorkstreamID, req trace.Amendment, round int, state trace.WorkflowState) error {
-	docs, err := trace.Read[trace.Document](a.Repository, stream)
+	docs, err := trace.Documents(a.Repository, stream, false, "amendments/"+req.ID+"/")
 	if err != nil {
 		return err
 	}

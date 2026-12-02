@@ -52,7 +52,7 @@ var checkRecordPaths = regexp.MustCompile(`^(units/[^/]+/checks-[0-9]+|final/che
 // review's runs are revisions of one document, and every revision counts.
 // Records without an attribution add nothing. Nothing is stored for it.
 func RememberedIn(repository *trace.Repository, stream config.WorkstreamID) (Remembered, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return Remembered{}, err
 	}
@@ -123,7 +123,8 @@ func DescribeSelectionRun(s api.CheckSelection, a *api.CheckAttribution) string 
 // returns the combined result, the selection that produced it, and which
 // engine ran each invocation. budget is checks_timeout.
 //
-// Without cloud it is RunSelection under a single budget. With cloud, the
+// Without cloud it is RunSelection under a single budget, attributed to cloud
+// for Cloud mode and local for other modes. With cloud, the
 // links remembered needs run there directly and the others run locally first.
 // Local work that does not finish, because the budget ran out, the engine
 // session was lost or Dagger exited without reporting a failed check, runs on
@@ -137,7 +138,7 @@ func DescribeSelectionRun(s api.CheckSelection, a *api.CheckAttribution) string 
 // The combined result's TraceURL is the cloud segment's link when that run
 // printed one, and the latest earlier link otherwise. A TraceObserver in ctx
 // hears each link, in the order the runs print them, while the runs go on.
-func RunSelectionWithFallback(ctx context.Context, local, cloud ReviewChecks, budget time.Duration, remembered Remembered, dir string, identity Identity, selection api.CheckSelection) (CheckResult, api.CheckSelection, *api.CheckAttribution, error) {
+func RunSelectionWithFallback(ctx context.Context, local, cloud ReviewChecks, mode config.DaggerEngineMode, budget time.Duration, remembered Remembered, dir string, identity Identity, selection api.CheckSelection) (CheckResult, api.CheckSelection, *api.CheckAttribution, error) {
 	ctx, seen := distinctTraces(ctx)
 	o := &fallbackRun{ctx: ctx, seen: seen, local: local, cloud: cloud, budget: budget, remembered: remembered, dir: dir, identity: identity}
 	defer o.cancel()
@@ -147,8 +148,12 @@ func RunSelectionWithFallback(ctx context.Context, local, cloud ReviewChecks, bu
 		result, ran, err := RunSelection(bounded, local, dir, identity, selection)
 		seen(result.TraceURL)
 		attribution := &api.CheckAttribution{}
+		engine := api.CheckEngineLocal
+		if mode == config.DaggerEngineCloud {
+			engine = api.CheckEngineCloud
+		}
 		for _, g := range o.plan(ran.Links, false) {
-			attribution.Runs = append(attribution.Runs, g.run(api.CheckEngineLocal, "", 0))
+			attribution.Runs = append(attribution.Runs, g.run(engine, "", 0))
 		}
 		return result, ran, attribution, err
 	}
@@ -312,9 +317,6 @@ func (o *fallbackRun) execute(groups []group) (refusal string, err error) {
 		switch kind {
 		case attemptPassed, attemptFailed:
 			o.runs = append(o.runs, g.run(api.CheckEngineLocal, "", 0))
-			if kind == attemptFailed {
-				return "", nil
-			}
 		case attemptRefused:
 			return last.Refusal, nil
 		case attemptStopped:
@@ -337,8 +339,6 @@ func (o *fallbackRun) execute(groups []group) (refusal string, err error) {
 			o.runs = append(o.runs, job.group.run(api.CheckEngineCloud, job.reason, passedLocally))
 		}
 		switch kind {
-		case attemptFailed:
-			return "", nil
 		case attemptRefused:
 			return last.Refusal, nil
 		case attemptStopped:
@@ -403,6 +403,9 @@ func (o *fallbackRun) result() CheckResult {
 		combined.Command = append(combined.Command, command...)
 	}
 	combined.Output = output.String()
+	if combined.ExitCode == 0 && len(FailedChecks(combined.Output)) > 0 {
+		combined.ExitCode = 1
+	}
 	combined.Flaky = o.flaky
 	return combined
 }

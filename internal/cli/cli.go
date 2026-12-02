@@ -99,6 +99,7 @@ const usage = `Usage: osmia <command> [--root PATH]
   sandbox check  succeed only when the saved osmia:latest has Claude Code 2.1.321 or later, which runs Fable 5.2
   config [--json]
   config validate [--config PATH]  check a top-level config file offline; no service needed
+  config probe-engine [--config PATH] [--docker-host ADDRESS]  probe the candidate's engine without changing it
   reload [--json]
 Client commands also accept --socket PATH (relative to root).
 config validate reads only the top-level file: --config PATH, else the file --root resolves to.
@@ -112,7 +113,7 @@ type options struct {
 	root, socket, reason, project, base             string
 	upstream, fork, clone, baseBranch               string
 	repo, description, charterFile, id              string
-	profile, title, from, config, kind              string
+	profile, title, from, config, kind, dockerHost  string
 	json, hard, reasonSet, help, target, accept     bool
 	skipDebate, version, detach, public, creating   bool
 	projectSpecRevision, specRevision, planRevision int
@@ -134,7 +135,7 @@ func parse(args []string) (o options, err error) {
 		}
 		seen[key] = true
 		switch key {
-		case "--with", "--root", "--socket", "--reason", "--upstream", "--fork", "--clone", "--base-branch", "--repo", "--description", "--charter-file", "--id", "--project", "--base", "--kind", "--profile", "--title", "--from", "--config", "--project-spec-revision", "--spec-revision", "--plan-revision":
+		case "--with", "--root", "--socket", "--reason", "--upstream", "--fork", "--clone", "--base-branch", "--repo", "--description", "--charter-file", "--id", "--project", "--base", "--kind", "--profile", "--title", "--from", "--config", "--docker-host", "--project-spec-revision", "--spec-revision", "--plan-revision":
 			if !has {
 				i++
 				if i >= len(args) {
@@ -193,6 +194,8 @@ func parse(args []string) (o options, err error) {
 				o.from = value
 			case "--config":
 				o.config = value
+			case "--docker-host":
+				o.dockerHost = value
 			case "--project-spec-revision", "--spec-revision", "--plan-revision":
 				n, err := strconv.Atoi(value)
 				if err != nil || n < 1 {
@@ -310,7 +313,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "inbox", "reload":
 		valid = len(a) == 0
 	case "config":
-		valid = len(a) == 0 && o.config == "" || len(a) == 1 && a[0] == "validate" && !o.json && o.socket == ""
+		valid = len(a) == 0 && o.config == "" || len(a) == 1 && slices.Contains([]string{"validate", "probe-engine"}, a[0]) && !o.json && o.socket == ""
 	case "sandbox":
 		bare := o
 		bare.args = nil
@@ -360,10 +363,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !valid || cmd != "serve" && o.detach || cmd != "pause" && (o.hard || o.reasonSet) || !addingProject && o.target || !creatingProject && o.creating || cmd != "handin" && (o.skipDebate || o.base != "" || o.kind != "" || len(o.with) > 0) || cmd != "answer" && o.project != "" || cmd != "answer" && cmd != "approve" && cmd != "land" && o.accept || cmd == "serve" && (o.json || o.socket != "") || cmd == "doctor" && o.socket != "" || cmd != "session" && (o.profile != "" || o.title != "") || cmd != "edit" && o.from != "" || o.config != "" && cmd != "config" {
 		return invalid()
 	}
+	if o.dockerHost != "" && !(cmd == "config" && len(a) == 1 && a[0] == "probe-engine") {
+		return invalid()
+	}
 	if cmd == "sandbox" {
 		return runSandbox(ctx, a[0], stdout, stderr)
 	}
 	if cmd == "config" && len(a) == 1 {
+		if a[0] == "probe-engine" {
+			return runConfigProbe(ctx, o.root, o.config, o.dockerHost, stdout, stderr)
+		}
 		return runConfigValidate(o.root, o.config, stdout, stderr)
 	}
 	root, err := config.ResolveRoot(o.root, "")

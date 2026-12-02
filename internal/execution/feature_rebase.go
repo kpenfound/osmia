@@ -37,7 +37,7 @@ func (f *foreman) ReadFeatureRebase(stream config.WorkstreamID, k int) (FinalReb
 
 // ReadFeatureRebase reads the recorded replay using only its trace repository.
 func ReadFeatureRebase(repository *trace.Repository, stream config.WorkstreamID, k int) (FinalRebase, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, finalRebaseDocument)
 	if err != nil {
 		return FinalRebase{}, false, err
 	}

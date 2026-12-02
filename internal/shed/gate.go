@@ -224,7 +224,7 @@ func ParsePacket(data []byte) (Packet, error) {
 // of the latest round it was presented after, and the document that holds it.
 // A packet whose content disagrees with its path is an error.
 func LatestPacket(repository *trace.Repository, stream config.WorkstreamID) (Packet, trace.Document, bool, error) {
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return Packet{}, trace.Document{}, false, err
 	}

@@ -790,7 +790,7 @@ func (d Drifter) Hold(ctx context.Context, stream config.WorkstreamID, rebase Dr
 // reader is given, attributing the resolved paths to the drift rebase
 // rather than treating them as out of the workstream's own scope.
 func DriftRebaseNotes(repository *trace.Repository, stream config.WorkstreamID) ([]string, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, DriftDocument)
 	if err != nil {
 		return nil, err
 	}

@@ -525,7 +525,7 @@ func (r *reviewers) reviewGuidance(stream config.WorkstreamID, unit, candidate s
 			guidance += "\n\n" + questions.Prompt(q.Asked, *q.Ruling)
 		}
 	}
-	docs, err := trace.Read[trace.Document](r.repository, stream)
+	docs, err := trace.Documents(r.repository, stream, false)
 	if err != nil {
 		return "", err
 	}
@@ -566,7 +566,7 @@ func (r *reviewers) Recover(ctx context.Context, last trace.QueuedTurn) error {
 }
 
 func (r *reviewers) StoredResult(stream config.WorkstreamID, unit string, state trace.WorkflowState) (UnitReviewResult, bool, error) {
-	docs, err := trace.Read[trace.Document](r.repository, stream)
+	docs, err := trace.DocumentsByID(r.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return UnitReviewResult{}, false, err
 	}
@@ -666,7 +666,7 @@ func (r *reviewers) finishReview(ctx context.Context, stream config.WorkstreamID
 		}
 	}
 	result := UnitReviewResult{Identity: identity, Turn: turn.Request.TurnID, Verdict: verdict}
-	docs, err := trace.Read[trace.Document](r.repository, stream)
+	docs, err := trace.DocumentsByID(r.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return err
 	}
@@ -779,7 +779,7 @@ func (r *reviewers) ApplyReview(ctx context.Context, stream config.WorkstreamID,
 }
 
 func (r *reviewers) reviewRevision(stream config.WorkstreamID, unit string) (int, error) {
-	docs, err := trace.Read[trace.Document](r.repository, stream)
+	docs, err := trace.DocumentsByID(r.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return 0, err
 	}
@@ -862,7 +862,7 @@ func (m *masons) staleInputs(ctx context.Context, stream config.WorkstreamID, un
 	if !exists || base != reviewed.Candidate.BaseRevision {
 		return "stale base revision; review the current candidate again", nil
 	}
-	docs, err := trace.Read[trace.Document](m.repository, stream)
+	docs, err := trace.Documents(m.repository, stream, false)
 	if err != nil {
 		return "", err
 	}

@@ -273,7 +273,7 @@ func ProjectSpecWithRevisionFor(r *Repository, workgroup config.WorkgroupID) (Pr
 // RecordedProjectSpecRevision locates a recorded revision with exactly spec's
 // content, including when an immutable approval predates explicit revision pins.
 func RecordedProjectSpecRevision(r *Repository, workgroup config.WorkgroupID, spec ProjectSpec) (int, error) {
-	docs, err := Read[Document](r, "")
+	docs, err := Documents(r, "", false)
 	if err != nil {
 		return 0, err
 	}

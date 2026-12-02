@@ -225,7 +225,7 @@ func (s *Service) conversationList(raw string) (ConversationResponse, *APIError)
 			actions = append(actions, a.ConversationEntry)
 		}
 		return WithActions(entries, actions), nil
-	}, target.Generation, s.storeGeneration)
+	}, func() uint64 { return target.GenerationFor(thread) }, func() uint64 { return repository.GenerationFor(stream) }, s.storeGeneration)
 	if err != nil {
 		return ConversationResponse{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the conversation of workstream %s; check the trace repository", stream)}
 	}
@@ -410,7 +410,7 @@ func ManagerActions(repository *trace.Repository, stream config.WorkstreamID) ([
 }
 
 func managerActionsWithIdentity(repository *trace.Repository, stream config.WorkstreamID, identify func(ConversationEntry, config.WorkstreamID)) ([]ConversationEntry, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +594,7 @@ func managerActionsWithIdentity(repository *trace.Repository, stream config.Work
 				}
 			}
 		}
-		docs, err := trace.Read[trace.Document](repository, host)
+		docs, err := trace.Documents(repository, host, false)
 		if err != nil {
 			return nil, err
 		}

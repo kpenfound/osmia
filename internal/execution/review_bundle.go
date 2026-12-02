@@ -33,7 +33,7 @@ func (m *masons) prepareUnitReview(ctx context.Context, stream config.Workstream
 		}
 		return coreadapter.ReviewRequest{}, UnitReviewIdentity{}, err
 	}
-	docs, err := trace.Read[trace.Document](m.repository, stream)
+	docs, err := trace.DocumentsByID(m.repository, stream, ReviewDocument(unit))
 	if err != nil {
 		return coreadapter.ReviewRequest{}, UnitReviewIdentity{}, err
 	}
@@ -103,7 +103,7 @@ func (m *masons) unitReviewEvidence(ctx context.Context, stream config.Workstrea
 }
 
 func (m *masons) CandidateEvidence(ctx context.Context, stream config.WorkstreamID, unit string) (coreadapter.ReviewRequest, UnitReviewIdentity, error) {
-	docs, err := trace.Read[trace.Document](m.repository, stream)
+	docs, err := trace.Documents(m.repository, stream, false)
 	if err != nil {
 		return coreadapter.ReviewRequest{}, UnitReviewIdentity{}, err
 	}

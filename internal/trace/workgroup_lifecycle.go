@@ -18,6 +18,17 @@ import (
 // unavailable member history. Shared authority access does not satisfy it.
 var ErrMemberRetired = errors.New("retired workgroup member history is unavailable; operation remains held")
 
+// ErrNoLiveWorkgroupContext means no member can supply repository context.
+var ErrNoLiveWorkgroupContext = fmt.Errorf("%w: no live member remains to supply context", ErrMemberRetired)
+
+// NoLiveWorkgroupContextError names the workgroup with no live repository context.
+type NoLiveWorkgroupContextError struct{ Workgroup config.WorkgroupID }
+
+func (e *NoLiveWorkgroupContextError) Error() string {
+	return fmt.Sprintf("workgroup %s has no live repo context: %s", e.Workgroup, ErrNoLiveWorkgroupContext)
+}
+func (e *NoLiveWorkgroupContextError) Unwrap() error { return ErrNoLiveWorkgroupContext }
+
 type RetiredMemberError struct {
 	Project    config.ProjectID
 	Workstream config.WorkstreamID
@@ -266,7 +277,7 @@ func ApprovedWorkgroupMembers(r *Repository, g Workgroup, approval GroupApproval
 	if len(projects) == len(g.Members)-1 {
 		return projects, nil
 	}
-	docs, err := Read[Document](r, g.Members[0])
+	docs, err := Documents(r, g.Members[0], false)
 	if err != nil {
 		return nil, err
 	}

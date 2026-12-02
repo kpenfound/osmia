@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,7 @@ import (
 
 func TestCheckCommandRecordsEachRunAndLimitsParallelism(t *testing.T) {
 	t.Parallel()
-	check := []string{"dagger", "check", "--progress=report", "--fail-fast", "--parallel", "4"}
+	check := []string{"dagger", "check", "--progress=report", "--parallel", "4"}
 	if got := Command(nil); !slices.Equal(got, check) {
 		t.Fatalf("every check: %q", got)
 	}
@@ -77,7 +78,7 @@ func TestDaggerChecksRunEachFilteredViewSeparately(t *testing.T) {
 		packages = "dag+check://?check=test&go-package=a&go-package=b"
 		item     = "dag+check://?check=test&go-package=c&go-test=T"
 		version  = "dag+check://release/version"
-		flags    = "check --progress=report --fail-fast --parallel 4 "
+		flags    = "check --progress=report --parallel 4 "
 	)
 	links := []string{"dag+check://?check=test&go-package=a", item, "dag+check://?check=test&go-package=b", version}
 	t.Run("all pass", func(t *testing.T) {
@@ -104,7 +105,7 @@ func TestDaggerChecksRunEachFilteredViewSeparately(t *testing.T) {
 			t.Fatalf("summary keeps each run's result: %q", summary)
 		}
 	})
-	t.Run("a failed check stops later runs", func(t *testing.T) {
+	t.Run("a failed check is retained while later runs finish", func(t *testing.T) {
 		log := installLoggingDagger(t, `case "$*" in
  *go-test=T|*dag://failed) printf 'Full trace at https://dagger.cloud/o/traces/failed\nCHECKS  ✘ 1 failed\n✘ dag://failed 1s ERROR\n    wrong answer\n'; exit 3 ;;
 esac
@@ -112,14 +113,14 @@ printf 'CHECKS  ✔ 2 passed\nFull trace at https://dagger.cloud/o/traces/passed
 `)
 		result, err := (DaggerChecks{CloudToken: "runner-token"}).Check(context.Background(), t.TempDir(), Identity{}, links)
 		must(t, err)
-		if got, want := checkInvocations(t, log), []string{flags + packages, flags + item, flags + "dag://failed"}; !slices.Equal(got, want) {
+		if got, want := checkInvocations(t, log), []string{flags + packages, flags + item, flags + "dag://failed", flags + version}; !slices.Equal(got, want) {
 			t.Fatalf("invocations %q, want %q", got, want)
 		}
 		status, failed, reason := ClassifyChecks(result, nil)
 		if status != ChecksFailed || !slices.Equal(failed, []string{"dag://failed"}) || reason != nil || result.ExitCode != 3 {
 			t.Fatalf("classified %s, %q, %v; exit %d", status, failed, reason, result.ExitCode)
 		}
-		if result.TraceURL != "https://dagger.cloud/o/traces/failed" {
+		if result.TraceURL != "https://dagger.cloud/o/traces/passed" {
 			t.Fatalf("trace %q", result.TraceURL)
 		}
 		if summary, _ := SummarizeCheckOutput(result.Output, 3); !strings.Contains(summary, "wrong answer") || !strings.Contains(summary, "✔ 2 passed") {
@@ -156,9 +157,24 @@ printf 'CHECKS  ✔ 2 passed\n'
 	})
 }
 
+func TestManyFailuresAreReportedWithoutReruns(t *testing.T) {
+	var script strings.Builder
+	script.WriteString("printf 'CHECKS  ✘ 11 failed\\n'\n")
+	for i := 0; i < 11; i++ {
+		fmt.Fprintf(&script, "printf '✘ dag://check-%d 1s ERROR\\n    build broken\\n'\n", i)
+	}
+	script.WriteString("exit 1\n")
+	log := installLoggingDagger(t, script.String())
+	result, err := (DaggerChecks{}).Check(t.Context(), t.TempDir(), Identity{}, nil)
+	must(t, err)
+	if len(FailedChecks(result.Output)) != 11 || len(checkInvocations(t, log)) != 1 || len(result.Flaky) != 0 {
+		t.Fatalf("result %+v commands %v", result, checkInvocations(t, log))
+	}
+}
+
 func TestDaggerChecksRerunFailedChecksOnce(t *testing.T) {
 	const (
-		flags = "check --progress=report --fail-fast --parallel 4 "
+		flags = "check --progress=report --parallel 4 "
 		view  = "dag+check://?check=test&go-package=p"
 		a     = "dag://?check=test&go-package=p&go-test=A"
 		b     = "dag://?check=test&go-package=p&go-test=B"
@@ -363,7 +379,7 @@ func TestDaggerChecksKeepOneOutputShapeForOneView(t *testing.T) {
 	if result.Output != "CHECKS  ✔ 1 passed\n" || result.ExitCode != 0 {
 		t.Fatalf("result %+v", result)
 	}
-	if got, want := checkInvocations(t, log), []string{"check --progress=report --fail-fast --parallel 4 dag+check://release/version"}; !slices.Equal(got, want) {
+	if got, want := checkInvocations(t, log), []string{"check --progress=report --parallel 4 dag+check://release/version"}; !slices.Equal(got, want) {
 		t.Fatalf("invocations %q", got)
 	}
 }
@@ -397,9 +413,9 @@ func TestDaggerChecksPrepareCandidateIdentityOnceForEveryView(t *testing.T) {
 func TestDaggerChecksCaptureOutputWithholdCredentialsAndDisableColor(t *testing.T) {
 	bin := t.TempDir()
 	script := `#!/bin/sh
-[ "$#" = 6 ] && [ "$1" = check ] && [ "$2" = --progress=report ] && [ "$3" = --fail-fast ] && [ "$4" = --parallel ] && [ "$5" = 4 ] || exit 91
-[ "$6" = 'dag+check://go/packages/tests/test?go-package=a&go-test=TestA' ] && exit 0
-[ "$6" = dag+check://release/version ] || exit 98
+[ "$#" = 5 ] && [ "$1" = check ] && [ "$2" = --progress=report ] && [ "$3" = --parallel ] && [ "$4" = 4 ] || exit 91
+[ "$5" = 'dag+check://go/packages/tests/test?go-package=a&go-test=TestA' ] && exit 0
+[ "$5" = dag+check://release/version ] || exit 98
 [ -z "$GITHUB_TOKEN$ANTHROPIC_API_KEY$SSH_AUTH_SOCK" ] || exit 92
 [ -d "$HOME" ] && [ "$HOME" = "$TMPDIR" ] || exit 93
 [ -z "$EXPECTED_HOST_HOME" ] || exit 95

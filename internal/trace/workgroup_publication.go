@@ -73,7 +73,7 @@ func (p *PublishedWorkgroup) approve(host *Repository, g Workgroup) error {
 	if len(g.Members) == 0 {
 		return nil
 	}
-	docs, err := Read[Document](host, g.Members[0])
+	docs, err := Documents(host, g.Members[0], false)
 	if err != nil {
 		return err
 	}

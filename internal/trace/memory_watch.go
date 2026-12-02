@@ -3,10 +3,10 @@ package trace
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -27,19 +27,21 @@ type memoryCursor struct {
 }
 
 func (r *Repository) MemoryCursor(key string) (string, error) {
-	docs, err := Read[Document](r, "")
-	if err != nil {
-		return "", err
+	if r.stream != "" {
+		return "", errors.New("memory cursor belongs to the project's own trace")
 	}
-	for _, d := range slices.Backward(docs) {
-		if d.ID == "watch-"+key {
-			var c memoryCursor
-			err := json.Unmarshal([]byte(d.Content), &c)
-			return c.Cursor, err
-		}
+	if r.reads == nil {
+		return "", ErrLocked
 	}
-	return "", nil
+	var cursor string
+	err := r.reads.QueryRowContext(context.Background(), "SELECT cursor FROM memory_cursors WHERE watch_key = ?", key).Scan(&cursor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return cursor, err
 }
+
+func validMemoryKey(value string) bool { return key("watch-" + value) }
 
 // ValidateMemoryWatch checks untrusted watch responses before persistence.
 func ValidateMemoryWatch(cursor string, events []MemoryEvent) error {
@@ -66,29 +68,15 @@ func (r *Repository) RecordMemoryWatch(ctx context.Context, key, expected, curso
 	if r.stream != "" {
 		return fmt.Errorf("memory watch bookkeeping belongs to the project's own trace")
 	}
-	if len(key) != 64 || ValidateMemoryWatch(cursor, events) != nil {
+	if len(key) != 64 || !validMemoryKey(key) || at.IsZero() || ValidateMemoryWatch(cursor, events) != nil {
 		return errors.New("invalid memory watch response")
 	}
-	r.mu.Lock()
-	records, _, err := r.scan()
-	r.mu.Unlock()
+	beforeCursor, err := r.MemoryCursor(key)
 	if err != nil {
 		return err
 	}
-	known := map[string]Document{}
-	for _, record := range records {
-		if d, ok := record.(Document); ok && d.Workstream == "" {
-			known[d.ID] = d
-		}
-	}
-	id := "watch-" + key
-	prior := known[id]
-	var before memoryCursor
-	if prior.Revision > 0 {
-		if err := json.Unmarshal([]byte(prior.Content), &before); err != nil {
-			return err
-		}
-	}
+	before := memoryCursor{beforeCursor}
+	known := map[string]bool{}
 	if before.Cursor != expected {
 		if before.Cursor == cursor {
 			return nil
@@ -101,15 +89,19 @@ func (r *Repository) RecordMemoryWatch(ctx context.Context, key, expected, curso
 	header := func(id string, revision int) Header {
 		return Header{Schema: "osmia.trace.document", Version: Version, ID: id, Revision: revision, Project: r.project, At: at, Actor: Actor{Kind: "service", ID: "hearsay"}, Cause: "memory-watch"}
 	}
-	data, _ := json.Marshal(memoryCursor{cursor})
-	docs := []Document{{Header: header(id, prior.Revision+1), Path: "memory/" + id + ".json", Content: string(data)}}
+	var docs []Document
 	var unseen []MemoryEvent
 	for _, event := range events {
 		if event.Event == "" || event.Document == "" || len(event.Event) > 4096 || len(event.Document) > 4096 {
 			return errors.New("invalid memory event")
 		}
 		eventID := fmt.Sprintf("memory-%x", sha256.Sum256([]byte(key+"\x00"+event.Event)))
-		if _, ok := known[eventID]; ok {
+		if known[eventID] {
+			continue
+		}
+		if _, found, err := r.LatestProjectDocument(eventID, "memory/"+eventID+".json"); err != nil {
+			return err
+		} else if found {
 			continue
 		}
 		data, err := json.Marshal(event)
@@ -118,7 +110,7 @@ func (r *Repository) RecordMemoryWatch(ctx context.Context, key, expected, curso
 		}
 		doc := Document{Header: header(eventID, 1), Path: "memory/" + eventID + ".json", Content: string(data)}
 		docs = append(docs, doc)
-		known[eventID] = doc
+		known[eventID] = true
 		unseen = append(unseen, event)
 	}
 	if len(unseen) > 0 {
@@ -157,10 +149,24 @@ func (r *Repository) RecordMemoryWatch(ctx context.Context, key, expected, curso
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	files, err := r.documentFiles(ctx, docs)
+	current, err := r.MemoryCursor(key)
 	if err != nil {
 		return err
 	}
+	if current != expected {
+		if current == cursor {
+			return nil
+		}
+		return ErrConflict
+	}
+	files := change{}
+	if len(docs) > 0 {
+		files, err = r.documentFiles(ctx, docs)
+		if err != nil {
+			return err
+		}
+	}
+	files.watch = &watchUpdate{key: key, expected: expected, cursor: cursor}
 	if err := r.publish(ctx, files); err != nil {
 		return err
 	}

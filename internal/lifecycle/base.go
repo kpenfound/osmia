@@ -312,7 +312,7 @@ func DeliveredBaseTip(repo *trace.Repository, stream config.WorkstreamID, fallba
 // BranchBase reads the newest recorded base whose rebase actually reached
 // this branch. A final rebase may precede a later drift or final review.
 func BranchBase(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, g workspace.Provider, tip string) (seal.Base, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, finalRebaseDocument, seal.DocumentID)
 	if err != nil {
 		return seal.Base{}, err
 	}

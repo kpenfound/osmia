@@ -20,7 +20,7 @@ const finalChecksView = "final"
 // returns none when no record of the commit exists, as for a review of a
 // delivered workstream.
 func FinalCheckFiles(repository *trace.Repository, stream config.WorkstreamID, report FinalReport) (map[string]string, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

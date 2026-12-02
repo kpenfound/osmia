@@ -189,7 +189,7 @@ func sealedText(repository *trace.Repository, stream config.WorkstreamID) (specT
 	if err != nil || !found {
 		return "", "", nil
 	}
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, plan.SpecDocument, plan.PlanDocument)
 	if err != nil {
 		return "", "", nil
 	}
@@ -331,7 +331,7 @@ func (s *Service) objectionSubject(ctx context.Context, repository *trace.Reposi
 			var sources []jev.Source
 			if packet, doc, found, err := shed.LatestPacket(repository, stream); err == nil && found {
 				b.add("Ratification packet", fmt.Sprintf("Round %d, %s. %s", packet.Round, packet.Revision, packet.Conclusion), 0)
-				docs, _ := trace.Read[trace.Document](repository, stream)
+				docs, _ := trace.DocumentsByID(repository, stream, plan.SpecDocument, plan.PlanDocument)
 				for _, d := range docs {
 					switch {
 					case d.ID == plan.SpecDocument && d.Revision == packet.Revision.Spec:

@@ -166,7 +166,7 @@ func (s *Controller) deliveryRouteDecision(repository *trace.Repository, stream 
 }
 
 func (s *Controller) deliveryRouteState(ctx context.Context, repository *trace.Repository, cfg *config.Config, stream config.WorkstreamID, push Push, report FinalReport, review trace.Document) (string, []jev.Source, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, plan.SpecDocument)
 	if err != nil {
 		return "", nil, err
 	}

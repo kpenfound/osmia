@@ -328,7 +328,7 @@ func (r Record) decision(id string, recovered bool) Decision {
 }
 
 func load(repo *trace.Repository, stream config.WorkstreamID, id string) (Record, int, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, id)
 	if err != nil {
 		return Record{}, 0, err
 	}

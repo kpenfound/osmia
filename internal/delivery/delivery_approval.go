@@ -35,7 +35,7 @@ func BoundSubject(s string) string {
 }
 
 func DeliveryDocuments(repository *trace.Repository, stream config.WorkstreamID) (trace.Document, trace.Document, *DeliveryApproval, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return trace.Document{}, trace.Document{}, nil, err
 	}
@@ -185,7 +185,7 @@ func (s *Controller) specSummary(repository *trace.Repository, stream config.Wor
 }
 
 func (s *Controller) draftDelivery(cfg *config.Config, repository *trace.Repository, stream config.WorkstreamID, report FinalReport) (title, body string, opensAsDraft bool, err error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -274,7 +274,7 @@ func (s *Controller) PresentDelivery(ctx context.Context, project config.Project
 	out, _ := readview.Consistent(func() (presented, error) {
 		p, api := s.presentDelivery(ctx, project, stream, repository)
 		return presented{p, api}, nil
-	}, repository.Generation)
+	}, func() uint64 { return repository.GenerationFor(stream) })
 	return out.presentation, out.api
 }
 

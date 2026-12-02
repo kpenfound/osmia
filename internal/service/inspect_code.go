@@ -94,7 +94,7 @@ func inspectCode(cfg *config.Config, repo *trace.Repository, scope coreadapter.S
 			if _, err := config.ParseWorkstreamID(string(stream)); err != nil {
 				return nil, err
 			}
-			docs, err := trace.Read[trace.Document](target, stream)
+			docs, err := trace.DocumentsByID(target, stream, reportDocument(in.Unit))
 			if err != nil {
 				return nil, err
 			}

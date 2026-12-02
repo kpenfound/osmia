@@ -132,7 +132,7 @@ func (s *Controller) MergedOutside(ctx context.Context, repository *trace.Reposi
 // ReadDeliveryMerge returns the owner's recorded merge of the workstream's
 // feature branch into upstream, and whether one is recorded.
 func ReadDeliveryMerge(repository *trace.Repository, stream config.WorkstreamID) (DeliveryMerge, bool, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, MergeDocument)
 	if err != nil {
 		return DeliveryMerge{}, false, err
 	}

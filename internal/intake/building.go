@@ -341,7 +341,7 @@ func (b *Builder) Apply(ctx context.Context, op coreadapter.Operation) (coreadap
 
 // SealedPlan returns the given revision of the workstream's plan.
 func SealedPlan(repository *trace.Repository, stream config.WorkstreamID, revision int) (trace.Document, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.DocumentsByID(repository, stream, plan.PlanDocument)
 	if err != nil {
 		return trace.Document{}, err
 	}

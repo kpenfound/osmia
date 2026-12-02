@@ -177,7 +177,7 @@ func (f *flakeRecorder) collect() ([]flakeRun, error) {
 }
 
 func finalCheckRuns(repository *trace.Repository, stream config.WorkstreamID) ([]FinalCheckRun, error) {
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

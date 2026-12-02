@@ -43,7 +43,6 @@ type Config struct {
 }
 
 // Attempt scripts a command's outcome after the CLI has validated its links.
-// A failure reports only the checks up to it, modelling --fail-fast cancellation.
 type Attempt struct {
 	Fail     string
 	Refusal  string
@@ -226,9 +225,6 @@ func run(c Config, log string, stdout, stderr io.Writer, args []string) int {
 	for _, link := range selected {
 		if link == c.Fail {
 			fmt.Fprintln(stdout, "✘", link, "1s ERROR\n    wrong answer")
-			if c.Attempts != nil {
-				break
-			}
 		} else {
 			fmt.Fprintln(stdout, "✔", link, "1s OK")
 		}

@@ -143,7 +143,7 @@ func readRecord(repo *trace.Repository, stream config.WorkstreamID, name string)
 	if err != nil {
 		return nil, 0, state, err
 	}
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.DocumentsByID(repo, stream, journalSubject(name))
 	if err != nil {
 		return nil, 0, state, err
 	}
@@ -173,7 +173,7 @@ func Lookup(repo *trace.Repository, stream config.WorkstreamID, x Exit) (*Record
 // Records returns the latest route record of every occurrence of the
 // workstream, in the order they were first written.
 func Records(repo *trace.Repository, stream config.WorkstreamID) ([]Record, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.Documents(repo, stream, false)
 	if err != nil {
 		return nil, err
 	}

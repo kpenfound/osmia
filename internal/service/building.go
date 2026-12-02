@@ -36,7 +36,7 @@ func unitStates(repository *trace.Repository, stream config.WorkstreamID, states
 	for _, u := range added {
 		p.Units = append(p.Units, u.Unit)
 	}
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Documents(repository, stream, false)
 	if err != nil {
 		return nil, err
 	}

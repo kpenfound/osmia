@@ -13,7 +13,7 @@ func MemberDocumentsActive(r *Repository, stream config.WorkstreamID) (bool, err
 	if err != nil {
 		return false, err
 	}
-	docs, err := Read[Document](r, stream)
+	docs, err := Documents(r, stream, false)
 	if err != nil {
 		return false, err
 	}

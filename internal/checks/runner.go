@@ -147,7 +147,7 @@ func ResultCommand(result CheckResult, links []string) []string {
 const CheckParallelism = 4
 
 func checkArgs(addresses []string) []string {
-	return append([]string{"check", "--progress=report", "--fail-fast", "--parallel", strconv.Itoa(CheckParallelism)}, addresses...)
+	return append([]string{"check", "--progress=report", "--parallel", strconv.Itoa(CheckParallelism)}, addresses...)
 }
 
 func skipArgs(addresses, skip []string) []string {
@@ -161,8 +161,8 @@ func skipArgs(addresses, skip []string) []string {
 // Check runs links as the separate dagger check runs they need, in one export
 // and one after another so no more than four checks run at once. A run whose
 // report shows failed checks reruns them once. A check that
-// passes its rerun counts as passed and is listed in Flaky. The first run that
-// does not pass stops the rest and supplies the exit code and any refusal.
+// passes its rerun counts as passed and is listed in Flaky. Failed checks do
+// not stop later invocations. Refusals and infrastructure errors stop the run.
 // Output holds every run's report, and TraceURL is the latest trace link Dagger
 // printed while any run streamed its output, kept when a later run prints none
 // and when the runs end by timeout or cancellation. The link is read only when
@@ -182,13 +182,26 @@ func (d DaggerChecks) CheckSkipping(ctx context.Context, dir string, identity Id
 	invocations := checkselect.Invocations(links)
 	run := checkRun{checks: d, dir: dir, env: env, labelled: len(invocations) > 1}
 	run.result.CIIdentityFallback = preparation.FallbackReason
+	exitCode := 0
 	for _, addresses := range invocations {
-		if err := run.view(ctx, addresses, skip); err != nil || run.result.ExitCode != 0 {
+		if err := run.view(ctx, addresses, skip); err != nil || run.result.Refusal != "" {
 			return run.result, redactError(err)
 		}
+		if run.result.ExitCode != 0 {
+			exitCode = run.result.ExitCode
+			if len(FailedChecks(run.result.Output)) == 0 {
+				return run.result, nil
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
+	run.result.ExitCode = exitCode
 	return run.result, nil
 }
+
+const maxRerunFailures = 10
 
 type checkRun struct {
 	checks   DaggerChecks
@@ -216,7 +229,7 @@ func (r *checkRun) view(ctx context.Context, addresses, skip []string) error {
 			return err
 		}
 		failed := FailedChecks(report)
-		if len(failed) == 0 || slices.ContainsFunc(failed, func(link string) bool { return slices.Contains(flaky, link) }) {
+		if len(failed) == 0 || len(failed) > maxRerunFailures || slices.ContainsFunc(failed, func(link string) bool { return slices.Contains(flaky, link) }) {
 			return nil
 		}
 		passed, err := r.rerun(ctx, failed)
