@@ -142,7 +142,8 @@ bodies and turn-request prompts stay in SQLite and load by sequence when
 requested; a document under `tools/` is not necessarily a tool audit. Record
 validation and revision checks run before a record enters the cache. The
 manager activity view loads audits for the turns it displays; factory
-context does not load audits.
+context does not load audits. Own pull request reads select publication,
+review, drift, spec, plan and outcome documents by identity.
 
 Checked manifests remain cached until a file write, cache reset or reopen.
 SQLite triggers advance `file_generation` on every insert, update or delete in
