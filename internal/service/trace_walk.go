@@ -568,7 +568,11 @@ func (w *traceWalk) unitGaps(t UnitTrace) []TraceGap {
 	progress := w.unitProgress(t.Unit)
 	state := orNone(t.State)
 	if len(t.Reports) == 0 {
-		gaps = append(gaps, TraceGap{Link: fmt.Sprintf(reportPath, t.Unit), Unit: t.Unit, State: w.state(progress, 1, 2), Reason: fmt.Sprintf("unit %s is %s and has no mason report", t.Unit, state)})
+		link := w.state(progress, 1, 2)
+		if t.State == UnitRemoved {
+			link = LinkNotCreated
+		}
+		gaps = append(gaps, TraceGap{Link: fmt.Sprintf(reportPath, t.Unit), Unit: t.Unit, State: link, Reason: fmt.Sprintf("unit %s is %s and has no mason report", t.Unit, state)})
 	} else {
 		latest := t.Reports[len(t.Reports)-1].Ref
 		named := fmt.Sprintf("%s revision %d", latest.Path, latest.Revision)

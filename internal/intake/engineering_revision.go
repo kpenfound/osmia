@@ -72,7 +72,7 @@ func (s *Controller) EngineeringRevision(r *trace.Repository, stream config.Work
 		if st.Value == UnitMerged {
 			return refuse("merged work is immutable; add a follow-up unit")
 		}
-		if !exists && st.Value != "" && st.Value != UnitPlanned && st.Value != UnitReady {
+		if !exists && st.Value != "" && st.Value != UnitRemoved && !UnitUnstarted(st.Value) {
 			return refuse("retain started unit identities; reassign remaining work explicitly")
 		}
 	}

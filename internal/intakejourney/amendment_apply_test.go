@@ -37,6 +37,11 @@ const amendedIndependentPlan = `{"version": 2, "units": [
 
 func approveAmendment(t *testing.T, f *journey.ShedFixture, repository *trace.Repository, stream config.WorkstreamID, spec, graph string) (intake.AmendmentDebate, trace.Amendment) {
 	t.Helper()
+	return approveAmendmentAs(t, f, repository, stream, "1", spec, graph)
+}
+
+func approveAmendmentAs(t *testing.T, f *journey.ShedFixture, repository *trace.Repository, stream config.WorkstreamID, id, spec, graph string) (intake.AmendmentDebate, trace.Amendment) {
+	t.Helper()
 	ctx := context.Background()
 	sealed, sealDoc, found, err := seal.Latest(repository, stream)
 	fixturekit.Must(t, err)
@@ -65,19 +70,19 @@ func approveAmendment(t *testing.T, f *journey.ShedFixture, repository *trace.Re
 	header := func(schema, id string, by trace.Actor) trace.Header {
 		return trace.Header{Schema: schema, Version: trace.Version, ID: id, Revision: 1, Project: repository.Project(), Workstream: stream, At: at, Actor: by, Cause: "fixture"}
 	}
-	request := trace.Amendment{Header: header("osmia.trace.amendment", "1", manager), Requester: manager, Role: trace.Manager, Thread: trace.Manager, Turn: "events_1",
+	request := trace.Amendment{Header: header("osmia.trace.amendment", id, manager), Requester: manager, Role: trace.Manager, Thread: trace.Manager, Turn: "events_" + id,
 		Citations: []string{"spec#1"}, Change: "Resume from a durable checkpoint", Reason: "Acknowledgements are not durable", Seal: sealed.Seal, SealRevision: sealDoc.Revision, SpecHash: sealed.SpecHash}
 	fixturekit.Must(t, repository.Append(ctx, request))
 	document := func(id, path, content string) trace.Document {
 		return trace.Document{Header: header("osmia.trace.document", id, intake.ArchitectActor), Path: path, Content: content}
 	}
 	_, err = repository.RecordDocumentsWith(ctx, []trace.Document{
-		document("amendment_1_spec", "amendments/1/spec.md", spec), document("amendment_1_plan", "amendments/1/plan.json", graph),
-		document("amendment_1_affected", "amendments/1/affected.json", string(affected)), document("amendment-1-presented-packet", intake.AmendmentPacketPath("1"), `{"round":1}`+"\n"),
-	}, trace.Transaction{Transition: trace.Transition{Header: header("osmia.trace.transition", "amendment-1-presented", intake.ShedActor), Subject: intake.AmendmentSubject("1"), To: intake.AmendmentPresented, Reason: "presented"}})
+		document("amendment_"+id+"_spec", "amendments/"+id+"/spec.md", spec), document("amendment_"+id+"_plan", "amendments/"+id+"/plan.json", graph),
+		document("amendment_"+id+"_affected", "amendments/"+id+"/affected.json", string(affected)), document("amendment-"+id+"-presented-packet", intake.AmendmentPacketPath(id), `{"round":1}`+"\n"),
+	}, trace.Transaction{Transition: trace.Transition{Header: header("osmia.trace.transition", "amendment-"+id+"-presented", intake.ShedActor), Subject: intake.AmendmentSubject(id), To: intake.AmendmentPresented, Reason: "presented"}})
 	fixturekit.Must(t, err)
 	f.S.SetSole(&journey.ActiveProject{Repository: repository})
-	out, apiErr := f.S.DecideAmendment(ctx, string(stream), "1", api.AmendmentDecisionRequest{Decision: intake.AmendmentApprove, Note: "Checkpoints are what we meant.", Packet: 1})
+	out, apiErr := f.S.DecideAmendment(ctx, string(stream), id, api.AmendmentDecisionRequest{Decision: intake.AmendmentApprove, Note: "Checkpoints are what we meant.", Packet: 1})
 	if apiErr != nil || out.State != intake.AmendmentApproved {
 		t.Fatalf("approval %+v %v", out, apiErr)
 	}
@@ -161,7 +166,7 @@ func TestApprovedAmendmentReworksItsUnitAndLandsUnaffectedApprovals(t *testing.T
 		t.Fatalf("the reworked unit is %+v: %v", state, err)
 	}
 	moved := intakefixture.TransitionByID(t, repository, stream, intake.AmendmentUnitID("resume", "1", true))
-	if moved.From != intake.UnitApproved || moved.To != intake.UnitImplementing || moved.Actor != intake.AmendmentActor || !strings.Contains(moved.Reason, "changed the meaning of spec#1") {
+	if moved.From != intake.UnitApproved || moved.To != intake.UnitImplementing || moved.Actor != intake.AmendmentActor || !strings.Contains(moved.Reason, "amendment 1 changed its criteria;") {
 		t.Fatalf("rework %+v", moved)
 	}
 	if turns := intakefixture.MasonTurns(t, repository, stream, "resume", intake.AmendmentMasonTurn("resume", "1")); len(turns) != 0 {

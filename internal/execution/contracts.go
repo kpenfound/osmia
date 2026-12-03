@@ -29,6 +29,7 @@ const UnitImplementing = intake.UnitImplementing
 const UnitMerged = intake.UnitMerged
 const UnitPlanned = intake.UnitPlanned
 const UnitReady = intake.UnitReady
+const UnitRemoved = intake.UnitRemoved
 const UnitReviewing = intake.UnitReviewing
 const UnitWaiting = intake.UnitWaiting
 const Validation = api.Validation

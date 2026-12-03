@@ -6,6 +6,7 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -481,43 +482,203 @@ func TestCancelInterruptedClaimAndMemberApplicationRecovers(t *testing.T) {
 		t.Fatal("unlanded work lost on recovery")
 	}
 }
-func TestRemovedSectionCreatesObsoleteUnitAndRemovalRevision(t *testing.T) {
-	t.Parallel()
-	f, stream, repo := journey.NewApprovedFixture(t, "remove-section")
-	defer repo.Close()
+func applyDelta(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, stream config.WorkstreamID, id string, change func(plan.Plan) plan.Plan) {
+	t.Helper()
 	ctx := context.Background()
-	recordUnitMerged(t, repo, stream, "resume")
 	spec, graph, err := lifecycle.MemberSpecAndPlan(repo, stream)
 	fixturekit.Must(t, err)
 	p, err := plan.Parse([]byte(graph))
 	fixturekit.Must(t, err)
-	p.Units = slices.DeleteFunc(p.Units, func(u plan.Unit) bool { return u.ID == "resume" })
-	p.Units[0].DependsOn = nil
-	data, err := plan.Encode(p)
+	units := map[string]string{}
+	states, err := repo.WorkflowStates(stream)
+	fixturekit.Must(t, err)
+	for _, u := range p.Units {
+		units[u.ID] = states[trace.UnitSubject(u.ID)].Value
+	}
+	data, err := plan.Encode(change(p))
 	fixturekit.Must(t, err)
 	before := trace.ProjectSpec{Behavior: "Uploads", Slices: []trace.Slice{{Workstream: stream, Spec: spec, Plan: graph}}}
-	after := trace.ProjectSpec{Behavior: "Uploads", Slices: []trace.Slice{{Workstream: stream, Spec: strings.Replace(spec, "1. An interrupted upload resumes from the last acknowledged chunk.\n", "", 1), Plan: string(data)}}}
-	impact, err := amendment.ClassifyImpact("remove", before, after, []amendment.Member{{Workstream: stream, State: intake.BuildingState, Units: map[string]string{"resume": intake.UnitMerged, "dedupe": intake.UnitApproved}}})
+	after := trace.ProjectSpec{Behavior: "Uploads", Slices: []trace.Slice{{Workstream: stream, Spec: spec, Plan: string(data)}}}
+	impact, err := amendment.ClassifyImpact(id, before, after, []amendment.Member{{Workstream: stream, State: intake.BuildingState, Units: units}})
 	fixturekit.Must(t, err)
-	c := lifecycle.WorkgroupChange{ID: "remove", Before: before, After: after, Result: &after, Impact: impact, Request: lifecycle.ChangeRequest{Change: "Remove resumption"}}
+	c := lifecycle.WorkgroupChange{ID: id, Before: before, After: after, Result: &after, Impact: impact, Request: lifecycle.ChangeRequest{Change: id}}
 	fixturekit.Must(t, f.S.Lifecycle().ReworkChangeMember(ctx, repo, impact.Streams[0], &c))
-	st, err := repo.Workflow(stream, trace.UnitSubject("resume"))
-	fixturekit.Must(t, err)
-	if st.Value != "obsolete" {
-		t.Fatal("removed section's unit remained active")
-	}
+	fixturekit.Must(t, f.S.Lifecycle().ReworkChangeMember(ctx, repo, impact.Streams[0], &c))
+}
+func currentSealedPlan(t *testing.T, repo *trace.Repository, stream config.WorkstreamID) plan.Plan {
+	t.Helper()
 	sealed, _, _, err := seal.Latest(repo, stream)
 	fixturekit.Must(t, err)
 	doc, err := intake.SealedPlan(repo, stream, sealed.Revision.Plan)
 	fixturekit.Must(t, err)
-	p, err = plan.Parse([]byte(doc.Content))
+	p, err := plan.Parse([]byte(doc.Content))
 	fixturekit.Must(t, err)
-	removal, ok := p.Unit(amendment.RevisionID("remove", "resume"))
-	if !ok || !strings.Contains(removal.Task, "Remove the code") || len(removal.Footprint) == 0 {
-		t.Fatal("removal work missing its code footprint")
+	return p
+}
+func TestADeltaThatRemovesAStartedOrMergedUnitPreservesIt(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{intake.UnitApproved, intake.UnitMerged} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			f, stream, repo := journey.NewApprovedFixture(t, "remove-"+value)
+			defer repo.Close()
+			ctx := context.Background()
+			f.S.SetSole(journey.RuntimeFor(repo))
+			if value == intake.UnitMerged {
+				recordUnitMerged(t, repo, stream, "resume")
+			}
+			agent := intake.MasonAgent("resume")
+			thread, err := repo.Thread(stream, agent)
+			fixturekit.Must(t, err)
+			queued := thread.Turns[len(thread.Turns)-1].Request
+			queued.TurnID = agent + "-queued"
+			queued.ID = "request_" + queued.TurnID
+			queued.At = f.S.Now()
+			_, err = repo.EnqueueTurn(ctx, queued)
+			fixturekit.Must(t, err)
+			thread, err = repo.Thread(stream, agent)
+			fixturekit.Must(t, err)
+			state, err := repo.Workflow(stream, trace.UnitSubject("resume"))
+			fixturekit.Must(t, err)
+			if state.Value != value {
+				t.Fatalf("the unit is %+v", state)
+			}
+			workspaces := journey.NewUnitWorkspaces(f.S.Current(), repo)
+			space, _, found, err := workspaces.Find(ctx, stream, "resume")
+			fixturekit.Must(t, err)
+			if !found {
+				t.Fatal("the unit has no workspace")
+			}
+			tip := func() string {
+				return strings.TrimSpace(fixturekit.DemoGit(t, f.Clone, "-C", f.Clone, "rev-parse", execution.UnitBranch(stream, "resume")))
+			}
+			candidate := tip()
+			records := func() []trace.Document {
+				docs, err := trace.Read[trace.Document](repo, stream)
+				fixturekit.Must(t, err)
+				return slices.DeleteFunc(docs, func(d trace.Document) bool { return d.Unit != "resume" })
+			}
+			documents := records()
+
+			var resume plan.Unit
+			applyDelta(t, f, repo, stream, "remove", func(p plan.Plan) plan.Plan {
+				resume, _ = p.Unit("resume")
+				p.Units = slices.DeleteFunc(p.Units, func(u plan.Unit) bool { return u.ID == "resume" })
+				return p
+			})
+			if got, err := repo.Workflow(stream, trace.UnitSubject("resume")); err != nil || !reflect.DeepEqual(got, state) {
+				t.Fatalf("the unit went from %+v to %+v: %v", state, got, err)
+			}
+			if got, err := repo.Thread(stream, agent); err != nil || !reflect.DeepEqual(got, thread) {
+				t.Fatalf("the unit's thread went from %+v to %+v: %v", thread, got, err)
+			}
+			if got := records(); !reflect.DeepEqual(got, documents) {
+				t.Fatalf("the unit's records went from %+v to %+v", documents, got)
+			}
+			if got, _, found, err := workspaces.Find(ctx, stream, "resume"); err != nil || !found || got.Path != space.Path || tip() != candidate {
+				t.Fatalf("the unit's workspace is %+v (found %t), was %+v: %v", got, found, space, err)
+			}
+			p := currentSealedPlan(t, repo, stream)
+			removal, ok := p.Unit(amendment.RevisionID("remove", "resume"))
+			if !ok || !strings.Contains(removal.Task, "Remove the code") || len(removal.Footprint) == 0 {
+				t.Fatal("removal work missing its code footprint")
+			}
+			if _, ok := p.Unit("resume"); ok {
+				t.Fatal("the removed unit remained in the plan")
+			}
+
+			applyDelta(t, f, repo, stream, "add", func(p plan.Plan) plan.Plan {
+				p.Units = append(p.Units, resume)
+				return p
+			})
+			p = currentSealedPlan(t, repo, stream)
+			if _, ok := p.Unit("resume"); !ok {
+				t.Fatal("the plan does not name the unit added again")
+			}
+			got, err := repo.Workflow(stream, trace.UnitSubject("resume"))
+			fixturekit.Must(t, err)
+			revision, revised := p.Unit(amendment.RevisionID("add", "resume"))
+			if value == intake.UnitMerged {
+				if !reflect.DeepEqual(got, state) || !revised || !slices.Contains(revision.DependsOn, "resume") {
+					t.Fatalf("the merged unit added again is %+v with revision unit %+v", got, revision)
+				}
+				next, err := repo.Workflow(stream, trace.UnitSubject(revision.ID))
+				fixturekit.Must(t, err)
+				if next.Value != intake.UnitReady {
+					t.Fatalf("its revision unit is %+v", next)
+				}
+				return
+			}
+			thread, err = repo.Thread(stream, agent)
+			fixturekit.Must(t, err)
+			amended := slices.ContainsFunc(thread.Turns, func(q trace.QueuedTurn) bool {
+				return q.Request.TurnID == intake.AmendmentMasonTurn("resume", "group-add")
+			})
+			if got.Value != intake.UnitImplementing || revised || !amended {
+				t.Fatalf("the started unit added again is %+v (revised %t, mason turn %t)", got, revised, amended)
+			}
+		})
 	}
-	if _, ok := p.Unit("resume"); ok {
-		t.Fatal("obsolete unit remained in active plan")
+}
+func TestALandingQueuedForAUnitADeltaRemovedIsRefused(t *testing.T) {
+	t.Parallel()
+	f, stream, repo := journey.NewApprovedFixture(t, "remove-landing")
+	defer repo.Close()
+	ctx := context.Background()
+	f.S.SetSole(journey.RuntimeFor(repo))
+	land := &journey.Foreman{Masons: journey.NewMasonController(f.S, repo)}
+	fixturekit.Must(t, land.Pass(ctx))
+	ops := journey.LandOperations(t, repo, stream)
+	if len(ops) != 1 {
+		t.Fatalf("queued landings: %+v", ops)
+	}
+	in, err := execution.DecodeLand(ops[0].Operation)
+	fixturekit.Must(t, err)
+	applyDelta(t, f, repo, stream, "remove", func(p plan.Plan) plan.Plan {
+		p.Units = slices.DeleteFunc(p.Units, func(u plan.Unit) bool { return u.ID == in.Unit })
+		return p
+	})
+	tip := func() string {
+		return strings.TrimSpace(fixturekit.DemoGit(t, f.Clone, "-C", f.Clone, "rev-parse", intake.FeatureBranch(stream)))
+	}
+	before := tip()
+	result, err := land.Apply(ctx, ops[0].Operation)
+	fixturekit.Must(t, err)
+	if result.Outcome != "failed" || tip() != before {
+		t.Fatalf("the removed unit's landing: %+v", result)
+	}
+	if st, err := repo.Workflow(stream, trace.UnitSubject(in.Unit)); err != nil || st.Value != intake.UnitApproved {
+		t.Fatalf("the removed unit is %+v: %v", st, err)
+	}
+}
+func TestADeltaRemovesAnUnstartedUnitAndALaterOneAddsItAgain(t *testing.T) {
+	t.Parallel()
+	f := journey.NewShedFixture(t, 1)
+	base := f.Upstream(t)
+	stream, repo := journey.SeedBuild(t, f, "remove-unstarted", fixturekit.ValidPlan, config.WorkspacesGit, base)
+	defer repo.Close()
+	f.S.SetSole(journey.RuntimeFor(repo))
+	state := func() trace.WorkflowState {
+		t.Helper()
+		st, err := repo.Workflow(stream, trace.UnitSubject("dedupe"))
+		fixturekit.Must(t, err)
+		return st
+	}
+	var dedupe plan.Unit
+	applyDelta(t, f, repo, stream, "remove", func(p plan.Plan) plan.Plan {
+		dedupe, _ = p.Unit("dedupe")
+		p.Units = slices.DeleteFunc(p.Units, func(u plan.Unit) bool { return u.ID == "dedupe" })
+		return p
+	})
+	if st := state(); st.Value != intake.UnitRemoved || st.Version != 2 {
+		t.Fatalf("the unstarted unit of the removed section is %+v", st)
+	}
+	applyDelta(t, f, repo, stream, "add", func(p plan.Plan) plan.Plan {
+		p.Units = append(p.Units, dedupe)
+		return p
+	})
+	if st := state(); st.Value != intake.UnitPlanned || st.Version != 3 {
+		t.Fatalf("the unit added again is %+v", st)
 	}
 }
 func TestAmendNotStartedReplansBeforeBuilderInitializesUnits(t *testing.T) {

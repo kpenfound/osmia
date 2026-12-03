@@ -81,7 +81,7 @@ func StalledTargets(state string) []string {
 
 // RecoveryTarget returns the state the recovery card moves a stalled unit in the
 // given state to: the stage it is in, started again; a unit that has not
-// started is kicked. A unit that has merged has none.
+// started is kicked. A unit that has merged or was removed from the plan has none.
 func RecoveryTarget(state string) string {
 	switch state {
 	case UnitChecking:

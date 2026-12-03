@@ -441,3 +441,64 @@ func TestAMoveProposalRebuiltForAnAbsentUnitIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestARemovedUnitIsNoOutstandingWorkWhateverThePlanSays(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(*testing.T, *absentFixture){
+		"the plan names it again": func(*testing.T, *absentFixture) {},
+		"the plan is unreadable":  func(t *testing.T, f *absentFixture) { f.breakPlan(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAbsentFixture(t, map[string]string{"gone": UnitRemoved})
+			prepare(t, f)
+			f.stallUntilCards(t)
+			if cards := f.cardsByUnit(t); len(cards) != 1 || cards[stallUnit].Unit != stallUnit {
+				t.Fatalf("the inbox lists %+v", cards)
+			}
+			for _, rec := range routeRecordsOf(t, f.repo, fixturekit.Stream) {
+				if rec.Unit == "gone" {
+					t.Fatalf("the removed unit was raised as stalled: %+v", rec)
+				}
+			}
+		})
+	}
+
+	f := newAbsentFixture(t, map[string]string{"gone": UnitRemoved})
+	states, err := f.repo.WorkflowStates(fixturekit.Stream)
+	fixturekit.Must(t, err)
+	units, err := unitStates(f.repo, fixturekit.Stream, states)
+	fixturekit.Must(t, err)
+	if len(units) != 1 || units[0].Unit != stallUnit {
+		t.Fatalf("the status lists %+v", units)
+	}
+	for _, to := range []string{UnitReady, UnitImplementing} {
+		if _, refused := f.s.ownerMove(context.Background(), string(fixturekit.Stream), "gone", UnitMoveRequest{To: to, Note: "Move it."}); refused == nil || refused.Code != Conflict {
+			t.Fatalf("the move of a removed unit to %s = %+v", to, refused)
+		}
+	}
+	gone, err := TraceUnit(f.repo, fixturekit.Stream, "gone")
+	fixturekit.Must(t, err)
+	for _, gap := range gone.Gaps {
+		if gap.State == LinkUnfinished {
+			t.Fatalf("the trace shows unfinished work of a removed unit: %+v", gap)
+		}
+	}
+
+	f.transition(t, "stall-unit-contested", trace.UnitSubject(stallUnit), UnitImplementing, UnitContested, stallUnit, stallSeeder, fixturekit.DemoStart)
+	queued, err := queuedWork(f.s, f.repo, fixturekit.Stream)
+	fixturekit.Must(t, err)
+	if len(queued.Items) != 0 || !strings.Contains(queued.Why, "with units 1 contested,") {
+		t.Fatalf("queued work %+v", queued)
+	}
+	scope := intakefixture.ClaimContestManagerTurn(t, f.repo, f.repo.Project(), fixturekit.Stream)
+	id := "discovery-" + strings.Repeat("a", 64)
+	content, err := json.Marshal(workDiscovery{ID: id, Description: "Handle empty uploads", Criterion: "spec#1", Disposition: "open"})
+	fixturekit.Must(t, err)
+	fixturekit.Must(t, f.repo.RecordDocuments(context.Background(), []trace.Document{{Header: f.stallDocument(id, 1), Path: "discoveries/" + id + ".json", Content: string(content) + "\n"}}))
+	tool := recordDiscovery(f.repo, scope, f.s.now)
+	out := intakefixture.Handle(t, tool, `{"id":"`+id+`","revision":1,"disposition":"assigned","unit":"gone","reason":"It belongs there."}`)
+	if !strings.Contains(out, `"recorded":false`) {
+		t.Fatalf("assigning work to a removed unit: %s", out)
+	}
+}

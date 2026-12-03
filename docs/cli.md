@@ -219,8 +219,11 @@ approval prompt; later approvals to mark a pull request ready remain per workstr
 | --- | --- | --- |
 | Unit | Section unchanged | Preserve its state and commits |
 | Unit | Completed, section changed | Revision unit with new commits on the same branch |
-| Unit | Section removed | Obsolete; revision unit removes its code |
+| Unit | Started or merged, section removed | Keep its state, workspace and records; revision unit removes its code |
+| Unit | Not started, section removed | Removed, never started; revision unit as above |
 | Unit | New section | New unit |
+| Unit | Started, section added again | Return to implementing under the same identity |
+| Unit | Merged, section added again | Revision unit with new commits on the same branch |
 | Workstream | Not started | New slice and replan |
 | Workstream | In progress | Pause at next unit boundary, then rework |
 | Workstream | PR open | Same branch and PR; fresh review and individual delivery approval |

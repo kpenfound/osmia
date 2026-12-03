@@ -54,7 +54,15 @@ const (
 	// UnitContested is a unit awaiting an owner ruling after review or check
 	// bounces or a mason clean-turn contest.
 	UnitContested = "contested"
+	// UnitRemoved is a unit an applied amendment took out of the plan before
+	// it started. Only a later applied amendment that adds its ID again takes
+	// it out of this state.
+	UnitRemoved = "removed"
 )
+
+// UnitUnstarted reports whether a unit in the state is in the plan and has
+// not started.
+func UnitUnstarted(state string) bool { return state == UnitPlanned || state == UnitReady }
 
 var BuildingActor = trace.Actor{Kind: "service", ID: "building"}
 

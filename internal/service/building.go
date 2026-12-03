@@ -70,7 +70,7 @@ func unitStates(repository *trace.Repository, stream config.WorkstreamID, states
 	var out []UnitStatus
 	for _, u := range p.Units {
 		state := states[trace.UnitSubject(u.ID)]
-		if state.Value == "" {
+		if state.Value == "" || state.Value == UnitRemoved {
 			continue
 		}
 		status := UnitStatus{Unit: u.ID, State: state.Value, Card: cards[u.ID], Landing: landings[u.ID]}

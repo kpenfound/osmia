@@ -247,7 +247,7 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 	slices.Sort(units)
 	for _, unit := range units {
 		state := states[trace.UnitSubject(unit)]
-		if state.Value == "" || state.Value == UnitMerged || current.Membership(unit) == execution.PlanAbsent {
+		if state.Value == "" || state.Value == UnitMerged || state.Value == UnitRemoved || current.Membership(unit) == execution.PlanAbsent {
 			continue
 		}
 		since := latest(r.created, r.progress.units[unit], r.progress.owner, r.holds[trace.UnitSubject(unit)], r.done[unit])

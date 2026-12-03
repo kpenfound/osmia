@@ -21,17 +21,7 @@ import (
 
 const discoveryTool = "record_discovery"
 
-type workDiscovery struct {
-	ID            string `json:"id"`
-	Description   string `json:"description"`
-	Criterion     string `json:"criterion"`
-	Disposition   string `json:"disposition"`
-	Unit          string `json:"unit,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	DecidedBy     string `json:"decided_by,omitempty"`
-	Judgment      string `json:"judgment,omitempty"`
-	HandedToOwner string `json:"handed_to_owner,omitempty"`
-}
+type workDiscovery = intake.WorkDiscovery
 
 var discoveryOutcomes = map[string]string{"assigned": "assign", "declined": "decline", "suggestion": "retain"}
 
@@ -242,7 +232,7 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 				return nil, err
 			}
 			assignment = st
-			if st.Value == "" || st.Value == UnitMerged || st.Value == UnitApproved {
+			if st.Value == "" || st.Value == UnitMerged || st.Value == UnitApproved || st.Value == UnitRemoved {
 				const refused = "assign necessary work to an existing unapproved unit; revise the plan first if needed"
 				if bound == nil {
 					return priorityRefusal(refused)

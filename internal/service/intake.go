@@ -119,6 +119,8 @@ const UnitApproved = intake.UnitApproved
 
 const UnitMerged = intake.UnitMerged
 
+const UnitRemoved = intake.UnitRemoved
+
 const UnitWaiting = intake.UnitWaiting
 
 const UnitContested = intake.UnitContested
