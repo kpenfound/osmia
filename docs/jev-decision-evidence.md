@@ -107,10 +107,10 @@ the actual instructions in the registry, not a proposed replacement.
 | Kind | Version / authority | Actual question and offered options | Caller and repair owner |
 | --- | --- | --- | --- |
 | ratification | 1 / D | Should the owner's ratification be given? Ratify only when nothing in the packet needs owner attention. `ratify`, `defer`. | intake `ratificationGate`; ratification-context |
-| intent-amendment | 1 / D | Approve or decline a change to approved intent with its debate. `approve`, `reject`. | intake `amendmentGate`; intake-owner-context |
+| intent-amendment | 2 / D | Compare the governing baseline and proposal against independent intent and authority; authorize or decline the intent change. `approve`, `reject`. | intake `amendmentGate`; intake-owner-context |
 | escalated-question | 2 / D | Choose the option the owner would choose from the manager's options/evidence. `option-N`; defer only if one distinct text. | intake `escalationGate`, mason/reviewer questions; escalation-owner-context |
 | escalated-contest | 1 / D | Choose the owner's option for a repeatedly contested unit. `review`, `defer`. | service `contestedGate`; escalation-owner-context |
-| escalated-objection | 1 / D | Choose the owner's disposition of an escalated committee objection. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
+| escalated-objection | 2 / D | Evaluate the objection against pinned evidence and authority; dismiss when settled or overrule through the offered path. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
 | question-routing | 2 / M | Route a building worker's question within intent, as an amendment or to the owner. `answer`, `route_amendment`, `escalate`. | service `questionSubject`; manager-decision-context |
 | contested-ruling | 2 / M | Choose how the manager rules on a contest. `review`, `revise`, `escalate`. | service `contestSubject`; manager-decision-context |
 | objection | 2 / M | Dismiss or escalate a committee objection. `dismiss`, `escalate`. | service `objectionSubject`; manager-decision-context |
@@ -120,9 +120,9 @@ the actual instructions in the registry, not a proposed replacement.
 | delivery-route | 1 / D | Land only when nothing needs human eyes and the change is small and contained; otherwise pull request; defer when unclear. `land`, `pull-request`, `defer`. | delivery `DeliveryRouteGate`; delivery-decision-context |
 | delivery-approval | 2 / O | Mark ready with exactly the presented text only when nothing on the card needs owner attention. `approve`, `defer`. | service `deliveryGate`; delivery-decision-context |
 | charter-proposal | 2 / O | Ratify the manager's rule as written or decline. `ratify` if rule nonempty, `decline`; defer if only decline. | intake `charterGate`; escalation-owner-context |
-| charter-conflict | 1 / O | Choose the owner's option for conflicting member charters. Packet: `dismissed`, `overruled`; inbox: `option-N`, with defer if one text. | intake `objectionGates` (intake-owner-context) and `escalationGate` (escalation-owner-context) |
+| charter-conflict | 2 / O | Evaluate conflicting authoritative member charters with recorded intent and current authority under existing delegation. Packet: `dismissed`, `overruled`; inbox: `option-N`, with defer if one text. | intake `objectionGates` (intake-owner-context) and `escalationGate` (escalation-owner-context) |
 | architect-escalation | 2 / O | Choose the owner's option for an architect question, such as a selected project needing no change. `option-N`, with defer if one text. | intake `escalationGate`, non-routing asker role; escalation-owner-context |
-| owner-objection | 1 / O | Dismiss the owner's own objection or overrule it and proceed. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
+| owner-objection | 2 / O | Evaluate the binding owner objection against the exact proposal, intent and authority; dismiss when settled or overrule through existing delegation. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
 | cancellation | 1 / O | Choose what the owner does with a cancellation impact summary. `approve-close`, `approve-draft`, `reject`. | service `cancellationGate`; escalation-owner-context |
 
 `climb-evaluator-approval` is expressly owner-only in
@@ -192,68 +192,97 @@ The audit does not authorize treating a factory recommendation as owner intent.
 ### Intent amendment
 
 [amendmentGate / AmendmentGateOf](../internal/intake/gates.go) reads
-`ReadAmendment`, the latest seal, and amendment debate records.
-[ReadAmendment](../internal/intake/amendment_decision.go) independently takes the
-highest packet, proposed spec and proposed plan revisions by amendment path; it
-does not select proposal documents from pins embedded in the packet. The gate
-compares the current seal's spec with the selected proposed spec and exists only
-when they differ, the baseline is readable/nonempty and no amendment dissent
-blocks. Rendered evidence is request change/reason/requester/citations, card,
-recommendation, amendment dissent, sealed spec, proposed spec/plan and current
-charter. Sources name only the amendment packet and request revisions.
+`ReadAmendment`, the governing seal and amendment debate records.
+[amendmentEvidence](../internal/intake/packet_evidence.go) supplies independent
+handed intent and current charter, rulings and owner holds through the reusable
+intake collectors. It compares the request's exact filing seal with the governing
+seal, supplies the sealed spec and plan at that seal's revisions, and supplies
+the exact proposed document revisions selected by `ReadAmendment`. A latest
+unsealed workstream draft cannot substitute for the governing documents.
 
-Occurrence is `amendment:ID`, independent of packet revision. Apply passes the
-captured packet revision to `RecordAmendmentDecisionBy`; it checks current
-presentation/packet, blocking objections and the request's seal identity, and records
-the selected proposal revisions. Application subsequently reads those exact
-decision revisions and verifies the seal again before resealing. The owner can
-approve or reject; further rounds, sustaining and overruling need owner action
-outside this offered pair.
+The presented amendment packet must contain the selected proposal text.
+Missing proposal documents, a missing or unreadable filing seal, changed seal
+identity, packet/proposal disagreement and changes during collection are
+incomplete evidence. The baseline spec must remain readable and different from
+the proposal for this intent-changing gate to exist. A missing baseline spec
+leaves the amendment with the existing owner/retirement handling; a plan-only
+revision remains outside this gate. Workstream kinds without a plan use their
+own spec slot and do not require plan evidence.
 
-Gaps owned by intake-owner-context: no sealed plan comparison, no independent
-intent or relevant rulings/holds, and no completeness check for the selected
-proposal. Sources omit baseline, proposal and charter identities. Baseline read
-failure suppresses the gate entirely; proposed empty sections vanish. Two spec
-prefixes plus plan/charter already consume 72 KiB before headings, other evidence
-or serialization, so maximum sections cannot fit the request. The amendment
-family must make proposal/baseline selection explicit without changing occurrence
-reuse or the existing service pin checks.
+Amendment debate records include current dissent dispositions, concessions and
+acceptance of later revisions, with the recorded reasons and architect replies.
+Each supplied document, request and packet names its real identity and revision.
+The shared composer requires whole decisive sections and the serialized
+question/options envelope to fit full request retention. Required loss prevents
+a provider request; the worker reports evidence incompleteness separately from
+provider failures, oversize envelopes, low confidence and application refusal.
+
+Occurrence is `amendment:ID`, independent of packet revision. The question
+distinguishes authorization of an intent change from initial ratification.
+The offered outcomes remain `approve` and `reject`; further debate and
+overruling objections need the owner's existing path. Advisory engineering
+disagreement does not require unanimity, while unresolved binding concerns keep
+the gate ineligible.
+
+Apply passes the captured packet revision to `RecordAmendmentDecisionBy`.
+Current presentation, packet, blocking dissent and filing-seal identity remain
+application checks. For intent-amendment judgments at task version 2 or later,
+the packet and proposal source revisions must match the revisions application
+records. A changed proposal is refused without rejudging the occurrence, including
+after restart. Earlier recorded binding and nonbinding answers keep their
+existing authority. Resealing reads the exact decision revisions and verifies the
+seal again.
+
+Repository code, unrelated conversations and raw worker/check logs are
+intentionally omitted: this gate decides the recorded proposed intent change
+against governing documents and authority. Recommendations retain their advisory
+status and cannot substitute for independently recorded intent.
 
 ### Packet objections: three kinds from one producer
 
 [objectionKind / objectionGates](../internal/intake/gates.go) emits
-charter-conflict for a blocking unresolved charter conflict first, owner-objection
-for a blocking unresolved owner objection next, and escalated-objection for other
-blocking unresolved entries escalated by the manager. Advisory, settled and
-non-escalated ordinary entries are not offered. A carried non-escalate manager
-`objection` pick suppresses another Jev judgment.
+charter-conflict for an unresolved blocking charter conflict first, owner-objection
+for an unresolved blocking owner objection next, and escalated-objection for other
+blocking entries escalated by the manager. Advisory, settled and non-escalated
+ordinary entries are not offered. A carried non-escalate manager `objection`
+pick suppresses another judgment.
 
-For each entry it renders that objection plus all current dissent. When a latest
-ratification packet can be read, it adds round/pins/conclusion/recommendation,
-only the packet-pinned spec, and current charter. If packet lookup fails or finds
-nothing, it still returns objection evidence, without spec or charter. Sources
-are packet ID/revision when found and the current round manager-decisions ID
-without revision. Neither the objection record nor displayed spec is referenced.
-The round comes from shed workflow, defaulting to one if unavailable.
+[packetObjectionEvidence](../internal/intake/packet_evidence.go) supplies the
+exact ratification packet and its pinned spec and plan, independent handed intent,
+the applicable charter, current rulings and owner holds. The selected objection
+retains its actual contribution revision, kind, member, current blocking force,
+disposition and escalation reason. All current dissent is accompanied by its
+authoritative history and disposition records, including dismissal and concession
+reasons. Architect replies are supplied when recorded; their absence is explicit
+and does not imply an answer. Charter conflicts require the authoritative cited
+member charter texts, labeled by project and document revision. A conflict
+assertion alone cannot substitute for those rules.
 
-Occurrence is `objection:ID` under the selected kind. Apply accepts only
-dismissed/overruled through [DisposeBy](../internal/intake/shed_owner.go) after
-`ShedAction` rechecks state. The normal dissent/ruling path records the disposition;
-the gate lookup inspects the ordinary rulings and Jev actor. An entry disappearing
-from current dissent is treated as decided. Sustaining is intentionally absent:
-it needs the owner's own words.
+Every required section must be readable and fit whole within shared composition.
+Missing packets, pinned documents or conflict rules leave the decision with the
+existing owner path without a provider request. Planless workstream kinds do not
+require a plan. Repository code, unrelated conversations and raw turn/check logs
+are intentionally omitted because disposition concerns the recorded objection
+against the pinned proposal and governing authority.
 
-Gaps owned by intake-owner-context: the plan is absent even for a plan objection;
-independent intent, applicable rulings and conflict parties' actual charter text
-are absent; current local charter appears only when a packet loads. A textual
-conflict assertion is not the authoritative rules it cites. Current dispositions
-and loss behavior have the same limitations as ratification.
+Occurrence is `objection:ID` under the selected kind. Offered dispositions remain
+`dismissed` and `overruled`. Dismissal means the evidence settles the concern;
+overruling means proceeding despite it through the existing authorized
+disposition path. Sustaining is intentionally absent because it requires the
+owner's own words. The questions preserve decision-threshold handling for ordinary
+escalations and owner-threshold handling for owner objections and charter
+conflicts. They grant no membership changes, charter amendments or release of
+unrelated owner controls.
 
-The located callers are the ratification card and `WorkstreamGates` in
-sketched/in-shed states. No separate amendment invocation of `objectionGates` is
-located: `amendmentGate` declines to judge while amendment dissent blocks.
-Amendment-origin evidence remains intake-owner-context's responsibility; this
-inventory does not invent a second producer.
+Apply uses [DisposeBy](../internal/intake/shed_owner.go) after `ShedAction`
+rechecks state. An existing owner disposition wins over a racing judgment. Lookup
+and restart reuse preserve recorded binding and nonbinding results. Eligibility,
+owner-only exclusions and group ratification restrictions remain service-owned.
+
+Both the ratification card and `WorkstreamGates` in sketched/in-shed states use
+this collector. There is no separate amendment invocation of `objectionGates`;
+`amendmentGate` declines to judge while amendment dissent blocks. Inbox and
+standing-charter producers use their own escalation collectors.
 
 ### Inbox escalations: three kinds from one producer
 
