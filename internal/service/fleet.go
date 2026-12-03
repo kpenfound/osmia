@@ -63,6 +63,9 @@ func (s *Service) fleetRequest(w http.ResponseWriter, r *http.Request) bool {
 		fail(w, NotFound)
 		return true
 	}
+	if !strings.HasSuffix(rest, "heartbeat") && !strings.HasSuffix(rest, "poll") {
+		defer s.noteChange()
+	}
 	ident, err := s.clientIdentity(r)
 	if err != nil {
 		failWith(w, &APIError{Code: Unavailable, Message: "the caller's tailnet node cannot be identified: " + err.Error()})

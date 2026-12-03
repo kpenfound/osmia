@@ -690,7 +690,7 @@ func checkResult(run UnitCheckRun) coreadapter.OperationResult {
 }
 
 func CheckRuns(repo *trace.Repository, stream config.WorkstreamID) ([]UnitCheckRun, error) {
-	docs, err := trace.Documents(repo, stream, false)
+	docs, err := trace.Documents(repo, stream, false, "units/")
 	if err != nil {
 		return nil, err
 	}

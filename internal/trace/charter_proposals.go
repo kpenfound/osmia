@@ -108,7 +108,7 @@ func (r *Repository) CharterProposals() ([]CharterProposalState, error) {
 		records, _, err := s.scan()
 		var v *workflowView
 		if err == nil {
-			_, v, err = s.loadWorkflow(stream)
+			v, err = s.readWorkflowView(stream)
 		}
 		s.mu.Unlock()
 		if err != nil {

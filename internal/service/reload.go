@@ -149,6 +149,7 @@ func (s *Service) reload() (ReloadResponse, *APIError) {
 	}
 	s.mu.Unlock()
 	s.spans.reload(reloadedAt, poolsOf(next.Capacity))
+	s.noteChange()
 	events := []Event{{Kind: EventResync}, {Kind: EventConfig}, {Kind: EventRuntime}}
 	for _, id := range next.ProjectIDs() {
 		events = append(events, Event{Kind: EventSpend, Project: id})

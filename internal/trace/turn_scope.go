@@ -15,14 +15,15 @@ func (r *Repository) turnScope(agent string, scope coreadapter.Scope, active boo
 	if err := config.CheckWorkstreamIDs(stream); err != nil {
 		return Thread{}, QueuedTurn{}, err
 	}
-	log, _, err := r.loadWorkflow(stream)
+	threads, err := r.readThreads(stream)
 	if err != nil {
 		return Thread{}, QueuedTurn{}, err
 	}
-	t, ok := log.Threads[agent]
+	t, ok := threads[agent]
 	if !ok || t.Identity.Role != scope.Role || t.Identity.ThreadID != scope.Thread || (active && t.Active != scope.Turn) {
 		return Thread{}, QueuedTurn{}, fmt.Errorf("turn scope denied")
 	}
+	t = t.clone()
 	for _, q := range t.Turns {
 		if q.Request.TurnID == scope.Turn && q.Request.Unit == scope.Unit {
 			if active && (q.Claim == nil || q.Claim.ServiceSession != r.session || q.Response != nil) {

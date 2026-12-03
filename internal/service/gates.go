@@ -11,6 +11,7 @@ import (
 	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
+	"github.com/kpenfound/osmia/internal/passgate"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -29,10 +30,12 @@ type gateWorker struct {
 	wg     sync.WaitGroup
 	mu     sync.Mutex
 	busy   map[string]bool
+	missed map[string]bool
+	gate   *passgate.Gate
 }
 
 func newGateWorker(s *Service, active *activeProject) *gateWorker {
-	return &gateWorker{s: s, active: active, wake: make(chan struct{}, 1), sem: make(chan struct{}, maxGateJudgments), busy: map[string]bool{}}
+	return &gateWorker{s: s, active: active, wake: make(chan struct{}, 1), sem: make(chan struct{}, maxGateJudgments), busy: map[string]bool{}, missed: map[string]bool{}, gate: s.scanGate(nil)}
 }
 
 func (w *gateWorker) kick() {
@@ -53,7 +56,10 @@ func (w *gateWorker) run(ctx context.Context) {
 	ticker := time.NewTicker(gateRescan)
 	defer ticker.Stop()
 	for {
-		w.scan(ctx)
+		if w.gate.Due() {
+			end := w.gate.Begin()
+			end(w.scan(ctx), time.Time{})
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -68,22 +74,23 @@ func (w *gateWorker) run(ctx context.Context) {
 	}
 }
 
-func (w *gateWorker) scan(ctx context.Context) {
+func (w *gateWorker) scan(ctx context.Context) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	gates, err := w.s.intake().ReachedGates(ctx, &intake.Project{ID: w.active.id, Repository: w.active.repository})
 	if err != nil {
 		if ctx.Err() == nil {
 			w.s.log().Warn("cannot read the owner gates", "project", string(w.active.id), "error", err.Error())
 		}
-		return
+		return false
 	}
 	var started sync.WaitGroup
 	for _, g := range gates {
 		id := g.ID()
 		w.mu.Lock()
 		if w.busy[id] {
+			w.missed[id] = true
 			w.mu.Unlock()
 			continue
 		}
@@ -97,7 +104,12 @@ func (w *gateWorker) scan(ctx context.Context) {
 			defer func() {
 				w.mu.Lock()
 				delete(w.busy, id)
+				missed := w.missed[id]
+				delete(w.missed, id)
 				w.mu.Unlock()
+				if missed {
+					w.gate.Reset()
+				}
 			}()
 			select {
 			case w.sem <- struct{}{}:
@@ -119,6 +131,7 @@ func (w *gateWorker) scan(ctx context.Context) {
 			}
 		}()
 	}
+	return true
 }
 
 func (w *gateWorker) handle(ctx context.Context, g intake.Gate) {

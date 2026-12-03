@@ -240,7 +240,7 @@ func (r *Repository) StatusesFor(ids ...config.WorkstreamID) ([]WorkstreamStatus
 		var view *workflowView
 		var manifest manifestRecord
 		if verr == nil {
-			_, view, verr = s.loadWorkflow(stream)
+			view, verr = s.readWorkflowView(stream)
 		}
 		if verr == nil {
 			manifest, verr = s.workstreamManifest(stream)

@@ -194,6 +194,7 @@ func (r *Repository) publish(ctx context.Context, c change) error {
 		return err
 	}
 	r.generation.Add(1)
+	changes.Add(1)
 	var detail *CommitDetail
 	if r.spansObserved() {
 		d := r.commitDetail(c, stream, r.workflows[c.stream])

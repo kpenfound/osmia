@@ -28,6 +28,16 @@ owner edits the charter, spec and plan with `osmia edit` or the web UI, never
 as files. Every write is one database transaction. Go reads current state on each reconciliation pass;
 an event wakes a pass early but does not carry the state transition.
 
+The scheduling loop, gate worker, climb worker and conversation path check for
+work on a timer of one or two seconds, and [passgate](../internal/passgate)
+skips a check that has nothing new to see. A check runs when a trace commit, a
+capacity hint, a runtime or configuration change, or a client change landed
+anywhere in the service, when the last one failed, and when an operation's retry
+is due. One more check follows each change: after the event window for the
+scheduling loop, and after five seconds for the conversation path. Work that
+depends only on time or on state outside the service, such as the stall
+watchdog, budgets and the target clone, is checked at least every 30 seconds.
+
 One owner start hands the design brief to production drafting and allocation;
 the manager opens a new thread from the brief and the attached design transcript, and the design conversation's own thread, which belongs to the designer role, is not continued. For several
 selected projects, one ratification pins the workgroup spec and all member revisions. Until every pinned member seal

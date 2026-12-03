@@ -477,15 +477,15 @@ func (r *Repository) Thread(stream config.WorkstreamID, agent string) (Thread, e
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	log, _, err := r.loadWorkflow(stream)
+	threads, err := r.readThreads(stream)
 	if err != nil {
 		return Thread{}, err
 	}
-	t, ok := log.Threads[agent]
+	t, ok := threads[agent]
 	if !ok {
 		return Thread{}, os.ErrNotExist
 	}
-	return r.snapshot(t), nil
+	return r.snapshot(t.clone()), nil
 }
 
 // Threads returns detached snapshots of every thread in the workstream, ordered
@@ -497,13 +497,13 @@ func (r *Repository) Threads(stream config.WorkstreamID) ([]Thread, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	log, _, err := r.loadWorkflow(stream)
+	stored, err := r.readThreads(stream)
 	if err != nil {
 		return nil, err
 	}
-	threads := make([]Thread, 0, len(log.Threads))
-	for _, id := range slices.Sorted(maps.Keys(log.Threads)) {
-		threads = append(threads, r.snapshot(log.Threads[id]))
+	threads := make([]Thread, 0, len(stored))
+	for _, id := range slices.Sorted(maps.Keys(stored)) {
+		threads = append(threads, r.snapshot(stored[id].clone()))
 	}
 	return threads, nil
 }

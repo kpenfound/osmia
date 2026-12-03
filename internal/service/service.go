@@ -241,6 +241,7 @@ type Service struct {
 	reporter              *errorReporter
 	driftAsked            atomic.Bool
 	polls                 lifecycle.PullRequestAttempts
+	controlChanges        atomic.Uint64
 	statusViews           readview.Cache[StatusResponse]
 	removed               removedPublication
 	removedDone           chan struct{}
@@ -337,9 +338,9 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 	s.clients.SetChooser(func(_ context.Context, scope coreadapter.Scope, _ coreadapter.Profile) (fleet.Identity, bool) {
 		return s.placement.Locate(scope.Turn)
 	})
-	s.pool = &scheduler.Shared{Changed: func() { s.hub.Publish(Event{Kind: EventCapacity}) }, Spans: s.slots, Limits: s.poolLimit}
-	s.checkSlots = &checkSlotPool{limit: cfg.Capacity.Checks, changed: func() { s.hub.Publish(Event{Kind: EventCapacity}) }, spans: s.slots, now: s.now}
-	s.manager = newManagerSlotPool(cfg.Capacity.Manager, func() { s.hub.Publish(Event{Kind: EventCapacity}) }, s.conversationSignal.wake)
+	s.pool = &scheduler.Shared{Changed: s.capacityChanged, Spans: s.slots, Limits: s.poolLimit}
+	s.checkSlots = &checkSlotPool{limit: cfg.Capacity.Checks, changed: s.capacityChanged, spans: s.slots, now: s.now}
+	s.manager = newManagerSlotPool(cfg.Capacity.Manager, s.capacityChanged, s.conversationSignal.wake)
 	s.slots.Interrupt(telemetry.PoolID(checksRole))
 	s.jev = &jev.Judge{Config: func() config.Jev { return s.current().Jev }, Provider: opts.JevProvider, Getenv: func(name string) string {
 		value := os.Getenv(name)
@@ -1171,6 +1172,12 @@ func (s *Service) openReconciliation(cfg *config.Config) (*trace.Repository, *re
 	p.current.Store(first)
 	p.conversation.Store(first)
 	options.Schedule = p.schedule
+	if options.Changes == nil {
+		options.Changes = s.changes
+	}
+	if options.Settle == nil {
+		options.Settle = func() time.Duration { return p.current.Load().cfg.EventWindow() }
+	}
 	if hook := s.options.schedulePassed; hook != nil {
 		schedule := options.Schedule
 		options.Schedule = func(ctx context.Context) error {

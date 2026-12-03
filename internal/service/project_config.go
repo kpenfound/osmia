@@ -219,5 +219,6 @@ func (s *Service) adoptProject(a projectAdoption, id config.ProjectID, revision 
 		s.reloadErr = nil
 	}
 	s.mu.Unlock()
+	s.noteChange()
 	s.hub.Publish(Event{Kind: EventResync}, Event{Kind: EventConfig})
 }

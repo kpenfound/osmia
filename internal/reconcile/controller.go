@@ -12,6 +12,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/passgate"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -27,6 +28,16 @@ type Options struct {
 	Now         func() time.Time
 	Ticks       <-chan time.Time
 	Interval    time.Duration
+	// Changes counts everything a pass can react to. With it and without Ticks,
+	// a tick or hint runs a pass only when the count moved, the last pass
+	// failed, an operation's retry is due, or Idle has passed. Without it every
+	// tick and hint runs a pass.
+	Changes func() uint64
+	// Idle bounds the time between passes while Changes stands still. It
+	// defaults to passgate.DefaultIdle.
+	Idle time.Duration
+	// Settle is how long after a change one more pass runs.
+	Settle func() time.Duration
 	// RetryDelay is the wait after an operation's first failed attempt. Each
 	// further consecutive failure doubles it, up to MaxRetryDelay, which
 	// defaults to DefaultMaxRetryDelay or RetryDelay, whichever is longer.
@@ -109,13 +120,15 @@ type Controller struct {
 	running   map[string]bool
 	group     sync.WaitGroup
 	failure   error
+	gate      passgate.Gate
+	retryAt   time.Time
 	abort     context.CancelCauseFunc
 	drain     chan struct{}
 	drainOnce sync.Once
 }
 
 func New(repository *trace.Repository, options Options) (*Controller, error) {
-	if repository == nil || options.Worker == "" || options.Interval < 0 || options.RetryDelay < 0 || options.MaxRetryDelay < 0 || options.SlowThreshold < 0 || options.AttemptDeadline < 0 || options.ReconcileDeadline < 0 || options.GiveUpWindow < 0 {
+	if repository == nil || options.Worker == "" || options.Interval < 0 || options.Idle < 0 || options.RetryDelay < 0 || options.MaxRetryDelay < 0 || options.SlowThreshold < 0 || options.AttemptDeadline < 0 || options.ReconcileDeadline < 0 || options.GiveUpWindow < 0 {
 		return nil, fmt.Errorf("invalid reconciliation options")
 	}
 	if options.SlowThreshold == 0 {
@@ -138,7 +151,12 @@ func New(repository *trace.Repository, options Options) (*Controller, error) {
 		adapters[k] = v
 	}
 	options.Adapters = adapters
-	return &Controller{repository: repository, options: options, running: map[string]bool{}, drain: make(chan struct{})}, nil
+	c := &Controller{repository: repository, options: options, running: map[string]bool{}, drain: make(chan struct{})}
+	c.gate.Idle, c.gate.Settle, c.gate.Now = options.Idle, options.Settle, options.Now
+	if options.Ticks == nil {
+		c.gate.Changes = options.Changes
+	}
+	return c, nil
 }
 
 // Drain stops admitting operations and lets operations already in flight
@@ -158,7 +176,8 @@ func (c *Controller) draining() bool {
 	}
 }
 
-// Run scans before waiting, then after every coalesced hint or periodic tick.
+// Run scans before waiting, then after every coalesced hint or periodic tick
+// that Options.Changes does not show to be idle.
 // Operation store failures stop the loop; scheduling failures are reported and
 // retried, and adapter failures are durably scheduled for retry.
 // Run cancels the concurrent operations in flight and joins them before it
@@ -198,7 +217,7 @@ func (c *Controller) loop(ctx context.Context, ticks <-chan time.Time) error {
 		if c.draining() {
 			return nil
 		}
-		if err := c.Pass(ctx); err != nil {
+		if err := c.passDue(ctx); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -344,6 +363,23 @@ type scheduleError struct{ error }
 
 func (e *scheduleError) Unwrap() error { return e.error }
 
+func (c *Controller) passDue(ctx context.Context) error {
+	if !c.gate.Due() {
+		return nil
+	}
+	end := c.gate.Begin()
+	err := c.Pass(ctx)
+	end(err == nil, c.RetryAt())
+	return err
+}
+
+// RetryAt returns the earliest future retry the last pass found, or zero.
+func (c *Controller) RetryAt() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.retryAt
+}
+
 // Pass discovers work from manifests and durable intent; no wakeup payload is used.
 func (c *Controller) Pass(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -365,7 +401,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 		record trace.OperationRecord
 	}
 	var due []pending
-
+	var retryAt time.Time
 	err := c.repository.WithWorkstreamSnapshot(func() error {
 		workstreams := c.options.Workstreams
 		if workstreams == nil {
@@ -381,6 +417,9 @@ func (c *Controller) Pass(ctx context.Context) error {
 				return err
 			}
 			for _, record := range records {
+				if !record.Acknowledged && c.options.Now().Before(record.RetryAt) && (retryAt.IsZero() || record.RetryAt.Before(retryAt)) {
+					retryAt = record.RetryAt
+				}
 				if !record.Acknowledged && !c.options.Now().Before(record.RetryAt) && !c.inFlight(stream, record.EventID) && (c.options.Hold == nil || !c.options.Hold(stream, record.Operation)) {
 					due = append(due, pending{stream, record})
 				}
@@ -392,6 +431,9 @@ func (c *Controller) Pass(ctx context.Context) error {
 		return err
 	}
 
+	c.mu.Lock()
+	c.retryAt = retryAt
+	c.mu.Unlock()
 	if c.options.Priority != nil {
 		slices.SortStableFunc(due, func(a, b pending) int {
 			return c.options.Priority(a.record.Operation) - c.options.Priority(b.record.Operation)
