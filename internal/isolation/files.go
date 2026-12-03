@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -96,8 +97,10 @@ func checkPath(root *os.Root, name string, missing bool) error {
 // Create copies explicitly selected files or directories into a new private view.
 // Selecting a directory excludes VCS entries, symlinks and special files at every
 // depth; explicitly selecting metadata, a symlink or an unsupported file type
-// fails the entire acquisition.
-func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths []string) (_ *FileView, err error) {
+// fails the entire acquisition, as does a file whose path a view cannot expose,
+// with an error that names the path. The excluded paths, and everything below
+// them, are left out whatever their names are, selected or not.
+func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths []string, excluded ...string) (_ *FileView, err error) {
 	if source.Access != coreadapter.ReadOnly && source.Access != coreadapter.ReadWrite {
 		return nil, errors.New("invalid view access")
 	}
@@ -139,9 +142,16 @@ func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths [
 			err = errors.Join(err, view.Release(context.WithoutCancel(ctx)))
 		}
 	}()
+	leaveOut := make(map[string]bool, len(excluded))
+	for _, name := range excluded {
+		leaveOut[name] = true
+	}
 	for _, selected := range paths {
+		if slices.ContainsFunc(ancestry(selected), func(name string) bool { return leaveOut[name] }) {
+			continue
+		}
 		if err = checkPath(src, selected, false); err != nil {
-			return nil, err
+			return nil, &fs.PathError{Op: "view", Path: selected, Err: err}
 		}
 		err = fs.WalkDir(src.FS(), selected, func(name string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -150,7 +160,7 @@ func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths [
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if VCSMetadata(entry.Name()) {
+			if VCSMetadata(entry.Name()) || leaveOut[name] {
 				if entry.IsDir() {
 					return fs.SkipDir
 				}
@@ -160,7 +170,7 @@ func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths [
 				return nil
 			}
 			if err := checkPath(src, name, false); err != nil {
-				return err
+				return &fs.PathError{Op: "view", Path: name, Err: err}
 			}
 			if entry.IsDir() {
 				return dst.MkdirAll(name, 0700)
@@ -199,8 +209,8 @@ func (v Views) Create(ctx context.Context, source coreadapter.Workspace, paths [
 // has no commit, remote, hook or file from the project's clone or the host's
 // Git configuration. The file tools never expose it and no capture copies it,
 // because VCSMetadata names are skipped everywhere a view is read back.
-func (v Views) CreateFor(ctx context.Context, source coreadapter.Workspace, paths []string, execution coreadapter.ExecutionSettings) (*FileView, error) {
-	view, err := v.Create(ctx, source, paths)
+func (v Views) CreateFor(ctx context.Context, source coreadapter.Workspace, paths []string, execution coreadapter.ExecutionSettings, excluded ...string) (*FileView, error) {
+	view, err := v.Create(ctx, source, paths, excluded...)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +240,16 @@ func InitRepository(ctx context.Context, dir string) error {
 		return fmt.Errorf("initialise view repository: %w: %s", err, out)
 	}
 	return nil
+}
+
+func ancestry(name string) []string {
+	names := []string{name}
+	for i := len(name) - 1; i > 0; i-- {
+		if name[i] == '/' {
+			names = append(names, name[:i])
+		}
+	}
+	return names
 }
 
 func within(root, path string) bool {

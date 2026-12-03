@@ -60,7 +60,7 @@ func (f *foreman) Refresh(ctx context.Context, b building, rebasing map[string]b
 	var refusals refusedRebases
 	for _, u := range b.plan.Units {
 		state := b.states[trace.UnitSubject(u.ID)]
-		if state.Value == "" || state.Value == UnitPlanned || state.Value == UnitMerged {
+		if state.Value == "" || state.Value == UnitPlanned || state.Value == UnitMerged || state.Value == UnitRemoved {
 			continue
 		}
 		if moved, err := f.Resolve(ctx, b.stream, u.ID, state); err != nil {

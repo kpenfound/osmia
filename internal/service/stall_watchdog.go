@@ -229,7 +229,10 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 		return err
 	}
 	deps := map[string][]string{}
-	if b, ok, err := (&masons{s: w.s, cfg: w.cfg, repository: w.repository}).read(stream); err == nil && ok {
+	current := w.s.currentPlan(w.repository, stream)
+	if b, ok, err := (&masons{s: w.s, cfg: w.cfg, repository: w.repository}).read(stream); err != nil {
+		w.s.log().Warn("the stall watchdog could not read the dependencies of the units", "project", string(w.repository.Project()), "workstream", string(stream), "error", err.Error())
+	} else if ok {
 		for _, u := range b.Plan().Units {
 			deps[u.ID] = u.DependsOn
 		}
@@ -244,7 +247,7 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 	slices.Sort(units)
 	for _, unit := range units {
 		state := states[trace.UnitSubject(unit)]
-		if state.Value == "" || state.Value == UnitMerged {
+		if state.Value == "" || state.Value == UnitMerged || state.Value == UnitRemoved || current.Membership(unit) == execution.PlanAbsent {
 			continue
 		}
 		since := latest(r.created, r.progress.units[unit], r.progress.owner, r.holds[trace.UnitSubject(unit)], r.done[unit])

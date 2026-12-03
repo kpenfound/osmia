@@ -97,12 +97,9 @@ func (f unitsFixture) masonTurnOn(ctx context.Context, units unitWorkspaces, uni
 		Workspaces: units,
 		Views:      isolation.Views{Directory: filepath.Join(f.cfg.Root.String(), "views", turn)},
 		Select: func(ctx context.Context, scope coreadapter.Scope) (isolation.Selection, error) {
-			w, _, _, err := units.Find(ctx, config.WorkstreamID(scope.Workstream), scope.Unit)
-			if err != nil {
-				return isolation.Selection{}, err
-			}
-			paths, err := units.Paths(w)
-			return isolation.Selection{Paths: paths, Execution: execution, Environment: map[string]string{"LANG": session}}, err
+			selected, err := units.selection(ctx, scope, execution)
+			selected.Environment = map[string]string{"LANG": session}
+			return selected, err
 		},
 		Grants:  map[string]coreadapter.Capabilities{masonRole: {WriteFiles: true, Execute: true}},
 		Engine:  coreadapter.CoreEngine{Runner: runner},

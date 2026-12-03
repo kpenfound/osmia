@@ -11,6 +11,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/amendment"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/kb"
 	"github.com/kpenfound/osmia/internal/kinds"
 	"github.com/kpenfound/osmia/internal/plan"
@@ -475,7 +476,7 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 	}
 	changed := []string{}
 	for _, u := range row.Units {
-		if u.Action != amendment.Leave {
+		if u.Action != amendment.Leave && u.Action != amendment.Remove {
 			changed = append(changed, u.Unit)
 		}
 	}
@@ -489,7 +490,11 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 	row.Units = slices.Clone(row.Units)
 	for n := range row.Units {
 		u := &row.Units[n]
-		if u.Action == amendment.Rework && states[trace.UnitSubject(u.Unit)].Value == UnitMerged {
+		state := states[trace.UnitSubject(u.Unit)].Value
+		if u.Action == amendment.Add && state != "" && state != intake.UnitRemoved {
+			u.Action = amendment.Rework
+		}
+		if u.Action == amendment.Rework && state == UnitMerged {
 			u.Action = amendment.Revise
 			u.Revision = amendment.RevisionID(c.ID, u.Unit)
 		}
@@ -532,6 +537,7 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 	}
 	app := amendment.Application{Amendment: "group-" + c.ID, Actor: "owner", From: amendment.Pin{Seal: current.Seal, SealRevision: sealDoc.Revision, Spec: current.Revision.Spec, Plan: current.Revision.Plan}, To: amendment.Pin{Seal: next.Seal, SealRevision: sealDoc.Revision + 1, Spec: specRev, Plan: planRev}, Change: c.Request.Change, Criteria: amendment.ChangedCriteria(TraceSpecAt(docs, current.Revision.Spec), sl.Spec), Rework: []string{}, Notify: []string{}, Added: []string{}, Removed: []string{}, Applied: &amendment.Applied{}}
 	txs := []trace.Transaction{}
+	unstarted := []string{}
 	h := func(id, unit string) trace.Header {
 		return trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: ChangeIdentity(id), Revision: 1, Project: repo.Project(), Workstream: stream, Unit: unit, At: s.Now(), Actor: amendmentActor, Cause: cause}
 	}
@@ -546,14 +552,17 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 			app.Rework = append(app.Rework, u.Unit)
 			st := states[trace.UnitSubject(u.Unit)]
 			to := UnitImplementing
-			if st.Value == UnitReady || st.Value == UnitPlanned || st.Value == "" {
+			if st.Value == "" || st.Value == intake.UnitRemoved || intake.UnitUnstarted(st.Value) {
 				to = UnitPlanned
 			}
 			txs = append(txs, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: h("change-"+c.ID+"-rework-"+u.Unit, u.Unit), Subject: trace.UnitSubject(u.Unit), From: st.Value, To: to, Reason: "owner-approved delta reworks only this unit's changed sections"}})
 		case amendment.Remove:
 			app.Removed = append(app.Removed, u.Unit)
 			st := states[trace.UnitSubject(u.Unit)]
-			txs = append(txs, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: h("change-"+c.ID+"-obsolete-"+u.Unit, u.Unit), Subject: trace.UnitSubject(u.Unit), From: st.Value, To: "obsolete", Reason: "the approved delta removed this unit's section; its removal revision keeps landed work traceable"}})
+			if intake.UnitUnstarted(st.Value) {
+				unstarted = append(unstarted, u.Unit)
+				txs = append(txs, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: h("change-"+c.ID+"-removed-"+u.Unit, u.Unit), Subject: trace.UnitSubject(u.Unit), From: st.Value, To: intake.UnitRemoved, Reason: "the approved delta removed this unit's section before the unit started"}})
+			}
 			fallthrough
 		case amendment.Revise, amendment.Add:
 			id := u.Unit
@@ -561,7 +570,11 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 				id = u.Revision
 			}
 			app.Added = append(app.Added, id)
-			txs = append(txs, trace.Transaction{Transition: trace.Transition{Header: h("change-"+c.ID+"-planned-"+id, id), Subject: trace.UnitSubject(id), To: UnitPlanned, Reason: "owner-approved delta adds this unit behind its dependencies"}})
+			st := states[trace.UnitSubject(id)]
+			if st.Value != intake.UnitRemoved {
+				st = trace.WorkflowState{}
+			}
+			txs = append(txs, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: h("change-"+c.ID+"-planned-"+id, id), Subject: trace.UnitSubject(id), From: st.Value, To: UnitPlanned, Reason: "owner-approved delta adds this unit behind its dependencies"}})
 		}
 	}
 	plannedStates := map[string]string{}
@@ -595,6 +608,11 @@ func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Reposit
 	}
 	sliceData, _ := json.Marshal(sl)
 	records := []trace.Document{doc(plan.SpecDocument, plan.SpecPath, sl.Spec, specRev), doc(plan.PlanDocument, plan.PlanPath, sl.Plan, planRev), doc(seal.DocumentID, seal.Path, string(encoded), sealDoc.Revision+1), doc(amendment.DocumentID(app.Amendment), amendment.Path(app.Amendment), string(data), 1), doc("change-applied-"+c.ID, "tools/change-applied-"+c.ID+".json", string(sliceData), 1)}
+	reopened, moves, err := intake.ReopenDiscoveries(repo, stream, unstarted, "the approved delta", amendmentActor, cause, s.Now())
+	if err != nil {
+		return err
+	}
+	records, txs = append(records, reopened...), append(txs, moves...)
 	feature := states[trace.FeatureSubject]
 	if feature.Value == DeliveredState || feature.Value == AssembledState {
 		txs = append(txs, trace.Transaction{ExpectedVersion: feature.Version, Transition: trace.Transition{Header: h("change-"+c.ID+"-building", ""), Subject: trace.FeatureSubject, From: feature.Value, To: BuildingState, Reason: "rework the same feature branch; the existing pull request requires fresh delivery approval"}})

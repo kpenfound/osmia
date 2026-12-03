@@ -533,7 +533,7 @@ func (d Drifter) Drift(ctx context.Context, operation string, stream config.Work
 		units := newUnitWorkspaces(d.cfg, d.repository)
 		for _, unit := range b.Plan().Units {
 			state := b.States()[trace.UnitSubject(unit.ID)].Value
-			if state == "" || state == UnitPlanned || state == UnitMerged {
+			if state == "" || state == UnitPlanned || state == UnitMerged || state == intake.UnitRemoved {
 				continue
 			}
 			behind, err := units.Behind(ctx, stream, unit.ID)
@@ -612,7 +612,7 @@ func (d Drifter) FinishCarry(ctx context.Context, stream config.WorkstreamID, re
 	units := newUnitWorkspaces(d.cfg, d.repository)
 	for _, unit := range b.Plan().Units {
 		state := b.States()[trace.UnitSubject(unit.ID)].Value
-		if state == "" || state == UnitPlanned || state == UnitMerged {
+		if state == "" || state == UnitPlanned || state == UnitMerged || state == intake.UnitRemoved {
 			continue
 		}
 		behind, err := units.Behind(ctx, stream, unit.ID)

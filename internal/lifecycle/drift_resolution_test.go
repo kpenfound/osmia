@@ -366,8 +366,14 @@ func TestDriftMasonTurnWorksInTheResolutionWorkspace(t *testing.T) {
 	}
 	selection, err := drifts.Selection(ctx, scope, coreadapter.ExecutionSettings{})
 	fixturekit.Must(t, err)
+	fixturekit.Must(t, os.WriteFile(filepath.Join(w.Path, ".gitignore"), []byte("out/\nCODEOWNERS\n"), 0600))
+	fixturekit.Must(t, os.MkdirAll(filepath.Join(w.Path, "out", "Test:a\\b"), 0700))
+	fixturekit.Must(t, os.WriteFile(filepath.Join(w.Path, "out", "Test:a\\b", "log"), []byte("build output\n"), 0600))
 	if slices.Contains(selection.Paths, ".git") || !slices.Contains(selection.Paths, "CODEOWNERS") {
 		t.Fatalf("the drift mason's view selects %v", selection.Paths)
+	}
+	if selection, err = drifts.Selection(ctx, scope, coreadapter.ExecutionSettings{}); err != nil || slices.Contains(selection.Paths, "out") {
+		t.Fatalf("the drift mason's view of a workspace with ignored, untracked files selects %v: %v", selection.Paths, err)
 	}
 	if selection.Narrow != nil {
 		t.Fatalf("the drift mason's selection narrows the role grant: %+v", selection.Narrow)
@@ -378,10 +384,15 @@ func TestDriftMasonTurnWorksInTheResolutionWorkspace(t *testing.T) {
 
 	viewRoot := filepath.Join(t.TempDir(), "views")
 	fixturekit.Must(t, os.MkdirAll(viewRoot, 0700))
-	view, err := (isolation.Views{Directory: viewRoot}).Create(ctx, lease.Workspace, selection.Paths)
+	view, err := (isolation.Views{Directory: viewRoot}).Create(ctx, lease.Workspace, selection.Paths, selection.Excluded...)
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, os.WriteFile(filepath.Join(view.Workspace().Directory, "CODEOWNERS"), []byte("resolved\n"), 0600))
+	fixturekit.Must(t, os.MkdirAll(filepath.Join(view.Workspace().Directory, "out"), 0700))
+	fixturekit.Must(t, os.WriteFile(filepath.Join(view.Workspace().Directory, "out", "built:again"), []byte("build output\n"), 0600))
 	fixturekit.Must(t, drifts.Capture(ctx, scope, view))
+	if _, err := os.Lstat(filepath.Join(w.Path, "out")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the workspace's ignored, untracked directory after the capture: %v", err)
+	}
 	if data, err := os.ReadFile(filepath.Join(w.Path, "CODEOWNERS")); err != nil || string(data) != "resolved\n" {
 		t.Fatalf("the view was not copied back: %q %v", data, err)
 	}

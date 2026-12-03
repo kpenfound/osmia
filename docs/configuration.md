@@ -536,9 +536,11 @@ a pause that covers the subject, a running or queued turn younger than
 has itself progressed within `stall_after` or is explained. A card of a
 workstream explains a unit's quiet only when it holds the whole workstream's
 work. Workgroup changes being drafted, debated, presented or applied are
-watched the same way. An operation in flight explains it only while its latest
-claim, observation or retry is younger than `stall_after` and its consecutive failures
-are below the limit at which it is given up. A hold explains it only when its
+watched the same way. A unit that the current plan does not name is not
+watched; a plan that cannot be read is logged and hides no stall. An operation
+in flight explains it only while its latest claim, observation or retry is
+younger than `stall_after` and its consecutive failures are below the limit at
+which it is given up. A hold explains it only when its
 own cause is one of those. A router hold whose window passes is a stall. The
 same window is how long after its first failure a landing, rebase or
 publication that keeps failing is retried before it is ended; with `"0"` that

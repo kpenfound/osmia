@@ -93,9 +93,10 @@ func operationUnit(op coreadapter.Operation) (string, error) {
 // recorded candidate; to reviewing, a fresh review of it; to approved, an
 // approval of it that the foreman lands; to contested, raises the unit to the
 // owner; and a unit that has not started moves to ready, which its mason starts
-// when its turn comes, or back to planned. A move re-entering the unit's state
-// restarts that stage. The owner's move is a pinned move; the manager's
-// is a proposal that the router decides.
+// when its turn comes, or back to planned. A unit absent from the current plan
+// does not move, and a plan that cannot be read fails the move. A move
+// re-entering the unit's state restarts that stage. The owner's move is a pinned
+// move; the manager's is a proposal that the router decides.
 func (s *Controller) MoveUnit(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, unit string, req UnitMoveRequest, actor trace.Actor, turn string) (UnitMoveResponse, *APIError) {
 	return s.moveUnit(ctx, repo, stream, unit, req, actor, turn, "")
 }
@@ -119,11 +120,18 @@ func (s *Controller) moveUnit(ctx context.Context, repo *trace.Repository, strea
 	if state.Value == "" {
 		return UnitMoveResponse{}, &APIError{Code: NotFound, Message: fmt.Sprintf("the workstream has no unit %s", unit)}
 	}
+	current, err := ReadCurrentPlan(repo, stream)
+	if err != nil {
+		return UnitMoveResponse{}, s.unreadablePlan(repo, stream, unit, err)
+	}
+	if current.Membership(unit) == PlanAbsent {
+		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: AbsentUnit(unit)}
+	}
 	if !slices.Contains(moveSources, state.Value) {
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("unit %s is %s; only a started unit that has not merged moves", unit, state.Value)}
 	}
 	if why, err := s.moveLegality(repo, stream, unit, state.Value, req.To); err != nil {
-		return UnitMoveResponse{}, &APIError{Code: Internal, Message: "cannot read the unit's plan"}
+		return UnitMoveResponse{}, s.unreadablePlan(repo, stream, unit, err)
 	} else if why != "" {
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: why}
 	}
@@ -137,6 +145,7 @@ func (s *Controller) moveUnit(ctx context.Context, repo *trace.Repository, strea
 	} else if action == RebaseAction {
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("the foreman is rebasing unit %s; it moves once the rebase ends", unit)}
 	}
+	legal := func(target string) (string, error) { return s.moveLegality(repo, stream, unit, state.Value, target) }
 	at := s.Now()
 	pinned := actor == trace.JevActor || actor.Kind == ownerActor.Kind
 	var records unitMoveRecord
@@ -153,10 +162,10 @@ func (s *Controller) moveUnit(ctx context.Context, repo *trace.Repository, strea
 		if judgment == "" {
 			return UnitMoveResponse{}, &APIError{Code: Validation, Message: "a Jev move names its judgment"}
 		}
-		in = UnitExitInput{Repo: repo, Stream: stream, Unit: unit, State: state, Default: req.To, Note: note, Turn: turn, Actor: actor, Active: true, Trigger: TriggerJevRuling, Cause: cause,
+		in = UnitExitInput{Repo: repo, Stream: stream, Unit: unit, State: state, Default: req.To, Note: note, Turn: turn, Actor: actor, Active: true, Legal: legal, Trigger: TriggerJevRuling, Cause: cause,
 			Authority: &router.Authority{Kind: router.AuthorityJevGate, Target: req.To, Judgment: judgment}}
 	case actor.Kind == ownerActor.Kind:
-		in = UnitExitInput{Repo: repo, Stream: stream, Unit: unit, State: state, Default: req.To, Note: note, Turn: turn, Actor: actor, Active: true, Trigger: TriggerMoveOwner, Cause: cause,
+		in = UnitExitInput{Repo: repo, Stream: stream, Unit: unit, State: state, Default: req.To, Note: note, Turn: turn, Actor: actor, Active: true, Legal: legal, Trigger: TriggerMoveOwner, Cause: cause,
 			Authority: &router.Authority{Kind: router.AuthorityOwner, Target: req.To}}
 	default:
 		if in, err = s.proposalInput(repo, stream, unit, state, req.To, note, turn, actor, cause); err != nil {
@@ -173,6 +182,7 @@ func (s *Controller) moveUnit(ctx context.Context, repo *trace.Repository, strea
 	res, err := s.raise(ctx, false, in)
 	switch {
 	case err != nil:
+		s.logger().Error("cannot record a unit move", "project", string(repo.Project()), "workstream", string(stream), "unit", unit, "error", err.Error())
 		return UnitMoveResponse{}, &APIError{Code: Internal, Message: "cannot record the move"}
 	case res.Committed && res.Target == TargetWait:
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("unit %s stays %s and was not moved to %s: by default the manager does not move a unit out of a contest it raised or ruled on itself, and Jev judged that the evidence does not support leaving it. The proposal, the earlier moves and rulings, and Jev's judgment are in the trace", unit, state.Value, req.To)}
@@ -185,10 +195,19 @@ func (s *Controller) moveUnit(ctx context.Context, repo *trace.Repository, strea
 		return UnitMoveResponse{Workstream: stream, Unit: unit, Move: move}, nil
 	case res.Outcome == router.OutcomeHeld && res.Hold == router.HoldStale:
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("unit %s moved since it was read; read it again", unit)}
+	case res.Outcome == router.OutcomeHeld && res.Hold == router.HoldRefused:
+		if why, err := legal(req.To); err == nil && why != "" {
+			return UnitMoveResponse{}, &APIError{Code: Conflict, Message: why}
+		}
 	case res.Pending():
 		return UnitMoveResponse{}, &APIError{Code: Conflict, Message: pendingOwnerMove(unit, req.To, res)}
 	}
 	return UnitMoveResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("unit %s was not moved to %s: the move is held (%s). %s Nothing moved, and the unit keeps its state", unit, req.To, res.Hold, res.Reason)}
+}
+
+func (s *Controller) unreadablePlan(repo *trace.Repository, stream config.WorkstreamID, unit string, err error) *APIError {
+	s.logger().Error("cannot read the plan of a unit move", "project", string(repo.Project()), "workstream", string(stream), "unit", unit, "error", err.Error())
+	return &APIError{Code: Internal, Message: "cannot read the unit's plan"}
 }
 
 func pendingOwnerMove(unit, to string, res router.Result) string {

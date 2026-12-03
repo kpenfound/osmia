@@ -106,7 +106,7 @@ func queuedWork(s *Service, r *trace.Repository, stream config.WorkstreamID) (qu
 	counts := map[string]int{}
 	var units []string
 	for subject, st := range states {
-		if unit, ok := strings.CutPrefix(subject, "unit-"); ok && st.Value != "" {
+		if unit, ok := strings.CutPrefix(subject, "unit-"); ok && st.Value != "" && st.Value != UnitRemoved {
 			units = append(units, unit)
 			counts[st.Value]++
 		}

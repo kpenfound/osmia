@@ -30,13 +30,22 @@ import (
 )
 
 var interruptedEdits = map[string]string{
-	intakefixture.TrackedFile: "package trace\n\n// changed before the interruption\n",
-	"internal/trace/kept.go":  "package trace\n\n// kept\n",
+	intakefixture.TrackedFile:   "package trace\n\n// changed before the interruption\n",
+	"internal/trace/kept.go":    "package trace\n\n// kept\n",
+	"internal/trace/.gitignore": "scratch/\n",
 }
 
-const keptOnJujutsu = "Your workspace includes the files left by %s, which changed internal/trace/git.go, internal/trace/kept.go."
+const strayEdit = "internal/trace/scratch/Test:a\\b/out"
+
+const keptOnJujutsu = "Your workspace includes the files left by %s, which changed internal/trace/.gitignore, internal/trace/git.go, internal/trace/kept.go; ignored, untracked files are not kept."
 
 func writeEdits(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, strayEdit)), 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, strayEdit), []byte("build output\n"), 0644); err != nil {
+		return err
+	}
 	for name, content := range interruptedEdits {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0755); err != nil {
 			return err
@@ -54,7 +63,8 @@ func holdsEdits(read func(name string) (string, error)) bool {
 			return false
 		}
 	}
-	return true
+	_, err := read(strayEdit)
+	return err != nil
 }
 
 func inDirectory(dir string) func(string) (string, error) {
@@ -169,7 +179,7 @@ func TestStoppedMasonTurnKeepsItsEditsAndTheContinuationNamesThem(t *testing.T) 
 			if len(next.Attempts) != 1 || next.Attempts[0].Path != "resume" || next.Attempts[0].SourceSession.ID != "session-stopped" || next.Attempts[0].SourceSequence != stopped.Sequence {
 				t.Fatalf("the continuation did not resume the stopped session: %+v", next.Attempts)
 			}
-			want := "A hard pause stopped your last turn. Your workspace includes the files left by that turn. Continue from those files"
+			want := "A hard pause stopped your last turn. Your workspace includes the files left by that turn; ignored, untracked files are not kept. Continue from those files"
 			if backend == config.WorkspacesJujutsu {
 				want = "A hard pause stopped your last turn. " + strings.Replace(keptOnJujutsu, "%s", "that turn", 1) + " Continue from those files"
 			}
@@ -273,7 +283,7 @@ func TestMasonTurnInterruptedByARestartKeepsItsEditsAndTheContinuationNamesThem(
 			viewRoot := execution.TurnViews(f.S.Cfg, f.Project, stream, intake.MasonAgent("resume"), execution.MasonTurnID("resume"))
 			fixturekit.Must(t, os.MkdirAll(viewRoot, 0700))
 
-			view, err := (isolation.Views{Directory: viewRoot}).CreateFor(ctx, coreadapter.Workspace{Directory: w.Path, Access: coreadapter.ReadWrite}, selection.Paths, coreadapter.ExecutionSettings{Dagger: &agent.Dagger{}})
+			view, err := (isolation.Views{Directory: viewRoot}).CreateFor(ctx, coreadapter.Workspace{Directory: w.Path, Access: coreadapter.ReadWrite}, selection.Paths, coreadapter.ExecutionSettings{Dagger: &agent.Dagger{}}, selection.Excluded...)
 			fixturekit.Must(t, err)
 			fixturekit.Must(t, os.WriteFile(filepath.Join(viewRoot, "ready"), []byte(filepath.Base(view.Workspace().Directory)), 0600))
 			fixturekit.Must(t, writeEdits(view.Workspace().Directory))
@@ -292,7 +302,7 @@ func TestMasonTurnInterruptedByARestartKeepsItsEditsAndTheContinuationNamesThem(
 			fixturekit.Must(t, m.Pass(ctx))
 			th, err := repo.Thread(stream, intake.MasonAgent("resume"))
 			fixturekit.Must(t, err)
-			want := "The service stopped during your last turn. Your workspace includes the files left by that turn. Continue from those files"
+			want := "The service stopped during your last turn. Your workspace includes the files left by that turn; ignored, untracked files are not kept. Continue from those files"
 			if backend == config.WorkspacesJujutsu {
 				want = "The service stopped during your last turn. " + strings.Replace(keptOnJujutsu, "%s", "that turn", 1) + " Continue from those files"
 			}
@@ -301,6 +311,15 @@ func TestMasonTurnInterruptedByARestartKeepsItsEditsAndTheContinuationNamesThem(
 			}
 			if !holdsEdits(inDirectory(w.Path)) {
 				t.Fatal("the interrupted turn's edits are not in the unit's workspace")
+			}
+			scope.Turn = th.Turns[1].Request.TurnID
+			selection, err = journey.NewUnitWorkspaces(f.S.Cfg, repo).Driver().Selection(ctx, scope, coreadapter.ExecutionSettings{})
+			fixturekit.Must(t, err)
+			following, err := (isolation.Views{Directory: t.TempDir()}).CreateFor(ctx, coreadapter.Workspace{Directory: w.Path, Access: coreadapter.ReadWrite}, selection.Paths, coreadapter.ExecutionSettings{}, selection.Excluded...)
+			fixturekit.Must(t, err)
+			defer following.Release(ctx)
+			if !holdsEdits(inDirectory(following.Workspace().Directory)) {
+				t.Fatal("the following turn's view does not hold the kept files alone")
 			}
 			fixturekit.Must(t, filepath.WalkDir(w.Path, func(name string, entry os.DirEntry, err error) error {
 				if err != nil {

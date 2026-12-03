@@ -58,6 +58,9 @@ type Provider interface {
 	Record(ctx context.Context, w Worktree) (string, error)
 	Changed(ctx context.Context, w Worktree, since string) ([]string, error)
 
+	// Telling the files a snapshot leaves out from those it records.
+	Stray(ctx context.Context, w Worktree, dir string) ([]string, error)
+
 	// Moving a workspace, and replaying in it with conflicts to resolve.
 	Move(ctx context.Context, w Worktree, from, to string) error
 	Advance(ctx context.Context, w Worktree, from, to string) error

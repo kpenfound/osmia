@@ -13,6 +13,7 @@ import (
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/gitdiff"
 	"github.com/kpenfound/osmia/internal/isolation"
 	"github.com/kpenfound/osmia/internal/plan"
@@ -117,17 +118,24 @@ func (r Resolutions) Acquire(ctx context.Context, req coreadapter.WorkspaceReque
 }
 
 // Selection selects the whole of the resolution workspace, but its VCS
-// metadata, as the drift mason turn's view, run with execution. The turn
-// gets exactly masonGrant's tools over this view: it may read and write
-// files, execute, ask the manager, read factory context, record a
-// discovery, file an amendment and call done.
-func (r Resolutions) Selection(ctx context.Context, scope coreadapter.Scope, execution coreadapter.ExecutionSettings) (isolation.Selection, error) {
+// metadata and its ignored, untracked files, as the drift mason turn's view,
+// run with settings. The turn gets exactly masonGrant's tools over this view:
+// it may read and write files, execute, ask the manager, read factory context,
+// record a discovery, file an amendment and call done.
+func (r Resolutions) Selection(ctx context.Context, scope coreadapter.Scope, settings coreadapter.ExecutionSettings) (isolation.Selection, error) {
 	w, err := r.Find(ctx, config.WorkstreamID(scope.Workstream))
 	if err != nil {
 		return isolation.Selection{}, err
 	}
-	paths, err := viewPaths(w.Path)
-	return isolation.Selection{Paths: paths, Execution: execution}, err
+	g, err := r.Of(config.WorkstreamID(scope.Workstream))
+	if err != nil {
+		return isolation.Selection{}, err
+	}
+	paths, excluded, err := execution.SelectFiles(ctx, g, w)
+	if err != nil {
+		return isolation.Selection{}, err
+	}
+	return isolation.Selection{Paths: paths, Excluded: excluded, Execution: settings}, nil
 }
 
 // DriftReviewerSelection stages a read-only export of the resolved
@@ -164,7 +172,8 @@ func DriftReviewerSelection(ctx context.Context, cfg *config.Config, repository 
 }
 
 // Capture copies a drift mason turn's view back into its resolution
-// workspace, whatever the turn's result, as a unit's capture does.
+// workspace, whatever the turn's result, as a unit's capture does: without the
+// view's ignored, untracked files, and removing those the workspace holds.
 func (r Resolutions) Capture(ctx context.Context, scope coreadapter.Scope, view *isolation.FileView) error {
 	w, err := r.Find(ctx, config.WorkstreamID(scope.Workstream))
 	if err != nil {
@@ -584,7 +593,7 @@ func (d Drifter) MasonDone(ctx context.Context, stream config.WorkstreamID, w wo
 		if n := interruptedInARow(th); n >= maxRecoveries {
 			return false, DriftHeldError{fmt.Sprintf("its mason's latest %d turns were interrupted in a row", n), TriggerDriftTurnFailed, true}
 		}
-		return false, d.Follow(ctx, stream, last, "recover", last.Request.Prompt+"\n\n"+interruption(last)+" Your view holds the files that turn left. Go on from them, and call done once the resolution is complete.")
+		return false, d.Follow(ctx, stream, last, "recover", last.Request.Prompt+"\n\n"+interruption(last)+" Your view holds the files that turn left; ignored, untracked files are not kept. Go on from them, and call done once the resolution is complete.")
 	case "failed":
 		return false, DriftHeldError{TurnFailure("mason", last), TriggerDriftTurnFailed, false}
 	case "idle":

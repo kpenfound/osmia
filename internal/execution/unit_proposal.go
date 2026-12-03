@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -67,18 +68,9 @@ func unitProposalPolicy(repo *trace.Repository, stream config.WorkstreamID, unit
 	return p, nil
 }
 
-func (s *Controller) unitDependenciesMerged(repo *trace.Repository, stream config.WorkstreamID, unit string) (bool, error) {
-	m := &masons{s: s, cfg: s.About(repo), repository: repo}
-	b, found, err := m.ReadSealed(stream)
-	if err != nil || !found {
-		return false, err
-	}
-	for _, u := range b.plan.Units {
-		if u.ID == unit {
-			return unitDependenciesMerged(b, u), nil
-		}
-	}
-	return false, fmt.Errorf("the sealed plan has no unit %s", unit)
+func (p CurrentPlan) dependenciesMerged(unit string, states map[string]trace.WorkflowState) bool {
+	i := slices.IndexFunc(p.plan.Units, func(u plan.Unit) bool { return u.ID == unit })
+	return i >= 0 && unitDependenciesMerged(building{states: states}, p.plan.Units[i])
 }
 
 func unitStarted(state string) bool { return state != UnitPlanned && state != UnitReady }
@@ -86,6 +78,13 @@ func unitStarted(state string) bool { return state != UnitPlanned && state != Un
 func (s *Controller) moveLegality(repo *trace.Repository, stream config.WorkstreamID, unit, from, to string) (string, error) {
 	if to == TargetWait {
 		return "", nil
+	}
+	current, err := ReadCurrentPlan(repo, stream)
+	if err != nil {
+		return "", err
+	}
+	if current.Membership(unit) == PlanAbsent {
+		return AbsentUnit(unit), nil
 	}
 	notStarted := to == UnitPlanned || to == UnitReady
 	switch {
@@ -96,10 +95,11 @@ func (s *Controller) moveLegality(repo *trace.Repository, stream config.Workstre
 	case !notStarted:
 		return "", nil
 	}
-	merged, err := s.unitDependenciesMerged(repo, stream, unit)
+	states, err := repo.WorkflowStates(stream)
 	if err != nil {
 		return "", err
 	}
+	merged := current.dependenciesMerged(unit, states)
 	switch {
 	case to == UnitReady && !merged:
 		return fmt.Sprintf("a unit that %s depends on has not merged; it is ready once they all have", unit), nil

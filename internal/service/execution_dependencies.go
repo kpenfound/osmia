@@ -25,7 +25,7 @@ func (s *Service) executionWithChecks(checks, cloud ReviewChecks) *execution.Con
 		AcquireCheckSlot: func(ctx context.Context, p config.ProjectID, w config.WorkstreamID, u string) (func(), error) {
 			return s.checkSlots.acquire(ctx, CheckSlotRun{Project: p, Workstream: w, Unit: u})
 		},
-		Now: s.now, Effective: s.effective, RoleExecution: s.roleExecution, ContextFor: s.contextFor,
+		Log: s.log, Now: s.now, Effective: s.effective, RoleExecution: s.roleExecution, ContextFor: s.contextFor,
 		Step: s.step, About: s.about, ConversationTrace: s.conversationTrace, Checks: checks, CloudChecks: cloud, Jev: s.jev, Router: routerPort{s}, Limits: s.routeStops,
 		Runtimes: func() (*config.Config, []*execution.Project) {
 			cfg, projects := s.runtimes()

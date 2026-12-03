@@ -90,10 +90,14 @@ func (a AmendmentDebate) Application(stream config.WorkstreamID, id string) (ame
 // moves to implementing; each notified unit that is implementing stays
 // there, and one that is reviewing or approved moves to reviewing; units the
 // amended plan adds enter planned, or ready once every unit they depend on
-// has merged; a changed criterion that a merged unit serves becomes a
+// has merged, whether they are new or removed; units that left the plan while
+// planned or ready move to removed, and their assigned discoveries are open
+// again; a planned unit whose remaining dependencies have all merged becomes
+// ready; a changed criterion that a merged unit serves becomes a
 // follow-up unit, since merged units are never reopened; a final report that
 // read the replaced revisions is named invalidated; and the amendment moves
-// to applied. Waiting and contested units are held and moved once they leave
+// to applied. A unit that left the plan after it started keeps its state.
+// Waiting and contested units are held and moved once they leave
 // that state. The second revision of amendments/<n>/application.json
 // records the held units, follow-ups and invalidated final review. A unit
 // whose state moved since it was read leaves the commit to the next pass.
@@ -154,26 +158,56 @@ func (a AmendmentDebate) ApplyAmendment(ctx context.Context, stream config.Works
 			}
 		}
 	}
+	unmerged := func(u plan.Unit) []string {
+		return slices.DeleteFunc(slices.Clone(u.DependsOn), func(d string) bool { return b.States[trace.UnitSubject(d)].Value == UnitMerged })
+	}
+	ready := func(id string, version uint64) trace.Transaction {
+		subject := trace.UnitSubject(id)
+		return trace.Transaction{ExpectedVersion: version, Transition: trace.Transition{Header: header(subject+"_ready_amendment_"+req.ID, id), Subject: subject, From: UnitPlanned, To: UnitReady,
+			Reason: fmt.Sprintf("unit %s is ready: every unit it depends on has merged", id)}}
+	}
 	var entered []string
 	for _, id := range app.Added {
 		u, ok := b.Plan.Unit(id)
 		subject := trace.UnitSubject(id)
-		if !ok || b.States[subject].Value != "" {
+		st := b.States[subject]
+		if !ok || st.Value != "" && st.Value != UnitRemoved {
 			continue
 		}
 		planned := subject + "_planned_amendment_" + req.ID
-		units = append(units, trace.Transaction{Transition: trace.Transition{Header: header(planned, id), Subject: subject, To: UnitPlanned,
+		units = append(units, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: header(planned, id), Subject: subject, From: st.Value, To: UnitPlanned,
 			Reason: fmt.Sprintf("amendment %s adds unit %s to the plan of seal %d", req.ID, id, app.To.Seal)}})
-		waiting := slices.DeleteFunc(slices.Clone(u.DependsOn), func(d string) bool { return b.States[trace.UnitSubject(d)].Value == UnitMerged })
+		waiting := unmerged(u)
 		if len(waiting) > 0 {
 			entered = append(entered, fmt.Sprintf("%s planned (waiting for %s)", id, strings.Join(waiting, ", ")))
 			continue
 		}
-		units = append(units, trace.Transaction{ExpectedVersion: 1, Transition: trace.Transition{Header: header(subject+"_ready_amendment_"+req.ID, id), Subject: subject, From: UnitPlanned, To: UnitReady,
-			Reason: fmt.Sprintf("unit %s is ready: every unit it depends on has merged", id)}})
+		units = append(units, ready(id, st.Version+1))
 		entered = append(entered, id+" ready")
 	}
-	docs := []trace.Document{}
+	var removed []string
+	for _, id := range app.Removed {
+		subject := trace.UnitSubject(id)
+		st := b.States[subject]
+		if _, ok := b.Plan.Unit(id); ok || !UnitUnstarted(st.Value) {
+			continue
+		}
+		units = append(units, trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: header(subject+"_removed_amendment_"+req.ID, id), Subject: subject, From: st.Value, To: UnitRemoved,
+			Reason: fmt.Sprintf("amendment %s takes unit %s out of the plan of seal %d before it started", req.ID, id, app.To.Seal)}})
+		removed = append(removed, id)
+	}
+	var unblocked []string
+	for _, u := range b.Plan.Units {
+		if st := b.States[trace.UnitSubject(u.ID)]; st.Value == UnitPlanned && len(unmerged(u)) == 0 {
+			units = append(units, ready(u.ID, st.Version))
+			unblocked = append(unblocked, u.ID)
+		}
+	}
+	docs, reopened, err := ReopenDiscoveries(a.Repository, stream, removed, "amendment "+req.ID, AmendmentActor, cause, at)
+	if err != nil {
+		return err
+	}
+	units = append(units, reopened...)
 	added, err := a.Followups(stream, app, b.Plan, merged)
 	if err != nil {
 		return err
@@ -224,6 +258,12 @@ func (a AmendmentDebate) ApplyAmendment(ctx context.Context, stream config.Works
 	docs = append(docs, trace.Document{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: doc.ID, Revision: doc.Revision + 1, Project: a.Repository.Project(), Workstream: stream, At: at, Actor: AmendmentActor, Cause: cause},
 		Path: doc.Path, Content: string(content) + "\n"})
 	reason := fmt.Sprintf("approved amendment %s is applied to seal %d: reworked %s; notified %s; held until they leave waiting or contested %s; added %s; follow-ups %s", req.ID, app.To.Seal, List(reworked), List(notified), List(held), List(entered), List(followups))
+	if len(removed) > 0 {
+		reason += "; removed before they started " + List(removed)
+	}
+	if len(unblocked) > 0 {
+		reason += "; ready with every dependency merged " + List(unblocked)
+	}
 	if applied.FinalReview > 0 {
 		reason += fmt.Sprintf("; final review %d is invalidated", applied.FinalReview)
 	}

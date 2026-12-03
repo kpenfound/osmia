@@ -270,7 +270,8 @@ func CancelImpact(target []config.WorkstreamID, graph []trace.Edge, members []Me
 }
 
 // RevisionPlan preserves completed units and routes dependencies through their
-// revisions. Removal units retain the footprint needed to remove landed code.
+// revisions. A completed unit the plan names again is preserved as the new plan
+// describes it. Removal units retain the footprint needed to remove landed code.
 func RevisionPlan(id string, before, after plan.Plan, impact StreamImpact) plan.Plan {
 	out := plan.Plan{Version: plan.Version}
 	revisions := map[string]string{}
@@ -280,8 +281,11 @@ func RevisionPlan(id string, before, after plan.Plan, impact StreamImpact) plan.
 		}
 	}
 	for _, i := range impact.Units {
-		old, _ := before.Unit(i.Unit)
+		old, planned := before.Unit(i.Unit)
 		now, exists := after.Unit(i.Unit)
+		if !planned {
+			old = now
+		}
 		switch i.Action {
 		case Leave:
 			out.Units = append(out.Units, old)

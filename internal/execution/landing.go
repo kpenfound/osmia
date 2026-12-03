@@ -678,8 +678,12 @@ func (f *foreman) record(ctx context.Context, stream config.WorkstreamID, in Lan
 	txs := []trace.Transaction{landingTx}
 	for _, u := range newlyReady(b.plan, b.states, in.Unit) {
 		state := b.states[trace.UnitSubject(u.ID)]
+		id := trace.UnitSubject(u.ID) + "-" + UnitReady
+		if state.Version > 1 {
+			id = fmt.Sprintf("%s-%d", id, state.Version)
+		}
 		txs = append(txs, trace.Transaction{ExpectedVersion: state.Version,
-			Transition: trace.Transition{Header: f.Header(trace.UnitSubject(u.ID)+"-"+UnitReady, stream, u.ID, operation, at), Subject: trace.UnitSubject(u.ID), From: UnitPlanned, To: UnitReady,
+			Transition: trace.Transition{Header: f.Header(id, stream, u.ID, operation, at), Subject: trace.UnitSubject(u.ID), From: UnitPlanned, To: UnitReady,
 				Reason:    fmt.Sprintf("unit %s is ready: every unit it depends on has merged: %s", u.ID, strings.Join(u.DependsOn, ", ")),
 				DecidedBy: trace.DecidedByCode, DefaultTo: UnitReady}})
 	}

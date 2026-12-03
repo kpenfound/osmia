@@ -12,16 +12,13 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/bundle"
-	"github.com/kpenfound/osmia/internal/climb"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
-	"github.com/kpenfound/osmia/internal/followup"
 	"github.com/kpenfound/osmia/internal/kb"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/scheduler"
-	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -330,7 +327,7 @@ func (m *masons) Classify(ctx context.Context, stream config.WorkstreamID, unit 
 		return false, false, err
 	}
 	turnID := masonAgent(unit) + "-clarify-" + fmt.Sprint(last.Sequence)
-	prompt := "Your last turn ended without calling done or ask, so the service has no report or question from it. Continue the unit from your workspace."
+	prompt := "Your last turn ended without calling done or ask, so the service has no report or question from it. Continue the unit from your workspace; " + strayNotKept
 	switch c.Class {
 	case "asked_in_prose":
 		prompt += " You asked a question in prose, which the service does not route to anyone. Call ask with the question if you need an answer."
@@ -621,30 +618,9 @@ func (m *masons) readActive(stream config.WorkstreamID) (building, bool, error) 
 }
 
 func (m *masons) ReadSealed(stream config.WorkstreamID) (building, bool, error) {
-	latest, _, found, err := seal.Latest(m.repository, stream)
-	if err != nil || !found {
+	current, err := ReadCurrentPlan(m.repository, stream)
+	if err != nil || !current.read {
 		return building{}, false, err
-	}
-	var p plan.Plan
-	if planned, err := m.repository.Planned(stream); err != nil {
-		return building{}, false, err
-	} else if planned {
-		graph, err := sealedPlan(m.repository, stream, latest.Revision.Plan)
-		if err != nil {
-			return building{}, false, err
-		}
-		if p, err = plan.Parse([]byte(graph.Content)); err != nil {
-			return building{}, false, err
-		}
-	} else if p, _, err = climb.SealedEvaluatorPlan(m.repository, stream, latest.Revision.Spec); err != nil {
-		return building{}, false, err
-	}
-	added, err := followup.Read(m.repository, stream)
-	if err != nil {
-		return building{}, false, err
-	}
-	for _, u := range added {
-		p.Units = append(p.Units, u.Unit)
 	}
 	states, err := m.repository.WorkflowStates(stream)
 	if err != nil {
@@ -654,7 +630,7 @@ func (m *masons) ReadSealed(stream config.WorkstreamID) (building, bool, error) 
 	if err != nil {
 		return building{}, false, err
 	}
-	b := building{stream: stream, states: states, plan: p}
+	b := building{stream: stream, states: states, plan: current.plan}
 	for _, t := range transitions {
 		if BounceContest(t, t.Unit) || bounceRevisionTransition(t) || ordinarySendBack(t) {
 			if b.reviewTransitions == nil {

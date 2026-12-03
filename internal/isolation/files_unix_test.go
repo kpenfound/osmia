@@ -40,7 +40,7 @@ func TestViewsStripGroupWorldModesAndRejectSpecialFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, selection := range [][]string{{"src/pipe"}, {"src/data", "src/pipe"}} {
-		if _, err := views.Create(context.Background(), a.Workspace{Directory: source, Access: a.ReadOnly}, selection); err == nil || err.Error() != "symlinks and special files are not exposed" {
+		if _, err := views.Create(context.Background(), a.Workspace{Directory: source, Access: a.ReadOnly}, selection); err == nil || err.Error() != "view src/pipe: symlinks and special files are not exposed" {
 			t.Fatalf("special file accepted through %v: %v", selection, err)
 		}
 		entries, err := os.ReadDir(views.Directory)

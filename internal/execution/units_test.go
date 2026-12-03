@@ -29,6 +29,11 @@ type unitsFixture struct {
 
 func newUnitsFixture(t *testing.T) unitsFixture {
 	t.Helper()
+	return newUnitsFixtureOn(t, config.WorkspacesGit)
+}
+
+func newUnitsFixtureOn(t *testing.T, backend string) unitsFixture {
+	t.Helper()
 	home, err := os.MkdirTemp("", "uw-")
 	must(t, err)
 	t.Cleanup(func() { os.RemoveAll(home) })
@@ -50,7 +55,7 @@ func newUnitsFixture(t *testing.T) unitsFixture {
 	repository, err := trace.Create(ctx, cfg.Root, cfg.Project, at, registrationActor)
 	must(t, err)
 	t.Cleanup(func() { repository.Close() })
-	must(t, repository.CreateWorkstreamOn(ctx, stream, config.WorkspacesGit, at, registrationActor))
+	must(t, repository.CreateWorkstreamOn(ctx, stream, backend, at, registrationActor))
 	must(t, repository.CreateWorkstreamOn(ctx, "w_ffffffffffffffffffffffffffffffff", config.WorkspacesGit, at, registrationActor))
 	return unitsFixture{cfg: cfg, repository: repository, home: home, base: strings.TrimSpace(demoGit(t, home, "-C", clone, "rev-parse", "HEAD"))}
 }
@@ -137,25 +142,27 @@ func (e masonEngine) Enforcer(settings coreadapter.ExecutionSettings) (agent.Enf
 
 func (f unitsFixture) masonTurn(ctx context.Context, t *testing.T, units unitWorkspaces, execution coreadapter.ExecutionSettings, mason masonEngine) (coreadapter.SessionResult, error) {
 	t.Helper()
-	turns := &isolation.Turns{
+	turns := f.masonTurns(units, execution, mason)
+	must(t, os.MkdirAll(turns.Views.Directory, 0700))
+	return turns.Run(ctx, f.masonInput("u1", "turn-1"))
+}
+
+func (f unitsFixture) masonTurns(units unitWorkspaces, execution coreadapter.ExecutionSettings, mason masonEngine) *isolation.Turns {
+	return &isolation.Turns{
 		Workspaces: units,
 		Views:      isolation.Views{Directory: filepath.Join(f.cfg.Root.String(), "views")},
 		Select: func(ctx context.Context, scope coreadapter.Scope) (isolation.Selection, error) {
-			w, _, _, err := units.Find(ctx, config.WorkstreamID(scope.Workstream), scope.Unit)
-			if err != nil {
-				return isolation.Selection{}, err
-			}
-			paths, err := units.Paths(w)
-			return isolation.Selection{Paths: paths, Execution: execution}, err
+			return units.selection(ctx, scope, execution)
 		},
 		Grants:  map[string]coreadapter.Capabilities{masonRole: {WriteFiles: true, Execute: true}},
 		Engine:  mason,
 		Capture: units.capture,
 	}
-	must(t, os.MkdirAll(turns.Views.Directory, 0700))
-	input := coreadapter.PreparedTurn{Scope: coreadapter.Scope{Project: string(project), Workstream: string(stream), Unit: "u1", Thread: "mason-u1", Turn: "turn-1", Role: masonRole},
-		Profile: coreadapter.Profile{Backend: agent.AgentClaude}, SessionDirectory: filepath.Join(f.home, "session"), Prompt: "Build u1"}
-	return turns.Run(ctx, input)
+}
+
+func (f unitsFixture) masonInput(unit, turn string) coreadapter.PreparedTurn {
+	return coreadapter.PreparedTurn{Scope: coreadapter.Scope{Project: string(project), Workstream: string(stream), Unit: unit, Thread: "mason-" + unit, Turn: turn, Role: masonRole},
+		Profile: coreadapter.Profile{Backend: agent.AgentClaude}, SessionDirectory: filepath.Join(f.home, "session"), Prompt: "Build " + unit}
 }
 
 func TestMasonTurnGetsTheUnitWorkspaceFilesOnly(t *testing.T) {
