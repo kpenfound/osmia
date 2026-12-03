@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/bundle"
@@ -38,6 +39,8 @@ type Dependencies struct {
 	UnitDrift func(repository *trace.Repository, stream config.WorkstreamID, unit string) (trace.UpstreamMove, bool, error)
 
 	UnitRebaseConflicts func(repository *trace.Repository, stream config.WorkstreamID, unit, base string) ([]string, error)
+	// Log returns the service log. Nil logs nothing.
+	Log                 func() *slog.Logger
 	Now                 func() time.Time
 	Effective           func() (runtime.State, []runtime.Diagnostic)
 	RoleExecution       func(*config.Config, string) (coreadapter.Profile, coreadapter.ExecutionSettings, error)

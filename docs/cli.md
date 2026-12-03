@@ -553,7 +553,9 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   `ready` kicks it) or to `planned` (while one has not). A unit the foreman is
   landing or rebasing fails with `conflict` (exit 5), as does a started unit
   moved to `ready` or `planned`, an unstarted one moved to a state of started
-  work, or a merged unit; an unknown unit fails with `not_found` (exit 4). The manager
+  work, a merged unit, or a unit that is no longer in the plan; an unknown unit
+  fails with `not_found` (exit 4). A plan that cannot be read fails with
+  `internal`, and the service log has the cause. The manager
   moves units on your behalf too, within the limit it shares with its
   contested rulings, and moves a unit when you ask it to with `send`.
 - `abandon <workstream-id> <reason>` abandons a workstream of the active
@@ -607,8 +609,9 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   applies it as a pinned owner decision with its usual effects, records you
   as the decider and asks Jev nothing. The move applies only while its
   subject is still in the state the entry shows: when it has moved on, the
-  command fails with `conflict` (exit 5) and the entry closes. With no entry
-  open the command fails; with several open and no unit named it lists them
+  command fails with `conflict` (exit 5) and the entry closes. The entry of a
+  unit that is no longer in the plan closes too. With no entry open the command
+  fails; with several open and no unit named it lists them
   and approves none.
 - `upstream <workstream-id> <base-workstream-id>` continues a workstream
   parked on its abandoned base from upstream instead. The base is the

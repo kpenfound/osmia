@@ -351,7 +351,12 @@ behaviour; this section locates it.
   watches the changes). A stall nobody clears, and a move that belongs to the
   owner, end on the recovery card
   ([recovery_card.go](../internal/service/recovery_card.go)), which pins the
-  exact move and applies it as a pinned owner decision.
+  exact move and applies it as a pinned owner decision. The watchdog, the cards
+  and unit moves share one answer to whether a unit is in the current plan
+  ([current_plan.go](../internal/execution/current_plan.go)): present, absent or
+  unknown. An absent unit is not watched, its cards are stale when they are read
+  and its moves are refused; unknown, which includes a failed read, changes
+  nothing.
 - **Dependency exits and waivers.** An upstream that ended, or whose changes
   are already in the base branch, raises an exit from the dependent's wait
   ([dependency_exits.go](../internal/lifecycle/dependency_exits.go)). Dropping a

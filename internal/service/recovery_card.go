@@ -51,6 +51,7 @@ type recoveryCard struct {
 	Opened  time.Time
 	State   string
 	Current trace.WorkflowState
+	Absent  bool
 }
 
 func readRecoveryRecords(repo *trace.Repository, stream config.WorkstreamID) (map[string]recoveryRecord, map[string]int, []string, error) {
@@ -151,6 +152,7 @@ func (s *Service) recoveryCards(repo *trace.Repository, stream config.Workstream
 	now := s.now()
 	var out []recoveryCard
 	seen := map[string]bool{}
+	current := sync.OnceValue(func() execution.CurrentPlan { return s.currentPlan(repo, stream) })
 	add := func(move api.RecoveryMove, opened time.Time) error {
 		if seen[move.Occurrence] {
 			return nil
@@ -166,6 +168,8 @@ func (s *Service) recoveryCards(repo *trace.Repository, stream config.Workstream
 			card.State = recoveryApproved
 		case state.Version != move.Version || state.Value != move.From:
 			card.State = recoveryStale
+		case unitMove(move) && current().Membership(move.Unit) == execution.PlanAbsent:
+			card.State, card.Absent = recoveryStale, true
 		}
 		out = append(out, card)
 		return nil
@@ -200,6 +204,16 @@ func (s *Service) recoveryCards(repo *trace.Repository, stream config.Workstream
 	}
 	slices.SortStableFunc(out, func(a, b recoveryCard) int { return a.Opened.Compare(b.Opened) })
 	return out, nil
+}
+
+func unitMove(m api.RecoveryMove) bool { return m.Machine == execution.UnitMachine && m.Unit != "" }
+
+func (s *Service) currentPlan(repo *trace.Repository, stream config.WorkstreamID) execution.CurrentPlan {
+	current, err := execution.ReadCurrentPlan(repo, stream)
+	if err != nil {
+		s.log().Warn("cannot read the current plan, so no unit is treated as absent from it", "project", string(repo.Project()), "workstream", string(stream), "error", err.Error())
+	}
+	return current
 }
 
 func (s *Service) recoveryEntries(repo *trace.Repository, w trace.WorkstreamStatus) ([]InboxEntry, error) {
@@ -273,6 +287,9 @@ func (s *Service) approveRecovery(ctx context.Context, raw string, req RecoveryR
 	case recoveryApproved:
 		return RecoveryResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("the recovery move of %s to %s was approved already", m.Subject, m.Target)}
 	case recoveryStale:
+		if card.Absent || unitMove(m) && s.currentPlan(repo, stream).Membership(m.Unit) == execution.PlanAbsent {
+			return RecoveryResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("the recovery move was not applied: %s; read the inbox again", execution.AbsentUnit(m.Unit))}
+		}
 		return RecoveryResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("the recovery move is stale: %s was %s at version %d when the card was opened and is %s at version %d now, so the move to %s was not applied; read the inbox again", m.Subject, m.From, m.Version, card.Current.Value, card.Current.Version, m.Target)}
 	}
 	if req.Subject != m.Subject || req.Unit != m.Unit || req.From != m.From || req.Version != m.Version || req.Target != m.Target {
