@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/errorreport"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 )
@@ -526,6 +529,7 @@ func TestErrorReporterAdoptsACommentWhoseResponseWasLost(t *testing.T) {
 		r := newReporterRig(t, section(reportRepo), nil)
 		r.opFail("workspace.draft", "draft failed")
 		r.awaitIssues(reportRepo, 1)
+		r.awaitResolved()
 		r.gh.Inject(fixturekit.Fault{Kind: fixturekit.FaultComment, Effect: fixturekit.DropAfterApply})
 		r.clock.Advance(2 * time.Minute)
 		r.opFail("workspace.draft", "draft failed")
@@ -537,25 +541,48 @@ func TestErrorReporterAdoptsACommentWhoseResponseWasLost(t *testing.T) {
 		if n := len(r.gh.Comments(reportRepo, 1)); n != 1 {
 			t.Fatalf("%d comments for the day", n)
 		}
+		if n := r.gh.Count("POST", "/repos/"+reportRepo+"/issues/1/comments"); n != 1 {
+			t.Fatalf("%d comment POSTs for the day", n)
+		}
 	})
 	t.Run("restart before the result is saved", func(t *testing.T) {
 		t.Parallel()
 		r := newReporterRig(t, section(reportRepo), nil)
 		r.opFail("workspace.draft", "draft failed")
 		r.awaitIssues(reportRepo, 1)
+		r.awaitResolved()
 		hold := r.gh.Inject(fixturekit.Fault{Kind: fixturekit.FaultComment, Effect: fixturekit.HoldAfterApply, Applied: make(chan struct{}, 1), Release: make(chan struct{})})
+		releaseHold := sync.OnceFunc(func() { close(hold.Release) })
+		t.Cleanup(releaseHold)
 		r.clock.Advance(2 * time.Minute)
 		r.opFail("workspace.draft", "draft failed")
-		<-hold.Applied
+		intakefixture.AwaitCheck(t, hold.Applied)
+		pending := r.state().Intents
+		if len(pending) != 1 || pending[0].Kind != errorreport.IntentComment || pending[0].Repository != reportRepo || pending[0].Issue != 1 {
+			t.Fatalf("the accepted comment has no pending intent: %+v", pending)
+		}
+		intent := pending[0]
+		if rec := r.state().Record(reportRepo, intent.Fingerprint); rec == nil || rec.LastCommentDay != "" {
+			t.Fatalf("the held comment result was saved: %+v", rec)
+		}
 		r.stop()
-		close(hold.Release)
+		if got := r.state().Intents; !reflect.DeepEqual(got, pending) {
+			t.Fatalf("the pending comment changed during stop: got %+v, want %+v", got, pending)
+		}
+		releaseHold()
 		r.launch()
 		r.awaitResolved()
+		if rec := r.state().Record(reportRepo, intent.Fingerprint); rec == nil || rec.Issue != 1 || rec.LastCommentDay != intent.Day {
+			t.Fatalf("the accepted comment was not adopted: %+v", rec)
+		}
 		r.clock.Advance(2 * time.Minute)
 		r.opFail("workspace.draft", "draft failed")
 		r.quiet(reportRepo, 1)
 		if n := len(r.gh.Comments(reportRepo, 1)); n != 1 {
 			t.Fatalf("%d comments for the day", n)
+		}
+		if n := r.gh.Count("POST", "/repos/"+reportRepo+"/issues/1/comments"); n != 1 {
+			t.Fatalf("%d comment POSTs for the day", n)
 		}
 	})
 }
