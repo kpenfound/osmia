@@ -22,6 +22,10 @@ import (
 type Selection struct {
 	Workspace coreadapter.WorkspaceRequest
 	Paths     []string
+	// Excluded are the paths of the workspace that a view leaves out, with
+	// everything below them: those a snapshot of it would leave out. No selected
+	// path is one of them.
+	Excluded []string
 	// Commit is the commit of the project's clone the selected paths are
 	// recorded at, when they are. A remote client builds the view from it, with
 	// its own cached clone; with none the view is sent as an archive.
@@ -268,7 +272,7 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 				return result, err
 			}
 		}
-		view, err = views.CreateFor(ctx, workspace.Workspace, selected.Paths, selected.Execution)
+		view, err = views.CreateFor(ctx, workspace.Workspace, selected.Paths, selected.Execution, selected.Excluded...)
 		if err != nil {
 			return result, err
 		}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	a "github.com/kpenfound/osmia/internal/coreadapter"
@@ -114,6 +115,51 @@ func TestViewsRejectTraversalSymlinksAndMetadataWrites(t *testing.T) {
 	}
 }
 
+func TestViewsLeaveOutExcludedPathsAndNameThePathTheyRefuse(t *testing.T) {
+	source, views := t.TempDir(), Views{Directory: t.TempDir()}
+	put(t, source, "src/code", "code")
+	put(t, source, "src/out:log/a\\b", "excluded")
+	put(t, source, "top:level", "excluded")
+	put(t, source, "cache/data", "excluded")
+	workspace := a.Workspace{Directory: source, Access: a.ReadWrite}
+	v, err := views.Create(context.Background(), workspace, []string{"src", "top:level", "cache/data"}, "src/out:log", "top:level", "cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, err := v.Read("."); err != nil || string(names) != "src/" {
+		t.Fatalf("the view holds %q: %v", names, err)
+	}
+	if names, err := v.Read("src"); err != nil || string(names) != "code" {
+		t.Fatalf("the view's src holds %q: %v", names, err)
+	}
+	for _, path := range []string{"src/out:log/a\\b", "top:level", "a\\b", "a\x00b", "/abs", "../up", "src/./code"} {
+		if CheckPath(path) == nil {
+			t.Fatalf("path %q accepted", path)
+		}
+		if err := v.Write(path, []byte("bad")); err == nil {
+			t.Fatalf("write %q accepted", path)
+		}
+		if _, err := v.Read(path); err == nil {
+			t.Fatalf("read %q accepted", path)
+		}
+	}
+	if err := v.Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for refused, excluded := range map[string][]string{"src/out:log": {"top:level"}, "top:level": {"src/out:log"}, "src/out:log/a\\b": nil} {
+		selected := []string{"src", "top:level"}
+		if excluded == nil {
+			selected = []string{refused}
+		}
+		if _, err := views.Create(context.Background(), workspace, selected, excluded...); err == nil || !strings.Contains(err.Error(), refused) {
+			t.Fatalf("a view of %s: %v", refused, err)
+		}
+		if entries, err := os.ReadDir(views.Directory); err != nil || len(entries) != 0 {
+			t.Fatalf("failed view leaked: %v %v", entries, err)
+		}
+	}
+}
+
 func TestViewsListDirectories(t *testing.T) {
 	source, outside := t.TempDir(), t.TempDir()
 	put(t, source, "spec.md", "spec")
@@ -183,7 +229,7 @@ func TestViewsSkipSymlinksInASelectedDirectory(t *testing.T) {
 		t.Fatalf("the view holds %v, want %v", held, want)
 	}
 	for _, link := range []string{"src/readme", "src/nested/escape", "src/nested/up"} {
-		if _, err := views.Create(context.Background(), a.Workspace{Directory: source, Access: a.ReadWrite}, []string{link}); err == nil || err.Error() != "symlinks and special files are not exposed" {
+		if _, err := views.Create(context.Background(), a.Workspace{Directory: source, Access: a.ReadWrite}, []string{link}); err == nil || err.Error() != "view "+link+": symlinks and special files are not exposed" {
 			t.Fatalf("explicitly selecting %s: %v", link, err)
 		}
 	}

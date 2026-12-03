@@ -56,7 +56,7 @@ func TestRebaseWaitsForAnInterruptedWriterAndKeepsItsWork(t *testing.T) {
 	if !found {
 		t.Fatal("dedupe has no workspace")
 	}
-	paths, err := units.Driver().Paths(w)
+	paths, err := execution.ViewPaths(w.Path)
 	fixturekit.Must(t, err)
 	viewRoot := filepath.Join(f.S.Cfg.Root.String(), "views", string(f.Project), string(stream), intake.MasonAgent("dedupe"), execution.MasonTurnID("dedupe"))
 	fixturekit.Must(t, os.MkdirAll(viewRoot, 0700))

@@ -349,10 +349,23 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			fixturekit.Must(t, err)
 			root := execution.TurnViews(f.s.cfg, repository.Project(), stream, agent, req.TurnID)
 			fixturekit.Must(t, os.MkdirAll(root, 0700))
-			paths, err := viewPaths(w.Path)
+			const stray = "out/Test:a\\b"
+			fixturekit.Must(t, os.WriteFile(filepath.Join(w.Path, ".gitignore"), []byte("out/\n"), 0600))
+			fixturekit.Must(t, os.MkdirAll(filepath.Join(w.Path, stray), 0700))
+			fixturekit.Must(t, os.WriteFile(filepath.Join(w.Path, stray, "log"), []byte("build output\n"), 0600))
+			scope := coreadapter.Scope{Project: string(f.project), Workstream: string(stream), Unit: "resume", Thread: agent, Turn: req.TurnID, Role: masonRole}
+			selection, err := newUnitWorkspaces(f.s.cfg, repository).selection(ctx, scope, coreadapter.ExecutionSettings{})
+			if directory == driftsDirectory {
+				selection, err = resolutions{StreamWorkspaces: driftWorkspaces(f.s.cfg, repository)}.Selection(ctx, scope, coreadapter.ExecutionSettings{})
+			}
 			fixturekit.Must(t, err)
-			view, err := (isolation.Views{Directory: root}).Create(ctx, coreadapter.Workspace{Directory: w.Path, Access: coreadapter.ReadWrite}, paths)
+			view, err := (isolation.Views{Directory: root}).Create(ctx, coreadapter.Workspace{Directory: w.Path, Access: coreadapter.ReadWrite}, selection.Paths, selection.Excluded...)
 			fixturekit.Must(t, err)
+			if _, err := os.Lstat(filepath.Join(view.Workspace().Directory, "out")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the view of a workspace with ignored, untracked files: %v", err)
+			}
+			fixturekit.Must(t, os.MkdirAll(filepath.Join(view.Workspace().Directory, stray), 0700))
+			fixturekit.Must(t, os.WriteFile(filepath.Join(view.Workspace().Directory, stray, "built"), []byte("build output\n"), 0600))
 			defer view.Release(ctx)
 			fixturekit.Must(t, os.WriteFile(filepath.Join(root, "ready"), []byte(filepath.Base(view.Workspace().Directory)), 0600))
 			fixturekit.Must(t, os.WriteFile(filepath.Join(view.Workspace().Directory, "CAPTURED.md"), []byte("surviving turn output\n"), 0600))
@@ -391,6 +404,9 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			fixturekit.Must(t, err)
 			if string(data) != "surviving turn output\n" {
 				t.Fatalf("recovered copy: %q", data)
+			}
+			if _, err := os.Lstat(filepath.Join(w.Path, "out")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the workspace's ignored, untracked directory after the recovery: %v", err)
 			}
 			th, err = repository.Thread(stream, agent)
 			fixturekit.Must(t, err)

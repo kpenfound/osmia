@@ -3,6 +3,7 @@ package executionjourney
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +34,8 @@ func latestOf(t *testing.T, repo *trace.Repository, stream config.WorkstreamID, 
 
 func TestAUnitExitThatFitsItsDefaultCommitsItAndRecordsIt(t *testing.T) {
 	t.Parallel()
-	f, stream, repo := newChecksFixture(t, "route-default", &fixturekit.FakeChecks{Outcomes: fixturekit.Passing()})
+	flakyPass := fixturekit.CheckOutcome{Result: api.CheckResult{Output: fixturekit.PassedReport, Flaky: []string{"dag://go/packages/tests/test"}}}
+	f, stream, repo := newChecksFixture(t, "route-default", &fixturekit.FakeChecks{Outcomes: []fixturekit.CheckOutcome{flakyPass}})
 	p := &jevfixture.Transitions{}
 	log := journey.RouteThrough(f.S, p)
 	journey.RunChecks(t, f.S, repo, stream)
@@ -46,7 +48,7 @@ func TestAUnitExitThatFitsItsDefaultCommitsItAndRecordsIt(t *testing.T) {
 		t.Fatalf("a default that was followed reads as the controller wrote it: %+v", moved)
 	}
 	rec := journey.RouteOf(t, repo, stream, "unit.checks_passed")
-	if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Default != intake.UnitReviewing || rec.Target != intake.UnitReviewing {
+	if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Default != intake.UnitReviewing || rec.Target != intake.UnitReviewing || !slices.Equal(rec.Offered, []string{intake.UnitReviewing, execution.UnitChecking}) {
 		t.Fatalf("route %+v", rec)
 	}
 	if len(p.TransitionRequests()) != 1 {

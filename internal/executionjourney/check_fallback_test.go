@@ -68,7 +68,7 @@ func TestServiceCloudEngineKeepsItsPrimaryRunnerUnderTheFallbackKey(t *testing.T
 	f, stream, repository := newFallbackChecksFixture(t, "fallback-cloud-engine", extra, local, cloud)
 	journey.RunChecks(t, f.S, repository, stream)
 	run := onlyRun(t, repository, stream)
-	if run.Status != checks.ChecksIncomplete || run.Engines.UsedCloud() || len(local.Runs()) != 1 || len(cloud.Runs()) != 0 {
+	if run.Status != checks.ChecksIncomplete || run.Engines == nil || len(run.Engines.Runs) != 1 || run.Engines.Runs[0].Engine != api.CheckEngineCloud || run.Engines.Runs[0].Reason != "" || len(local.Runs()) != 1 || len(cloud.Runs()) != 0 {
 		t.Fatalf("run %+v engines %+v, local %q cloud %q", run, run.Engines, local.Runs(), cloud.Runs())
 	}
 }

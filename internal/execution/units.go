@@ -181,10 +181,6 @@ func (u unitWorkspaces) Acquire(ctx context.Context, req coreadapter.WorkspaceRe
 	return coreadapter.WorkspaceLease{Workspace: coreadapter.Workspace{ID: UnitName(stream, scope.Unit), Directory: w.Path, Access: req.Access}, Lease: noLease{}}, nil
 }
 
-func (u unitWorkspaces) Paths(w workspace.Worktree) ([]string, error) {
-	return ViewPaths(w.Path)
-}
-
 func ViewPaths(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -212,8 +208,15 @@ func (u unitWorkspaces) selection(ctx context.Context, scope coreadapter.Scope, 
 	if err != nil {
 		return isolation.Selection{}, err
 	}
-	paths, err := u.Paths(w)
-	return isolation.Selection{Paths: paths, Commit: u.fetchable(ctx, stream, revision), Execution: execution, Narrow: &UnitMasonGrant}, err
+	g, err := u.Of(stream)
+	if err != nil {
+		return isolation.Selection{}, err
+	}
+	paths, excluded, err := SelectFiles(ctx, g, w)
+	if err != nil {
+		return isolation.Selection{}, err
+	}
+	return isolation.Selection{Paths: paths, Excluded: excluded, Commit: u.fetchable(ctx, stream, revision), Execution: execution, Narrow: &UnitMasonGrant}, nil
 }
 
 func (u unitWorkspaces) fetchable(ctx context.Context, stream config.WorkstreamID, commit string) string {
@@ -288,14 +291,16 @@ func (u unitWorkspaces) Changed(ctx context.Context, stream config.WorkstreamID,
 	return paths, err == nil, err
 }
 
+const strayNotKept = "ignored, untracked files are not kept."
+
 func kept(ended string, paths []string, recorded bool) string {
 	switch {
 	case !recorded:
-		return "Your workspace includes the files left by " + ended + "."
+		return "Your workspace includes the files left by " + ended + "; " + strayNotKept
 	case len(paths) == 0:
-		return "Your workspace includes the files left by " + ended + ", which changed none of them."
+		return "Your workspace includes the files left by " + ended + ", which changed none of them; " + strayNotKept
 	default:
-		return "Your workspace includes the files left by " + ended + ", which changed " + strings.Join(paths, ", ") + "."
+		return "Your workspace includes the files left by " + ended + ", which changed " + strings.Join(paths, ", ") + "; " + strayNotKept
 	}
 }
 
@@ -354,7 +359,11 @@ func (t *retriedTurns) CheckResume(ctx context.Context, previous, next coreadapt
 	return coreadapter.ErrResumeUnavailable
 }
 
-func Mirror(src, dst string) error {
+// Mirror makes the files of the directory dst those of src, without the
+// excluded paths of src and everything below them. Version control metadata,
+// symbolic links and special files are neither copied from src nor removed
+// from dst, and the service's evidence directory is not copied.
+func Mirror(src, dst string, excluded ...string) error {
 	from, err := os.OpenRoot(src)
 	if err != nil {
 		return err
@@ -365,7 +374,11 @@ func Mirror(src, dst string) error {
 		return err
 	}
 	defer to.Close()
-	if _, err := prune(from, to, ".", true); err != nil {
+	leaveOut := make(map[string]bool, len(excluded))
+	for _, name := range excluded {
+		leaveOut[name] = true
+	}
+	if _, err := prune(from, to, ".", true, leaveOut); err != nil {
 		return err
 	}
 	return fs.WalkDir(from.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
@@ -382,7 +395,7 @@ func Mirror(src, dst string) error {
 			}
 			return nil
 		}
-		if !copied(name, info) {
+		if leaveOut[name] || !copied(name, info) {
 			return skip()
 		}
 		existing, err := to.Lstat(name)
@@ -411,8 +424,8 @@ func Mirror(src, dst string) error {
 	})
 }
 
-func prune(from, to *os.Root, dir string, inSrc bool) (bool, error) {
-	entries, err := fs.ReadDir(to.FS(), dir)
+func prune(from, to *os.Root, dir string, inSrc bool, leaveOut map[string]bool) (bool, error) {
+	entries, err := readDirectory(to, dir)
 	if err != nil {
 		return false, err
 	}
@@ -433,7 +446,7 @@ func prune(from, to *os.Root, dir string, inSrc bool) (bool, error) {
 				return false, err
 			}
 		}
-		same := source != nil && copied(name, source) && source.IsDir() == info.IsDir()
+		same := source != nil && !leaveOut[name] && copied(name, source) && source.IsDir() == info.IsDir()
 		if !info.IsDir() {
 			if same {
 				kept = true
@@ -442,7 +455,7 @@ func prune(from, to *os.Root, dir string, inSrc bool) (bool, error) {
 			}
 			continue
 		}
-		holds, err := prune(from, to, name, same)
+		holds, err := prune(from, to, name, same, leaveOut)
 		if err != nil {
 			return false, err
 		}
@@ -453,6 +466,15 @@ func prune(from, to *os.Root, dir string, inSrc bool) (bool, error) {
 		}
 	}
 	return kept, nil
+}
+
+func readDirectory(root *os.Root, name string) ([]fs.DirEntry, error) {
+	dir, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	return entries, errors.Join(err, dir.Close())
 }
 
 func copied(name string, info fs.FileInfo) bool {

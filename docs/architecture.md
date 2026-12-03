@@ -403,7 +403,12 @@ The boundary is the same wherever the session runs: a client builds the same vie
 turn view. It chooses the role's tools and environment and checks the prepared
 execution policy before the agent runs. Agents receive no VCS tool or delivery
 credential. Writable output is captured by service code before the turn view is
-removed; the service then updates the target workspace.
+removed; the service then updates the target workspace. A view of a unit or
+drift workspace leaves out the files the repository ignores and the workspace
+does not track, and a capture neither carries such files back nor keeps them in
+the workspace. The workspace provider decides which files they are
+([stray.go](../internal/workspace/stray.go)), so that views agree with its
+snapshots; [design](design.md#94-what-a-session-sees) states the rule.
 
 Web access is a separate `Web` permission, not part of `Network`. It adds the
 backend's own web tools (Claude `WebSearch` and `WebFetch`, Codex `web_search`,

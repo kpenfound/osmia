@@ -83,7 +83,7 @@ func continuation(last trace.QueuedTurn, uncollected error, noun, again, carryOn
 	r := last.Response
 	switch {
 	case uncollected != nil:
-		return fmt.Sprintf("You reported this %s done and the service accepted the report, but your last turn then ended because %s, and the service could not take your workspace as the %s's candidate: %v. Your workspace includes the files left by that turn. Check that it is whole, %s", noun, endedBy(last), noun, uncollected, again)
+		return fmt.Sprintf("You reported this %s done and the service accepted the report, but your last turn then ended because %s, and the service could not take your workspace as the %s's candidate: %v. %s Check that it is whole, %s", noun, endedBy(last), noun, uncollected, kept("that turn", nil, false), again)
 	case r.Result.Refusal != "" && last.Status() == "idle":
 		return fmt.Sprintf("The service refused the report you made with done: %s. Correct that, %s", r.Result.Refusal, again)
 	}
@@ -91,7 +91,7 @@ func continuation(last trace.QueuedTurn, uncollected error, noun, again, carryOn
 	if r.Result.Refusal != "" {
 		prompt += " The service had refused the report you made with done: " + r.Result.Refusal + "."
 	}
-	return prompt + " Your workspace includes the files left by that turn. " + carryOn
+	return prompt + " " + kept("that turn", nil, false) + " " + carryOn
 }
 
 func countsAsAttempt(th trace.Thread, unit string, q trace.QueuedTurn) bool {

@@ -327,7 +327,7 @@ func (m *masons) Classify(ctx context.Context, stream config.WorkstreamID, unit 
 		return false, false, err
 	}
 	turnID := masonAgent(unit) + "-clarify-" + fmt.Sprint(last.Sequence)
-	prompt := "Your last turn ended without calling done or ask, so the service has no report or question from it. Continue the unit from your workspace."
+	prompt := "Your last turn ended without calling done or ask, so the service has no report or question from it. Continue the unit from your workspace; " + strayNotKept
 	switch c.Class {
 	case "asked_in_prose":
 		prompt += " You asked a question in prose, which the service does not route to anyone. Call ask with the question if you need an answer."
