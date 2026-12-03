@@ -506,6 +506,11 @@ func presentedAmendment(t *testing.T, p *gateJev) (*shedFixture, config.Workstre
 	key := gateKey(t, false)
 	f := newDebateFixtureWith(t, 1, 1, gateJevConfig(key), func(o *Options) { o.JevProvider = p.Factory() })
 	stream := f.buildFixture().Amendment(t)
+	fixturekit.Must(t, f.repository().RecordDocuments(context.Background(), []trace.Document{{
+		Header: trace.Header{Schema: "osmia.trace.document", Version: 1, ID: intake.HandedDocument, Revision: 1,
+			Project: f.project, Workstream: stream, At: f.clock.Now(), Actor: ownerActor, Cause: "fixture-original-intent"},
+		Path: "handed/stdin", Content: fixturekit.HandedDesign, Source: "stdin",
+	}}))
 	before, _, _, err := seal.Latest(f.repository(), stream)
 	fixturekit.Must(t, err)
 	requester := presentAmendment(t, f, stream, masonRole, intakefixture.AmendedSpec, fixturekit.ValidPlan)
@@ -530,14 +535,33 @@ func TestAConfidentJevApprovesOrDeclinesAnIntentChangingAmendment(t *testing.T) 
 			if len(docs) != 1 || docs[0].Actor != trace.JevActor || docs[0].Path != "amendments/1/decision.json" {
 				t.Fatalf("decision records: %+v", docs)
 			}
-			var decision struct{ Decision, Actor, Judgment, Note string }
+			var decision api.AmendmentDecision
 			fixturekit.Must(t, json.Unmarshal([]byte(docs[0].Content), &decision))
 			if !strings.EqualFold(decision.Decision, choice) || decision.Actor != trace.DecidedByJev || decision.Judgment == "" || !strings.Contains(decision.Note, decision.Judgment) {
 				t.Fatalf("decision %+v", decision)
 			}
 			records, _ := judgments(t, f.repository(), stream)
-			if r, ok := records[decision.Judgment]; !ok || r.Occurrence == nil || r.Occurrence.Kind != string(jev.KindIntentAmendment) || r.Occurrence.Key != jev.AmendmentKey("1") {
+			if r, ok := records[decision.Judgment]; !ok || r.Version != 2 || r.Occurrence == nil || r.Occurrence.Kind != string(jev.KindIntentAmendment) || r.Occurrence.Key != jev.AmendmentKey("1") {
 				t.Fatalf("judgment %s: %+v", decision.Judgment, r)
+			}
+			r := records[decision.Judgment]
+			for _, source := range []jev.Source{
+				{Kind: "handed", ID: intake.HandedDocument, Revision: 1},
+				{Kind: "spec", ID: "spec", Revision: before.Revision.Spec},
+				{Kind: "plan", ID: "plan", Revision: before.Revision.Plan},
+				{Kind: "amendment-proposal", ID: "amendment_1_spec", Revision: decision.Spec},
+				{Kind: "amendment-proposal", ID: "amendment_1_plan", Revision: decision.Plan},
+			} {
+				if !slices.Contains(r.Sources, source) {
+					t.Fatalf("missing application evidence %+v in %+v", source, r.Sources)
+				}
+			}
+			var retained struct {
+				State string `json:"state"`
+			}
+			fixturekit.Must(t, json.Unmarshal(r.Request, &retained))
+			if r.RequestBytes > 64<<10 || !strings.Contains(retained.State, fixturekit.HandedDesign) {
+				t.Fatalf("incomplete retained amendment request: %d bytes, state %q", r.RequestBytes, retained.State)
 			}
 			if got := optionNames(p); !slices.Equal(got, []string{"approve", "reject"}) || len(p.Requests()) != 1 {
 				t.Fatalf("options %v after %d requests", got, len(p.Requests()))
@@ -605,6 +629,7 @@ func claimThread(t *testing.T, repo *trace.Repository, now time.Time, agent, rol
 
 func escalate(t *testing.T, f *gateFixture, role string, options ...string) coreadapter.Scope {
 	t.Helper()
+	seedEscalationIntent(t, f)
 	ctx := context.Background()
 	manager := claimThread(t, f.repo, f.now(), "manager", trace.StatusRole, "manager1", "")
 	asker := claimThread(t, f.repo, f.now(), "asker", role, "build_asker", "unit1")
@@ -796,6 +821,8 @@ func TestAConfidentJevReviewsAnEscalatedContestAgain(t *testing.T) {
 	if _, open, err := c.f.s.intake().ContestedCard(c.repo, c.stream, "resume"); err != nil || open {
 		t.Fatalf("the card of a gate Jev is deciding is shown: %v %v", open, err)
 	}
+	sources := requireEscalationState(t, *gate, "Completed unit turn", "The reviewer ends every turn without a verdict.", "units/resume/report.json", "units/resume/checks-1.json", "units/resume/review.json", "candidate")
+	requireEscalationSource(t, sources, "transition", contest.ID, contest.Revision)
 	w := newGateWorker(c.f.s, &activeProject{id: c.repo.Project(), repository: c.repo})
 	w.handle(ctx, *gate)
 

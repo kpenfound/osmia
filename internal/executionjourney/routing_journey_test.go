@@ -22,9 +22,12 @@ import (
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
+	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
+	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
+	"github.com/kpenfound/osmia/internal/shed"
 	"github.com/kpenfound/osmia/internal/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -81,6 +84,19 @@ func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney 
 	}
 	seed("journey-feature", trace.FeatureSubject, "", intake.BuildingState)
 	seed("journey-unit", trace.UnitSubject(routingUnit), routingUnit, execution.UnitChecking)
+	spec := "# Resumable uploads\nPreserve acknowledged chunks and resume interrupted uploads.\n\n## Acceptance criteria\n1. Resume from the last acknowledgement.\n"
+	graph, err := plan.Encode(plan.Plan{Version: plan.Version, Units: []plan.Unit{{ID: routingUnit, Task: "Resume interrupted uploads.", Acceptance: []string{"Never resend acknowledged chunks."}, Criteria: []string{"spec#1"}}}})
+	fixturekit.Must(t, err)
+	sealed, err := seal.Encode(seal.Seal{Version: seal.Version, Seal: 1, Round: 1, Revision: shed.Pin{Spec: 1, Plan: 1}, SpecHash: seal.SpecHash(spec), Base: seal.Base{Remote: "upstream", Branch: "main", Commit: strings.Repeat("a", 40)}, Branch: "osmia/routing-fixture", Workspace: "/routing-fixture"})
+	fixturekit.Must(t, err)
+	docHeader := func(id string) trace.Header {
+		return trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: id, Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, At: fixturekit.DemoStart, Actor: intake.OwnerActor, Cause: "seed"}
+	}
+	fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{
+		{Header: docHeader(plan.SpecDocument), Path: plan.SpecPath, Content: spec},
+		{Header: docHeader(plan.PlanDocument), Path: plan.PlanPath, Content: string(graph)},
+		{Header: docHeader(seal.DocumentID), Path: seal.Path, Content: string(sealed)},
+	}))
 	report, err := json.Marshal(execution.UnitReport{Unit: routingUnit, Turn: "turn-1", Seal: 1, Outcome: "done", Branch: "unit-branch", Base: "base-commit", Candidate: routingCandidate})
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: trace.UnitSubject(routingUnit) + "-report", Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, Unit: routingUnit, At: fixturekit.DemoStart, Actor: seeder, Cause: "seed"},

@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
 	"github.com/kpenfound/osmia/internal/questions"
+	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -42,10 +44,14 @@ type decideKit struct {
 func newDecideKit(t *testing.T, p *gateJev, role string) *decideKit {
 	t.Helper()
 	f := newGateFixture(t, p)
+	seedManagerDecisionDocuments(t, f.repo, fixturekit.Stream, f.now())
+	store, _, err := runtime.Open(runtime.Inputs{Config: f.s.cfg, Workstreams: map[config.ProjectID][]config.WorkstreamID{f.repo.Project(): {fixturekit.Stream}}})
+	fixturekit.Must(t, err)
+	f.s.store = store
 	fixturekit.RecordCharter(t, f.repo, "1. Every change has a test.\n")
 	manager := claimThread(t, f.repo, f.now(), "manager", trace.Manager, "manager1", "")
 	asker := claimThread(t, f.repo, f.now(), "asker", role, "build_asker", "unit1")
-	_, err := f.repo.Ask(context.Background(), "asker", asker, "Should uploads resume after a restart?", f.now())
+	_, err = f.repo.Ask(context.Background(), "asker", asker, "Should uploads resume after a restart?", f.now())
 	fixturekit.Must(t, err)
 	k := &decideKit{f: f, p: p, manager: manager}
 	k.turn(t, "manager", manager)

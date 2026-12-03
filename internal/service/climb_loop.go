@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/climb"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	kindreg "github.com/kpenfound/osmia/internal/kinds"
 	"github.com/kpenfound/osmia/internal/router"
@@ -107,12 +109,23 @@ func (s *Service) raiseClimbStop(ctx context.Context, repository *trace.Reposito
 	if err != nil {
 		return "", err
 	}
-	for _, a := range attempts[max(0, len(attempts)-5):] {
-		records = append(records, router.Entry{Kind: "attempt", ID: climb.AttemptUnit(a.Number), Text: fmt.Sprintf("attempt %d %s", a.Number, strings.TrimSpace(fmt.Sprintf("%s %s %s", a.Outcome, a.Cause, oneLineText(a.Hypothesis))))})
-	}
 	baseline, epoch := 0.0, 1
 	if approval, ok, err := climb.ReadApproval(repository, req.Stream); err == nil && ok {
 		baseline, epoch = approval.Baseline, approval.EpochNumber()
+		body, err := json.Marshal(approval)
+		if err != nil {
+			return "", err
+		}
+		records = append(records, router.Entry{Kind: "climb approval", ID: trace.ClimbApprovalID, Text: string(body)})
+	} else {
+		records = append(records, router.Entry{Kind: "climb approval", ID: trace.ClimbApprovalID, Availability: decisioncontext.Missing, Detail: fmt.Sprintf("Current approval and baseline unavailable: %v", err)})
+	}
+	for _, a := range climb.InEpoch(attempts, epoch) {
+		body, err := json.Marshal(a)
+		if err != nil {
+			return "", err
+		}
+		records = append(records, router.Entry{Kind: "climb-attempt", ID: trace.ClimbAttemptID(a.Number), Revision: 1, Text: string(body)})
 	}
 	best, _ := climb.Best(baseline, climb.InEpoch(attempts, epoch))
 	kind := "plateau"
@@ -145,7 +158,7 @@ func (s *Service) raiseClimbStop(ctx context.Context, repository *trace.Reposito
 		}},
 		Evidence: router.Evidence{
 			Intent:  "The climb improves one measured number by repeated attempts that Go keeps or discards by arithmetic; a stop rule fired.",
-			Facts:   map[string]any{"after_attempt": req.After, "rules": rules, "hard": hard, "best": best, "baseline": baseline},
+			Facts:   map[string]any{"after_attempt": req.After, "rules": rules, "hard": hard, "best": best, "baseline": baseline, "epoch": epoch, "attempts_in_epoch": len(climb.InEpoch(attempts, epoch)), "attempts_in_other_epochs_omitted": len(attempts) - len(climb.InEpoch(attempts, epoch))},
 			Records: append([]router.Entry{{Kind: "stop rules", Text: why}}, records...),
 		},
 		Prereq: router.Prerequisites{Other: func(_ context.Context, t router.Target) (string, error) {

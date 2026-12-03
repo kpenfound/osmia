@@ -130,6 +130,9 @@ func (l *flakeFixLive) footprint(t *testing.T, target config.WorkstreamID, os ..
 
 func (l *flakeFixLive) settledFootprint(t *testing.T, target config.WorkstreamID, os ...flakes.Occurrence) {
 	t.Helper()
+	for _, o := range os {
+		l.awaitNoticeOf(t, o.Source.Workstream, o.ID)
+	}
 	before := l.footprint(t, target, os...)
 	noticesBefore := len(flakeNoticeBodies(t, l.repository(), os[0].Source.Workstream))
 	for range 2 {

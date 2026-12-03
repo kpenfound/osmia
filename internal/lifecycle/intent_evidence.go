@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/plan"
@@ -19,31 +20,24 @@ import (
 )
 
 const (
-	evidenceIntentBytes       = 3 << 10
-	evidenceLineBytes         = 600
-	evidenceEntryBytes        = 3 << 10
-	evidenceAcceptanceBytes   = 10 << 10
-	evidenceContractBytes     = 6 << 10
-	evidenceReliantBytes      = 6 << 10
-	evidenceDeliverableBytes  = 8 << 10
-	evidenceOutcomeBytes      = 3 << 10
-	evidenceFindingBytes      = 10 << 10
-	evidenceMoveBytes         = 8 << 10
-	evidenceMovesShown        = 10
-	evidenceDeliverableAbout  = 240
-	evidenceFinalSummaryBytes = 600
+	evidenceLineBytes        = 600
+	evidenceEntryBytes       = 3 << 10
+	evidenceAcceptanceBytes  = 10 << 10
+	evidenceContractBytes    = 6 << 10
+	evidenceReliantBytes     = 6 << 10
+	evidenceDeliverableBytes = 8 << 10
+	evidenceOutcomeBytes     = 3 << 10
+	evidenceFindingBytes     = 10 << 10
+	evidenceMoveBytes        = 8 << 10
+	evidenceMovesShown       = 10
 )
 
 var (
-	backtickFence = regexp.MustCompile("(?s)```.*?(```|$)")
-	tildeFence    = regexp.MustCompile("(?s)~~~.*?(~~~|$)")
-	headingLine   = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$`)
-	fenceLine     = regexp.MustCompile("^ {0,3}(```|~~~)")
+	headingLine = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$`)
+	fenceLine   = regexp.MustCompile("^ {0,3}(```|~~~)")
 )
 
 func oneLine(text string, limit int) (string, bool) {
-	text = backtickFence.ReplaceAllString(text, "[code omitted]")
-	text = tildeFence.ReplaceAllString(text, "[code omitted]")
 	text = strings.Join(strings.Fields(text), " ")
 	if len(text) <= limit {
 		return text, false
@@ -92,10 +86,19 @@ func packSection(kind, id, title string, lines []string, limit int) ([]router.En
 	}
 	head := fmt.Sprintf("%s: %d on record", title, count.Total)
 	if len(entries) == 0 {
-		return []router.Entry{{Kind: kind, ID: id, Text: head}}, count
+		entry := router.Entry{Kind: kind, ID: id, Text: head}
+		if len(lines) > 0 {
+			entry.Availability = decisioncontext.Truncated
+			entry.Detail = "No complete records fit the collector limit."
+		}
+		return []router.Entry{entry}, count
 	}
 	entries[0].Text = head + "\n" + entries[0].Text
 	if count.Shown < count.Total || count.Shortened > 0 {
+		for i := range entries {
+			entries[i].Availability = decisioncontext.Truncated
+			entries[i].Detail = fmt.Sprintf("%d of %d records supplied; %d shortened. Complete evidence is required for routing.", count.Shown, count.Total, count.Shortened)
+		}
 		note := fmt.Sprintf("[cut: %d of %d %s shown", count.Shown, count.Total, title)
 		if count.Shortened > 0 {
 			note += fmt.Sprintf("; %d of them shortened to %d bytes", count.Shortened, evidenceLineBytes)
@@ -107,7 +110,7 @@ func packSection(kind, id, title string, lines []string, limit int) ([]router.En
 }
 
 func missingEntry(kind, id, text string) router.Entry {
-	return router.Entry{Kind: kind, ID: id, Text: "missing from the records: " + text}
+	return router.Entry{Kind: kind, ID: id, Text: "missing from the records: " + text, Availability: decisioncontext.Missing, Detail: text}
 }
 
 func markdownSection(content, title string) (string, bool) {
@@ -214,7 +217,7 @@ func (sp sealedSpec) intentText(what string) (string, bool) {
 		}
 		return fmt.Sprintf("The sealed intent of %s is not known: %s.", what, reason), false
 	}
-	text, cut := oneLine(sp.Intent, evidenceIntentBytes)
+	text, cut := sp.Intent, false
 	from := "its Intent section"
 	if !sp.IntentSection {
 		from = "the text before its acceptance criteria, as it has no Intent section"
@@ -258,7 +261,7 @@ func (s *Controller) dependencyIntent(repo *trace.Repository, stream config.Work
 	case err != nil:
 		entries = append(entries, missingEntry("dependent contracts", string(stream), "the shared project spec cannot be read: "+oneLineError(err)))
 	case !projectFound:
-		entries = append(entries, missingEntry("dependent contracts", string(stream), "the dependent has no shared project spec, so no contracts"))
+		entries = append(entries, router.Entry{Kind: "dependent contracts", ID: string(stream), Text: "The dependent has no shared project spec, so no contracts are recorded.", Availability: decisioncontext.Empty})
 	default:
 		for _, k := range project.Contracts {
 			contracts = append(contracts, fmt.Sprintf("contract %s: %s", k.Name, k.Text))
@@ -331,7 +334,7 @@ func reliantUnits(spec sealedSpec, c dependencyCase, contracts []trace.Contract,
 		}
 		title := u.Title
 		if title == "" {
-			title, _ = oneLine(u.Task, evidenceDeliverableAbout)
+			title = u.Task
 		}
 		lines = append(lines, fmt.Sprintf("unit %s (%s): %s", u.ID, title, strings.Join(reasons, "; ")))
 	}
@@ -375,7 +378,7 @@ func (s *Controller) upstreamEvidence(repo *trace.Repository, c dependencyCase, 
 			if title == "" {
 				title = "untitled"
 			}
-			about, _ := oneLine(u.Task, evidenceDeliverableAbout)
+			about := u.Task
 			line := fmt.Sprintf("unit %s (%s): %s", u.ID, title, about)
 			if len(u.Criteria) > 0 {
 				line += "; serves " + strings.Join(u.Criteria, ", ")
@@ -453,7 +456,7 @@ func (s *Controller) upstreamOutcome(up *trace.Repository, c dependencyCase, fac
 		blocking := delivery.CountSeverity(last.Findings, delivery.FindingBlocking)
 		line := fmt.Sprintf("its latest final report is review %d, outcome %s, with %d blocking and %d advisory findings", last.Review, last.Outcome, blocking, len(last.Findings)-blocking)
 		if last.Summary != "" {
-			summary, _ := oneLine(last.Summary, evidenceFinalSummaryBytes)
+			summary := last.Summary
 			line += ": " + summary
 		}
 		lines = append(lines, line)
@@ -465,7 +468,14 @@ func (s *Controller) upstreamOutcome(up *trace.Repository, c dependencyCase, fac
 		return missingEntry(kind, id, "the upstream's final outcome: it has no workstream state, merge or final report")
 	}
 	entries, _ := packSection(kind, id, "final outcome of the upstream", lines, evidenceOutcomeBytes)
-	return entries[0]
+	result := entries[0]
+	for _, e := range entries[1:] {
+		result.Text += "\n" + e.Text
+		if e.Availability != "" {
+			result.Availability, result.Detail = e.Availability, e.Detail
+		}
+	}
+	return result
 }
 
 func workstreamIntent(repo *trace.Repository, stream config.WorkstreamID) (string, []router.Entry, map[string]any, error) {
@@ -511,7 +521,7 @@ func workstreamSummary(repo *trace.Repository, stream config.WorkstreamID, toler
 	case err != nil:
 		entries = append(entries, missingEntry("final review findings", string(stream), "the final reports cannot be read: "+oneLineError(err)))
 	case report == nil:
-		entries = append(entries, missingEntry("final review findings", string(stream), "no final review has read the workstream, so there are no findings"))
+		entries = append(entries, router.Entry{Kind: "final review findings", ID: string(stream), Text: "No final review has read the workstream; there are no findings on record.", Availability: decisioncontext.Empty})
 	default:
 		findings := slices.Clone(report.Findings)
 		sort.SliceStable(findings, func(i, j int) bool {
@@ -543,16 +553,21 @@ func workstreamSummary(repo *trace.Repository, stream config.WorkstreamID, toler
 	}
 	facts["earlier_moves_shown"] = len(shown)
 	if omitted := len(moves) - len(shown); omitted > 0 {
-		entries = append(entries, router.Entry{Kind: "earlier moves", ID: string(stream), Text: fmt.Sprintf("[cut: %d of %d earlier moves shown; the %d oldest are omitted]", len(shown), len(moves), omitted)})
+		entries = append(entries, router.Entry{Kind: "earlier moves", ID: string(stream), Text: fmt.Sprintf("[cut: %d of %d earlier moves shown; the %d oldest are omitted]", len(shown), len(moves), omitted), Availability: decisioncontext.Truncated, Detail: "Earlier move constraints are unavailable in this collector output."})
 	}
 	used := 0
 	for _, m := range shown {
-		text, _ := oneLine(fmt.Sprintf("%s moved the workstream from %s to %s: %s", trace.DisplayRuler(m.By), m.From, m.To, m.Note), evidenceLineBytes)
+		text, cut := oneLine(fmt.Sprintf("%s moved the workstream from %s to %s: %s", trace.DisplayRuler(m.By), m.From, m.To, m.Note), evidenceLineBytes)
 		if used += len(text); used > evidenceMoveBytes {
-			entries = append(entries, router.Entry{Kind: "earlier moves", ID: string(stream), Text: "[cut: the remaining earlier moves are omitted]"})
+			entries = append(entries, router.Entry{Kind: "earlier moves", ID: string(stream), Text: "[cut: the remaining earlier moves are omitted]", Availability: decisioncontext.Truncated, Detail: "The remaining earlier moves exceed the collector limit."})
 			break
 		}
-		entries = append(entries, router.Entry{Kind: "earlier move", ID: WorkstreamMoveDocument(m.Move), Text: text})
+		entry := router.Entry{Kind: "earlier move", ID: WorkstreamMoveDocument(m.Move), Text: text}
+		if cut {
+			entry.Availability = decisioncontext.Truncated
+			entry.Detail = "The move note exceeds the collector line limit."
+		}
+		entries = append(entries, entry)
 	}
 	return intent, entries, facts, nil
 }

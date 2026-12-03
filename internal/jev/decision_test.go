@@ -398,7 +398,7 @@ func TestDeliveryRouteIsKeyedByWorkstreamReviewAndCommitAndOffersDefer(t *testin
 	if len(keys) != 4 {
 		t.Fatalf("the keys are %v, want 4 different ones", keys)
 	}
-	if !jev.KindDeliveryRoute.Valid() || jev.KindDeliveryRoute.Task() != "decide-delivery-route" || jev.KindDeliveryRoute.Version() != 1 {
+	if !jev.KindDeliveryRoute.Valid() || jev.KindDeliveryRoute.Task() != "decide-delivery-route" || jev.KindDeliveryRoute.Version() != 2 {
 		t.Fatalf("the kind is %s, version %d", jev.KindDeliveryRoute.Task(), jev.KindDeliveryRoute.Version())
 	}
 

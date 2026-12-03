@@ -28,7 +28,9 @@ func SealDependent(t *testing.T, c *intake.Controller, repo *trace.Repository, b
 	header := trace.Header{Schema: "osmia.trace.document", Version: 1, Revision: 1, Project: repo.Project(), Workstream: stream, At: c.Now(), Actor: intake.OwnerActor, Cause: "owner-ratification"}
 	ratified, err := shed.EncodeRatification(shed.Ratify(1, shed.Pin{Spec: 1, Plan: 1}, nil))
 	fixturekit.Must(t, err)
-	var docs []trace.Document
+	handed := header
+	handed.ID = intake.HandedDocument
+	docs := []trace.Document{{Header: handed, Path: "handed/stdin", Content: fixturekit.HandedDesign, Source: "stdin"}}
 	for _, d := range []struct{ id, path, content string }{{"spec", "spec.md", fixturekit.ValidSpec}, {"plan", "plan.json", fixturekit.ValidPlan}, {shed.RatificationDocumentID(1), shed.RatificationPath(1), string(ratified)}} {
 		h := header
 		h.ID = d.id

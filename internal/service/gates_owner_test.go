@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/amendment"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/delivery"
@@ -21,12 +22,15 @@ func jevDeliveryFixture(t *testing.T, p *gateJev, extra string) (*shedFixture, c
 	f := newDebateFixtureWith(t, 1, 1, gateJevConfig(gateKey(t, true))+extra, func(o *Options) { o.JevProvider = p.Factory() })
 	stream, repository := f.buildFixture().SeedGit(t, "delivery")
 	a := &delivery.FinalReviewer{S: f.s.delivery(), Repository: repository}
-	intakefixture.SeedDelivery(t, repository, stream, func(unit string, files map[string]string) string {
+	report := intakefixture.SeedDelivery(t, repository, stream, func(unit string, files map[string]string) string {
 		return mergeDirectly(t, f, repository, stream, unit, files)
 	}, a.Pass, func(ctx context.Context) (FinalReport, error) {
 		in, sealed, err := a.Governing(ctx, stream)
 		return FinalReport{Commit: in.Commit, Seal: in.Seal, SpecHash: sealed.SpecHash, Spec: in.Spec, Plan: in.Plan, Charter: in.Charter, Upstream: &sealed.Base}, err
 	}, finalReviewActor, finalReportDocument, finalReportPath, finalReviewed)
+	deliveryEvidenceDocument(t, repository, stream, intake.HandedDocument, "handed/stdin", fixturekit.HandedDesign)
+	checks := delivery.FinalCheckRun{Review: report.Review, Commit: report.Commit, Status: "passed"}
+	deliveryEvidenceJSON(t, repository, stream, delivery.FinalChecksDocument(report.Review), delivery.FinalChecksPath(report.Review), checks)
 	f.s.setSole(&activeProject{id: repository.Project(), repository: repository})
 	return f, stream, repository
 }
@@ -144,6 +148,7 @@ func containsGate(gates []intake.Gate, id string) bool {
 
 func presentCancellation(t *testing.T, f *gateFixture) lifecycle.WorkgroupChange {
 	t.Helper()
+	seedEscalationIntent(t, f)
 	ctx := context.Background()
 	stream := fixturekit.Stream
 	groups, err := trace.EnsureWorkgroups(ctx, f.repo, []config.WorkstreamID{stream}, f.now(), serviceActor, "fixture")
@@ -151,7 +156,9 @@ func presentCancellation(t *testing.T, f *gateFixture) lifecycle.WorkgroupChange
 	_, err = f.repo.EnsureManager(ctx, stream, f.now(), serviceActor)
 	fixturekit.Must(t, err)
 	c := lifecycle.WorkgroupChange{ID: "cancel", Workgroup: groups[0].ID, Origin: stream, Host: stream, State: "presented",
-		Request: lifecycle.ChangeRequest{Key: "cancel", Kind: "cancel", Scope: "workgroup", Change: "Superseded by the owner"}}
+		Request: lifecycle.ChangeRequest{Key: "cancel", Kind: "cancel", Scope: "workgroup", Change: "Superseded by the owner"},
+		Members: []amendment.Member{{Workstream: stream, State: SketchedState, Units: map[string]string{}}},
+		Impact:  amendment.Impact{Streams: []amendment.StreamImpact{{Workstream: stream, Action: "cancel"}}}}
 	fixturekit.Must(t, f.s.lifecycle().SaveChange(ctx, f.repo, &c))
 	return c
 }

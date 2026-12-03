@@ -9,6 +9,7 @@ import (
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/isolation"
@@ -26,6 +27,7 @@ import (
 // Dependencies supplies the capabilities used from assembly through publication.
 // The service owns the repository handles, execution settings and credentials.
 type Dependencies struct {
+	AuthorityEvidence func(context.Context, *trace.Repository, config.WorkstreamID) ([]decisioncontext.Section, error)
 	Now               func() time.Time
 	About             func(*trace.Repository) *config.Config
 	Current           func() *config.Config

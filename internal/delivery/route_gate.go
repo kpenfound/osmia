@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/gitdiff"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/kb"
-	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -21,12 +21,6 @@ import (
 const (
 	RouteLand        = DeliveryRouteLand
 	RoutePullRequest = "pull-request"
-)
-
-const (
-	maxRouteSummary = 2 << 10
-	maxRouteReport  = 12 << 10
-	maxRouteAreas   = 40
 )
 
 func deliveryRouteKey(stream config.WorkstreamID, push Push) string {
@@ -113,7 +107,10 @@ func (s *Controller) DeliveryRouteGate(ctx context.Context, repository *trace.Re
 		if reason != "" {
 			return "", nil, errors.New("the delivery is no longer clean: " + reason)
 		}
-		return s.deliveryRouteState(ctx, repository, cfg, stream, push, target.report, review)
+		if target.push.Number != push.Number || target.push.Commit != push.Commit || target.push.Reviewed != push.Reviewed {
+			return "", nil, fmt.Errorf("%w: the current push changed since gate collection", decisioncontext.ErrIncomplete)
+		}
+		return s.deliveryRouteState(ctx, repository, cfg, stream, push, target.report, review, g.Options)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		return s.applyDeliveryRoute(ctx, repository, stream, key, res)
@@ -165,22 +162,15 @@ func (s *Controller) deliveryRouteDecision(repository *trace.Repository, stream 
 	return intake.GateDecision{}, nil
 }
 
-func (s *Controller) deliveryRouteState(ctx context.Context, repository *trace.Repository, cfg *config.Config, stream config.WorkstreamID, push Push, report FinalReport, review trace.Document) (string, []jev.Source, error) {
-	docs, err := trace.DocumentsByID(repository, stream, plan.SpecDocument)
-	if err != nil {
-		return "", nil, err
+func (s *Controller) deliveryRouteState(ctx context.Context, repository *trace.Repository, cfg *config.Config, stream config.WorkstreamID, push Push, report FinalReport, review trace.Document, options []jev.DecisionOption) (string, []jev.Source, error) {
+	p, api := s.PresentDelivery(ctx, repository.Project(), stream, repository)
+	if api != nil {
+		return "", nil, fmt.Errorf("%w: cannot collect the publication proposal: %s", decisioncontext.ErrIncomplete, api.Message)
 	}
-	var spec trace.Document
-	for _, d := range docs {
-		if d.ID == plan.SpecDocument && d.Revision == report.Spec {
-			spec = d
-		}
+	if p.Report.Review != push.Review || p.Report.Commit != push.Reviewed || p.ReviewRevision != review.Revision {
+		return "", nil, fmt.Errorf("%w: the final review changed since gate collection", decisioncontext.ErrIncomplete)
 	}
-	title, err := WorkstreamTitle(repository, stream, spec, trace.Document{})
-	if err != nil {
-		return "", nil, err
-	}
-	checks, err := PresentChecks(repository, stream, push.Review, push.Reviewed)
+	sections, err := s.DecisionEvidence(ctx, repository, stream, p)
 	if err != nil {
 		return "", nil, err
 	}
@@ -188,38 +178,23 @@ func (s *Controller) deliveryRouteState(ctx context.Context, repository *trace.R
 	if err != nil {
 		return "", nil, err
 	}
-	var b strings.Builder
-	intake.GateSection(&b, "Decision", fmt.Sprintf("Workstream %s of the project %s is finished and its delivery is clean: the final review left nothing blocking, checks passed on the pushed commit and nothing waits to merge before it. Choose how it is delivered. Landing moves the base branch %s of %s to the checked commit by a fast-forward; the pull request route marks the existing draft pull request ready for review. No code is shown here.", stream, repository.Project(), cfg.Project.BaseBranch, cfg.Project.Upstream), 0)
-	intake.GateSection(&b, "Spec summary", title+"\n"+SpecSummary(spec.Content), maxRouteSummary)
-	intake.GateSection(&b, "Final review report", routeReport(report), maxRouteReport)
-	intake.GateSection(&b, "Check results", routeChecks(checks), 0)
-	intake.GateSection(&b, "Size of the change and the areas it touches", size, 0)
-	return b.String(), []jev.Source{{Kind: "final-review", ID: FinalReportDocument, Revision: review.Revision}, {Kind: "spec", ID: plan.SpecDocument, Revision: report.Spec}}, nil
-}
-
-func routeReport(r FinalReport) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Final review %d of commit %s.\n", r.Review, r.Commit)
-	if text := strings.TrimSpace(r.Summary); text != "" {
-		b.WriteString(text + "\n")
+	sections = append(sections, decisioncontext.Section{Label: "Size of the change and the areas it touches",
+		Source:   decisioncontext.Source{Kind: "change-size", ID: report.Upstream.Commit + ".." + push.Reviewed},
+		Required: true, Availability: decisioncontext.Available, Content: size,
+		Detail: "Derived from the diff of the reviewed base and reviewed commit. No code is supplied."})
+	planned, err := repository.Planned(stream)
+	if err != nil {
+		return "", nil, err
 	}
-	for _, c := range r.Criteria {
-		switch {
-		case c.Gap != "":
-			fmt.Fprintf(&b, "- Criterion %s is not served: %s\n", c.Criterion, c.Gap)
-		case c.Evidence != "":
-			fmt.Fprintf(&b, "- Criterion %s is served: %s\n", c.Criterion, c.Evidence)
-		default:
-			fmt.Fprintf(&b, "- Criterion %s\n", c.Criterion)
-		}
-	}
-	if len(r.Findings) == 0 {
-		b.WriteString("No findings.\n")
-	}
-	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "- Finding (%s): %s\n", f.Severity, f.Describe())
-	}
-	return b.String()
+	req, _, err := jev.ComposeDecision(s.Current().Jev.Model, jev.DecisionRequest{Kind: jev.KindDeliveryRoute, Options: options}, decisioncontext.Input{
+		Purpose:   fmt.Sprintf("Choose the delivery route for final review %d, reviewed commit %s and signed pushed commit %s of workstream %s.", report.Review, push.Reviewed, push.Commit, stream),
+		Authority: decisioncontext.DecisionAuthority(planned),
+		Criteria: []string{"The existing service gate requires a clean delivery: no blocking findings, passing checks on this push, an upstream base and no unresolved publication or merge-order dependency. It rechecks eligibility when applying the pick.",
+			"Land only when the review, governing constraints and size of the change support direct delivery without a person's review. Choose pull-request when a person should review first; defer on substantive uncertainty.",
+			"The supplied proposal is the exact title, description, style and messages for publication or fallback to the pull request. Neither route waives owner controls or publication restrictions."},
+		Sections: sections,
+	})
+	return req.State, req.Sources, err
 }
 
 func routeChecks(c *DeliveryChecks) string {
@@ -256,7 +231,10 @@ func (s *Controller) changeSize(ctx context.Context, repository *trace.Repositor
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d files changed, %d lines added and %d removed.\n", len(files), added, removed)
 	entities, err := kb.Load(repository)
-	if err != nil || len(entities.Entities) == 0 {
+	if err != nil {
+		return "", fmt.Errorf("cannot read the entity map for change size: %w", err)
+	}
+	if len(entities.Entities) == 0 {
 		b.WriteString("The project's entity map names no areas for the change.\n")
 		return b.String(), nil
 	}
@@ -272,9 +250,7 @@ func (s *Controller) changeSize(ctx context.Context, repository *trace.Repositor
 		names = append(names, id)
 	}
 	slices.Sort(names)
-	if len(names) > maxRouteAreas {
-		names = names[:maxRouteAreas]
-	}
+
 	for _, id := range names {
 		fmt.Fprintf(&b, "- %s: %d files\n", id, counts[id])
 	}
@@ -325,6 +301,9 @@ func (s *Controller) applyDeliveryRoute(ctx context.Context, repository *trace.R
 			return s.applyLand(ctx, repository, stream, decider)
 		}
 		return nil
+	}
+	if err := s.routeProposalCurrent(ctx, repository, stream, res.Judgment); err != nil {
+		return &APIError{Code: Conflict, Message: err.Error()}
 	}
 	if res.Pick == RouteLand {
 		return s.applyLand(ctx, repository, stream, decider)

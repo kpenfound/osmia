@@ -9,6 +9,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/questions"
@@ -21,13 +22,6 @@ import (
 // Jev's judgment of it is pending or its confident pick is not yet applied. A
 // gate whose judgment cannot finish within it goes to the owner as it is.
 const GateHold = 10 * time.Minute
-
-const (
-	maxGateSpec    = 24 << 10
-	maxGatePlan    = 16 << 10
-	maxGateCharter = 8 << 10
-	maxGateText    = 2 << 10
-)
 
 const escalateOption = "escalate"
 
@@ -209,40 +203,6 @@ func documentAt(repository *trace.Repository, stream config.WorkstreamID, id str
 	return "", false
 }
 
-func dissentText(entries []shed.Entry) string {
-	var b strings.Builder
-	for _, e := range entries {
-		weight := "advisory"
-		if e.Blocking {
-			weight = "blocking"
-		}
-		about := ""
-		if e.Part != "" {
-			about = " on " + e.Part
-		}
-		fmt.Fprintf(&b, "- %s (%s, %s, by %s in round %d%s, against %s)", e.ID, e.Kind, weight, e.Member, e.Round, about, e.Revision)
-		switch {
-		case e.Disposition != "":
-			who := "the owner"
-			if e.By != "" {
-				who = "the manager"
-			}
-			fmt.Fprintf(&b, " %s by %s", e.Disposition, who)
-		case e.Escalated:
-			b.WriteString(" escalated to the owner")
-		}
-		fmt.Fprintf(&b, ": %s", limitText(e.Argument, maxGateText))
-		if e.Note != "" {
-			fmt.Fprintf(&b, " Note: %s", limitText(e.Note, maxGateText))
-		}
-		if e.Escalation != "" {
-			fmt.Fprintf(&b, " Manager's escalation: %s", limitText(e.Escalation, maxGateText))
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
 func limitText(text string, limit int) string {
 	text = strings.TrimSpace(text)
 	if len(text) <= limit {
@@ -253,17 +213,6 @@ func limitText(text string, limit int) string {
 		cut--
 	}
 	return text[:cut] + " [truncated]"
-}
-
-func (s *Controller) charterText(ctx context.Context, project config.ProjectID) string {
-	if s.LoadCharter == nil {
-		return ""
-	}
-	doc, _, err := s.LoadCharter(ctx, project)
-	if err != nil {
-		return ""
-	}
-	return doc.Content
 }
 
 func (s *Controller) ratificationGate(repository *trace.Repository, stream config.WorkstreamID, e InboxEntry) (*Gate, error) {
@@ -283,30 +232,71 @@ func (s *Controller) ratificationGate(repository *trace.Repository, stream confi
 	project := repository.Project()
 	g := &Gate{Kind: jev.KindRatification, Project: project, Stream: stream, Key: jev.RatificationKey(packet.Round, packet.Revision.Spec, packet.Revision.Plan),
 		Label: fmt.Sprintf("the ratification of %s of workstream %s", packet.Revision, stream), Cause: shed.PacketDocumentID(packet.Round), Reached: doc.At,
-		Options: []jev.DecisionOption{{Name: "ratify", Description: "Ratify the spec and plan as drafted: the workstream is sealed and built."}}}
+		Options: []jev.DecisionOption{{Name: "ratify", Description: "Ratify these pinned spec and plan revisions as fitting the recorded owner intent and applicable authority; seal them and build the workstream."}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("The ratification gate of workstream %s. The only decision offered is to ratify %s, which seals the spec and the plan and builds the workstream. Anything else about the draft is the owner's.", stream, packet.Revision), 0)
-		GateSection(&b, "Card", e.Question+"\nBlocked: "+e.Blocked, 0)
-		GateSection(&b, "Manager's recommendation", packet.Recommendation, 0)
-		entries, err := Dissent(repository, stream)
+		sections, err := OwnerIntentEvidence(repository, stream)
 		if err != nil {
 			return "", nil, err
 		}
-		if len(entries) == 0 {
-			GateSection(&b, "Dissent", "No objection stands.", 0)
-		} else {
-			GateSection(&b, "Dissent that stands", dissentText(entries), 0)
+		authority, err := s.AuthorityEvidence(ctx, repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		if spec, ok := documentAt(repository, stream, plan.SpecDocument, packet.Revision.Spec); ok {
-			GateSection(&b, fmt.Sprintf("Spec (revision %d)", packet.Revision.Spec), spec, maxGateSpec)
+		sections = append(sections, authority...)
+		dissent, err := DissentEvidence(repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		if graph, ok := documentAt(repository, stream, plan.PlanDocument, packet.Revision.Plan); ok {
-			GateSection(&b, fmt.Sprintf("Plan (revision %d)", packet.Revision.Plan), graph, maxGatePlan)
+		sections = append(sections, dissent...)
+		packetEvidence := evidence("Pinned ratification packet", "packet", doc)
+		packetEvidence.Detail = "The packet pins the proposal revisions. Its recommendation is advice, not independent owner authorization. Current dissent dispositions are collected separately."
+		sections = append(sections, packetEvidence)
+		docs, err := trace.Read[trace.Document](repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), []jev.Source{{Kind: "packet", ID: shed.PacketDocumentID(packet.Round), Revision: doc.Revision},
-			{Kind: "spec", ID: plan.SpecDocument, Revision: packet.Revision.Spec}, {Kind: "plan", ID: plan.PlanDocument, Revision: packet.Revision.Plan}}, nil
+		for _, pin := range []struct {
+			id       string
+			revision int
+		}{{plan.SpecDocument, packet.Revision.Spec}, {plan.PlanDocument, packet.Revision.Plan}} {
+			section := decisioncontext.Section{Label: "Pinned proposal " + pin.id,
+				Source:   decisioncontext.Source{Kind: pin.id, ID: pin.id, Revision: pin.revision},
+				Required: true, Availability: decisioncontext.Missing, Detail: "The exact packet-pinned revision is required; a latest draft cannot replace it."}
+			if pin.revision == 0 {
+				kind, err := StreamKind(repository, stream)
+				if err != nil {
+					return "", nil, err
+				}
+				if pin.id == plan.PlanDocument && !kind.Documents.Planned() {
+					section.Availability = decisioncontext.Inapplicable
+					section.Detail = "This workstream kind ratifies a spec without a plan."
+				} else {
+					section.Detail = "The packet has no required proposal revision. Recover a packet with the required proposal."
+				}
+			} else {
+				for _, d := range docs {
+					if d.ID == pin.id && d.Revision == pin.revision {
+						section = evidence(section.Label, pin.id, d)
+						break
+					}
+				}
+			}
+			sections = append(sections, section)
+		}
+		req, _, err := jev.ComposeDecision(s.Current().Jev.Model, jev.DecisionRequest{Kind: g.Kind, Options: g.Options}, decisioncontext.Input{
+			Purpose:   fmt.Sprintf("Decide whether to ratify %s of workstream %s against independently recorded intent.", packet.Revision, stream),
+			Authority: decisioncontext.DecisionAuthority(true),
+			Criteria: []string{
+				"Compare the pinned proposal documents with the immutable owner intent baseline. The handed brief wins over any conflicting attached transcript.",
+				"Assess intent departures, applicable charter constraints, current rulings and explicit holds. Ratification does not lift a pause. It does not authorize an exception or lift any other owner control.",
+				"Distinguish advisory engineering disagreement, resolved or dismissed concerns and unresolved binding objections using their current dispositions and reasons.",
+				"Choose ratify only when the evidence supports fit to recorded intent and authority. Defer substantive uncertainty or unresolved binding issues through the existing owner path.",
+			}, Sections: sections,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		return req.State, req.Sources, nil
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != "ratify" {
@@ -389,19 +379,24 @@ func (s *Controller) objectionGates(repository *trace.Repository, stream config.
 				{Name: string(shed.Dismissed), Description: "Dismiss the objection: it is settled, blocks no longer and is kept as the recorded disposition."},
 				{Name: string(shed.Overruled), Description: "Overrule the objection: proceed in spite of it; it blocks no longer and is kept as the recorded disposition."}}}
 		g.State = func(ctx context.Context) (string, []jev.Source, error) {
-			var b strings.Builder
-			GateSection(&b, "Decision", fmt.Sprintf("Objection %s of workstream %s blocks ratification and %s. Choose how the owner disposes of it: dismiss it, or overrule it and proceed. Sustaining it needs the owner's own words and is not offered here.", entry.ID, stream, why), 0)
-			GateSection(&b, "The objection", dissentText([]shed.Entry{entry}), 0)
-			GateSection(&b, "Dissent that stands", dissentText(entries), 0)
-			if packet, doc, found, err := shed.LatestPacket(repository, stream); err == nil && found {
-				GateSection(&b, "Ratification packet", fmt.Sprintf("Round %d, %s. %s\nManager's recommendation: %s", packet.Round, packet.Revision, packet.Conclusion, packet.Recommendation), 0)
-				if spec, ok := documentAt(repository, stream, plan.SpecDocument, packet.Revision.Spec); ok {
-					GateSection(&b, fmt.Sprintf("Spec (revision %d)", packet.Revision.Spec), spec, maxGateSpec)
-				}
-				GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-				return b.String(), []jev.Source{{Kind: "packet", ID: shed.PacketDocumentID(packet.Round), Revision: doc.Revision}, {Kind: "manager-decisions", ID: shed.ManagerDocumentID(round)}}, nil
+			sections, err := s.packetObjectionEvidence(ctx, repository, stream, entry)
+			if err != nil {
+				return "", nil, err
 			}
-			return b.String(), []jev.Source{{Kind: "manager-decisions", ID: shed.ManagerDocumentID(round)}}, nil
+			req, _, err := jev.ComposeDecision(s.Current().Jev.Model, jev.DecisionRequest{Kind: g.Kind, Options: g.Options}, decisioncontext.Input{
+				Purpose:   fmt.Sprintf("Dispose of objection %s of workstream %s because %s.", entry.ID, stream, why),
+				Authority: decisioncontext.DecisionAuthority(true),
+				Criteria: []string{
+					"Evaluate the selected objection against the pinned proposal, independent owner intent, applicable charter and current rulings and holds.",
+					"Dismiss only when the supplied evidence settles the objection. Overrule means proceeding despite it through the existing delegated disposition path; it does not change project membership, lift holds or amend charters.",
+					"Current blocking force and original authority are distinct. Advisory engineering disagreement does not require unanimity; resolved concerns retain their disposition and reasons.",
+					"Sustaining an objection needs the owner's own words and is not offered. Leave substantive uncertainty to the existing owner path.",
+				}, Sections: sections,
+			})
+			if err != nil {
+				return "", nil, err
+			}
+			return req.State, req.Sources, nil
 		}
 		g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 			disposition := shed.Disposition(res.Pick)
@@ -517,21 +512,24 @@ func (s *Controller) amendmentGate(repository *trace.Repository, stream config.W
 			{Name: AmendmentApprove, Description: "Approve the amendment: the spec and plan are versioned and resealed, and the unit that asked resumes."},
 			{Name: AmendmentReject, Description: "Decline the amendment: the sealed spec and plan stay in force and the requester is told."}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("Amendment %s of workstream %s changes the approved intent, so it is the owner's to approve or decline. Rounds of further debate and overruling objections are the owner's, not offered here.", id, stream), 0)
-		GateSection(&b, "Card", e.Question+"\nBlocked: "+e.Blocked, 0)
-		GateSection(&b, "Request", fmt.Sprintf("Requested by %s (%s). Citations: %s\nChange: %s\nReason: %s", trace.DisplayRole(c.Request.Requester.ID), trace.DisplayRole(c.Request.Role), strings.Join(c.Request.Citations, ", "), c.Request.Change, c.Request.Reason), 0)
-		GateSection(&b, "Manager's recommendation", e.Recommendation, 0)
-		if len(entries) == 0 {
-			GateSection(&b, "Dissent", "No objection stands.", 0)
-		} else {
-			GateSection(&b, "Dissent that stands", dissentText(entries), 0)
+		sections, err := s.amendmentEvidence(ctx, repository, stream, c, current)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "Sealed spec", sealed, maxGateSpec)
-		GateSection(&b, "Proposed spec", c.Spec.Content, maxGateSpec)
-		GateSection(&b, "Proposed plan", c.Plan.Content, maxGatePlan)
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), []jev.Source{{Kind: "amendment-packet", ID: c.Packet.ID, Revision: c.Packet.Revision}, {Kind: "amendment", ID: c.Request.ID, Revision: c.Request.Revision}}, nil
+		req, _, err := jev.ComposeDecision(s.Current().Jev.Model, jev.DecisionRequest{Kind: g.Kind, Options: g.Options}, decisioncontext.Input{
+			Purpose:   fmt.Sprintf("Approve or decline the proposed change to approved intent in amendment %s of workstream %s.", id, stream),
+			Authority: decisioncontext.DecisionAuthority(true),
+			Criteria: []string{
+				"This decision authorizes a change to approved intent. Compare the exact governing sealed spec and plan with the proposed revisions, independently of the request and its recommendation.",
+				"Approve only when the evidence supports the proposed intent change under applicable authority, owner rulings and holds. Approval versions and reseals these proposals; rejection keeps the governing baseline.",
+				"Advisory engineering disagreement does not require unanimity. Unresolved binding concerns cannot be overruled by approval; further debate and overruling objections require the owner's existing path.",
+				"Do not infer authorization from missing evidence or a recommendation. Leave substantive uncertainty to the existing fallback or owner path.",
+			}, Sections: sections,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		return req.State, req.Sources, nil
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != AmendmentApprove && res.Pick != AmendmentReject {
@@ -609,14 +607,6 @@ func TextOptions(texts []string) []jev.DecisionOption {
 	return options
 }
 
-func charterConflicts(e trace.InboxEntry) []string {
-	var out []string
-	for _, q := range e.Questions {
-		out = append(out, q.Asked.CharterConflict...)
-	}
-	return out
-}
-
 func (s *Controller) escalationGate(repository *trace.Repository, e trace.InboxEntry, view InboxEntry) (*Gate, *jev.Result, error) {
 	if e.Hold != "" || len(e.Questions) == 0 || e.Questions[0].Asked.ID == "" {
 		return nil, nil, nil
@@ -645,37 +635,16 @@ func (s *Controller) escalationGate(repository *trace.Repository, e trace.InboxE
 		return nil, nil, nil
 	}
 	first := e.Questions[0].Asked
-	project := repository.Project()
+	project := first.Project
 	number := e.Number
 	g := &Gate{Kind: kind, Project: project, Stream: first.Workstream, Key: jev.QuestionKey(first.ID),
 		Label: fmt.Sprintf("inbox entry %d of workstream %s", number, first.Workstream), Cause: fmt.Sprintf("escalation-%d", number), Reached: e.EscalatedAt, Options: options}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("The manager escalated inbox entry %d to the owner. Choose the option the owner would choose; the option is the owner's ruling.", number), 0)
-		switch kind {
-		case jev.KindCharterConflict:
-			GateSection(&b, "Charter conflict", "The question reports a conflict between the charters of the projects it touches: "+strings.Join(charterConflicts(e), "; "), 0)
-		case jev.KindArchitectEscalation:
-			GateSection(&b, "Asked by the architect", "The architect drafting the feature raised this question, such as the judgment that a selected project needs no change.", 0)
+		sections, err := s.escalationEvidence(ctx, repository, e)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "Question", view.Question, 0)
-		GateSection(&b, "What waits", view.Blocked, 0)
-		GateSection(&b, "Section in tension", e.Section, 0)
-		GateSection(&b, "The tension", e.Conflict, 0)
-		var asked strings.Builder
-		var sources []jev.Source
-		for _, q := range e.Questions {
-			fmt.Fprintf(&asked, "- Question %s, asked by %s", q.Asked.ID, q.Asked.AskedBy.ID)
-			if q.Asked.Unit != "" {
-				fmt.Fprintf(&asked, " for unit %s", q.Asked.Unit)
-			}
-			fmt.Fprintf(&asked, ": %s\n", limitText(q.Asked.Question, maxGateText))
-			sources = append(sources, jev.Source{Kind: "question", ID: q.Asked.ID, Revision: q.Latest.Revision})
-		}
-		GateSection(&b, "Questions as the askers put them", asked.String(), 0)
-		GateSection(&b, "Manager's recommendation", e.Recommendation, 0)
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), sources, nil
+		return s.composeEscalation(repository, g, fmt.Sprintf("Decide inbox entry %d using only the manager-written options. The selected text becomes the ruling. Original questions, blocked work and the manager's explanation are recorded in the escalation evidence.", number), sections)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		text := ""

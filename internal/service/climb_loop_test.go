@@ -354,7 +354,8 @@ func (c *climbFixture) engineHold(t *testing.T) {
 func climbStopFixture(t *testing.T, script func(jevfixture.Ask) jevfixture.Reply) (*Service, *trace.Repository, *jevfixture.Transitions, trace.WorkflowState) {
 	t.Helper()
 	p := &jevfixture.Transitions{Script: script}
-	opts := transitionFixture(t)
+	opts := transitionFixtureAt(t, fixturekit.DemoStart)
+	opts.Reconciliation.Now = (&fixturekit.DemoClock{At: fixturekit.DemoStart.Add(2 * time.Hour)}).Now
 	withTopLevel(t, opts, gateJevConfig(gateKey(t, true)))
 	opts.JevProvider = p.Factory()
 	s, _ := start(t, opts)
@@ -371,7 +372,7 @@ func climbStopFixture(t *testing.T, script func(jevfixture.Ask) jevfixture.Reply
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: trace.ClimbApprovalID, Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, At: fixturekit.DemoStart, Actor: fixturekit.OwnerActor, Cause: "fixture"}, Path: trace.ClimbApprovalPath, Content: string(approval) + "\n"}}))
 	for n := 1; n <= 2; n++ {
-		fixturekit.Must(t, climb.RecordAttempt(ctx, repo, fixturekit.Stream, climb.Attempt{Number: n, Parent: "parent", Best: 100, Hypothesis: "idea", Outcome: climb.OutcomeDiscarded, Cause: climb.CauseNoImprovement, Reason: "short", StartedAt: fixturekit.DemoStart, FinishedAt: fixturekit.DemoStart}))
+		fixturekit.Must(t, climb.RecordAttempt(ctx, repo, fixturekit.Stream, climb.Attempt{Number: n, Parent: "parent", Best: 100, Hypothesis: "idea", Outcome: climb.OutcomeDiscarded, Cause: climb.CauseNoImprovement, Reason: "short", StartedAt: fixturekit.DemoStart.Add(time.Duration(n-1) * time.Hour), FinishedAt: fixturekit.DemoStart.Add(time.Duration(n) * time.Hour)}))
 	}
 	state, err := climb.ReadInner(repo, fixturekit.Stream)
 	fixturekit.Must(t, err)
@@ -391,6 +392,13 @@ func TestAPlateauStopMayBeContinuedByJevAtItsBarButABudgetStopMayNot(t *testing.
 		fixturekit.Must(t, err)
 		if out != climb.StopContinue || len(p.TransitionRequests()) != 1 {
 			t.Fatalf("outcome %q after %d requests to Jev", out, len(p.TransitionRequests()))
+		}
+		body, err := json.Marshal(p.TransitionRequests()[0].State)
+		fixturekit.Must(t, err)
+		for _, fact := range []string{"attempts_in_epoch", "attempts_in_other_epochs_omitted", "epoch", "baseline", "climb-attempt", "protected"} {
+			if !strings.Contains(string(body), fact) {
+				t.Fatalf("climb evidence lacks %s: %s", fact, body)
+			}
 		}
 		if inner, _ := climb.ReadInner(repo, fixturekit.Stream); inner.Value != climb.InnerClimbing {
 			t.Fatalf("inner state %q", inner.Value)
@@ -453,13 +461,31 @@ func TestARecordedClimbAttemptCountsAsLoopGuardProgress(t *testing.T) {
 	}
 }
 
+func TestALaterOwnerActionRemainsLoopGuardProgressAfterRecordingAnEarlierClimbAttempt(t *testing.T) {
+	t.Parallel()
+	_, repo, _, state := climbStopFixture(t, nil)
+	ownerAt := fixturekit.DemoStart.Add(4 * time.Hour)
+	_, err := repo.Transact(context.Background(), trace.Transaction{ExpectedVersion: state.Version, Transition: trace.Transition{
+		Header:  trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "owner-climb-direction", Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, At: ownerAt, Actor: fixturekit.OwnerActor, Cause: "owner-direction"},
+		Subject: climb.InnerSubject, From: state.Value, To: state.Value, Reason: "Keep the protected corpus unchanged.",
+	}})
+	fixturekit.Must(t, err)
+	attemptAt := fixturekit.DemoStart.Add(3 * time.Hour)
+	fixturekit.Must(t, climb.RecordAttempt(context.Background(), repo, fixturekit.Stream, climb.Attempt{Number: 3, Parent: "parent", Best: 100, Hypothesis: "idea", Outcome: climb.OutcomeDiscarded, Cause: climb.CauseNoCandidate, Reason: "none", StartedAt: attemptAt, FinishedAt: attemptAt}))
+	since, what, err := lastProgress(repo, fixturekit.Stream)
+	fixturekit.Must(t, err)
+	if !since.Equal(ownerAt) || what != "an owner action" {
+		t.Fatalf("last progress %s: %s", since, what)
+	}
+}
+
 func TestTheManagerConcludesAClimbAndItsProgressIsInTheManagersStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, repo, _, state := climbStopFixture(t, nil)
 	spec, err := climb.Parse([]byte(climbLoopSpec), climb.Defaults{})
 	fixturekit.Must(t, err)
-	text, err := climbProgressText(repo, fixturekit.Stream, spec, fixturekit.DemoStart.Add(time.Hour))
+	text, err := climbProgressText(repo, fixturekit.Stream, spec, s.now())
 	fixturekit.Must(t, err)
 	for _, want := range []string{"The climb is climbing.", "2 attempts recorded, 0 kept.", "Attempts: 2 of 3 allowed."} {
 		if !strings.Contains(text, want) {

@@ -66,10 +66,21 @@ type stallFixture struct {
 
 func newStallFixture(t *testing.T, loop string, p *jevfixture.Transitions) *stallFixture {
 	t.Helper()
+	return newStallFixtureWithIntent(t, loop, p, true)
+}
+
+func newStallFixtureWithIntent(t *testing.T, loop string, p *jevfixture.Transitions, withIntent bool) *stallFixture {
+	t.Helper()
 	ctx := context.Background()
 	key := gateKey(t, true)
 	opts, cfg, repo := activityFixture(t)
 	fixturekit.Must(t, repo.CreateWorkstream(ctx, fixturekit.Stream, fixturekit.DemoStart, ownerActor))
+	if withIntent {
+		fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{
+			Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, At: fixturekit.DemoStart, Actor: ownerActor, Cause: "fixture"},
+			Path:   "handed/stdin", Content: "Keep uploads resumable and preserve the widget protocol.",
+		}}))
+	}
 	fixturekit.Must(t, repo.Close())
 	clock := &fixturekit.FixedClock{At: fixturekit.DemoStart}
 	opts.Reconciliation.Now = clock.Now
@@ -164,6 +175,7 @@ func TestStallWatchdogRaisesOneStalledExitPerStall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newStallFixture(t, "", nil)
+	f.sealWorkstream(t, "# Spec\n", "")
 	w := f.watch("45m")
 
 	f.clock.QuietFor(44 * time.Minute)
@@ -421,6 +433,7 @@ func TestAnUnresolvedHoldBecomesAStallAfterTheWindow(t *testing.T) {
 		return r
 	}}
 	f := newStallFixture(t, "", p)
+	f.sealWorkstream(t, "# Spec\n", "")
 	w := f.watch("45m")
 	f.clock.QuietFor(46 * time.Minute)
 	first := f.pass(t, w)[execution.TriggerStalled]
@@ -511,6 +524,7 @@ func TestAStallHeldAgainAndAgainEndsOnTheRecoveryCard(t *testing.T) {
 		return r
 	}}
 	f := newStallFixture(t, "", p)
+	f.sealWorkstream(t, "# Spec\n", "")
 	w := f.watch("45m")
 	round := func(at time.Duration) map[string]router.Exit {
 		t.Helper()

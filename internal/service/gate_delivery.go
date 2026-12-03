@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
@@ -38,34 +38,45 @@ func (s *Service) deliveryGate(ctx context.Context, repository *trace.Repository
 	case accept:
 		label = "Accept findings and mark ready for review"
 	}
+	effect := ": publish exactly the presented title, description, style and messages and mark the pull request ready for review."
+	if p.DraftPullRequest {
+		label = "Approve delivery as a draft"
+		if accept {
+			label = "Accept findings and approve delivery as a draft"
+		}
+		effect = ": publish exactly the presented title, description, style and messages; keep the pull request a draft until its merge-order dependencies have merged. Checks, final review and fresh delivery approval are required to mark it ready."
+	}
 	project := repository.Project()
 	g := &intake.Gate{Kind: jev.KindDeliveryApproval, Project: project, Stream: stream, Key: jev.DeliveryKey(review, revision, commit, draft),
 		Label: fmt.Sprintf("the delivery of final review %d of workstream %s", review, stream), Cause: delivery.FinalReportDocument, Reached: e.OpenedAt,
-		Options: []jev.DecisionOption{{Name: "approve", Description: label + ": the pull request gets the presented title and description and is marked ready for review."}}}
+		Options: []jev.DecisionOption{{Name: "approve", Description: label + effect}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		intake.GateSection(&b, "Decision", fmt.Sprintf("The %s card of workstream %s. The only decision offered is to approve it exactly as presented; editing the description, waiting or repairing the findings is the owner's.", label, stream), 0)
-		intake.GateSection(&b, "Card", e.Question+"\nBlocked: "+e.Blocked, 0)
-		intake.GateSection(&b, "Final review", finalReviewText(p.Report), 0)
-		if p.Checks != nil {
-			intake.GateSection(&b, "Checks", p.Checks.Summary, 0)
+		current, api := s.delivery().PresentDelivery(ctx, project, stream, repository)
+		if api != nil {
+			return "", nil, fmt.Errorf("%w: cannot collect delivery evidence: %s", decisioncontext.ErrIncomplete, api.Message)
 		}
-		if p.Brief != nil {
-			brief := p.Brief.Text
-			if len(p.Brief.BeforeYouShip) > 0 {
-				brief += "\nBefore you ship:\n- " + strings.Join(p.Brief.BeforeYouShip, "\n- ")
-			}
-			intake.GateSection(&b, "Manager's delivery brief", brief, 8<<10)
+		if current.Report.Review != review || current.ReviewRevision != revision || current.Report.Commit != commit || current.DraftHash != draft {
+			return "", nil, fmt.Errorf("%w: the final review or publication proposal changed; read the current presentation", decisioncontext.ErrIncomplete)
 		}
-		intake.GateSection(&b, "Title", p.Title, 0)
-		intake.GateSection(&b, "Description", p.Draft, 8<<10)
-		if p.DraftPullRequest {
-			intake.GateSection(&b, "Merge order", "Approving leaves the pull request a draft until its merge-order dependency has merged.", 0)
+		sections, err := s.delivery().DecisionEvidence(ctx, repository, stream, current)
+		if err != nil {
+			return "", nil, err
 		}
-		if doc, _, err := s.loadCharter(ctx, project); err == nil {
-			intake.GateSection(&b, "Charter", doc.Content, 8<<10)
+		sections = append(sections, decisioncontext.Section{Label: "Offered delivery action", Source: decisioncontext.Source{Kind: "delivery-card", ID: g.Key, Revision: revision},
+			Required: true, Availability: decisioncontext.Available, Content: fmt.Sprintf("%s\n%s\nBlocked: %s\nAccept blocking findings: %t", label, e.Question, e.Blocked, accept)})
+		planned, err := repository.Planned(stream)
+		if err != nil {
+			return "", nil, err
 		}
-		return b.String(), []jev.Source{{Kind: "final-review", ID: delivery.FinalReportDocument, Revision: revision}}, nil
+		req, _, err := jev.ComposeDecision(s.current().Jev.Model, jev.DecisionRequest{Kind: g.Kind, Options: g.Options}, decisioncontext.Input{
+			Purpose:   "Decide whether the exact presented delivery proposal is supported by the recorded intent, review, check evidence and publication controls.",
+			Authority: decisioncontext.DecisionAuthority(planned),
+			Criteria: []string{"Approve only when the complete proposal is within recorded intent and applicable authority; substantive uncertainty stays with the owner.",
+				"Review findings, failed or incomplete checks, before-you-ship instructions and dependency restrictions require explicit consideration. A delivery approval does not waive owner holds or publication safeguards.",
+				"Approval accepts the offered action with exactly the supplied title, description, style and messages. Editing, waiting or requesting repairs remains with the owner."},
+			Sections: sections,
+		})
+		return req.State, req.Sources, err
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != "approve" {
@@ -85,13 +96,4 @@ func (s *Service) deliveryGate(ctx context.Context, repository *trace.Repository
 		return intake.GateDecision{Recorded: true, ByJev: approval.DecidedBy == trace.DecidedByJev}, nil
 	}
 	return g, nil
-}
-
-func finalReviewText(r FinalReport) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Final review %d of commit %s. %s\n", r.Review, r.Commit, strings.TrimSpace(r.Summary))
-	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "- %s: %s\n", f.Severity, f.Describe())
-	}
-	return b.String()
 }

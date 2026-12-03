@@ -17,6 +17,7 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
+	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
@@ -100,6 +101,19 @@ func TestMasonDoneMovesTheUnitToReviewing(t *testing.T) {
 	f.AwaitUnit(t, stream, "resume", intake.UnitReviewing)
 
 	f.AwaitUnit(t, stream, "dedupe", intake.UnitReviewing)
+	routed := 0
+	for _, rec := range journey.RouteRecords(t, f.Repository(), stream) {
+		if rec.Trigger != execution.TriggerMasonDone {
+			continue
+		}
+		routed++
+		if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Target != execution.UnitChecking || rec.Default != execution.UnitChecking || rec.DecidedBy != trace.DecidedByCode || rec.Authority != "" {
+			t.Fatalf("mason report route: %+v", rec)
+		}
+	}
+	if routed != 2 {
+		t.Fatalf("mason report routes: %d, want one for each unit", routed)
+	}
 	masons.Check(t)
 	f.CheckUnits(t, stream, []api.UnitStatus{{Unit: "resume", State: intake.UnitReviewing, Card: &intakefixture.ExampleCard}, {Unit: "dedupe", State: intake.UnitReviewing, Card: &intakefixture.ExampleCard}})
 

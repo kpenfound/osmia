@@ -452,6 +452,14 @@ func TestJevLandsACleanWorkstreamThroughTheRunningService(t *testing.T) {
 	if n := routeDecisions(p); n != 1 {
 		t.Fatalf("Jev was asked %d times", n)
 	}
+	for _, request := range p.Decisions() {
+		if options := jevfixture.Options(request); len(options) == 3 && options[0] == "land" {
+			state, _ := request.State.(string)
+			if !strings.Contains(state, fixturekit.HandedDesign) {
+				t.Fatal("the delivery judgment lacks the recorded owner intent")
+			}
+		}
+	}
 	w.requireNoCards()
 }
 
@@ -507,15 +515,16 @@ func TestARefusedLandingFallsBackToTheDraftWithoutAnOwnerCard(t *testing.T) {
 	if _, found := w.landed(); found {
 		t.Fatal("a landing is recorded though the push was refused")
 	}
-	notices, err := w.repository().Outbox(w.stream)
-	fixturekit.Must(t, err)
-	said := false
-	for _, n := range notices {
-		said = said || strings.Contains(n.Event.Body, "delivered without landing") && strings.Contains(n.Event.Body, "Protected branch")
-	}
-	if !said {
-		t.Fatalf("no notice says why the workstream did not land: %+v", notices)
-	}
+	w.await("the notice explaining the refused landing", 0, func() bool {
+		notices, err := w.repository().Outbox(w.stream)
+		fixturekit.Must(t, err)
+		for _, n := range notices {
+			if strings.Contains(n.Event.Body, "delivered without landing") && strings.Contains(n.Event.Body, "Protected branch") {
+				return true
+			}
+		}
+		return false
+	})
 	key := jev.DeliveryRouteKey(w.stream, push.Review, push.Commit)
 	res, err := jev.Recorded(w.repository(), w.stream, jev.KindDeliveryRoute, key)
 	fixturekit.Must(t, err)

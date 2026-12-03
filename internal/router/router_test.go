@@ -104,8 +104,8 @@ func TestTheRequestCarriesTheNarrowQuestions(t *testing.T) {
 	state, _ := request(t, f.provider, 0)
 	raw, _ := json.Marshal(reqs[0].State)
 	body, _ := reqs[0].Body("jev-test")
-	if len(body) >= jev.MaxDecisionBytes || strings.Contains(string(raw), "```") || strings.Contains(string(raw), "panic(1)") {
-		t.Fatalf("the request holds code or is %d bytes: %s", len(body), raw)
+	if len(body) >= 64<<10 || !strings.Contains(string(raw), "```") || !strings.Contains(string(raw), "panic(1)") {
+		t.Fatalf("the request loses fenced evidence or is %d bytes: %s", len(body), raw)
 	}
 	if state["table"] != "v1" || state["task"] != "decide-transition" || state["default"] != "implementing" || state["minutes_in_state"] == nil {
 		t.Fatalf("state = %v", state)
@@ -658,12 +658,12 @@ func TestARequestTooLargeFallsBack(t *testing.T) {
 	if n := len(f.provider.Requests()); n != 0 {
 		t.Fatalf("%d requests were sent", n)
 	}
-	if f.judge.Status().Mode != jev.ModeDegraded {
-		t.Fatalf("status = %+v", f.judge.Status())
+	if res.Rule != "fallback:composition-budget" {
+		t.Fatalf("result = %+v", res)
 	}
 }
 
-func TestALargeSummaryIsTrimmedToFit(t *testing.T) {
+func TestRequiredEvidenceThatCannotFitKeepsTheDefaultWithoutARequest(t *testing.T) {
 	f := newFx(t, &jevfixture.Transitions{})
 	f.seed("checking")
 	x := f.exit()
@@ -671,17 +671,16 @@ func TestALargeSummaryIsTrimmedToFit(t *testing.T) {
 		x.Evidence.Records = append(x.Evidence.Records, router.Entry{Kind: "findings", ID: "f", Text: strings.Repeat("finding text ", 2000)})
 	}
 	res := route(t, f, x)
-	if res.Outcome != "followed" {
+	if res.Outcome != "fallback" || res.Target != x.Default || !res.Committed || res.Rule != "fallback:incomplete-evidence" {
 		t.Fatalf("result = %+v", res)
 	}
 	reqs := f.provider.TransitionRequests()
-	body, _ := reqs[0].Body("jev-test")
-	if len(reqs) != 1 || len(body) > jev.MaxDecisionBytes {
-		t.Fatalf("%d requests, %d bytes", len(reqs), len(body))
+	if len(reqs) != 0 {
+		t.Fatalf("%d requests with incomplete evidence", len(reqs))
 	}
-	state, _ := request(t, f.provider, 0)
-	if state["truncated"] != true {
-		t.Fatalf("the summary was not marked truncated")
+	rec, err := router.Lookup(f.repo, streamID, x)
+	if err != nil || rec == nil || rec.Fallback != "incomplete-evidence" || !strings.Contains(rec.Reason, "finding") {
+		t.Fatalf("fallback diagnostics: %+v, %v", rec, err)
 	}
 }
 

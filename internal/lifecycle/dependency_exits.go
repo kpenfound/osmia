@@ -318,6 +318,7 @@ func (s *Controller) dependencyExit(repo *trace.Repository, stream config.Workst
 		TransitionID: func(router.Target) string { return id },
 		Authority:    c.Authority,
 		Evidence: router.Evidence{
+			Collect: s.dependencyRoutingEvidence(repo, &c),
 			Intent:  intent,
 			Facts:   facts,
 			Records: append([]router.Entry{{Kind: "dependency", ID: string(c.Upstream), Text: fmt.Sprintf("the %s: %s", what, c.evidence())}}, entries...),

@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -21,6 +21,9 @@ var ErrSchedulingPath = errors.New("an exit raised on the scheduling path is han
 // Router routes exits. Its zero value is not usable: Judge is required, because
 // Jev is always part of routing.
 type Router struct {
+	// Collect supplies authoritative evidence for the actual caller, only after
+	// legality and occurrence reuse have been checked and beside scheduling.
+	Collect func(context.Context, Exit) ([]decisioncontext.Section, error)
 	// Judge asks Jev the narrow questions.
 	Judge *jev.Judge
 	// Effects defines the side effects of entering each target.
@@ -310,7 +313,7 @@ func (r *Router) decide(ctx context.Context, x Exit, name string, rec *Record, r
 
 	options := make([]jev.TransitionOption, len(legal))
 	for i, t := range legal {
-		options[i] = jev.TransitionOption{Name: t.Name, Description: plain(t.Description, 500)}
+		options[i] = jev.TransitionOption{Name: t.Name, Description: t.Description}
 	}
 	own := make([]jev.TransitionQuestion, len(x.Questions))
 	for i, q := range x.Questions {
@@ -320,18 +323,51 @@ func (r *Router) decide(ctx context.Context, x Exit, name string, rec *Record, r
 	if err != nil {
 		return decision{}, nil, err
 	}
-	s := buildSummary(x, legal, transitions, r.now())
-	state, err := s.fit(summaryBudget(options))
+	req := jev.TransitionRequest{
+		Scope: coreadapter.Scope{Project: string(x.Project), Workstream: string(x.Workstream), Unit: x.Unit},
+		Cause: x.HeaderCause, Occurrence: rec.Occurrence, State: buildSummary(x, legal, transitions, r.now()), Options: options, Questions: own,
+	}
+	res, recorded, err := jev.TransitionOccurrenceRecorded(x.Repo, x.Workstream, rec.Occurrence)
 	if err != nil {
 		return decision{}, nil, err
 	}
-	sources := append([]jev.Source{}, x.Evidence.Sources...)
-	req := jev.TransitionRequest{
-		Scope: coreadapter.Scope{Project: string(x.Project), Workstream: string(x.Workstream), Unit: x.Unit},
-		Cause: x.HeaderCause, Occurrence: rec.Occurrence, State: json.RawMessage(state), Options: options, Questions: own, Sources: sources,
+	if !recorded {
+		in := evidenceInput(x)
+		if x.Evidence.Collect != nil {
+			sections, collectErr := x.Evidence.Collect(ctx)
+			err = collectErr
+			in.Sections = append(in.Sections, sections...)
+		}
+		if err == nil && r.Collect != nil {
+			sections, collectErr := r.Collect(ctx, x)
+			err = collectErr
+			in.Sections = append(in.Sections, sections...)
+		}
+		if err == nil {
+			req, _, err = jev.ComposeTransition(r.Judge.Config().Model, req, in)
+		}
+		if err != nil {
+			reason := "collector-error"
+			if errors.Is(err, decisioncontext.ErrIncomplete) {
+				reason = "incomplete-evidence"
+			}
+			if errors.Is(err, decisioncontext.ErrBudget) {
+				reason = "composition-budget"
+			}
+			rec.Fallback = reason
+			rec.Reason = err.Error()
+			r.logger().Warn("Transition evidence cannot support a request; the default is kept", "reason", reason, "detail", err.Error(), "subject", x.Subject)
+			return decision{target: x.Default, outcome: OutcomeFallback, decidedBy: trace.DecidedByFallback, rule: "fallback:" + reason, band: ConfidenceNone}, nil, nil
+		}
+		rec.JevRequested = true
+		req.Sources = append(req.Sources, jev.Source{Kind: "exit", ID: rec.Occurrence})
+		for _, t := range transitions {
+			if t.Subject == x.Subject {
+				req.Sources = append(req.Sources, jev.Source{Kind: "transition", ID: t.ID, Revision: t.Revision})
+			}
+		}
+		res = r.Judge.DecideTransition(ctx, x.Repo, req)
 	}
-	rec.JevRequested = true
-	res := r.Judge.DecideTransition(ctx, x.Repo, req)
 	if ctx.Err() != nil && !res.Answered {
 		return decision{}, nil, ctx.Err()
 	}

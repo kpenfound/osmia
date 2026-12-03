@@ -9,6 +9,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -143,7 +144,7 @@ func (s *Controller) clearingExit(repo *trace.Repository, stream config.Workstre
 				Corroborate: []router.Condition{{Question: c.Doubt.Name, AtLeast: router.LevelModest}}},
 		},
 		Questions:    []router.Question{c.Doubt},
-		Evidence:     withIntentEvidence(router.Evidence{Facts: c.Facts, Records: c.Records}, intent, entries, facts),
+		Evidence:     withIntentEvidence(router.Evidence{Facts: c.Facts, Records: c.Records, Collect: s.dependencyRoutingEvidence(repo, c.Dependency)}, intent, entries, facts),
 		TransitionID: func(router.Target) string { return id },
 		Enter: func(context.Context, router.Plan) (router.Effect, error) {
 			return router.Effect{Events: []trace.Event{trace.Notice(id, c.Notice, c.Reason)}, Reason: c.Reason}, nil
@@ -194,6 +195,12 @@ func (d Drifter) heldExit(stream config.WorkstreamID, state trace.WorkflowState,
 	retry.Corroborate = held.corroborate()
 	facts := map[string]any{"drift": rebase.Drift, "review_rounds": rebase.Review, "max_bounces": d.cfg.Shed.MaxBounces, "conflicted_paths": len(rebase.Conflicts)}
 	records := []router.Entry{{Kind: "drift-hold", Text: held.Why}}
+	body, err := json.Marshal(rebase)
+	current := router.Entry{Kind: "current drift rebase", ID: operation, Text: string(body)}
+	if err != nil {
+		current.Availability, current.Detail = decisioncontext.Unreadable, err.Error()
+	}
+	records = append(records, current)
 	if rebase.Verdict != nil && rebase.Verdict.Summary != "" {
 		records = append(records, router.Entry{Kind: "drift-review", ID: rebase.Operation, Text: rebase.Verdict.Summary})
 	}

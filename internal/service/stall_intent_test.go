@@ -1,15 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -19,7 +21,6 @@ import (
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
-	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/shed"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -61,7 +62,7 @@ func (f *stallFixture) move(t *testing.T, n int, note string) {
 	fixturekit.Must(t, f.repo.RecordDocuments(context.Background(), []trace.Document{{Header: f.stallDocument(lifecycle.WorkstreamMoveDocument(n), 1), Path: lifecycle.WorkstreamMovePath(n), Content: string(data) + "\n"}}))
 }
 
-func (f *stallFixture) stalledWorkstream(t *testing.T) (text, raw string) {
+func (f *stallFixture) stalledWorkstream(t *testing.T) router.Exit {
 	t.Helper()
 	f.transition(t, "stall-seed-assembled", trace.FeatureSubject, BuildingState, AssembledState, "", stallSeeder, fixturekit.DemoStart)
 	f.clock.QuietFor(3 * time.Hour)
@@ -74,32 +75,97 @@ func (f *stallFixture) stalledWorkstream(t *testing.T) (text, raw string) {
 	if !ok {
 		t.Fatal("the watchdog raised no stalled exit for the workstream")
 	}
-	res, err := f.s.RouteExit(context.Background(), exit)
-	fixturekit.Must(t, err)
-	if !res.Committed {
-		t.Fatalf("the stalled workstream did not route: %+v", res)
-	}
-	var asked []systemone.Request
-	for _, r := range f.jev.TransitionRequests() {
-		if strings.Contains(intakefixture.RequestJSON(t, r), "ws-stalled") || strings.Contains(intakefixture.RequestJSON(t, r), "ws.stalled") {
-			asked = append(asked, r)
+	for _, key := range []string{"minutes_quiet", "last_progress", "last_progress_was", "operations_without_result"} {
+		if _, ok := exit.Evidence.Facts[key]; !ok {
+			t.Fatalf("the watchdog lacks %q: %+v", key, exit.Evidence.Facts)
 		}
 	}
-	if len(asked) != 1 {
-		t.Fatalf("Jev got %d transition requests for the stalled workstream, want 1", len(asked))
+	if exit.Evidence.Facts["operations_without_result"] != 1 {
+		t.Fatalf("watchdog operations: %+v", exit.Evidence.Facts)
 	}
-	return summaryOf(t, asked[0]), intakefixture.RequestJSON(t, asked[0])
+	data, err := json.Marshal(exit.Evidence.Records)
+	fixturekit.Must(t, err)
+	requireStalledIn(t, string(data), "operation rebase-unit has no result", "WATCHDOG-FAILURE the checkout is dirty")
+	return exit
 }
 
-func summaryOf(t *testing.T, r systemone.Request) string {
+func (f *stallFixture) askStalledWorkstream(t *testing.T, exit router.Exit) string {
 	t.Helper()
-	state, err := json.Marshal(r.State)
+	res, err := f.s.RouteExit(context.Background(), exit)
 	fixturekit.Must(t, err)
-	var text string
-	if json.Unmarshal(state, &text) == nil {
-		state = []byte(text)
+	asked := f.jev.TransitionRequests()
+	if !res.Committed || res.Outcome == router.OutcomeFallback || len(asked) != 1 {
+		t.Fatalf("stalled route: %+v; requests %d", res, len(asked))
 	}
-	return string(state) + "\n" + intakefixture.RequestJSON(t, r)
+	docs, err := trace.Read[trace.Document](f.repo, fixturekit.Stream)
+	fixturekit.Must(t, err)
+	var record jev.Record
+	for _, d := range docs {
+		if d.ID == res.Judgment {
+			fixturekit.Must(t, json.Unmarshal([]byte(d.Content), &record))
+		}
+	}
+	body, err := asked[0].Body(record.Model)
+	fixturekit.Must(t, err)
+	if len(body) > jev.MaxDecisionBytes || len(body) > 64<<10 || record.RequestBytes != len(body) || !bytes.Equal(record.Request, body) || record.Version != jev.TransitionVersion {
+		t.Fatalf("request retention: sent %d, recorded %d, retained %d, version %d", len(body), record.RequestBytes, len(record.Request), record.Version)
+	}
+	t.Logf("Serialized transition request: %d bytes; full body retained with %d sources", len(body), len(record.Sources))
+	var retained struct {
+		State struct {
+			Context string `json:"context"`
+		} `json:"state"`
+	}
+	fixturekit.Must(t, json.Unmarshal(record.Request, &retained))
+	for _, source := range []jev.Source{
+		{Kind: "handed", ID: intake.HandedDocument, Revision: 1},
+		{Kind: "spec", ID: plan.SpecDocument, Revision: 1},
+		{Kind: "plan", ID: plan.PlanDocument, Revision: 1},
+	} {
+		if !slices.Contains(record.Sources, source) {
+			t.Fatalf("missing supplied source %+v: %+v", source, record.Sources)
+		}
+	}
+	for _, id := range []string{intake.HandedDocument, plan.SpecDocument, plan.PlanDocument} {
+		found := false
+		for _, d := range docs {
+			if d.ID == id && d.Revision == 1 {
+				found = true
+				requireStalledIn(t, retained.State.Context, d.Content)
+				if id == intake.HandedDocument && (d.Actor != ownerActor || !d.At.Equal(fixturekit.DemoStart)) {
+					t.Fatalf("owner intent attribution: %+v", d.Header)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing source document %s", id)
+		}
+	}
+	requireStalledIn(t, retained.State.Context, "Legacy intake baseline", "Independent of the proposed spec and plan", "This handed intake is the authoritative baseline", "Governing routing spec", "Governing routing plan", "Keep uploads resumable and preserve the widget protocol.")
+	return retained.State.Context + "\n" + string(record.Request)
+}
+
+func (f *stallFixture) requireStalledFallback(t *testing.T, exit router.Exit, diagnostics ...string) {
+	t.Helper()
+	before, err := f.repo.RawWorkflow(fixturekit.Stream, exit.Subject)
+	fixturekit.Must(t, err)
+	res, err := f.s.RouteExit(context.Background(), exit)
+	fixturekit.Must(t, err)
+	after, err := f.repo.RawWorkflow(fixturekit.Stream, exit.Subject)
+	fixturekit.Must(t, err)
+	if !res.Committed || res.Target != intake.TargetWait || res.Target != exit.Default || res.Outcome != router.OutcomeFallback || res.Rule != "fallback:incomplete-evidence" || before.Value != after.Value || before.Version != after.Version || len(f.jev.TransitionRequests()) != 0 {
+		t.Fatalf("unsafe incomplete route: %+v; before %+v, after %+v, requests %d", res, before, after, len(f.jev.TransitionRequests()))
+	}
+	var records []router.Record
+	for _, r := range routeRecordsOf(t, f.repo, fixturekit.Stream) {
+		if r.Occurrence == router.OccurrenceKey(exit) {
+			records = append(records, r)
+		}
+	}
+	if len(records) != 1 || records[0].State != router.StateCommitted || records[0].Rule != res.Rule || records[0].Reason != res.Reason || records[0].Target != exit.Default {
+		t.Fatalf("fallback journal: %+v; result %+v", records, res)
+	}
+	requireStalledIn(t, records[0].Reason, append([]string{"decision evidence incomplete"}, diagnostics...)...)
 }
 
 func requireStalledIn(t *testing.T, text string, wants ...string) {
@@ -130,44 +196,98 @@ func TestAStalledWorkstreamExitCarriesTheApprovedIntentForJev(t *testing.T) {
 	}})
 	f.move(t, 1, "EARLIER-MOVE-NOTE")
 
-	text, _ := f.stalledWorkstream(t)
+	exit := f.stalledWorkstream(t)
+	requireStalledIn(t, exit.Evidence.Intent, "STALLED-INTENT", "codeInIntent")
+	requireStalledNotIn(t, exit.Evidence.Intent, "NOT-THE-INTENT", "## Intended behaviour")
+	text := f.askStalledWorkstream(t, exit)
 	requireStalledIn(t, text,
 		"STALLED-INTENT", "OUTCOME-ONE", "OUTCOME-TWO", `"acceptance_outcomes":2`,
 		"BLOCKING-FINDING", "ADVISORY-FINDING", "Close the gap.", `"findings":2`, `"blocking_findings":1`, "findings of final review 7",
 		"EARLIER-MOVE-NOTE", `"earlier_moves":1`,
 		`"minutes_quiet":`, `"last_progress":`, `"last_progress_was":`, `"operations_without_result":1`, "operation rebase-unit has no result", "WATCHDOG-FAILURE the checkout is dirty",
 	)
-	requireStalledNotIn(t, text, "sealed spec and plan are what the owner approved", "NOT-THE-INTENT", "codeInIntent")
+	requireStalledNotIn(t, text, "sealed spec and plan are what the owner approved")
+	requireStalledIn(t, text, "NOT-THE-INTENT", "codeInIntent")
 	if strings.Index(text, "BLOCKING-FINDING") > strings.Index(text, "ADVISORY-FINDING") {
 		t.Fatal("the advisory finding came before the blocking one")
 	}
 }
 
-// A workstream whose spec was never sealed, or whose plan cannot be read, still
-// stalls into a routed exit, and the request says what the records lack.
-func TestAStalledWorkstreamExitWithMissingRecordsStillRoutes(t *testing.T) {
+func TestAStalledWorkstreamExitWithMissingRecordsKeepsTheDefault(t *testing.T) {
 	t.Parallel()
-
-	t.Run("never sealed", func(t *testing.T) {
-		t.Parallel()
-		f := newStallFixture(t, "", nil)
-		text, _ := f.stalledWorkstream(t)
-		requireStalledIn(t, text, "has no sealed spec or plan", "missing from the records", "no final review has read the workstream", `"operations_without_result":1`, "WATCHDOG-FAILURE")
-		requireStalledNotIn(t, text, "sealed spec and plan are what the owner approved")
-	})
-
-	t.Run("plan that cannot be read", func(t *testing.T) {
-		t.Parallel()
-		f := newStallFixture(t, "", nil)
-		f.sealWorkstream(t, "# Spec\n\n## Intent\n\nSTALLED-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n", "this is not a plan")
-		text, _ := f.stalledWorkstream(t)
-		requireStalledIn(t, text, "STALLED-INTENT", "OUTCOME-ONE", "missing from the records", "plan.json revision 1", `"operations_without_result":1`)
-	})
+	for _, tc := range []struct {
+		name       string
+		unreadable bool
+	}{
+		{name: "never sealed"},
+		{name: "plan that cannot be read", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newStallFixture(t, "", nil)
+			if tc.unreadable {
+				f.sealWorkstream(t, "# Spec\n\n## Intent\n\nSTALLED-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n", "this is not a plan")
+			}
+			exit := f.stalledWorkstream(t)
+			var missing, empty bool
+			for _, e := range exit.Evidence.Records {
+				if e.Kind == "final review findings" {
+					empty = e.Availability == decisioncontext.Empty
+					requireStalledIn(t, e.Text, "No final review has read the workstream")
+				}
+				if e.Availability == decisioncontext.Missing {
+					missing = true
+					if tc.unreadable {
+						requireStalledIn(t, e.Text, "plan.json revision 1", "cannot be read")
+					} else {
+						requireStalledIn(t, e.Text, "has no sealed spec or plan")
+					}
+				}
+			}
+			if !missing || !empty {
+				t.Fatalf("missing governing evidence and known-empty review: %+v", exit.Evidence)
+			}
+			if tc.unreadable {
+				requireStalledIn(t, exit.Evidence.Intent, "STALLED-INTENT")
+				if exit.Evidence.Facts["acceptance_outcomes"] != 1 {
+					t.Fatalf("acceptance counts: %+v", exit.Evidence.Facts)
+				}
+				f.requireStalledFallback(t, exit, "Collect the record at the applicable revision", "sealed plan", "plan.json revision 1", "cannot be read")
+			} else {
+				requireStalledIn(t, exit.Evidence.Intent, "missing from the records")
+				f.requireStalledFallback(t, exit, "Collect the record at the applicable revision", "Governing seal", "Governing routing spec", "Governing routing plan", "missing")
+			}
+		})
+	}
 }
 
-// With large records the request stays within 72 KiB, carries no code, counts
-// what the records hold and says what was cut, beside the watchdog's evidence.
-func TestAStalledWorkstreamExitOfLargeRecordsStaysBounded(t *testing.T) {
+func TestAStalledWorkstreamWithoutOwnerIntentKeepsTheDefault(t *testing.T) {
+	t.Parallel()
+	f := newStallFixtureWithIntent(t, "", nil, false)
+	f.sealWorkstream(t, "# Spec\n\n## Intent\n\nKeep uploads resumable.\n\n## Acceptance criteria\n\n1. Uploads resume.\n", "")
+	exit := f.stalledWorkstream(t)
+	requireStalledIn(t, exit.Evidence.Intent, "Keep uploads resumable.")
+	sections, err := f.s.transitionEvidence(context.Background(), exit)
+	fixturekit.Must(t, err)
+	missingIntent, governing := false, 0
+	for _, section := range sections {
+		if section.Source.Kind == "handed" {
+			missingIntent = section.Required && section.Availability == decisioncontext.Missing && section.Content == ""
+			requireStalledIn(t, section.Detail, "No immutable handed brief or authoritative legacy handed intake", "A draft or recommendation cannot substitute")
+		} else if section.Source.Kind == "spec" || section.Source.Kind == "plan" {
+			if section.Availability != decisioncontext.Available || section.Source.Revision != 1 {
+				t.Fatalf("governing source: %+v", section)
+			}
+			governing++
+		}
+	}
+	if !missingIntent || governing != 2 {
+		t.Fatalf("owner intent absence and governing records: %+v", sections)
+	}
+	f.requireStalledFallback(t, exit, "Owner intent baseline", "No immutable handed brief or authoritative legacy handed intake", "A draft or recommendation cannot substitute", "Collect the record at the applicable revision")
+}
+
+func TestAStalledWorkstreamExitWithTruncatedRequiredRecordsKeepsTheDefault(t *testing.T) {
 	t.Parallel()
 	const code = "CODE-MARKER-FUNC"
 	long := func(word string, n int) string { return strings.Repeat(word+" ", n) }
@@ -187,26 +307,45 @@ func TestAStalledWorkstreamExitOfLargeRecordsStaysBounded(t *testing.T) {
 		f.move(t, i, fmt.Sprintf("MOVE-%d %s", i, long("note", 300)))
 	}
 
-	text, raw := f.stalledWorkstream(t)
-	if len(raw) > jev.MaxDecisionBytes {
-		t.Fatalf("the request is %d bytes, over %d", len(raw), jev.MaxDecisionBytes)
-	}
-	requireStalledIn(t, text, "[cut:", `"acceptance_outcomes":300`, `"findings":401`, `"blocking_findings":1`, `"earlier_moves":40`, `"earlier_moves_shown":10`,
-		"BLOCKING-LAST", "MOVE-40", "[code omitted]", "30 oldest", "WATCHDOG-FAILURE", `"minutes_quiet":`)
-	requireStalledNotIn(t, text, code, "MOVE-1 ")
-	var answered bool
-	for _, rec := range routeRecordsOf(t, f.repo, fixturekit.Stream) {
-		if rec.Trigger == intake.TriggerStalled {
-			answered = rec.Outcome != router.OutcomeFallback
+	exit := f.stalledWorkstream(t)
+	for key, want := range map[string]int{"acceptance_outcomes": 300, "acceptance_shown": 16, "findings": 401, "findings_shown": 17, "blocking_findings": 1, "earlier_moves": 40, "earlier_moves_shown": 10} {
+		if exit.Evidence.Facts[key] != want {
+			t.Errorf("%s = %v, want %d", key, exit.Evidence.Facts[key], want)
 		}
 	}
-	if !answered {
-		t.Fatal("the request was too large to answer")
+	var evidence strings.Builder
+	truncated := map[string]bool{}
+	for _, e := range exit.Evidence.Records {
+		evidence.WriteString(e.Text + "\n" + e.Detail + "\n")
+		if e.Availability == decisioncontext.Truncated {
+			truncated[e.Kind] = true
+		}
 	}
+	text := evidence.String()
+	requireStalledIn(t, text, "BLOCKING-LAST", "MOVE-40", "30 oldest", "16 of 300", "17 of 401", "shortened to 600 bytes", "16 shortened", "Earlier move constraints are unavailable", "move note exceeds the collector line limit")
+	requireStalledNotIn(t, text, "MOVE-1 ")
+	if strings.Index(text, "BLOCKING-LAST") > strings.Index(text, "FINDING-0") {
+		t.Fatal("the late blocking finding was not shown before advisory findings")
+	}
+	for _, kind := range []string{"sealed acceptance", "final review findings", "earlier moves", "earlier move"} {
+		if !truncated[kind] {
+			t.Fatalf("required %s not marked truncated: %+v", kind, exit.Evidence.Records)
+		}
+	}
+	f.requireStalledFallback(t, exit, "Collect complete decision-critical evidence", "truncated", "sealed acceptance", "final review findings", "Earlier move constraints are unavailable", "shortened")
 }
 
-// A stalled unit's exit carries the watchdog's evidence and
-// the unit's own intent, and none of the workstream summary.
+func TestAStalledWorkstreamRequestRetainsLateFencedConstraintsAndFullSources(t *testing.T) {
+	t.Parallel()
+	f := newStallFixture(t, "", nil)
+	constraint := "Publication requires the owner's explicit approval; retain the resumable upload protocol."
+	spec := "# Spec\n\n## Intent\n\nKeep uploads resumable.\n\n## Constraints\n\n" + strings.Repeat("Protocol detail remains applicable. ", 450) + "\n```text\n" + constraint + "\n```\n\n## Acceptance criteria\n\n1. Uploads resume.\n"
+	f.sealWorkstream(t, spec, "")
+	exit := f.stalledWorkstream(t)
+	text := f.askStalledWorkstream(t, exit)
+	requireStalledIn(t, text, spec, "```text\n"+constraint+"\n```", `Record: "handed" "handed" revision 1`, `Record: "spec" "spec" revision 1`, `Record: "plan" "plan" revision 1`)
+}
+
 func TestAStalledUnitExitDoesNotCarryTheWorkstreamSummary(t *testing.T) {
 	t.Parallel()
 	f := newStallFixture(t, "", nil)

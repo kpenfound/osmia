@@ -292,6 +292,11 @@ func (s *Controller) RecordAmendmentDecisionBy(ctx context.Context, project conf
 		return AmendmentResponse{}, failed
 	}
 	entries := AmendmentDissent(records)
+	if judgment != "" {
+		if api := amendmentJudgmentProposal(repository, stream, c, judgment); api != nil {
+			return AmendmentResponse{}, api
+		}
+	}
 	record := AmendmentDecision{Actor: actor.ID, Decision: decision, Note: strings.TrimSpace(req.Note), Round: c.Round, Packet: c.Packet.Revision, Spec: c.Spec.Revision, Plan: c.Plan.Revision, SealRevision: sealDoc.Revision, Judgment: judgment}
 	if actor.Kind != "owner" && judgment == "" {
 		if api := s.EngineeringRevision(repository, stream, c, current, entries, req.Note); api != nil {

@@ -136,6 +136,12 @@ func TestAConfidentDecidePickBindsTheManagersContestedRuling(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("%d decision requests", len(requests))
 	}
+	state, _ := requests[0].State.(string)
+	for _, want := range []string{fixturekit.HandedDesign, bounceFinding, "Unit turn", "Subject unit assignment"} {
+		if !strings.Contains(state, want) {
+			t.Fatalf("contest request lacks %q: %s", want, state)
+		}
+	}
 	for _, option := range []string{"review", "revise", "escalate"} {
 		if !slices.Contains(jevfixture.Options(requests[0]), option) {
 			t.Fatalf("Jev was not offered %q: %v", option, jevfixture.Options(requests[0]))
@@ -195,7 +201,7 @@ func TestWithJevUnconfiguredTheManagerDecidesAndTheContestReachesTheOwner(t *tes
 	_, err := b.f.C.Send(ctx, b.stream, "escalate after decide")
 	fixturekit.Must(t, err)
 	got := intakefixture.AwaitCheck(t, done)
-	if !strings.Contains(got[0], `"decision":"manager"`) || strings.Contains(got[0], `"decision":"binding"`) {
+	if !strings.Contains(got[0], `"decision":"manager"`) || strings.Contains(got[0], `"decision":"binding"`) || !strings.Contains(got[0], "unconfigured") {
 		t.Fatalf("decide: %s", got[0])
 	}
 	if !strings.Contains(got[1], `"recorded":true`) {

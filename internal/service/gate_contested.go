@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/kpenfound/osmia/internal/config"
-	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
@@ -39,17 +37,11 @@ func (s *Service) contestedGate(repository *trace.Repository, stream config.Work
 		Label: fmt.Sprintf("contested unit %s of workstream %s", unit, stream), Cause: contest.ID, Reached: contest.At,
 		Options: []jev.DecisionOption{{Name: "review", Description: "Have the unit's candidate reviewed again; the unit continues from that review."}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		intake.GateSection(&b, "Decision", fmt.Sprintf("Unit %s of workstream %s is contested and the manager escalated it to the owner. The owner may have it reviewed again, or direct its mason to revise it. Revising needs the owner's own words on what to change and is not offered here.", unit, stream), 0)
-		intake.GateSection(&b, "Card", e.Question+"\nBlocked: "+e.Blocked, 0)
-		intake.GateSection(&b, "Manager's note", e.Recommendation, 0)
-		if u, err := sealedUnit(repository, coreadapter.Scope{Workstream: string(stream), Unit: unit}); err == nil {
-			intake.GateSection(&b, "The unit", fmt.Sprintf("%s: %s\nAcceptance:\n- %s", u.ID, u.Task, strings.Join(u.Acceptance, "\n- ")), 0)
+		sections, err := s.contestEvidence(ctx, repository, stream, unit, contest)
+		if err != nil {
+			return "", nil, err
 		}
-		if doc, _, err := s.loadCharter(ctx, project); err == nil {
-			intake.GateSection(&b, "Charter", doc.Content, 8<<10)
-		}
-		return b.String(), []jev.Source{{Kind: "contest", ID: contest.ID}}, nil
+		return s.composeEscalation(repository, *g, fmt.Sprintf("Decide whether unit %s should have its candidate reviewed again after the manager escalated contest %s. Assess the recorded failed attempts, candidates, checks and reviews. A new review does not approve the candidate or replace a reviewer verdict. Revision requires the owner's instructions and is not offered.", unit, contest.ID), sections)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != "review" {

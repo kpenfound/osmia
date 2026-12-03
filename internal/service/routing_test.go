@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,9 +11,13 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
+	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
+	"github.com/kpenfound/osmia/internal/seal"
+	"github.com/kpenfound/osmia/internal/shed"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -19,8 +25,27 @@ const transitionUnit = "u1"
 
 func transitionFixture(t *testing.T) Options {
 	t.Helper()
+	return transitionFixtureAt(t, time.Now())
+}
+
+func transitionFixtureAt(t *testing.T, at time.Time) Options {
+	t.Helper()
 	opts, _, repo := activityFixture(t)
-	fixturekit.Must(t, repo.CreateWorkstream(context.Background(), fixturekit.Stream, time.Now(), ownerActor))
+	fixturekit.Must(t, repo.CreateWorkstream(context.Background(), fixturekit.Stream, at, ownerActor))
+	spec := "# Intent\nKeep the parser within the recorded contract.\n\n" + strings.Repeat("contract evidence ", 300) + "\n```\nTAIL CONSTRAINT: do not drop validation.\n```"
+	graph, err := plan.Encode(plan.Plan{Version: plan.Version, Units: []plan.Unit{{ID: transitionUnit, Task: "Validate the parser.", Acceptance: []string{"Reject invalid input."}}}})
+	fixturekit.Must(t, err)
+	sealed, err := seal.Encode(seal.Seal{Version: seal.Version, Seal: 1, Round: 1, Revision: shed.Pin{Spec: 1, Plan: 1}, SpecHash: seal.SpecHash(spec), Base: seal.Base{Remote: "upstream", Branch: "main", Commit: strings.Repeat("a", 40)}, Branch: "osmia/fixture", Workspace: "/fixture"})
+	fixturekit.Must(t, err)
+	header := func(id string) trace.Header {
+		return trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: id, Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, At: at, Actor: ownerActor, Cause: "fixture"}
+	}
+	fixturekit.Must(t, repo.RecordDocuments(context.Background(), []trace.Document{
+		{Header: header(intake.HandedDocument), Path: "handed/stdin", Content: "Keep parser validation."},
+		{Header: header(plan.SpecDocument), Path: plan.SpecPath, Content: spec},
+		{Header: header(plan.PlanDocument), Path: plan.PlanPath, Content: string(graph)},
+		{Header: header(seal.DocumentID), Path: seal.Path, Content: string(sealed)},
+	}))
 	fixturekit.Must(t, repo.Close())
 	return opts
 }
@@ -73,6 +98,15 @@ func TestTheServiceRoutesExitsAndShowsJevDegraded(t *testing.T) {
 	fixturekit.Must(t, err)
 	if !res.Committed || res.Outcome != "followed" || res.State != "reviewing" {
 		t.Fatalf("result = %+v", res)
+	}
+	requests := p.TransitionRequests()
+	if len(requests) != 1 {
+		t.Fatalf("requests: %d", len(requests))
+	}
+	body, err := json.Marshal(requests[0].State)
+	fixturekit.Must(t, err)
+	if !strings.Contains(string(body), "TAIL CONSTRAINT: do not drop validation.") || !strings.Contains(string(body), "Explicit owner holds") {
+		t.Fatalf("routing evidence: %s", body)
 	}
 	runtime, err := c.Runtime(ctx)
 	fixturekit.Must(t, err)

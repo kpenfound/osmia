@@ -65,29 +65,30 @@ type kindSpec struct {
 }
 
 var kinds = map[DecisionKind]kindSpec{
-	KindRatification: {1, "The state is a ratification packet of a feature the factory drafted: the spec and plan revisions, what the committee objected to and how those objections stand. " +
-		"Should the owner's ratification be given, so the feature is built as drafted? Choose ratify only when nothing in the packet needs the owner's attention.", false},
-	KindIntentAmendment:    {1, "The state is an amendment request that changes the approved intent of a feature, with the debate about it. Choose whether to approve or decline it.", false},
-	KindEscalatedQuestion:  {2, "The state is a question the manager escalated to the owner, with the options the manager wrote and its evidence. Choose the option the owner would choose.", false},
-	KindEscalatedContest:   {1, "The state is a unit of work contested after repeated failed attempts, escalated to the owner with the options its card offers. Choose the option the owner would choose.", false},
-	KindEscalatedObjection: {1, "The state is a committee objection escalated to the owner at the ratification gate, with the options its card offers. Choose the option the owner would choose.", false},
-	KindQuestionRouting:    {2, "The state is a question a worker asked while building a feature, with the manager's evidence. Choose how it is routed: answered within the approved intent, routed as an amendment, or escalated to the owner.", false},
-	KindContestedRuling:    {2, "The state is a contested unit of work, with the manager's evidence. Choose how the manager rules: review again, revise the unit, or escalate to the owner.", false},
-	KindObjection:          {2, "The state is a committee objection to the spec or plan, with the manager's evidence. Choose whether the manager dismisses it or escalates it to the owner.", false},
-	KindPlanAmendment:      {1, "The state is an amendment request that leaves the approved intent unchanged, with the debate about it. Choose whether to approve or decline it.", false},
-	KindDiscovery:          {1, "The state is a piece of work a worker discovered during a feature. Choose its disposition: assign it to a unit, decline it, or retain it as a suggestion.", false},
-	KindTriage:             {2, "The state is one blocking finding of a final review, with the manager's evidence. Choose whether it needs code in the revision or is left to the owner.", false},
-	KindDeliveryRoute: {1, "The state is a finished workstream of a project that may land directly: its spec summary, the final review report, the check results, and the size of the change and the areas it touches. No code is shown. " +
-		"Choose how the workstream is delivered: land it, so the base branch is fast-forwarded to the checked commit, or deliver it as the draft pull request that already exists, marked ready for review. " +
-		"Choose land only when the review found nothing that needs a person's eyes and the change is small and contained enough to go straight to the base branch. Choose pull-request when a person should see the change first. Defer when neither is clearly right.", false},
+	KindRatification: {2, "The state compares exact packet-pinned spec and plan revisions with independently recorded owner intent and applicable authority, including current dissent dispositions and their reasons. " +
+		"Does the evidence support ratifying these revisions as fitting that intent and authority? Advisory engineering disagreement does not require unanimity, and resolved concerns retain their recorded dispositions. " +
+		"Defer when substantive uncertainty, an intent departure, an unresolved binding issue or an explicit owner hold prevents ratification. A recommendation alone is not authorization.", false},
+	KindIntentAmendment:    {2, "Compare the governing sealed baseline and exact proposed amendment with independently recorded owner intent, applicable authority, rulings, holds and current dissent. This decision authorizes a change to approved intent. Choose approve only when the evidence supports that change under those rules; choose reject to keep the baseline. A recommendation alone is not authorization, and substantive uncertainty belongs on the existing owner path.", false},
+	KindEscalatedQuestion:  {3, "The state is a question the manager escalated to the owner, with the options the manager wrote and its evidence. Choose the supplied ruling supported by the original question, recorded intent and applicable authority; use offered deferral or the existing confidence-based fallback for substantive uncertainty.", false},
+	KindEscalatedContest:   {2, "The state is a unit of work contested after repeated failed attempts, escalated to the owner with the options its card offers. Choose review only when the attempt, check and review history supports another review under recorded intent and authority; use offered deferral or the existing confidence-based fallback for substantive uncertainty.", false},
+	KindEscalatedObjection: {2, "Evaluate the escalated committee objection against the pinned proposal, independent intent, charter, rulings, holds and current dissent dispositions and reasons. Dismiss only when the evidence settles it; overrule means proceeding despite it through the offered authorized path. Advisory engineering disagreement does not require unanimity. Leave substantive uncertainty for the owner.", false},
+	KindQuestionRouting:    {3, "The state supplies a worker question, governing intent and authority, and separately labeled manager evidence. Choose answer only within that authority, route_amendment for work requiring the amendment flow, or escalate for substantive uncertainty or owner-reserved decisions.", false},
+	KindContestedRuling:    {3, "The state supplies a contested unit with its attempt and review evidence, governing intent and authority, and separately labeled manager evidence. Choose review again, revise within approved intent, or escalate when the record cannot support an engineering resolution under that authority.", false},
+	KindObjection:          {3, "The state supplies a committee objection, the pinned proposal, current dissent dispositions and reasons, and applicable intent and authority. Choose dismiss when the record answers it within that authority; choose escalate for unresolved binding issues or substantive uncertainty. Manager assertions alone are not owner authorization.", false},
+	KindPlanAmendment:      {2, "The state compares an amendment's requested governing baseline with the proposal the service would apply, current dissent, and applicable intent and authority. Choose approve or reject for a plan revision within approved intent. A recommendation alone cannot authorize an intent departure or waive a binding constraint.", false},
+	KindDiscovery:          {2, "The state supplies a discovery, governing intent and authority, and current unit states. Choose assign for necessary work eligible for an existing unit, decline when the record establishes it is outside scope, covered or mistaken, or retain when it is optional. Manager assertions remain separate from owner authorization.", false},
+	KindTriage:             {3, "The state supplies one blocking finding, its exact final review, current finding dispositions, and governing intent and authority. Choose code when a repair is necessary within approved intent, or owner when the finding needs explicit consideration at delivery. Triage does not change the reviewer verdict or authorize publication.", false},
+	KindDeliveryRoute: {2, "Evaluate the exact reviewed and signed pushed commits, governing intent, charter, owner controls, complete final review, commit-matched checks, publication proposal and change size. No code is shown. " +
+		"Choose how the workstream is delivered: land fast-forwards the base branch to the checked signed commit; pull-request publishes the supplied proposal and marks the draft ready for a person to review. " +
+		"Choose land only when the evidence supports direct delivery without a person's review, within recorded constraints. Choose pull-request when a person should review first. Neither route waives owner controls or publication restrictions. Defer on substantive uncertainty or incomplete evidence.", false},
 
-	KindDeliveryApproval: {2, "The state is the owner's delivery card for an assembled feature: the final review's findings, the check result, the manager's delivery brief and the pull request text the service will publish. " +
-		"Should the owner mark the pull request ready for review with exactly that text? Choose approve only when nothing on the card needs the owner's attention.", true},
-	KindCharterProposal:     {2, "The state is a rule the manager proposed for the project's charter from an owner ruling, with the charter as it stands. Choose whether the owner ratifies the rule as written or declines it.", true},
-	KindCharterConflict:     {1, "The state is a conflict between the charters of the projects a feature touches, put to the owner with the options the card offers. Choose the option the owner would choose.", true},
-	KindArchitectEscalation: {2, "The state is a question the architect raised and the manager escalated to the owner, such as the judgment that a selected project needs no change, with the options the manager wrote. Choose the option the owner would choose.", true},
-	KindOwnerObjection:      {1, "The state is an objection the owner raised to the spec or plan, standing at the ratification gate, with the debate about it. Choose how the owner disposes of it now: dismiss it, or overrule it and proceed.", true},
-	KindCancellation:        {1, "The state is the impact summary of cancelling a workgroup or one of its member workstreams: what happens to each workstream and to its open pull requests. Choose the option the owner would choose.", true},
+	KindDeliveryApproval: {3, "Evaluate the exact delivery proposal against recorded owner intent, applicable charter, owner rulings and holds, the complete final review and commit-matched check evidence. " +
+		"Choose approve only when the evidence supports the offered action with exactly the supplied title, description, style and messages under the existing owner-threshold delegation. Consider all findings, check limitations, before-you-ship instructions and dependency restrictions. Approval does not lift unrelated holds or waive publication safeguards. Substantive uncertainty belongs with the owner through deferral.", true},
+	KindCharterProposal:     {3, "The state is a rule the manager proposed for the project's charter from an owner ruling, with the charter as it stands. Does the independent source ruling and standing charter support making this exact proposed wording a binding rule? Choose ratify or decline from that evidence; use offered deferral or the existing confidence-based fallback for substantive uncertainty.", true},
+	KindCharterConflict:     {2, "Evaluate the reported conflict using the authoritative member charters, recorded intent, rulings, holds and the current concern and its disposition. Choose only among the offered options under the existing owner-threshold delegation. A recommendation is not authority; missing rules or substantive uncertainty require existing fallback or owner handling. The decision does not change project membership or lift unrelated owner controls.", true},
+	KindArchitectEscalation: {3, "The state is a question the architect raised and the manager escalated to the owner, such as the judgment that a selected project needs no change, with the options the manager wrote. Choose the manager-written ruling supported by the actual question, recorded intent and applicable authority; use offered deferral or the existing confidence-based fallback for substantive uncertainty.", true},
+	KindOwnerObjection:      {2, "Evaluate the owner objection against the exact proposal, independent owner intent, applicable charter, current rulings, holds and dissent dispositions and reasons. The objection remains binding until an authorized disposition. Dismiss only when the evidence settles it; overrule means proceeding despite it through the offered owner-threshold delegation. Substantive uncertainty belongs with the owner, and this disposition does not lift unrelated holds or rulings.", true},
+	KindCancellation:        {2, "The state is the impact summary of cancelling a workgroup or one of its member workstreams: what happens to each workstream and to its open pull requests. Choose the cancellation and pull request disposition supported by the complete affected-member impact, recorded intent and authority; use offered deferral or the existing confidence-based fallback for substantive uncertainty.", true},
 }
 
 var alwaysDefers = map[DecisionKind]bool{KindDeliveryRoute: true}
@@ -453,6 +454,19 @@ func lockOccurrence(repo *trace.Repository, stream config.WorkstreamID, kind Dec
 // fallback, never a pick, and a later ask of the same occurrence asks Jev
 // again. It must not run on the scheduling path.
 func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req DecisionRequest) Result {
+	return j.decide(ctx, repo, req, "")
+}
+
+// DecisionFallback records a collection failure without contacting a provider.
+// Accepted occurrence answers retain precedence. A recorded fallback permits
+// existing manager handling and follows the ordinary explicit retry semantics.
+func (j *Judge) DecisionFallback(ctx context.Context, repo *trace.Repository, req DecisionRequest, cause error) Result {
+	req.State = "Evidence collection failed; no pick is permitted. " + cause.Error()
+	req.Sources = nil
+	return j.decide(ctx, repo, req, cause.Error())
+}
+
+func (j *Judge) decide(ctx context.Context, repo *trace.Repository, req DecisionRequest, collectionFailure string) Result {
 	fallback := func(reason Reason, detail string) Result {
 		return Result{Status: FallbackOnly, Reason: reason, Detail: detail}
 	}
@@ -506,7 +520,6 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 	if cause == "" {
 		cause = "decision-" + digest
 	}
-	question := systemone.Choice(spec.instructions, options...)
 	judgment := Judgment{
 		Scope:      scope,
 		Cause:      cause,
@@ -517,7 +530,8 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 		Sources:    req.Sources,
 		Occurrence: &Occurrence{Kind: string(req.Kind), Key: req.Occurrence, Ask: asks, Threshold: threshold},
 		MaxBytes:   MaxDecisionBytes,
-		Request:    systemone.Request{State: req.State, Questions: map[string]systemone.Question{questionID: question}},
+		rejection:  collectionFailure,
+		Request:    decisionPrompt(req.Kind, req.State, options),
 		Accept: func(r systemone.Response) string {
 			a, ok := r.Answers[questionID]
 			if !ok || !slices.Contains(names, a.Choice) {
@@ -541,21 +555,21 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 	return res
 }
 
-func decisionOptions(in []DecisionOption, withDefer bool) ([]systemone.Option, error) {
+func decisionOptions(in []DecisionOption, withDefer bool) ([]DecisionOption, error) {
 	if len(in) == 0 {
 		return nil, errors.New("a decision needs an option")
 	}
 	seen := map[string]bool{}
-	out := make([]systemone.Option, 0, len(in)+1)
+	out := make([]DecisionOption, 0, len(in)+1)
 	for _, o := range in {
 		if strings.TrimSpace(o.Name) == "" || o.Name == Defer || seen[o.Name] {
 			return nil, fmt.Errorf("decision option %q is empty, repeated or reserved", o.Name)
 		}
 		seen[o.Name] = true
-		out = append(out, systemone.Option{Name: o.Name, Description: o.Description})
+		out = append(out, o)
 	}
 	if len(out) < 2 || withDefer {
-		out = append(out, systemone.Option{Name: Defer, Description: "Do not decide: the owner should look at this first."})
+		out = append(out, DecisionOption{Name: Defer, Description: "Do not decide: the owner should look at this first."})
 	}
 	return out, nil
 }
