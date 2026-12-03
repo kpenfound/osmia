@@ -17,7 +17,8 @@ func (s *Service) delivery() *delivery.Controller {
 
 func (s *Service) deliveryFor(cfg *config.Config) *delivery.Controller {
 	return delivery.New(delivery.Dependencies{
-		Now: s.now, About: s.about, Current: s.current, Effective: s.effective,
+		AuthorityEvidence: s.intake().AuthorityEvidence,
+		Now:               s.now, About: s.about, Current: s.current, Effective: s.effective,
 		ConversationTrace: s.conversationTrace, Execution: s.execution, ResolveBase: s.resolveBase,
 		EnsureCommittee: func(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, n int) error {
 			return (&intake.Debate{S: s.intake().DebateDependencies(), Repository: repo}).EnsureCommittee(ctx, stream, n)

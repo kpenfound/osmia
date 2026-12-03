@@ -84,19 +84,20 @@ trim whitespace, omit empty sections and take UTF-8-safe prefixes with a
 `[truncated]` marker. They do not establish that retained text is sufficient.
 `documentAt` collapses read failures and missing revisions into false.
 
-| Content | Prefix bound before marker |
+| Content | Bound or completeness handling |
 | --- | --- |
 | Intake spec / plan / charter | 24 / 16 / 8 KiB |
 | Packet dissent argument, note, escalation | 2 KiB each |
 | Manager decision evidence | Whole sections within the 64 KiB serialized request budget; required losses produce recorded fallback |
-| Delivery approval brief / description / charter | 8 KiB each |
-| Delivery-route spec summary / report | 2 / 12 KiB |
+| Delivery approval required evidence | Whole sections within the serialized 64 KiB retention budget; incomplete evidence leaves the card with the owner |
+| Delivery-route required evidence | Whole sections within the serialized 64 KiB retention budget; incomplete evidence leaves the route with the owner |
 
 All ordinary paths have the serialized 72 KiB limit and 64 KiB full retention
 limit. The shared composition path for ratification, intent amendments, packet
 objections, inbox escalations, charter proposals, escalated contests,
-cancellation and the six manager subjects supplies required sections whole
-within full retention, or reports incomplete evidence. Manager subjects record
+cancellation, delivery approval, delivery routing and the six manager subjects
+supplies required sections whole within full retention, or reports incomplete
+evidence. Manager subjects record
 an incomplete-evidence fallback; gate workers leave the decision with the owner.
 The prefix helpers and table bounds apply to callers that still use them.
 
@@ -119,8 +120,8 @@ the actual instructions in the registry, not a proposed replacement.
 | plan-amendment | 2 / M | Approve or decline an amendment that leaves intent unchanged. `approve`, `reject`. | service `planAmendmentSubject`; manager-decision-context |
 | discovery-disposition | 2 / M | Assign, decline or retain discovered work. `assign`, `decline`, `retain`. | service `discoverySubject`; manager-decision-context |
 | final-review-triage | 3 / M | Does one blocking finding need code or go to the owner? `code`, `owner`. | service `triageSubject`; manager-decision-context |
-| delivery-route | 1 / D | Land only when nothing needs human eyes and the change is small and contained; otherwise pull request; defer when unclear. `land`, `pull-request`, `defer`. | delivery `DeliveryRouteGate`; delivery-decision-context |
-| delivery-approval | 2 / O | Mark ready with exactly the presented text only when nothing on the card needs owner attention. `approve`, `defer`. | service `deliveryGate`; delivery-decision-context |
+| delivery-route | 2 / D | Evaluate exact reviewed/pushed commits, authority, review, checks, proposal and size; land when direct delivery is supported, use a pull request for human review, and defer on uncertainty or incomplete evidence. `land`, `pull-request`, `defer`. | delivery `DeliveryRouteGate`; delivery-decision-context |
+| delivery-approval | 3 / O | Approve the exact title, description, style and messages only when supported by intent, authority, review and checks; preserve owner controls and publication safeguards, and defer on substantive uncertainty. `approve`, `defer`. | service `deliveryGate`; delivery-decision-context |
 | charter-proposal | 3 / O | Ratify the exact proposed wording only when the independent source ruling and standing charter support it; otherwise decline or use existing fallback. `ratify` if rule nonempty, `decline`; defer if only decline. | intake `charterGate`; escalation-owner-context |
 | charter-conflict | 2 / O | Evaluate conflicting authoritative member charters with recorded intent and current authority under existing delegation. Packet: `dismissed`, `overruled`; inbox: `option-N`, with defer if one text. | intake `objectionGates` (intake-owner-context) and `escalationGate` (escalation-owner-context) |
 | architect-escalation | 3 / O | Choose a manager-written ruling supported by the actual architect question, recorded intent and authority; leave uncertainty to offered deferral or confidence fallback. `option-N`, with defer if one text. | intake `escalationGate`, non-routing asker role; escalation-owner-context |
@@ -404,13 +405,25 @@ then [PresentDelivery](../internal/delivery/delivery_approval.go) must match the
 and have no existing approval. The same collector serves assembled approval,
 accept-findings approval and delivered maintenance/update presentation.
 
-State includes full review summary and findings (not the report's criterion
-coverage list), check Summary if available, brief Text and BeforeYouShip
-(8 KiB together), full title, description prefix (8 KiB), a generic merge-order
-draft notice and current charter (8 KiB). Only the final-review ID/revision is a
-declared source. PresentChecks selects report review/commit; brief selection
-matches the report identity/revision. The draft hash covers title, description,
-landing style and messages, although style/messages are not rendered here.
+Both delivery kinds use [DecisionEvidence](../internal/delivery/decision_evidence.go)
+and shared composition. Required evidence includes independent immutable handed
+intent, the applicable charter, current rulings and owner holds, the exact review
+record with criterion coverage and every finding, its pinned spec, the latest
+check record for that review with commit and push identity, the matching manager
+brief when recorded, and the completed signed push when one exists. Missing,
+unreadable or mismatched required records prevent a request. Known absence of a
+brief or completed push is labeled explicitly. Check results remain authoritative;
+a failed or continued run is supplied as recorded, with its limitations and
+owner continuation authority, rather than replaced by a passing summary.
+
+The publication section supplies the whole title, description, style and commit
+messages, draft hash, reviewed base, configured destination and dependency-reader
+facts. Its source identity hashes that exact derived proposal and identifies the
+review revision. Other supplied sources identify their actual document revisions.
+Whole required sections must fit the actual serialized question/options envelope
+within full-body retention; an omitted section returns incomplete-evidence
+handling through the gate worker. The card follows its existing bounded hold
+and owner fallback. No prefix stands for complete publication text or authority.
 
 Occurrence is `delivery:review-R:revision-N:COMMIT:DRAFT_HASH`. Apply approves the
 exact identity through `ApproveDeliveryBy`, preserving accept-blocking from the
@@ -421,11 +434,10 @@ exclusion. Publication separately checks the recorded approval's commit,
 spec/plan/charter/seal, exact description, style and accepted blocking findings.
 A race with an owner approval is handled by the common worker/ordinary records.
 
-Gaps owned by delivery-decision-context: the model can approve a full description
-it saw only in prefix. The same applies to BeforeYouShip and charter. Check
-commit/status details, coverage gaps, publication messages/style, exact dependency
-facts and intent/rulings/holds need explicit selection and provenance. Rechecking
-a hash prevents staleness; it does not prove unseen approved text was safe.
+Full code, check output logs and the implementation plan are intentionally omitted.
+This gate decides publication under the authoritative review and check verdicts;
+it does not repeat implementation review or choose checks. The review identifies
+the governing spec, plan, charter and seal and supplies criterion coverage.
 
 ### Delivery route
 
@@ -439,14 +451,11 @@ occurrence can remain a gate after cleanliness changes so its pick is applied
 or refused, rather than silently rejudged. State construction checks cleanliness
 again.
 
-Actual state is title plus SpecSummary of report.Spec (first plain prose
-paragraph, at most 600 runes, then a 2 KiB section cap), report summary/criteria/
-findings (12 KiB prefix), PresentChecks for push.Review and push.Reviewed, and
-change size from a diff of report.Upstream.Commit to push.Reviewed. It counts
-files/additions/removals, resolves areas with the current entity map and retains
-only the first 40 sorted area IDs without a cut notice. Entity-map read failure
-is described as no named areas. Sources identify final-review document revision
-and report-pinned spec revision, not push/check/map/diff base.
+State supplies the same required intent, authority, review, check, push and exact
+publication evidence as approval. It identifies both push.Reviewed and the signed
+push.Commit. Change size comes from the diff of report.Upstream.Commit to
+push.Reviewed, with totals and all sorted entity counts. An unreadable entity map
+is a collection error. No code or diff is supplied to the judgment.
 
 Occurrence is `delivery:STREAM:review-R:PUSHED_COMMIT`. `applyDeliveryRoute`
 rechecks configuration, assembled/current push identity and existing landing
@@ -455,13 +464,17 @@ requires no landing in flight and records the ordinary approval. Landing,
 signing, base fast-forward, host-refusal fallback and publication reconciliation
 remain service-owned. A failed application never grants a different route.
 
-Gaps owned by delivery-decision-context: the request does not include charter,
-independent intent, owner rulings/holds, proposed publication text or full
-publication constraints. Late report findings and spec constraints can be lost;
-40-area omission and unreadable map are not accurately distinguished. Raw code
-is intentionally omitted: the decision uses reviews, checks and bounded scope
-facts, and must not replace a reviewer. Clean eligibility is intentionally a Go
-precondition, not something Jev may waive.
+Before starting a route from a composed judgment, application compares its recorded
+proposal source with the current proposal, including review revision, text,
+messages, destination and dependencies. A mismatch is refused through existing
+owner handling, including after a restart. Already recorded occurrences retain
+their answers; task-version changes do not ask them again. Judgments predating
+the composed route retain their application semantics. Existing landing operations
+continue through their ordinary recovery paths.
+
+Raw code is intentionally omitted: the decision uses reviews, checks and scope
+facts and must not replace a reviewer. Clean eligibility remains a Go precondition
+that Jev cannot waive.
 
 ## Six manager collectors
 

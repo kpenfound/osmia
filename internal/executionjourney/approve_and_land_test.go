@@ -26,6 +26,11 @@ func newLandJourney(t *testing.T, findings ...any) *draftFixture {
 	t.Helper()
 	f, stream, repository, a := journey.NewFinalFixtureWith(t, "land", "")
 	d := &draftFixture{f: f, stream: stream, repository: repository, a: a}
+	fixturekit.Must(t, repository.RecordDocuments(context.Background(), []trace.Document{{
+		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1,
+			Project: repository.Project(), Workstream: stream, At: fixturekit.DemoStart, Actor: trace.Actor{Kind: "owner", ID: "owner"}, Cause: "fixture-intent"},
+		Path: "handed/stdin", Content: fixturekit.HandedDesign, Source: "stdin",
+	}}))
 	d.fork = strings.TrimSpace(fixturekit.DemoGit(t, f.Clone, "-C", f.Clone, "remote", "get-url", "upstream"))
 	d.pulls = &fixturekit.FakePulls{SyncHead: true, Fork: func() string { commit, _ := d.forkBranch(t); return commit }}
 	f.S.SetSole(&journey.ActiveProject{Repository: repository})
