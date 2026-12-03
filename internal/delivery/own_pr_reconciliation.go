@@ -103,7 +103,7 @@ func (s *Controller) ReconcileOwnPullRequest(ctx context.Context, repo *trace.Re
 	if pr.Merged || recorded.Disposition == OwnPullRequestMerged {
 		result.Disposition = OwnPullRequestMerged
 	}
-	evidenceDocs, err := trace.Read[trace.Document](repo, stream)
+	evidenceDocs, err := trace.OwnPullRequestDocuments(repo, stream)
 	if err != nil {
 		return result, err
 	}
@@ -175,7 +175,7 @@ func (s *Controller) reconcileFinishedOwnPullRequest(ctx context.Context, repo *
 		if result.Disposition == OwnPullRequestClosed {
 			finished = "closed without merging"
 		}
-		docs, err := trace.Read[trace.Document](repo, stream)
+		docs, err := trace.OwnPullRequestDocuments(repo, stream)
 		if err != nil {
 			return result, err
 		}
@@ -293,7 +293,7 @@ func (s *Controller) ownPublicationDiscrepancy(ctx context.Context, repo *trace.
 // proves the merge covers current work records. Delivered also requires the
 // delivered workflow state. A covered assembled stream can resume locally.
 func RecordedOwnPullRequest(repo *trace.Repository, stream config.WorkstreamID) (OwnPullRequestReconciliation, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.OwnPullRequestDocuments(repo, stream)
 	if err != nil {
 		return OwnPullRequestReconciliation{}, err
 	}

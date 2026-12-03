@@ -107,7 +107,7 @@ func OwnPullRequestFinished(repo *trace.Repository, stream config.WorkstreamID) 
 // recorded outcome already matches pr and outcome, so recording stays
 // idempotent across a restart between the lookup and the record.
 func OwnPullRequestOutcomeDocumentFor(repo *trace.Repository, stream config.WorkstreamID, at time.Time, cause string, pr int, outcome string, mergeCommit ...string) (trace.Document, bool, error) {
-	docs, err := trace.Read[trace.Document](repo, stream)
+	docs, err := trace.OwnPullRequestDocuments(repo, stream)
 	if err != nil {
 		return trace.Document{}, false, err
 	}

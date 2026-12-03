@@ -6,7 +6,27 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/kpenfound/osmia/internal/config"
 )
+
+const ownPullRequestOutcomeID = "own-pull-request-outcome"
+
+var ownPullRequestWorkIDs = []string{"final-publication", "final-report", "drift-rebase", "spec", "plan"}
+
+// OwnPullRequestDocuments returns, in commit order, every revision of the
+// documents that OwnPullRequestEvidenceKeys and OwnPullRequestClassification
+// read. It loads no tool-audit contents.
+func OwnPullRequestDocuments(r *Repository, stream config.WorkstreamID) ([]Document, error) {
+	target, err := r.questionRead(stream)
+	if err != nil {
+		return nil, err
+	}
+	if target.stream != stream {
+		return nil, fmt.Errorf("unknown workstream %s", stream)
+	}
+	return DocumentsByID(r, stream, append([]string{ownPullRequestOutcomeID}, ownPullRequestWorkIDs...)...)
+}
 
 // OwnPullRequestEvidenceKeys binds reconciliation provenance to the current PR
 // identity and the current publication, review and work records. The returned
@@ -52,7 +72,7 @@ func OwnPullRequestEvidenceKeys(docs []Document) (identity, work string, err err
 	digest := sha256.Sum256(data)
 	identity = fmt.Sprintf("own-pr-evidence-%x", digest[:12])
 	var records []string
-	for _, id := range []string{"final-publication", "final-report", "drift-rebase", "spec", "plan"} {
+	for _, id := range ownPullRequestWorkIDs {
 		d := latest[id]
 		records = append(records, fmt.Sprintf("%s:%d:%s", id, d.Revision, d.Content))
 	}
@@ -74,7 +94,7 @@ func OwnPullRequestClassification(docs []Document) (finished, classified, covere
 	}
 	var outcome Document
 	for _, d := range docs {
-		if d.ID == "own-pull-request-outcome" && d.Revision > outcome.Revision {
+		if d.ID == ownPullRequestOutcomeID && d.Revision > outcome.Revision {
 			outcome = d
 		}
 	}
