@@ -506,7 +506,6 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 	if cause == "" {
 		cause = "decision-" + digest
 	}
-	question := systemone.Choice(spec.instructions, options...)
 	judgment := Judgment{
 		Scope:      scope,
 		Cause:      cause,
@@ -517,7 +516,7 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 		Sources:    req.Sources,
 		Occurrence: &Occurrence{Kind: string(req.Kind), Key: req.Occurrence, Ask: asks, Threshold: threshold},
 		MaxBytes:   MaxDecisionBytes,
-		Request:    systemone.Request{State: req.State, Questions: map[string]systemone.Question{questionID: question}},
+		Request:    decisionPrompt(req.Kind, req.State, options),
 		Accept: func(r systemone.Response) string {
 			a, ok := r.Answers[questionID]
 			if !ok || !slices.Contains(names, a.Choice) {
@@ -541,21 +540,21 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 	return res
 }
 
-func decisionOptions(in []DecisionOption, withDefer bool) ([]systemone.Option, error) {
+func decisionOptions(in []DecisionOption, withDefer bool) ([]DecisionOption, error) {
 	if len(in) == 0 {
 		return nil, errors.New("a decision needs an option")
 	}
 	seen := map[string]bool{}
-	out := make([]systemone.Option, 0, len(in)+1)
+	out := make([]DecisionOption, 0, len(in)+1)
 	for _, o := range in {
 		if strings.TrimSpace(o.Name) == "" || o.Name == Defer || seen[o.Name] {
 			return nil, fmt.Errorf("decision option %q is empty, repeated or reserved", o.Name)
 		}
 		seen[o.Name] = true
-		out = append(out, systemone.Option{Name: o.Name, Description: o.Description})
+		out = append(out, o)
 	}
 	if len(out) < 2 || withDefer {
-		out = append(out, systemone.Option{Name: Defer, Description: "Do not decide: the owner should look at this first."})
+		out = append(out, DecisionOption{Name: Defer, Description: "Do not decide: the owner should look at this first."})
 	}
 	return out, nil
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -47,10 +48,7 @@ func FactoryInstructionsFor(scope coreadapter.Scope, kind kindreg.Kind) string {
 	planned := kind.Documents.Planned()
 	final := scope.Role == committeeRole && delivery.IsFinalTurn(scope.Turn)
 
-	authority := policyRule{"The owner controls intent, constraints and publication. The factory controls engineering choices within that intent.", "the owner answers for what the project becomes and what ships, and engineering detail inside what the owner ratified should not wait on the owner."}
-	if planned {
-		authority.text = "The owner controls intent, constraints and publication. The factory controls engineering choices and recorded plan revisions within that intent."
-	}
+	authority := policyRule{decisioncontext.Authority(planned), decisioncontext.AuthorityReason}
 	if !hasPolicy(scope.Role) {
 		return ""
 	}
