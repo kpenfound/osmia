@@ -48,6 +48,7 @@ func newAmendmentKit(t *testing.T, p *gateJev, spec, graph string) *amendmentKit
 	repo, err := trace.Open(f.s.current().Root, f.s.current().Project)
 	fixturekit.Must(t, err)
 	t.Cleanup(func() { _ = repo.Close() })
+	ensureManagerIntent(t, repo, stream, f.clock.Now())
 	f.s.setSole(&activeProject{repository: repo})
 	f.s.jev = gateJudge(f.clock.Now, p)
 	scope := intakefixture.ClaimManagerTurn(t, repo, f.project, stream, f.clock.Now, intakefixture.ManagerTurnInput{

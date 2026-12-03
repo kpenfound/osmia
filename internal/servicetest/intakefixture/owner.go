@@ -109,10 +109,13 @@ func PresentAmendmentForUnit(t *testing.T, repository *trace.Repository, project
 	affected, err := json.Marshal(intake.AffectedRevision(fixturekit.ValidSpec, spec, sealedPlan, proposedPlan))
 	fixturekit.Must(t, err)
 	packet, err := json.Marshal(struct {
-		Round int    `json:"round"`
-		Spec  string `json:"spec"`
-		Plan  string `json:"plan"`
-	}{Round: 1, Spec: spec, Plan: graph})
+		Round    int             `json:"round"`
+		Request  trace.Amendment `json:"request"`
+		Spec     string          `json:"spec"`
+		Plan     string          `json:"plan"`
+		Affected json.RawMessage `json:"affected"`
+		Dissent  []shed.Entry    `json:"dissent"`
+	}{1, request, spec, graph, affected, intake.AmendmentDissent(records)})
 	fixturekit.Must(t, err)
 	docs := []trace.Document{document("amendment_"+id+"_spec", "amendments/"+id+"/spec.md", spec), document("amendment_"+id+"_plan", "amendments/"+id+"/plan.json", graph),
 		document("amendment_"+id+"_affected", "amendments/"+id+"/affected.json", string(affected)),

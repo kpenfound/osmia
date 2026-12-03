@@ -68,7 +68,8 @@ type Judgment struct {
 	Occurrence *Occurrence
 	// MaxBytes, when positive, bounds the request body; a larger request
 	// is recorded as a fallback without being sent.
-	MaxBytes int
+	MaxBytes  int
+	rejection string
 	// Request is the state and questions sent. Include only what the
 	// question needs; it is recorded in the trace.
 	Request systemone.Request
@@ -266,6 +267,11 @@ func (j *Judge) Evaluate(ctx context.Context, repo *trace.Repository, judgment J
 		attempt = latest.Attempt
 		r := base
 		r.State, r.Reason, r.Detail = StateFallback, ReasonInterrupted, fmt.Sprintf("%d attempts were interrupted", latest.Attempt)
+		return finish(r)
+	}
+	if judgment.rejection != "" {
+		r := base
+		r.State, r.Reason, r.Detail = StateFallback, ReasonRejected, judgment.rejection
 		return finish(r)
 	}
 	if judgment.MaxBytes > 0 && len(body) > judgment.MaxBytes {

@@ -12,26 +12,17 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/followup"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
-	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/questions"
-	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/shed"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
 const decideTool = "decide"
-
-const (
-	decideSpec     = 24 << 10
-	decidePlan     = 16 << 10
-	decideCharter  = 8 << 10
-	decideEvidence = 8 << 10
-	decideRulings  = 8
-)
 
 type decisionSubject struct {
 	repository *trace.Repository
@@ -40,7 +31,8 @@ type decisionSubject struct {
 	kind       jev.DecisionKind
 	key        string
 	options    []jev.DecisionOption
-	state      func(evidence string) (string, []jev.Source, error)
+	purpose    string
+	state      func() ([]decisioncontext.Section, error)
 }
 
 func decisionOptions(pairs ...string) []jev.DecisionOption {
@@ -133,27 +125,32 @@ func (c *runtimeControls) decide(repository *trace.Repository, scope coreadapter
 		if why != "" {
 			return refuse(why)
 		}
-		text, sources, err := sub.state(limitEvidence(evidence))
+		res, err := s.jev.Lookup(sub.repository, sub.stream, sub.kind, sub.key)
 		if err != nil {
 			return nil, err
 		}
-		res := s.jev.Decide(ctx, sub.repository, jev.DecisionRequest{
+		if res.Status == jev.Binding || res.Status == jev.Nonbinding {
+			return decisionResult(sub, res)
+		}
+		req := jev.DecisionRequest{
 			Scope: coreadapter.Scope{Project: string(sub.repository.Project()), Workstream: string(sub.stream), Unit: sub.unit, Thread: scope.Thread, Turn: scope.Turn, Role: scope.Role},
-			Kind:  sub.kind, Occurrence: sub.key, State: text, Options: sub.options, Sources: sources})
+			Kind:  sub.kind, Occurrence: sub.key, Options: sub.options}
+		in, err := s.managerDecisionEvidence(ctx, sub, scope, evidence)
+		if err == nil {
+			var composed jev.DecisionRequest
+			composed, _, err = jev.ComposeDecision(s.jev.Config().Model, req, in)
+			if err == nil {
+				req = composed
+			}
+		}
+		if err != nil {
+			res = s.jev.DecisionFallback(ctx, sub.repository, req, err)
+		} else {
+			res = s.jev.Decide(ctx, sub.repository, req)
+		}
 		return decisionResult(sub, res)
 	}
 	return tool
-}
-
-func limitEvidence(s string) string {
-	if len(s) <= decideEvidence {
-		return s
-	}
-	cut := decideEvidence
-	for cut > 0 && s[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	return s[:cut] + " [truncated]"
 }
 
 func decisionResult(sub decisionSubject, res jev.Result) (json.RawMessage, error) {
@@ -173,56 +170,15 @@ func decisionResult(sub decisionSubject, res jev.Result) (json.RawMessage, error
 	case res.Status == jev.None || res.Status == jev.FallbackOnly && res.Judgment == "":
 		return json.Marshal(result{Decision: "unavailable", Kind: string(sub.kind), Next: "Jev's decision could not be recorded now. Call decide again; the outcome tool refuses this subject until a result exists."})
 	}
-	return json.Marshal(result{Decision: "manager", Kind: string(sub.kind), Next: "Jev's decision is not binding here. The decision is yours: record any outcome the record supports."})
-}
-
-type stateSections struct {
-	strings.Builder
-}
-
-func (b *stateSections) add(name, text string, limit int) {
-	intake.GateSection(&b.Builder, name, text, limit)
-}
-
-func sealedText(repository *trace.Repository, stream config.WorkstreamID) (specText, planText string, sources []jev.Source) {
-	current, _, found, err := seal.Latest(repository, stream)
-	if err != nil || !found {
-		return "", "", nil
+	next := "Jev's decision is not binding here. The decision is yours: record any outcome the record supports."
+	if res.Status == jev.FallbackOnly {
+		next += fmt.Sprintf(" Fallback: %s: %s", res.Reason, res.Detail)
+	} else if res.Deferred {
+		next += " Jev deferred this decision."
+	} else {
+		next += fmt.Sprintf(" Confidence %.2f is below threshold %.2f.", res.Confidence, res.Threshold)
 	}
-	docs, err := trace.DocumentsByID(repository, stream, plan.SpecDocument, plan.PlanDocument)
-	if err != nil {
-		return "", "", nil
-	}
-	for _, d := range docs {
-		switch {
-		case d.ID == plan.SpecDocument && d.Revision == current.Revision.Spec:
-			specText = d.Content
-			sources = append(sources, jev.Source{Kind: "spec", ID: d.ID, Revision: d.Revision})
-		case d.ID == plan.PlanDocument && d.Revision == current.Revision.Plan:
-			planText = d.Content
-			sources = append(sources, jev.Source{Kind: "plan", ID: d.ID, Revision: d.Revision})
-		}
-	}
-	return specText, planText, sources
-}
-
-func (s *Service) charterSection(ctx context.Context, repository *trace.Repository) string {
-	doc, _, err := s.loadCharter(ctx, repository.Project())
-	if err != nil {
-		return ""
-	}
-	return doc.Content
-}
-
-func unitSection(repository *trace.Repository, stream config.WorkstreamID, unit string) string {
-	if unit == "" {
-		return ""
-	}
-	u, err := sealedUnit(repository, coreadapter.Scope{Workstream: string(stream), Unit: unit})
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%s: %s\nAcceptance:\n- %s", u.ID, u.Task, strings.Join(u.Acceptance, "\n- "))
+	return json.Marshal(result{Decision: "manager", Kind: string(sub.kind), Next: next})
 }
 
 func (s *Service) questionSubject(ctx context.Context, repository *trace.Repository, host config.WorkstreamID, id string) (decisionSubject, string, error) {
@@ -236,38 +192,21 @@ func (s *Service) questionSubject(ctx context.Context, repository *trace.Reposit
 			questions.OutcomeAnswer, "Answer the question within the approved intent: it is an engineering decision the spec, the plan and the owner's rulings leave to the manager.",
 			questions.OutcomeRouteAmendment, "Route the question as an amendment: it needs revised assignments, dependencies, newly discovered work, or a change to the plan, which the amendment flow decides.",
 			questions.OutcomeEscalate, "Escalate the question to the owner: answering it would contradict or extend the agreed design, relax a constraint, contradict an owner ruling, or needs an owner-reserved tradeoff."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("The manager routes an open question that a %s asked while building workstream %s. Choose how it is routed.", q.Role, q.Stream), 0)
-			b.add("Question", asked.Question, 0)
-			b.add("The asker's unit", unitSection(q.Repository, q.Stream, asked.Unit), 0)
-			b.add("Manager's evidence", evidence, 0)
-			if rulings := ownerRulings(q.Repository, q.Stream); rulings != "" {
-				b.add("The owner's rulings on this workstream", rulings, 0)
+		purpose: fmt.Sprintf("Route question %s from %s in workstream %s, unit %s, within recorded intent and authority.", asked.ID, q.Role, q.Stream, asked.Unit),
+		state: func() ([]decisioncontext.Section, error) {
+			sections, err := sealedDecisionEvidence(q.Repository, q.Stream)
+			if err != nil {
+				return nil, err
 			}
-			specText, planText, sources := sealedText(q.Repository, q.Stream)
-			b.add("Sealed spec", specText, decideSpec)
-			b.add("Sealed plan", planText, decidePlan)
-			b.add("Charter", s.charterSection(ctx, q.Repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "question", ID: asked.ID, Revision: q.Question.Latest.Revision}}, sources...), nil
+			units, err := unitDecisionEvidence(q.Repository, q.Stream, asked.Unit)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, units...)
+			section := recordEvidence("Worker question", "question", asked.ID, q.Question.Latest.Revision, q.Question)
+			section.Detail = "The current question record, including its asking unit. The governing plan supplies that unit's full assignment."
+			return append(sections, section), nil
 		}}, "", nil
-}
-
-func ownerRulings(repository *trace.Repository, stream config.WorkstreamID) string {
-	all, err := repository.Questions(stream)
-	if err != nil {
-		return ""
-	}
-	var lines []string
-	for _, q := range all {
-		if r := q.Ruling; r != nil && r.Decision == trace.DecisionRuling && strings.TrimSpace(r.OwnerResponse) != "" && r.DecidedBy != trace.DecidedByJev {
-			lines = append(lines, fmt.Sprintf("- Question %s: %s -> %s", q.Asked.ID, strings.TrimSpace(q.Asked.Question), strings.TrimSpace(r.OwnerResponse)))
-		}
-	}
-	if len(lines) > decideRulings {
-		lines = lines[len(lines)-decideRulings:]
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (s *Service) contestSubject(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, unit string) (decisionSubject, string, error) {
@@ -293,17 +232,19 @@ func (s *Service) contestSubject(ctx context.Context, repository *trace.Reposito
 			"review", "Have the unit's candidate reviewed again; the unit continues from that review.",
 			"revise", "Send the unit back to its mason to revise it, with the manager's note on what to change.",
 			"escalate", "Put the contest to the owner: the fix changes approved intent, needs an owner-reserved tradeoff, or the contest cannot be resolved by engineering."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("Unit %s of workstream %s is contested. The manager rules on it first, on the owner's behalf. Choose how it is ruled.", unit, stream), 0)
-			b.add("The contest", fmt.Sprintf("Raised at %s: %s", contest.At.UTC().Format("2006-01-02 15:04 MST"), contest.Reason), 0)
-			b.add("The unit", unitSection(repository, stream, unit), 0)
-			b.add("Manager's evidence", evidence, 0)
-			specText, planText, sources := sealedText(repository, stream)
-			b.add("Sealed spec", specText, decideSpec)
-			b.add("Sealed plan", planText, decidePlan)
-			b.add("Charter", s.charterSection(ctx, repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "contest", ID: contest.ID}}, sources...), nil
+		purpose: fmt.Sprintf("Rule on contest %s of unit %s in workstream %s using its attempts, candidate, checks and reviews.", contest.ID, unit, stream),
+		state: func() ([]decisioncontext.Section, error) {
+			sections, err := sealedDecisionEvidence(repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			units, err := unitDecisionEvidence(repository, stream, unit)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, units...)
+			attempts, err := contestDecisionEvidence(repository, stream, unit, contest)
+			return append(sections, attempts...), err
 		}}, "", nil
 }
 
@@ -319,31 +260,56 @@ func (s *Service) objectionSubject(ctx context.Context, repository *trace.Reposi
 		options: decisionOptions(
 			string(shed.Dismiss), "Dismiss the objection on the owner's behalf: the record answers it, so it blocks no longer and is not put to the owner.",
 			string(shed.Escalate), "Escalate the objection: the owner rules on it at the ratification gate."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("Committee objection %s of workstream %s stands at the ratification gate. The manager decides it before the owner sees the packet. Choose whether it is dismissed or escalated.", entry.ID, stream), 0)
-			part := ""
-			if entry.Part != "" {
-				part = " on " + entry.Part
+		purpose: fmt.Sprintf("Decide whether the record answers committee objection %s in round %d of workstream %s, or it needs an owner ruling.", entry.ID, round, stream),
+		state: func() ([]decisioncontext.Section, error) {
+			packet, doc, found, err := shed.LatestPacket(repository, stream)
+			if err != nil {
+				return nil, err
 			}
-			b.add("The objection", fmt.Sprintf("%s (%s, by %s in round %d%s, against %s): %s", entry.ID, entry.Kind, entry.Member, entry.Round, part, entry.Revision, entry.Argument), 0)
-			b.add("Manager's evidence", evidence, 0)
-			var sources []jev.Source
-			if packet, doc, found, err := shed.LatestPacket(repository, stream); err == nil && found {
-				b.add("Ratification packet", fmt.Sprintf("Round %d, %s. %s", packet.Round, packet.Revision, packet.Conclusion), 0)
-				docs, _ := trace.DocumentsByID(repository, stream, plan.SpecDocument, plan.PlanDocument)
-				for _, d := range docs {
-					switch {
-					case d.ID == plan.SpecDocument && d.Revision == packet.Revision.Spec:
-						b.add(fmt.Sprintf("Spec (revision %d)", d.Revision), d.Content, decideSpec)
-					case d.ID == plan.PlanDocument && d.Revision == packet.Revision.Plan:
-						b.add(fmt.Sprintf("Plan (revision %d)", d.Revision), d.Content, decidePlan)
-					}
+			if !found {
+				return nil, fmt.Errorf("%w: ratification packet is missing", decisioncontext.ErrIncomplete)
+			}
+			sections, err := pinnedDecisionEvidence(repository, stream, packet.Revision)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, documentEvidence("Ratification packet", "packet", doc))
+			dissent, err := intake.DissentEvidence(repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, dissent...)
+			replyRounds := []int{entry.Round}
+			if packet.Round != entry.Round {
+				replyRounds = append(replyRounds, packet.Round)
+			}
+			ids := []string{shed.DocumentID(entry.Round, entry.Member)}
+			for _, replyRound := range replyRounds {
+				ids = append(ids, shed.ReplyDocumentID(replyRound))
+			}
+			docs, err := trace.DocumentsByID(repository, stream, ids...)
+			if err != nil {
+				return nil, err
+			}
+			selected := selectedDocument("Selected objection with current disposition", "dissent-record", docs, shed.DocumentID(entry.Round, entry.Member), 0)
+			if selected.Availability == decisioncontext.Available {
+				body, err := json.Marshal(entry)
+				if err != nil {
+					return nil, err
 				}
-				sources = append(sources, jev.Source{Kind: "packet", ID: shed.PacketDocumentID(packet.Round), Revision: doc.Revision})
+				selected.Content = string(body)
+				selected.Detail = "Current disposition derived from the supplied committee, owner and manager records. Original objection authority comes from its kind and member."
 			}
-			b.add("Charter", s.charterSection(ctx, repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "objection", ID: entry.ID}, {Kind: "manager-decisions", ID: shed.ManagerDocumentID(round)}}, sources...), nil
+			sections = append(sections, selected)
+			for _, replyRound := range replyRounds {
+				reply := selectedDocument(fmt.Sprintf("Architect reply for round %d", replyRound), "architect-reply", docs, shed.ReplyDocumentID(replyRound), 0)
+				if reply.Availability == decisioncontext.Missing {
+					reply.Source = decisioncontext.Source{Kind: "workstream", ID: string(stream)}
+					reply.Availability, reply.Required, reply.Detail = decisioncontext.Empty, false, "No architect reply is recorded for this round. Its absence does not establish resolution; assess the governing proposal and current dissent."
+				}
+				sections = append(sections, reply)
+			}
+			return sections, nil
 		}}, "", nil
 }
 
@@ -354,37 +320,18 @@ func (s *Service) planAmendmentSubject(ctx context.Context, repository *trace.Re
 	}
 	c, found, err := intake.ReadAmendment(repository, stream, id)
 	if err != nil || !found {
+		if err == nil {
+			err = fmt.Errorf("amendment %s is missing", id)
+		}
 		return decisionSubject{}, "", err
 	}
-	records, err := intake.AmendmentRecords(repository, stream, id)
-	if err != nil {
-		return decisionSubject{}, "", err
-	}
-	entries := intake.AmendmentDissent(records)
 	return decisionSubject{repository: repository, stream: stream, unit: c.Request.Unit, kind: jev.KindPlanAmendment, key: jev.AmendmentKey(id),
 		options: decisionOptions(
 			intake.AmendmentApprove, "Approve the amendment: the plan is revised and resealed with the approved intent unchanged, and the unit that asked resumes.",
 			intake.AmendmentReject, "Decline the amendment: the sealed spec and plan stay in force and the requester is told."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("Amendment %s of workstream %s revises the plan and leaves the approved intent unchanged, so the manager decides it on the owner's behalf. Choose whether it is approved or declined.", id, stream), 0)
-			b.add("Request", fmt.Sprintf("Requested by %s (%s). Citations: %s\nChange: %s\nReason: %s", trace.DisplayRole(c.Request.Requester.ID), trace.DisplayRole(c.Request.Role), strings.Join(c.Request.Citations, ", "), c.Request.Change, c.Request.Reason), 0)
-			b.add("Manager's evidence", evidence, 0)
-			var dissent []string
-			for _, e := range entries {
-				dissent = append(dissent, fmt.Sprintf("%s (%s, by %s): %s", e.ID, e.Kind, e.Member, e.Argument))
-			}
-			if len(dissent) == 0 {
-				b.add("Dissent", "No objection stands.", 0)
-			} else {
-				b.add("Dissent that stands", strings.Join(dissent, "\n"), 0)
-			}
-			specText, planText, sources := sealedText(repository, stream)
-			b.add("Sealed spec", specText, decideSpec)
-			b.add("Sealed plan", planText, decidePlan)
-			b.add("Proposed plan", c.Plan.Content, decidePlan)
-			b.add("Charter", s.charterSection(ctx, repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "amendment-packet", ID: c.Packet.ID, Revision: c.Packet.Revision}, {Kind: "amendment", ID: c.Request.ID, Revision: c.Request.Revision}}, sources...), nil
+		purpose: fmt.Sprintf("Compare amendment %s of workstream %s with its requested sealed baseline. Decide a plan revision within approved intent.", id, stream),
+		state: func() ([]decisioncontext.Section, error) {
+			return amendmentDecisionEvidence(repository, stream, c)
 		}}, "", nil
 }
 
@@ -414,16 +361,19 @@ func (s *Service) discoverySubject(ctx context.Context, repository *trace.Reposi
 			"assign", "Assign it to an existing unit that is not yet approved: the work is necessary for the approved intent, that unit's mason builds it and its reviewer accounts for it, and the workstream cannot complete until it lands.",
 			"decline", "Decline it with reasoning against the approved intent: it is out of scope, already covered or mistaken, and blocks nothing.",
 			"retain", "Retain it as an optional suggestion: worth keeping, but not necessary for the approved intent, and it blocks nothing."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("A worker discovered a piece of work while building workstream %s. The manager decides its disposition. Choose whether it is assigned to a unit, declined or retained.", stream), 0)
-			b.add("The discovery", fmt.Sprintf("%s\nCriterion: %s\n%s", d.ID, d.Criterion, d.Description), 0)
-			b.add("Manager's evidence", evidence, 0)
-			specText, planText, sources := sealedText(repository, stream)
-			b.add("Sealed spec", specText, decideSpec)
-			b.add("Sealed plan", planText, decidePlan)
-			b.add("Charter", s.charterSection(ctx, repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "discovery", ID: d.ID}}, sources...), nil
+		purpose: fmt.Sprintf("Dispose of discovery %s in workstream %s against approved intent and current unit assignments.", id, stream),
+		state: func() ([]decisioncontext.Section, error) {
+			sections, err := sealedDecisionEvidence(repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			docs, err := trace.Read[trace.Document](repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, selectedDocument("Discovery record", "discovery", docs, id, 0))
+			units, err := discoveryUnitEvidence(repository, stream)
+			return append(sections, units...), err
 		}}, "", nil
 }
 
@@ -441,23 +391,35 @@ func (s *Service) triageSubject(ctx context.Context, repository *trace.Repositor
 		options: decisionOptions(
 			followup.TriageCode, "The finding needs code: it goes into the one plan revision the manager files, which a mason builds before a fresh final review.",
 			followup.TriageOwner, "Leave it to the owner: the finding is mistaken or not worth building, so the owner reads it at delivery approval and can accept it as it is."),
-		state: func(evidence string) (string, []jev.Source, error) {
-			var b stateSections
-			b.add("Decision", fmt.Sprintf("Final review %d of workstream %s found blocking problems. The manager triages them one by one before the owner decides delivery. Choose how this finding is triaged: it needs code in a plan revision, or it is left to the owner.", review, stream), 0)
-			b.add("The finding", fmt.Sprintf("%s: %s", sub.Finding.ID, sub.Finding.Text), 0)
-			var others []string
-			for _, o := range delivery.BlockingFindings(sub.Report) {
-				if o.ID != sub.Finding.ID {
-					others = append(others, fmt.Sprintf("%s: %s", o.ID, o.Text))
+		purpose: fmt.Sprintf("Triage blocking finding %s of final review %d in workstream %s: code in a plan revision or explicit owner consideration at delivery.", sub.Finding.ID, review, stream),
+		state: func() ([]decisioncontext.Section, error) {
+			sections, err := sealedDecisionEvidence(repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			docs, err := trace.Read[trace.Document](repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, selectedDocument("Exact final review and all findings", "final-review", docs, delivery.FinalReportDocument, sub.Revision))
+			selected := recordEvidence("Selected blocking finding", "final-review", delivery.FinalReportDocument, sub.Revision, sub.Finding)
+			selected.Detail = "Selected from the exact current final review. The reviewer verdict remains authoritative."
+			sections = append(sections, selected)
+			triages, revision, err := followup.ReadTriage(repository, stream)
+			if err != nil {
+				return nil, err
+			}
+			var current []followup.Triage
+			for _, triage := range triages {
+				if triage.Review == review {
+					current = append(current, triage)
 				}
 			}
-			b.add("The review's other blocking findings", strings.Join(others, "\n"), 0)
-			b.add("The final review's summary", sub.Report.Summary, 0)
-			b.add("Manager's evidence", evidence, 0)
-			specText, planText, sources := sealedText(repository, stream)
-			b.add("Sealed spec", specText, decideSpec)
-			b.add("Sealed plan", planText, decidePlan)
-			b.add("Charter", s.charterSection(ctx, repository), decideCharter)
-			return b.String(), append([]jev.Source{{Kind: "final-review", ID: delivery.FinalReportDocument, Revision: sub.Revision}}, sources...), nil
+			section := recordEvidence("Current finding dispositions and reasons", "final-triage", followup.TriageDocumentID, revision, current)
+			if len(current) == 0 {
+				section.Source = decisioncontext.Source{Kind: "workstream", ID: string(stream)}
+				section.Availability, section.Content, section.Detail = decisioncontext.Empty, "", "No findings in this final review have a recorded triage."
+			}
+			return append(sections, section), nil
 		}}, "", nil
 }

@@ -72,12 +72,12 @@ var kinds = map[DecisionKind]kindSpec{
 	KindEscalatedQuestion:  {2, "The state is a question the manager escalated to the owner, with the options the manager wrote and its evidence. Choose the option the owner would choose.", false},
 	KindEscalatedContest:   {1, "The state is a unit of work contested after repeated failed attempts, escalated to the owner with the options its card offers. Choose the option the owner would choose.", false},
 	KindEscalatedObjection: {2, "Evaluate the escalated committee objection against the pinned proposal, independent intent, charter, rulings, holds and current dissent dispositions and reasons. Dismiss only when the evidence settles it; overrule means proceeding despite it through the offered authorized path. Advisory engineering disagreement does not require unanimity. Leave substantive uncertainty for the owner.", false},
-	KindQuestionRouting:    {2, "The state is a question a worker asked while building a feature, with the manager's evidence. Choose how it is routed: answered within the approved intent, routed as an amendment, or escalated to the owner.", false},
-	KindContestedRuling:    {2, "The state is a contested unit of work, with the manager's evidence. Choose how the manager rules: review again, revise the unit, or escalate to the owner.", false},
-	KindObjection:          {2, "The state is a committee objection to the spec or plan, with the manager's evidence. Choose whether the manager dismisses it or escalates it to the owner.", false},
-	KindPlanAmendment:      {1, "The state is an amendment request that leaves the approved intent unchanged, with the debate about it. Choose whether to approve or decline it.", false},
-	KindDiscovery:          {1, "The state is a piece of work a worker discovered during a feature. Choose its disposition: assign it to a unit, decline it, or retain it as a suggestion.", false},
-	KindTriage:             {2, "The state is one blocking finding of a final review, with the manager's evidence. Choose whether it needs code in the revision or is left to the owner.", false},
+	KindQuestionRouting:    {3, "The state supplies a worker question, governing intent and authority, and separately labeled manager evidence. Choose answer only within that authority, route_amendment for work requiring the amendment flow, or escalate for substantive uncertainty or owner-reserved decisions.", false},
+	KindContestedRuling:    {3, "The state supplies a contested unit with its attempt and review evidence, governing intent and authority, and separately labeled manager evidence. Choose review again, revise within approved intent, or escalate when the record cannot support an engineering resolution under that authority.", false},
+	KindObjection:          {3, "The state supplies a committee objection, the pinned proposal, current dissent dispositions and reasons, and applicable intent and authority. Choose dismiss when the record answers it within that authority; choose escalate for unresolved binding issues or substantive uncertainty. Manager assertions alone are not owner authorization.", false},
+	KindPlanAmendment:      {2, "The state compares an amendment's requested governing baseline with the proposal the service would apply, current dissent, and applicable intent and authority. Choose approve or reject for a plan revision within approved intent. A recommendation alone cannot authorize an intent departure or waive a binding constraint.", false},
+	KindDiscovery:          {2, "The state supplies a discovery, governing intent and authority, and current unit states. Choose assign for necessary work eligible for an existing unit, decline when the record establishes it is outside scope, covered or mistaken, or retain when it is optional. Manager assertions remain separate from owner authorization.", false},
+	KindTriage:             {3, "The state supplies one blocking finding, its exact final review, current finding dispositions, and governing intent and authority. Choose code when a repair is necessary within approved intent, or owner when the finding needs explicit consideration at delivery. Triage does not change the reviewer verdict or authorize publication.", false},
 	KindDeliveryRoute: {1, "The state is a finished workstream of a project that may land directly: its spec summary, the final review report, the check results, and the size of the change and the areas it touches. No code is shown. " +
 		"Choose how the workstream is delivered: land it, so the base branch is fast-forwarded to the checked commit, or deliver it as the draft pull request that already exists, marked ready for review. " +
 		"Choose land only when the review found nothing that needs a person's eyes and the change is small and contained enough to go straight to the base branch. Choose pull-request when a person should see the change first. Defer when neither is clearly right.", false},
@@ -454,6 +454,19 @@ func lockOccurrence(repo *trace.Repository, stream config.WorkstreamID, kind Dec
 // fallback, never a pick, and a later ask of the same occurrence asks Jev
 // again. It must not run on the scheduling path.
 func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req DecisionRequest) Result {
+	return j.decide(ctx, repo, req, "")
+}
+
+// DecisionFallback records a collection failure without contacting a provider.
+// Accepted occurrence answers retain precedence. A recorded fallback permits
+// existing manager handling and follows the ordinary explicit retry semantics.
+func (j *Judge) DecisionFallback(ctx context.Context, repo *trace.Repository, req DecisionRequest, cause error) Result {
+	req.State = "Evidence collection failed; no pick is permitted. " + cause.Error()
+	req.Sources = nil
+	return j.decide(ctx, repo, req, cause.Error())
+}
+
+func (j *Judge) decide(ctx context.Context, repo *trace.Repository, req DecisionRequest, collectionFailure string) Result {
 	fallback := func(reason Reason, detail string) Result {
 		return Result{Status: FallbackOnly, Reason: reason, Detail: detail}
 	}
@@ -517,6 +530,7 @@ func (j *Judge) Decide(ctx context.Context, repo *trace.Repository, req Decision
 		Sources:    req.Sources,
 		Occurrence: &Occurrence{Kind: string(req.Kind), Key: req.Occurrence, Ask: asks, Threshold: threshold},
 		MaxBytes:   MaxDecisionBytes,
+		rejection:  collectionFailure,
 		Request:    decisionPrompt(req.Kind, req.State, options),
 		Accept: func(r systemone.Response) string {
 			a, ok := r.Answers[questionID]

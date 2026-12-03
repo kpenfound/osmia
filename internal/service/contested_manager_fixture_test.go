@@ -25,6 +25,7 @@ type contestFixture struct {
 func newContestFixture(t *testing.T, key string) *contestFixture {
 	t.Helper()
 	f, stream, repo := newReviewFixture(t, key)
+	ensureManagerIntent(t, repo, stream, f.clock.Now())
 	f.s.setSole(&activeProject{repository: repo})
 	scope := intakefixture.ClaimContestManagerTurn(t, repo, f.project, stream)
 	controls := &runtimeControls{}

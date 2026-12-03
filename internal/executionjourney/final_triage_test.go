@@ -37,6 +37,11 @@ type triageKit struct {
 func newTriageKit(t *testing.T, key string, provider *jevtest.Provider) *triageKit {
 	t.Helper()
 	f, stream, repository, a := journey.NewFinalFixture(t, key)
+	fixturekit.Must(t, repository.Append(context.Background(), trace.Document{
+		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1,
+			Project: repository.Project(), Workstream: stream, At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: "fixture"},
+		Path: "handed/input.md", Content: fixturekit.HandedDesign,
+	}))
 	_, op := journey.AssembleBoth(t, f, repository, a, stream,
 		map[string]string{"internal/trace/resume.go": "package trace\n"},
 		map[string]string{"internal/trace/dedupe.go": "package trace\n"})
@@ -107,6 +112,17 @@ func TestFinalReviewTriageAsksJevOncePerBlockingFinding(t *testing.T) {
 	}
 	if got := len(provider.Requests()); got != 2 {
 		t.Fatalf("%d requests for two findings", got)
+	}
+	for _, request := range provider.Requests() {
+		state, ok := request.State.(string)
+		if !ok {
+			t.Fatalf("request state: %T", request.State)
+		}
+		for _, want := range []string{fixturekit.HandedDesign, "Required evidence: complete", "Exact final review and all findings", "The upload path never calls Dedupe.", "Resume ignores the last acknowledged chunk."} {
+			if !strings.Contains(state, want) {
+				t.Fatalf("triage request lacks %q: %s", want, state)
+			}
+		}
 	}
 	if out := k.decide("1:finding-1"); !strings.Contains(out, `"pick":"code"`) || len(provider.Requests()) != 2 {
 		t.Fatalf("decide again: %s after %d requests", out, len(provider.Requests()))
@@ -196,6 +212,17 @@ func TestFinalReviewTriageThatIsNotConfidentLeavesTheManagerFree(t *testing.T) {
 			for _, finding := range []string{"finding-1", "finding-2"} {
 				if out := k.decide("1:" + finding); !strings.Contains(out, `"decision":"manager"`) || strings.Contains(out, `"pick"`) {
 					t.Fatalf("decide %s: %s", finding, out)
+				}
+			}
+			for _, finding := range []string{"finding-1", "finding-2"} {
+				res, err := jev.Recorded(k.repository, stream, jev.KindTriage, jev.FindingKey(1, finding))
+				fixturekit.Must(t, err)
+				if provider == nil {
+					if res.Status != jev.FallbackOnly || res.Reason != jev.ReasonUnconfigured {
+						t.Fatalf("unconfigured result: %+v", res)
+					}
+				} else if res.Status != jev.Nonbinding || res.Pick != "code" || res.Confidence != 0.5 || len(provider.Requests()) != 2 {
+					t.Fatalf("below-threshold result: %+v, requests %d", res, len(provider.Requests()))
 				}
 			}
 			if out := k.triage("finding-1", "owner", "Not worth building."); !strings.Contains(out, `"recorded":true`) {

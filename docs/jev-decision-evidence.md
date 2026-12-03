@@ -89,14 +89,14 @@ trim whitespace, omit empty sections and take UTF-8-safe prefixes with a
 | --- | --- |
 | Intake spec / plan / charter | 24 / 16 / 8 KiB |
 | Intake dissent argument, note, escalation; original escalated question | 2 KiB each |
-| Manager spec / plan / charter / manager evidence | 24 / 16 / 8 / 8 KiB |
+| Manager decision evidence | Whole sections within the 64 KiB serialized request budget; required losses produce recorded fallback |
 | Delivery approval brief / description / charter | 8 KiB each |
 | Cancellation impact summary / charter | 16 / 8 KiB |
 | Delivery-route spec summary / report | 2 / 12 KiB |
 
 All ordinary paths inherit the serialized 72 KiB limit and 64 KiB full retention
 limit. Unbounded fields still face those final limits. Missingness and truncation
-are generally not safe-incompleteness checks today.
+remain caller-specific outside the shared composition adapters.
 
 ## Registered kinds and offered decisions
 
@@ -111,12 +111,12 @@ the actual instructions in the registry, not a proposed replacement.
 | escalated-question | 2 / D | Choose the option the owner would choose from the manager's options/evidence. `option-N`; defer only if one distinct text. | intake `escalationGate`, mason/reviewer questions; escalation-owner-context |
 | escalated-contest | 1 / D | Choose the owner's option for a repeatedly contested unit. `review`, `defer`. | service `contestedGate`; escalation-owner-context |
 | escalated-objection | 2 / D | Evaluate the objection against pinned evidence and authority; dismiss when settled or overrule through the offered path. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
-| question-routing | 2 / M | Route a building worker's question within intent, as an amendment or to the owner. `answer`, `route_amendment`, `escalate`. | service `questionSubject`; manager-decision-context |
-| contested-ruling | 2 / M | Choose how the manager rules on a contest. `review`, `revise`, `escalate`. | service `contestSubject`; manager-decision-context |
-| objection | 2 / M | Dismiss or escalate a committee objection. `dismiss`, `escalate`. | service `objectionSubject`; manager-decision-context |
-| plan-amendment | 1 / M | Approve or decline an amendment that leaves intent unchanged. `approve`, `reject`. | service `planAmendmentSubject`; manager-decision-context |
-| discovery-disposition | 1 / M | Assign, decline or retain discovered work. `assign`, `decline`, `retain`. | service `discoverySubject`; manager-decision-context |
-| final-review-triage | 2 / M | Does one blocking finding need code or go to the owner? `code`, `owner`. | service `triageSubject`; manager-decision-context |
+| question-routing | 3 / M | Route a building worker's question within intent, as an amendment or to the owner. `answer`, `route_amendment`, `escalate`. | service `questionSubject`; manager-decision-context |
+| contested-ruling | 3 / M | Choose how the manager rules on a contest. `review`, `revise`, `escalate`. | service `contestSubject`; manager-decision-context |
+| objection | 3 / M | Dismiss or escalate a committee objection. `dismiss`, `escalate`. | service `objectionSubject`; manager-decision-context |
+| plan-amendment | 2 / M | Approve or decline an amendment that leaves intent unchanged. `approve`, `reject`. | service `planAmendmentSubject`; manager-decision-context |
+| discovery-disposition | 2 / M | Assign, decline or retain discovered work. `assign`, `decline`, `retain`. | service `discoverySubject`; manager-decision-context |
+| final-review-triage | 3 / M | Does one blocking finding need code or go to the owner? `code`, `owner`. | service `triageSubject`; manager-decision-context |
 | delivery-route | 1 / D | Land only when nothing needs human eyes and the change is small and contained; otherwise pull request; defer when unclear. `land`, `pull-request`, `defer`. | delivery `DeliveryRouteGate`; delivery-decision-context |
 | delivery-approval | 2 / O | Mark ready with exactly the presented text only when nothing on the card needs owner attention. `approve`, `defer`. | service `deliveryGate`; delivery-decision-context |
 | charter-proposal | 2 / O | Ratify the manager's rule as written or decline. `ratify` if rule nonempty, `decline`; defer if only decline. | intake `charterGate`; escalation-owner-context |
@@ -455,27 +455,43 @@ precondition, not something Jev may waive.
 
 ## Six manager collectors
 
-All six originate in [decide.go](../internal/service/decide.go). `sealedText`
-selects spec/plan at the latest seal's revisions, not the latest draft; failures
-collapse to empty. `unitSection` uses the sealed unit's task and acceptance only.
-Current charter loads have the same silent-empty behavior. The common manager
-evidence is explicitly labeled, prefix-limited to 8 KiB, and carries no
-independent record provenance. Governing intent/rulings/holds are not uniformly
-collected. manager-decision-context owns the gaps in this section.
+All six originate in [decide.go](../internal/service/decide.go) and use
+[shared composition](../internal/jev/context.go) after subject eligibility and
+accepted-occurrence lookup. Their collectors live in
+[decide_evidence.go](../internal/service/decide_evidence.go). Required evidence is
+retained whole, with actual supplied source identities and revisions. The
+serialized envelope, including model, question and legal options, must fit the
+64 KiB full-request retention cap. A required section that does not fit cannot
+be treated as a complete prefix.
 
-| Subject / occurrence | Actual records, selection and declared sources | Outcome checks, intentional omissions and concrete gaps |
+Every subject uses the reusable intake collectors for independent immutable
+handed intent, applicable current charter, all current workstream rulings,
+owner redraft instructions and applicable factory/project/workstream owner
+holds. Rulings retain their original response, relay and delegated-decider
+provenance; there is no last-N cutoff. Manager evidence is separately attributed
+to the calling thread/turn and cannot supply owner authorization. The handed
+brief takes precedence over its attached transcript. Advisory engineering
+disagreement and authorized dispositions retain their existing authority.
+
+| Subject / occurrence | Required subject evidence and revision selection | Outcome checks and intentional omissions |
 | --- | --- | --- |
-| question-routing / `question:ID` | RoutingSubjectOf resolves an open mason/reviewer question, including qualified workgroup member question numbers. Asked question, sealed unit, manager evidence, last eight non-Jev owner rulings from question history, sealed spec/plan and current charter. Sources: question ID/Latest revision and sealed spec/plan revisions. | [questions/decide.go](../internal/questions/decide.go) excludes conflicts and other asker roles; answer, route_amendment and escalate recheck eligibility and Require. Answer means within approved intent; route_amendment needs plan work; escalate preserves owner constraints. Rulings omit earlier applicable ones silently and have no source revisions; no explicit hold/independent intent collection. Other-role questions intentionally use the owner escalation family. |
-| contested-ruling / `contest:CONTEST_ID` | Current UnitContest transition, its time/reason, sealed unit task/acceptance, manager evidence, sealed spec/plan, current charter. Sources: contest ID without revision plus sealed document revisions. | Refuses move-created contests and an already raised/ruled contest. [contested manager tool](../internal/execution/contested_manager.go) requires the binding outcome and writes manager review/revise/escalate text. The actual attempt/review/check sequence is absent despite being decisive for repeated failure; owner controls are absent. |
-| objection / `objection:ID` | ObjectionSubject supplies entry and current round. Renders entry ID/kind/member/round/part/revision/argument, manager evidence, latest packet/conclusion and packet-pinned spec/plan when readable, then current charter. Sources: objection ID, manager-decisions round ID (both no revision), packet ID/revision. | [ObjectionSubject and outcome tool](../internal/intake/objection_manager.go) exclude owner objections, charter conflicts, settled or ineligible entries; dismiss/escalate is pinned manager/Jev authority. No second transition judgment is needed. Packet/document read errors are swallowed, dispositions/replies and independent intent/rulings are not collected, displayed spec/plan sources are absent. Sustaining/overruling is intentionally outside manager authority. |
-| plan-amendment / `amendment:ID` | PlanAmendmentSubject checks presented packet and matching seal, then ReadAmendment selects highest proposal revisions. Renders request, manager evidence, AmendmentDissent IDs/kinds/members/arguments, current sealed spec/plan, proposed plan and current charter. Sources: packet/request revisions and sealed spec/plan revisions. | [EngineeringRevision](../internal/intake/engineering_revision.go) checks unchanged spec, parseable plans, blocking objections, repeated-final-review limits, immutable merged units and retained started-unit identities. The outcome tool rechecks delegated eligibility; ordinary decision/application check packet/seal. Jev-attributed decisions bypass the non-owner/no-judgment EngineeringRevision branch inside RecordAmendmentDecisionBy, so the tool's separate eligibility check matters. Proposed spec is intentionally not offered as a different approved intent: that routes to intent-amendment. Verify the amendment's requested baseline seal, exact proposal revisions, dissent dispositions and reasons; no owner rulings/holds appear and the proposed plan lacks provenance. |
-| discovery-disposition / `discovery:ID` | Latest reduced discovery state by ID from trace documents, criterion/description, manager evidence, sealed spec/plan and current charter. Source: discovery ID without revision, sealed document revisions. | Refuses terminal stream, owner-handed or already disposed discovery. [record_discovery](../internal/service/discoveries.go) requires binding disposition, reason and eligible assigned unit; an impossible binding assignment is handed to owner. Open discoveries block completion until disposition. The request lacks an independently identified discovery revision and eligible unit states; assign is a disposition, so exact unit choice/text intentionally remains the manager's within tool validation. |
-| final-review-triage / `finding:review-R:FINDING_ID` | TriageSubject selects the current reviewed final report awaiting approval and its exact document revision. Renders selected blocking finding, other blocking findings, report summary, manager evidence, sealed spec/plan, current charter. Source: final-review ID/revision and sealed document revisions. | [triage.go](../internal/delivery/triage.go) refuses wrong/nonblocking/already triaged findings and owner-reserved further revisions after three blocking rounds; maintenance follow-up rules also apply. Tool records code/owner, preserves reviewer verdict, and hands refused binding code to owner. Current other triage dispositions/reasons and governing owner controls are absent; whole code/check logs are intentionally unnecessary unless a finding's evidence requires them. |
+| question-routing / `question:ID` | RoutingSubjectOf resolves the open mason/reviewer question, including workgroup-qualified question numbers. The request includes its asked/current records at the latest question revision, the governing seal and exactly pinned spec/plan. The full plan supplies the asker's assignment, acceptance and dependencies. | [Question outcome tools](../internal/questions/decide.go) recheck eligibility and Require. Other asker roles and charter conflicts use their existing escalation paths. Repository files and the conversation are not supplied; the manager supplies attributed investigation evidence. |
+| contested-ruling / `contest:CONTEST_ID` | The exact contest transition, all recorded unit report/review/check revisions through that contest, and mason/reviewer turn outcomes and execution attempts. A contest from reviewing requires candidate and review records; checking requires the candidate report. The governing seal pins the assignment and intent. | Move-created owner contests and an already raised/ruled contest are refused. [resolve_contested](../internal/execution/contested_manager.go) still enforces the bound outcome and records the manager's note. Turn prompts, history and attempt system prompts are omitted; failure, refusal, candidate, check and verdict evidence is supplied. Raw check output and repository files are omitted because this decision uses recorded results and attributed investigation. |
+| objection / `objection:ID` | The latest packet and its exact spec/plan pins, selected objection with current disposition, and committee contributions plus current owner/manager disposition records with reasons from DissentEvidence. The original objection source revision and every supplied disposition document remain identified. Architect replies provide additional recorded resolution evidence when present. | [ObjectionSubject and outcome tools](../internal/intake/objection_manager.go) exclude owner objections, charter conflicts, settled and ineligible entries. Dismiss/escalate retains its existing authority. Sustaining or overruling is outside this manager subject; repository code and full conversations are not supplied. Absence of a recorded architect reply is explicit and does not establish a resolution. |
+| plan-amendment / `amendment:ID` | The request's exact SealRevision selects its baseline seal and pinned governing documents. The presented packet, latest proposal spec/plan revisions that ReadAmendment and application use, current AmendmentDissent dispositions, complete debate/reply documents and current unit states are supplied. A packet/proposal content mismatch is incomplete evidence. | [EngineeringRevision](../internal/intake/engineering_revision.go) and the outcome tool preserve unchanged-spec, blocking-objection, final-round, merged-work and started-identity checks. This judgment offers a plan revision within approved intent; an intent change remains the owner's amendment. Exact manager reasoning and outcome notes remain outside the pick. |
+| discovery-disposition / `discovery:ID` | The exact latest discovery document with revision, criterion and description, governing sealed documents, and every current unit workflow version/state against the plan's complete assignments. Planless work identifies unit assignment as inapplicable. | [record_discovery](../internal/service/discoveries.go) still requires reasoning, an eligible assigned unit and the bound disposition. Terminal, owner-handed and disposed subjects are refused. Assignment picks the disposition; the exact unit and note remain the manager's and are validated by the outcome tool. |
+| final-review-triage / `finding:review-R:FINDING_ID` | The selected blocking finding, exact current final-review document revision with commit, verdict, all findings and coverage, current triage dispositions/reasons for this review, and governing sealed documents. | [TriageSubject and outcome tool](../internal/delivery/triage.go) retain current-review, blocking-finding, final-round and maintenance restrictions. The review verdict is unchanged; refused binding code picks reach the owner. Publication text and whole code/check logs belong to delivery or the manager's investigation, not this finding disposition. |
 
-The plan-amendment body can also exceed the final cap even with individually
-valid sections: sealed spec 24 KiB + two plans at 16 KiB + charter/evidence at
-8 KiB each already total 72 KiB before other text and serialization. A
-collection error before `Decide` differs from a recorded provider fallback.
+Missing, unreadable, stale or materially omitted required evidence prevents a
+provider request. `DecisionFallback` records an ordinary fallback for the same
+occurrence, with `rejected` and a diagnostic detail distinguishing evidence
+incompleteness, composition budget failure or collector error. That recorded
+fallback permits existing manager outcome handling. A failure to record it
+leaves the subject unavailable and the outcome tool still refuses it. Accepted
+binding and nonbinding answers precede collection and survive changed evidence,
+configuration, task version and restarts. Only an explicit later decide call
+retries a fallback. Provider failures, explicit deferral, below-threshold
+confidence and refusal to apply a bound pick remain distinct.
 
 ## Transition judgment and every located producer family
 
