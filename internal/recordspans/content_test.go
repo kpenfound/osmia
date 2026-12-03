@@ -1,8 +1,11 @@
 package recordspans
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -38,22 +41,77 @@ func TestNoContentReachesAnySpan(t *testing.T) {
 		r.Result.FinalResponse = ""
 		r.Stop = &trace.TurnStop{Cause: trace.TurnStopHardPause, Scope: "all", Source: "owner", Reason: "pause " + marker}
 	})
+	noisyAttempts(h)
 	noisy := []string{marker + "/a", marker + "/b"}
 	h.document("unit-u1-checks-1", "units/u1/checks-1.json", minute(30), checks, "u1", execution.UnitCheckRun{Unit: "u1", Run: 1, Status: "failed", Output: "output " + marker, Error: "error " + marker, Command: noisy, Failed: noisy, Flaky: noisy,
 		Selection: &execution.CheckSelection{Mode: "selected", Links: noisy, Detail: "detail " + marker, Reason: marker}, StartedAt: minute(25), FinishedAt: minute(30)})
+	timed := &api.CheckExecution{LaunchedAt: minute(56), EndedAt: minute(59)}
+	total := 4
+	for i, selection := range []execution.CheckSelection{
+		{Mode: "full", Reason: "refused", Detail: "detail " + marker, KeptRoots: noisy, Levels: map[string]string{marker: marker}, Total: &total},
+		{Mode: "full", Reason: "timeout: " + marker, Detail: "detail " + marker},
+		{Mode: "full", Reason: strings.ToLower(marker), Detail: "detail " + marker},
+		{Mode: strings.ToLower(marker), Links: noisy, Reason: "refused"},
+	} {
+		n := fmt.Sprint(i + 2)
+		h.document("unit-u1-checks-"+n, "units/u1/checks-"+n+".json", minute(60), checks, "u1", execution.UnitCheckRun{Unit: "u1", Run: i + 2, Status: "failed", Output: "output " + marker, Error: "error " + marker, Command: noisy, Failed: noisy, Flaky: noisy,
+			Selection: &selection, Execution: timed, StartedAt: minute(55), FinishedAt: minute(60)})
+	}
 	h.document("final-checks-1", "final/checks-1.json", minute(50), checks, "", delivery.FinalCheckRun{Review: 1, Status: "failed", Error: marker, Failed: noisy, StartedAt: minute(45), FinishedAt: minute(50)})
 	h.document("session-checks-1", "session-checks/checks-1.json", minute(60), owner, "", api.SessionCheckRun{Run: 1, Kind: "smart", Status: "incomplete", Output: "output " + marker, Error: marker, Checks: noisy, StartedAt: minute(55), FinishedAt: minute(60)})
 	h.document("spec-title", "spec.md", minute(5), owner, "", "# Title "+marker)
 	Recorder{Sink: h.sink}.Ended(h.repo, stream, minute(500), Archived)
 
 	spans := h.spans()
-	if len(spans) != 13 {
-		t.Fatalf("%d spans were sent, want 13: %v", len(spans), spans)
+	if len(spans) != 19 {
+		t.Fatalf("%d spans were sent, want 19: %v", len(spans), spans)
+	}
+	if n := len(named(spans, attemptSpan)); n != 1 {
+		t.Fatalf("%d retried failure spans were sent, want 1", n)
 	}
 	for _, s := range spans {
 		if where := markerIn(s); where != "" {
 			t.Errorf("span %q carries recorded text in its %s: %s", s.Name, where, describe(s))
 		}
+	}
+}
+
+func noisyAttempts(h *harness) {
+	h.t.Helper()
+	ctx := context.Background()
+	system := "system " + marker
+	req := h.enqueue("mason", "retried", "u1")
+	q, err := h.repo.ClaimTurn(ctx, stream, "mason", "token-retried", "/owned/retried", minute(45))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	failed := trace.TurnAttempt{Number: 1, Profile: req.Profile, Path: "replay", Reason: "reason " + marker, SystemPrompt: &system, At: minute(45)}
+	final := failed
+	final.Number, final.Reason, final.At = 2, "retry after "+marker, minute(46)
+	record := func(a trace.TurnAttempt) {
+		h.t.Helper()
+		if err := h.repo.RecordAttempt(ctx, stream, "mason", "retried", q.Claim.Token, a); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	record(failed)
+	result := coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: req.Profile.Backend, ID: marker}, SessionDirectory: "/owned/retried", StartedAt: minute(45), FinalResponse: "reply " + marker, IsError: true, ErrorSubtype: "subtype " + marker,
+		Outcome: &coreadapter.Outcome{Status: "done", Report: "report " + marker}}
+	failed.Result, failed.Failure, failed.FailureClass = &result, "failure "+marker, coreadapter.Infrastructure
+	record(failed)
+	record(final)
+	last := coreadapter.SessionResult{Session: result.Session, SessionDirectory: "/owned/retried", StartedAt: minute(46), FinalResponse: "reply " + marker}
+	final.Result = &last
+	record(final)
+	h.turnResponse(req, last, minute(47))
+}
+
+func (h *harness) turnResponse(req trace.TurnRequest, result coreadapter.SessionResult, at time.Time) {
+	h.t.Helper()
+	resp := trace.TurnResponse{Header: header("turn-response", "response_"+req.TurnID, at, service, req.Unit), AgentID: req.AgentID, ThreadID: req.ThreadID, TurnID: req.TurnID, RequestID: req.ID, RequestRevision: req.Revision, Result: result}
+	resp.Cause = req.Cause
+	if err := h.repo.CaptureTurn(context.Background(), "token-"+req.TurnID, resp); err != nil {
+		h.t.Fatal(err)
 	}
 }
 

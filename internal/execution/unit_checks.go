@@ -54,7 +54,8 @@ type checkInput struct {
 // did; a record without it ran locally. Evidence is what the run shows about
 // how it ran: the checks that ran together, their parallelism, the engine, the
 // captured output and the failure reports of the flaky checks; FlakeEvidence
-// returns it for any record, including one written without it.
+// returns it for any record, including one written without it. Execution is
+// when the run's checks launched and ended, and is absent when none launched.
 type UnitCheckRun struct {
 	Unit               string                `json:"unit"`
 	Run                int                   `json:"run"`
@@ -77,6 +78,7 @@ type UnitCheckRun struct {
 	CIIdentityFallback string                `json:"ci_identity_fallback,omitempty"`
 	Engines            *api.CheckAttribution `json:"engines,omitempty"`
 	Evidence           *api.CheckEvidence    `json:"evidence,omitempty"`
+	Execution          *api.CheckExecution   `json:"execution,omitempty"`
 	Error              string                `json:"error,omitempty"`
 	StartedAt          time.Time             `json:"started_at"`
 	FinishedAt         time.Time             `json:"finished_at"`
@@ -579,7 +581,7 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		return c.record(ctx, in, run, captured)
 	}
 	run.StartedAt = c.s.Now()
-	selection, err := c.selection(ctx, in, &run, dir, diff, checks)
+	selection, resumed, err := c.selection(ctx, in, &run, dir, diff, checks)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
@@ -593,7 +595,11 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		}
 	}
 	traces := c.watchTraces(ctx, in, run)
-	result, ran, engines, err := checkrun.RunSelectionWithFallback(traces.observed(ctx), checks, cloud, c.cfg.Dagger.Resolve().Mode, timeout, remembered, dir, c.checkIdentity(in), selection)
+	timed, executed := checkrun.TimeExecution(traces.observed(ctx), c.s.Now)
+	result, ran, engines, err := checkrun.RunSelectionWithFallback(timed, checks, cloud, c.cfg.Dagger.Resolve().Mode, timeout, remembered, dir, c.checkIdentity(in), selection)
+	if run.Execution = executed(); run.Execution != nil {
+		run.Execution.Resumed = resumed
+	}
 	traces.stop()
 	if ctx.Err() != nil {
 		return coreadapter.OperationResult{}, ctx.Err()

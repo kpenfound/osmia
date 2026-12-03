@@ -91,30 +91,30 @@ func (c *checkers) recordTrace(ctx context.Context, in checkInput, run *UnitChec
 	return c.repository.RecordDocuments(ctx, []trace.Document{{Header: h, Path: latest.Path, Content: string(data) + "\n"}})
 }
 
-func (c *checkers) selection(ctx context.Context, in checkInput, run *UnitCheckRun, dir, diff string, checks ReviewChecks) (CheckSelection, error) {
+func (c *checkers) selection(ctx context.Context, in checkInput, run *UnitCheckRun, dir, diff string, checks ReviewChecks) (selection CheckSelection, restored bool, err error) {
 	if found, err := c.restoreSelection(in, run); err != nil {
-		return CheckSelection{}, err
+		return CheckSelection{}, false, err
 	} else if found {
-		return *run.Selection, nil
+		return *run.Selection, true, nil
 	}
-	selection := c.selectChecks(ctx, in, dir, diff, checks)
+	selection = c.selectChecks(ctx, in, dir, diff, checks)
 	evidence := UnitCheckSelection{Unit: in.Unit, Run: in.Run, Operation: run.Operation, Candidate: in.Candidate, Base: in.Base, Report: in.Report, DiffSHA256: run.DiffSHA256, Selection: selection, StartedAt: run.StartedAt}
 	data, err := json.MarshalIndent(evidence, "", "  ")
 	if err != nil {
-		return CheckSelection{}, err
+		return CheckSelection{}, false, err
 	}
 	doc := trace.Document{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: CheckSelectionDocument(in.Unit, in.Run), Revision: 1, Project: c.repository.Project(), Workstream: in.Workstream, Unit: in.Unit, At: c.s.Now(), Actor: ChecksActor, Cause: checkRequestID(in.Unit, in.Run)}, Path: CheckSelectionPath(in.Unit, in.Run), Content: string(data) + "\n"}
 	if err := c.repository.RecordDocuments(ctx, []trace.Document{doc}); err != nil {
 		if errors.Is(err, trace.ErrConflict) {
 			if found, readErr := c.restoreSelection(in, run); readErr != nil {
-				return CheckSelection{}, readErr
+				return CheckSelection{}, false, readErr
 			} else if found {
-				return *run.Selection, nil
+				return *run.Selection, true, nil
 			}
 		}
-		return CheckSelection{}, err
+		return CheckSelection{}, false, err
 	}
-	return selection, nil
+	return selection, false, nil
 }
 
 type traceWatch struct {

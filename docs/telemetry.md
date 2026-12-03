@@ -38,8 +38,8 @@ Two measures are kept apart on purpose:
   from the moment the pool granted it to the moment it gave it back. A slot is
   held before a runner claims the turn and after the model stops, so a held
   span is longer than the turn it covers.
-- **Turn and check spans measure execution**: how long the agent or the check
-  runner worked.
+- **Turn, turn attempt and check spans measure execution**: how long the agent
+  or the check runner worked.
 
 Capacity questions (query 1) read pool limit and slot spans. Time questions
 (queries 2 to 4) read turn, unit state and workstream state spans. The routing
@@ -62,6 +62,7 @@ state spans.
 | `osmia.workstream.state` | root | the transition that entered the state to the one that ended it | workstream state, owner-gate waits included |
 | `osmia.unit.state` | root | the same, for a unit | unit state |
 | `invoke_agent <role>` | root | the turn's recorded start to start plus duration | agent turn |
+| `osmia.turn.attempt` | root | the attempt's recorded start to start plus duration | retried failure: see [retried failures](#retried-failures) |
 | `osmia.check.run` | root | the run's recorded start to finish; a final review's result read from the pull request's statuses starts at the push (or at the previous incomplete run) and ends when the result is recorded | check run: unit, final review or session |
 | `osmia.slot.held` | root, or none | the pool granting the slot to the pool giving it back | slot held |
 | `osmia.slot.wait` | root, or none | the first capacity refusal to the end of the wait | wait for a slot |
@@ -92,8 +93,8 @@ single identifier-shaped word, is dropped before the span is sent.
 | Attribute | Value | On |
 | --- | --- | --- |
 | `osmia.project.id`, `osmia.workstream.id` | IDs | everything about a workstream |
-| `osmia.unit.id` | unit ID | unit state, turns of a unit, unit check runs, slot spans of a unit's work |
-| `osmia.record.id` | the trace record the span came from | turns, check runs, `osmia.loop_guard.trip` |
+| `osmia.unit.id` | unit ID | unit state, turns and turn attempts of a unit, unit check runs, slot spans of a unit's work |
+| `osmia.record.id` | the trace record the span came from; on a turn attempt, the record of its turn's response | turns, turn attempts, check runs, `osmia.loop_guard.trip` |
 | `osmia.client.id` | the client that ran the turn or whose slot the interval covers: the tailnet node's stable ID of an `osmia client`, or `local` for the server's own machine. A wait span carries it only when the turn waits for one client, as a resumed turn waits for the client holding its session | turns, slot spans of turns |
 | `osmia.state`, `osmia.next_state` | state names; on a route span `osmia.next_state` is the state the subject is in once the exit is decided (a held subject stays where it is) | `osmia.workstream.state`, `osmia.unit.state`, `osmia.transition.route` |
 | `osmia.decided_by` | see [routing values](#routing-values): `code`, `jev`, `fallback`, `owner`, `jev_gate`, `manager`, `reviewer` | `osmia.workstream.state`, `osmia.unit.state`, only when the transition router chose the transition that ended the state |
@@ -102,14 +103,21 @@ single identifier-shaped word, is dropped before the span is sent.
 | `osmia.trigger` | see [triggers](#triggers) | `osmia.transition.route` |
 | `osmia.confidence` | `none`, `low`, `modest`, `high`, `binding` | `osmia.transition.route` |
 | `osmia.judgment` | the ID of the Jev judgment record behind the decision | `osmia.transition.route`, only when a judgment record is behind it |
-| `osmia.cause` | see [causes](#cause-values) | state spans, the root, stopped or failed turns |
-| `osmia.outcome` | see [outcomes](#outcome-values) | the root, turns, check runs, slot spans, pool limit spans, pauses, uptime, `osmia.transition.route` |
-| `osmia.role` | `mason`, `reviewer`, `committee`, `architect`, `checks`, `manager` | turns, slot spans, role pauses |
-| `osmia.backend`, `osmia.model`, `osmia.profile` | names | turns |
+| `osmia.cause` | see [causes](#cause-values) | state spans, the root, stopped or failed turns, turn attempts |
+| `osmia.outcome` | see [outcomes](#outcome-values) | the root, turns, turn attempts, check runs, slot spans, pool limit spans, pauses, uptime, `osmia.transition.route` |
+| `osmia.role` | `mason`, `reviewer`, `committee`, `architect`, `checks`, `manager` | turns, turn attempts, slot spans, role pauses |
+| `osmia.backend`, `osmia.model`, `osmia.profile` | names: those of the attempt that failed on a turn attempt, and of the last attempt on a turn | turns, turn attempts |
 | `osmia.slot_wait_ms` | milliseconds from the turn's request to its runner's claim | turns |
-| `osmia.cost_known`, `osmia.cost_usd` | `cost_usd` only when the backend reported a cost; otherwise `cost_known=false` and no cost | turns |
+| `osmia.cost_known`, `osmia.cost_usd` | `cost_usd` only when the backend reported a cost; otherwise `cost_known=false` and no cost. A turn's cost is that of its last attempt | turns, turn attempts |
+| `osmia.attempt` | the number of the attempt within its turn, from 1 | `osmia.turn.attempt` |
+| `osmia.superseded_by` | `fallback`, `retry` | `osmia.turn.attempt` |
 | `osmia.kind` | `unit`, `final`, `session` | `osmia.check.run` |
 | `osmia.covered` | how many of the project's listed checks the run covered, when the selection recorded it | `osmia.check.run` |
+| `osmia.check.decide_ms` | milliseconds from the check run's start, once it holds its check slot, to its first launch of `dagger check` | unit and session check runs: see [check selection and times](#check-selection-and-times) |
+| `osmia.check.run_ms` | milliseconds from the first launch of `dagger check` to the end of the check execution | the same spans |
+| `osmia.check.total` | how many individual (leaf) checks the project listed, in the same unit as `osmia.covered` | the same spans |
+| `osmia.check.selection` | `selected` or `full`: the mode that ran | the same spans |
+| `osmia.check.selection_reason` | why a full run ran every check, as one of the [fixed words](#check-selection-and-times) | the same spans, full runs only |
 | `osmia.pool.id` | the pool's identity: the role it serves, shared by every project that draws on it (`mason`, `reviewer`, `committee`, `architect`, `checks`) | slot spans, `osmia.pool.limit` |
 | `osmia.pool.roles` | the roles the pool serves | slot spans, `osmia.pool.limit` |
 | `osmia.pool.limit` | the pool's limit at the span's start (slot spans) or throughout (pool limit spans) | bounded pools |
@@ -145,8 +153,34 @@ at one pinned version, **semantic conventions 1.40.0**. The name is
 | `gen_ai.provider.name` | the backend |
 | `gen_ai.request.model` | the model |
 
-Token counts are not sent. The status of a turn that failed, and of a check run that did not pass,
-is an error with no description.
+Token counts are not sent. The status of a turn that failed, of a retried
+failure and of a check run that did not pass is an error with no description.
+
+### Retried failures
+
+A turn may run several attempts: an attempt that fails can be followed by a
+retry on the same profile or by a fallback to another one. The turn's span
+covers the last attempt only. Each earlier attempt that failed and was
+superseded is a retried failure and has one `osmia.turn.attempt` span, sent when
+the turn's response is recorded, however the turn ended. An attempt ended by a
+provider usage limit is a retried failure when a further attempt followed.
+
+The span carries the turn's role, project, workstream, unit, `gen_ai.agent.id`
+and response record, the failed attempt's own backend, model, profile, cause and
+cost, `osmia.outcome` = `failed`, `osmia.attempt` and `osmia.superseded_by`:
+
+| `osmia.superseded_by` | The next attempt ran on |
+| --- | --- |
+| `fallback` | another profile |
+| `retry` | the same profile |
+
+These attempts have no `osmia.turn.attempt` span: the last attempt of a turn, a
+cancelled or stopped attempt, and an attempt whose resume was rejected before
+any work and which was then replayed.
+
+A retried failure is not a turn. Its span is not named `invoke_agent` and
+carries no `gen_ai.operation.name`, so a query that selects turns by either
+leaves it out. `gen_ai.agent.id` is its only GenAI attribute.
 
 ### Cause values
 
@@ -186,7 +220,8 @@ state: `owner` (so an owner gate was ended by the owner), `manager`, `agent` or
 
 A turn that was stopped or failed carries `osmia.cause`: the stop cause
 (`hard_pause`, `owner`), `timeout`, or the failure class (`infrastructure`,
-`behavioural`).
+`behavioural`). A [retried failure](#retried-failures) carries `timeout` or its
+failure class by the same rule.
 
 ### Routing values
 
@@ -286,6 +321,7 @@ A span for a trigger, outcome or band outside these lists is not sent.
 | --- | --- |
 | `osmia.workstream` | the last workstream state, such as `delivered` |
 | turn | `completed`, `waiting`, `failed`, `cancelled` |
+| `osmia.turn.attempt` | `failed` |
 | `osmia.check.run` | the run's status: `passed`, `failed`, `incomplete` |
 | `osmia.slot.held` | `released`, `interrupted` |
 | `osmia.slot.wait` | `granted`, `canceled`, `removed`, `blocked`, `completed`, `abandoned`, `interrupted` |
@@ -316,6 +352,44 @@ restart left open ends by what became of its operation: see
 `interrupted` is a span that an earlier run left open and no one closed: a
 service that stopped without shutting down, or a slot interval a restart did
 not carry over. See [Restarts](#restarts).
+
+### Check selection and times
+
+Unit and session check runs carry what their record holds of
+[their selection](smart-checks.md#what-a-run-records) and its timing. A final
+review's run carries none of these attributes. Each one is sent only when its
+value is known, independently of the others, and is never replaced by zero or
+an empty word.
+
+- `osmia.check.decide_ms` leaves out the wait for a check slot. It is absent
+  from a run that resumed an earlier attempt's saved selection, because its
+  start is that attempt's, and from a `requested` run, which decided nothing.
+- `osmia.check.run_ms` includes Dagger's startup, reruns of failed checks, the
+  full rerun after a refused selection and cloud escalation. The declared
+  verification reruns made after the checks pass are left out. A resumed run's
+  value covers the resuming attempt alone, so no value holds time from before a
+  restart or while the service was down.
+- `osmia.check.total` counts as `osmia.covered` does, so a selected run's share
+  of the checks is `osmia.covered` divided by it. A run whose selection Dagger
+  refused keeps the total and has no `osmia.covered`. A run whose listing was
+  skipped or failed has no total.
+- A run whose checks never launched, or whose record holds no launch time,
+  carries neither time, no mode and no reason. It carries the total when its
+  record holds one.
+
+| `osmia.check.selection` | Meaning |
+| --- | --- |
+| `selected` | the links Jev selected ran |
+| `full` | every check ran, a run that Dagger refused and that was rerun in full included |
+
+A `selected` run carries no reason. A `full` run carries one of these words and
+no other; the causes are in [smart checks](smart-checks.md#what-a-run-records).
+
+| `osmia.check.selection_reason` | From |
+| --- | --- |
+| `unconfigured`, `unlisted`, `no_checks`, `too_many_checks`, `change_too_large`, `refused` | the service |
+| `declined`, `cooling_down`, `timeout`, `rate_limited`, `unavailable`, `rejected`, `unusable`, `interrupted`, `unrecorded`, `cancelled` | the fallback of the Jev judgment |
+| `requested` | an owner's explicit full session run |
 
 ### Verification measures
 
@@ -386,6 +460,7 @@ big-endian bytes.
 | Workstream state span | `osmia.span.workstream` | workstream ID, `workstream-state`, ID of the transition that entered the state |
 | Unit state span | `osmia.span.workstream` | workstream ID, `unit-state`, unit, ID of the transition that entered the state |
 | Turn and check spans | `osmia.span.workstream` | workstream ID, `record`, record ID, record revision |
+| Turn attempt span | `osmia.span.workstream` | workstream ID, `turn-attempt`, ID of the turn's response record, its revision, attempt number |
 | Route span | `osmia.span.workstream` | workstream ID, `route`, the exit's occurrence key |
 | Slot span of a workstream | `osmia.span.workstream` | workstream ID, `slot`, `held` or `wait`, source, pool, work, start in nanoseconds |
 | Factory trace | `osmia.trace.factory` | run: `service`, or `slots` for slot spans without a workstream |
@@ -411,7 +486,7 @@ telemetry identity, derived from the workstream ID with the rules above:
 | Field | Value |
 | --- | --- |
 | `telemetry_trace_id` | the trace ID of every span about the workstream, as 32 lowercase hexadecimal characters |
-| `telemetry_root_span_id` | the span ID of the workstream's `osmia.workstream` root span, the parent of its state, turn and check spans, as 16 lowercase hexadecimal characters |
+| `telemetry_root_span_id` | the span ID of the workstream's `osmia.workstream` root span, the parent of its state, turn, turn attempt and check spans, as 16 lowercase hexadecimal characters |
 
 An API client such as Kern links its own span to a workstream's trace by using
 the two values as the linked span context, without deriving IDs itself. Both
@@ -426,7 +501,8 @@ workstream's durable record store, read through `trace` and `trace_deleted` and
 Because starts come from the trace and IDs are derived, a restart loses
 nothing that was recorded: a state, turn or check interval that was open when
 the service stopped is sent when it closes after the restart, with its recorded
-start and the IDs it would have had without the restart.
+start and the IDs it would have had without the restart. So is a retried failure
+of a turn whose response is recorded after the restart.
 
 Intervals that exist only in the service's memory are kept in two small files
 in the root, written only while telemetry is on:

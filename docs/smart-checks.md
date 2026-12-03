@@ -208,6 +208,7 @@ The selection has this shape:
   ],
   "candidates": 37,
   "listed": 214,
+  "total": 188,
   "covered": 61,
   "judgment": "judgment_4f1c..."
 }
@@ -220,6 +221,7 @@ The selection has this shape:
 | `fallback_picks` | Configured picks count on a selected run where no check reached the threshold; absent for ordinary selections and full runs |
 | `candidates` | How many links ranking was asked about, after breadth, depth, broad-link removal and narrowing |
 | `listed` | Total links the project listed, before removing broad links or narrowing; absent when listing was skipped or failed |
+| `total` | How many individual (leaf) checks the listed links hold: the listed checks no other listed link is narrower than. It is the unit `covered` counts in, where `listed` counts links. Absent when listing was skipped or failed; a run that fell back to every check after Dagger refused the selected links keeps it. Check run spans carry it as `osmia.check.total` |
 | `covered` | How many of the listed checks the run covered: the listed checks no other listed link is narrower than that a selected link covers, or all of them for a full run. Absent when listing was skipped or failed, on a run that fell back to every check after Dagger refused the selected links. Check run spans carry it |
 | `judgment` | The ranking judgment record, also set on a full run whose ranking judgment fell back |
 | `breadth_judgment` | Optional breadth judgment record, including when that judgment fell back |
@@ -239,12 +241,35 @@ A full run's `reason` is one of the service's own:
 | `too_many_checks` | The remaining links cannot narrow to 1024 without a broad link |
 | `change_too_large` | The state with the changed files and shared guides does not fit even without the diff |
 | `refused` | Dagger refused one command's selected links before that command started any check; `detail` holds its error |
+| `requested` | An owner's explicit full session run; nothing was decided. The session check endpoint takes no such request, so a session check started there never records it |
 
 or the judgment's [fallback reason](../internal/jev/reason.go): `declined`
 when no check reached the threshold and picks are disabled or have no usable
 score, `cooling_down`, `timeout`,
 `rate_limited`, `unavailable`, `rejected`, `unusable`, `interrupted`,
 `unrecorded` or `cancelled`.
+
+The finished record of a unit or session run also has an optional `execution`
+beside its selection, which says when its `dagger check` work happened:
+
+```json
+"execution": {
+  "launched_at": "2026-09-15T12:00:41Z",
+  "ended_at": "2026-09-15T12:06:03Z"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `launched_at` | When the first `dagger check` process of the run started. Listing checks and preparing the export are not launches, and later invocations do not move it |
+| `ended_at` | When the check execution ended: after failure reruns, the full run after a refusal and cloud work, and before the declared verification reruns |
+| `resumed` | `true` when the run restored the selection an interrupted attempt had saved. Its `started_at` is that attempt's, while `launched_at` and `ended_at` are the resuming attempt's. Absent otherwise |
+
+`execution` is absent when no check launched, for example when the export or
+the `dagger check` process could not be started or the run was superseded, and
+from records that hold no times. Check run spans carry the time from
+`started_at` to `launched_at` and from `launched_at` to `ended_at`, as
+[telemetry](telemetry.md#check-selection-and-times) describes.
 
 The optional stage fields can be absent.
 Each stage's judgment is recorded separately under the workstream as

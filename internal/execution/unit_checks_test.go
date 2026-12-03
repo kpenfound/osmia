@@ -354,10 +354,10 @@ func TestChecksFallBackToEveryCheck(t *testing.T) {
 				t.Fatalf("checks ran %q with selection %+v, want every check for %s", ran, run.Selection, c.reason)
 			}
 			if c.checks.ListErr != nil {
-				if run.Selection.Listed != nil {
+				if run.Selection.Listed != nil || run.Selection.Total != nil {
 					t.Fatalf("failed listing has a total: %+v", run.Selection)
 				}
-			} else if run.Selection.Listed == nil || *run.Selection.Listed != len(c.checks.Links) {
+			} else if run.Selection.Listed == nil || *run.Selection.Listed != len(c.checks.Links) || run.Selection.Total == nil || *run.Selection.Total != checkselect.Leaves(c.checks.Links) {
 				t.Fatalf("fallback lost listed total: %+v", run.Selection)
 			}
 			if asked := len(p.Requests()) > 0; asked != c.asked {

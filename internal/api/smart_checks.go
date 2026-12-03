@@ -1,9 +1,13 @@
 package api
 
+import "time"
+
 // CheckSelection is which checks a run ran and why. A selected run ran Links,
 // chosen by Jev judgment Judgment from Candidates check links. A full run ran
 // every check, because of Reason, with Detail. Listed is the number of links
 // the project listed, before narrowing, or nil when listing did not complete.
+// Total is how many leaf checks those links hold, the unit Covered counts in,
+// or nil when listing did not complete or no count was recorded.
 // Covered is how many of the listed checks the run covered, or nil when the
 // listing did not complete or no count was recorded.
 type CheckSelection struct {
@@ -13,6 +17,7 @@ type CheckSelection struct {
 	Links           []string          `json:"links,omitempty"`
 	Candidates      int               `json:"candidates,omitempty"`
 	Listed          *int              `json:"listed,omitempty"`
+	Total           *int              `json:"total,omitempty"`
 	Covered         *int              `json:"covered,omitempty"`
 	Judgment        string            `json:"judgment,omitempty"`
 	BreadthJudgment string            `json:"breadth_judgment,omitempty"`
@@ -22,6 +27,18 @@ type CheckSelection struct {
 	Levels          map[string]string `json:"levels,omitempty"`
 	Reason          string            `json:"reason,omitempty"`
 	Detail          string            `json:"detail,omitempty"`
+}
+
+// CheckExecution is when a check run's `dagger check` work happened: from the
+// first launch to the end of the last invocation, with reruns, the full run
+// after a refusal and cloud work included and the declared verification reruns
+// excluded. Resumed marks a run that restored the selection an interrupted
+// attempt had saved: its start is that attempt's, and the execution is the
+// resuming attempt's alone.
+type CheckExecution struct {
+	LaunchedAt time.Time `json:"launched_at"`
+	EndedAt    time.Time `json:"ended_at"`
+	Resumed    bool      `json:"resumed,omitempty"`
 }
 
 // The engines a check run can use, and the reasons a run used the cloud one.

@@ -83,6 +83,11 @@ func (h *harness) restart() {
 	if err := h.repo.Close(); err != nil {
 		h.t.Fatal(err)
 	}
+	h.open()
+}
+
+func (h *harness) open() {
+	h.t.Helper()
 	repo, err := trace.Open(h.root, h.project)
 	if err != nil {
 		h.t.Fatal(err)
@@ -168,19 +173,22 @@ func (h *harness) turn(id string, enqueued, claimed time.Time, mutate func(*trac
 	return h.turnOf("mason", id, enqueued, claimed, mutate)
 }
 
+func (h *harness) agent(role string) string {
+	h.t.Helper()
+	if role == trace.Manager {
+		return trace.Manager
+	}
+	agent := trace.Agent{Header: header("agent", role, created, service, ""), Role: role, ThreadID: "thread", Session: coreadapter.BackendSession{Backend: "fake", ID: "original"}}
+	if err := h.repo.CreateThread(context.Background(), agent); err != nil {
+		h.t.Fatal(err)
+	}
+	return agent.ThreadID
+}
+
 func (h *harness) turnOf(role, id string, enqueued, claimed time.Time, mutate func(*trace.TurnRequest, *trace.TurnResponse)) trace.TurnResponse {
 	h.t.Helper()
 	ctx := context.Background()
-	thread := "thread"
-	if role == trace.Manager {
-		thread = trace.Manager
-	}
-	agent := trace.Agent{Header: header("agent", role, created, service, ""), Role: role, ThreadID: thread, Session: coreadapter.BackendSession{Backend: "fake", ID: "original"}}
-	if role != trace.Manager {
-		if err := h.repo.CreateThread(ctx, agent); err != nil {
-			h.t.Fatal(err)
-		}
-	}
+	thread := h.agent(role)
 	req := trace.TurnRequest{Header: header("turn-request", "request_"+id, enqueued, service, "u1"), AgentID: role, ThreadID: thread, TurnID: id,
 		Profile: coreadapter.Profile{Name: "default", Backend: "Fake", Model: "test-model-1"}, Prompt: "prompt " + id}
 	resp := trace.TurnResponse{Header: header("turn-response", "response_"+id, claimed.Add(5*time.Second), service, "u1"), AgentID: role, ThreadID: thread, TurnID: id,

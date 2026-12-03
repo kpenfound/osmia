@@ -1121,7 +1121,8 @@ type SessionCommitResponse struct {
 
 // SessionCheckRun is one check run of a session: the commit it checked,
 // whether it was a smart or a full run and, for a smart run, the checks it
-// selected, its status, exit code and output.
+// selected, its status, exit code and output. Execution is absent when no
+// check launched.
 type SessionCheckRun struct {
 	Run                int             `json:"run"`
 	Commit             string          `json:"commit"`
@@ -1140,6 +1141,7 @@ type SessionCheckRun struct {
 	TraceURL           string          `json:"trace_url,omitempty"`
 	CIIdentityFallback string          `json:"ci_identity_fallback,omitempty"`
 	Error              string          `json:"error,omitempty"`
+	Execution          *CheckExecution `json:"execution,omitempty"`
 	StartedAt          time.Time       `json:"started_at"`
 	FinishedAt         time.Time       `json:"finished_at"`
 }

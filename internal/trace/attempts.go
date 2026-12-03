@@ -9,6 +9,12 @@ import (
 	"github.com/kpenfound/osmia/internal/coreadapter"
 )
 
+// ResumeRejectedReason is the exact reason of an attempt that replays its turn
+// because the attempt before it resumed a session the backend rejected before
+// any work. A later attempt's reason may end with the same words, and only an
+// equal reason marks the attempt before it as rejected.
+const ResumeRejectedReason = "resume rejected before work; replay"
+
 // TurnAttempt records intent before launch and evidence before any safe retry.
 // An absent Result means execution is ambiguous, including after a restart.
 type TurnAttempt struct {

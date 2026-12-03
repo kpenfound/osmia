@@ -31,7 +31,8 @@ type ReviewChecks interface {
 	// their items.
 	List(ctx context.Context, dir string, identity Identity) ([]string, error)
 	// Check runs the checks the links select, or every check without links,
-	// until ctx ends; callers bound it by the project's checks_timeout.
+	// until ctx ends; callers bound it by the project's checks_timeout. It
+	// calls ReportLaunch each time a dagger check process has started.
 	Check(ctx context.Context, dir string, identity Identity, links []string) (CheckResult, error)
 }
 
@@ -398,7 +399,13 @@ func (d DaggerChecks) runOutput(ctx context.Context, dir string, env []string, s
 		cmd.Env = append(cmd.Env, "DAGGER_CLOUD_TOKEN="+d.CloudToken)
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		if isCheck {
+			ReportLaunch(ctx)
+		}
+		err = cmd.Wait()
+	}
 	exit := -1
 	if cmd.ProcessState != nil {
 		exit = cmd.ProcessState.ExitCode()

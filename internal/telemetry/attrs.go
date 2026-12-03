@@ -47,6 +47,14 @@ var (
 	KeyTrigger       = Key("trigger")
 	KeyConfidence    = Key("confidence")
 	KeyJudgment      = Key("judgment")
+	KeyAttempt       = Key("attempt")
+	KeySupersededBy  = Key("superseded_by")
+
+	KeyCheckDecideMS        = Key("check", "decide_ms")
+	KeyCheckRunMS           = Key("check", "run_ms")
+	KeyCheckTotal           = Key("check", "total")
+	KeyCheckSelection       = Key("check", "selection")
+	KeyCheckSelectionReason = Key("check", "selection_reason")
 
 	KeyVerifyRuns              = Key("verify", "runs")
 	KeyVerifyPass              = Key("verify", "pass")
@@ -105,8 +113,12 @@ var allowed = map[string]kind{
 	KeyCovered: kindInt, KeySlotWaitMS: kindInt, KeyCostUSD: kindFloat, KeyCostKnown: kindBool,
 	KeyDecidedBy: kindToken, KeyDefaultState: kindToken, KeyDeviated: kindBool,
 	KeyTrigger: kindToken, KeyConfidence: kindToken, KeyJudgment: kindID,
+	KeyAttempt: kindInt, KeySupersededBy: kindToken,
 	KeyGenAIOperation: kindToken, KeyGenAIProvider: kindID, KeyGenAIModel: kindID,
 	KeyGenAIAgentName: kindID, KeyGenAIAgentID: kindID,
+
+	KeyCheckDecideMS: kindInt, KeyCheckRunMS: kindInt, KeyCheckTotal: kindInt,
+	KeyCheckSelection: kindToken, KeyCheckSelectionReason: kindToken,
 
 	KeyVerifyRuns: kindInt, KeyVerifyPass: kindInt, KeyVerifyFail: kindInt, KeyVerifyInconclusive: kindInt, KeyVerifyLimited: kindInt,
 	KeyVerifyDeclaredRuns: kindInt, KeyVerifyDeclaredFlows: kindInt, KeyVerifyDeclaredUntagged: kindInt,
@@ -293,14 +305,37 @@ func PauseSource(source string) Attr { return String(KeyPauseSource, source) }
 // Covered is the number of checks a check run covered.
 func Covered(n int) Attr { return Int(KeyCovered, int64(n)) }
 
+// CheckDecide is how long a check run took to launch its first check.
+func CheckDecide(d time.Duration) Attr { return Int(KeyCheckDecideMS, d.Milliseconds()) }
+
+// CheckRunning is how long a check run ran checks.
+func CheckRunning(d time.Duration) Attr { return Int(KeyCheckRunMS, d.Milliseconds()) }
+
+// CheckTotal is the number of leaf checks listed for a check run.
+func CheckTotal(n int) Attr { return Int(KeyCheckTotal, int64(n)) }
+
+// CheckSelection is the mode a check run ran in, as an enumerated word.
+func CheckSelection(mode string) Attr { return String(KeyCheckSelection, mode) }
+
+// CheckSelectionReason is why a full check run ran every check, as an
+// enumerated word.
+func CheckSelectionReason(reason string) Attr { return String(KeyCheckSelectionReason, reason) }
+
 // SlotWait is how long a turn waited for its slot.
 func SlotWait(d time.Duration) Attr { return Int(KeySlotWaitMS, d.Milliseconds()) }
 
-// CostUSD is a turn's cost in US dollars, given only when the backend
-// reported it; CostKnown(false) says it did not.
+// Attempt is the number of an attempt within its turn.
+func Attempt(number int) Attr { return Int(KeyAttempt, int64(number)) }
+
+// SupersededBy says what followed a failed attempt in its turn, as an
+// enumerated word.
+func SupersededBy(how string) Attr { return String(KeySupersededBy, how) }
+
+// CostUSD is the cost of a turn or an attempt in US dollars, given only when
+// the backend reported it; CostKnown(false) says it did not.
 func CostUSD(usd float64) Attr { return Float(KeyCostUSD, usd) }
 
-// CostKnown records whether the backend reported the turn's cost.
+// CostKnown records whether the backend reported the cost.
 func CostKnown(known bool) Attr { return Bool(KeyCostKnown, known) }
 
 // GenAIOperation is the gen_ai.operation.name of a turn span, such as

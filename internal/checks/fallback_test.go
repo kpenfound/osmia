@@ -471,15 +471,15 @@ func TestRefusedLinksRunEveryCheckLocallyWithoutCloud(t *testing.T) {
 	})
 	cloud := fake(always(passes(), nil))
 	selection := api.CheckSelection{Mode: SelectionSelected, Links: []string{linkA, linkV}, Candidates: 5, Judgment: "j"}
-	listed := 9
-	selection.Listed = &listed
+	listed, total, covered := 9, 7, 2
+	selection.Listed, selection.Total, selection.Covered = &listed, &total, &covered
 	result, ran, attribution, err := RunSelectionWithFallback(t.Context(), local, cloud, "", testBudget, Remembered{}, "dir", Identity{}, selection)
 	must(t, err)
 	if len(cloud.calls) != 0 {
 		t.Fatalf("cloud calls %+v", cloud.calls)
 	}
 	want := FullSelection(SelectionRefused, "no checks matched pattern")
-	want.Candidates, want.Listed, want.Judgment = 5, &listed, "j"
+	want.Candidates, want.Listed, want.Total, want.Judgment = 5, &listed, &total, "j"
 	if !reflect.DeepEqual(ran, want) {
 		t.Fatalf("selection %+v", ran)
 	}
