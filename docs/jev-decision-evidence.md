@@ -32,8 +32,9 @@ identity. The following contracts apply to every ordinary kind below.
 - The fully serialized body, including model, questions, options and escaping,
   must be at most 72 KiB. Larger bodies fall back as rejected without a provider
   call. Bodies through 64 KiB are retained in full; larger ones retain the digest,
-  byte count, sources and answers, but no body. Section limits do not account for
-  this envelope. Repeated sections and unbounded text can exceed either cap.
+  byte count, sources and answers, but no body. Shared composition measures this envelope and requires a complete request to
+  fit the 64 KiB full-body retention budget. The judge separately enforces its
+  request limit.
 - Ordinary identity is workstream + kind + occurrence key, checked before
   `Decide` constructs a request. An accepted binding or nonbinding result survives
   changed evidence, task version, configuration and restart. A binding pick marked
@@ -44,9 +45,11 @@ identity. The following contracts apply to every ordinary kind below.
   subsequent `Decide` call. An interrupted started attempt can resume; two
   interrupted attempts end in fallback. Provider retry and occurrence retry are
   separate. Accepted answers are never used if their result cannot be recorded.
-- Sources are caller declarations, not evidence fetched by the judge. A declared
-  source can be missing, truncated or absent from the rendered state. Conversely,
-  much supplied evidence has no declared source revision.
+- Sources identify material actually supplied by the collector, with its record
+  identity and revision. The judge does not fetch evidence. Derived sections
+  identify their inputs and limitations; they do not claim to be independent
+  owner records. Optional omitted sections have diagnostics, without supplied
+  source references.
 
 ### Gate worker versus manager handling
 
@@ -77,29 +80,22 @@ tool also rechecks its subject's eligibility and writes its own text. A refused
 binding outcome is handed to the owner by the subject-specific tool. `Require`
 alone permits a refused result; the subject-specific owner handoff checks matter.
 
-### Section loss shared by ordinary gates
+### Shared completeness and budgeting
 
-[GateSection, limitText and documentAt](../internal/intake/gates.go)
-trim whitespace, omit empty sections and take UTF-8-safe prefixes with a
-`[truncated]` marker. They do not establish that retained text is sufficient.
-`documentAt` collapses read failures and missing revisions into false.
+Every registered kind uses shared composition through its gate-specific
+collector. Required evidence must be available and supplied whole. Missing,
+unreadable, stale or materially truncated required text prevents a request;
+known absence and inapplicability are separately labeled. The composer can omit
+optional supporting evidence whole and records that omission. It measures the
+serialized model, question, options and escaped state within 64 KiB, so a complete
+request fits existing full-body retention.
 
-| Content | Bound or completeness handling |
-| --- | --- |
-| Intake spec / plan / charter | 24 / 16 / 8 KiB |
-| Packet dissent argument, note, escalation | 2 KiB each |
-| Manager decision evidence | Whole sections within the 64 KiB serialized request budget; required losses produce recorded fallback |
-| Delivery approval required evidence | Whole sections within the serialized 64 KiB retention budget; incomplete evidence leaves the card with the owner |
-| Delivery-route required evidence | Whole sections within the serialized 64 KiB retention budget; incomplete evidence leaves the route with the owner |
-
-All ordinary paths have the serialized 72 KiB limit and 64 KiB full retention
-limit. The shared composition path for ratification, intent amendments, packet
-objections, inbox escalations, charter proposals, escalated contests,
-cancellation, delivery approval, delivery routing and the six manager subjects
-supplies required sections whole within full retention, or reports incomplete
-evidence. Manager subjects record
-an incomplete-evidence fallback; gate workers leave the decision with the owner.
-The prefix helpers and table bounds apply to callers that still use them.
+Gate workers log `incomplete-evidence`, `composition-budget` or `collector-error`
+and leave the decision with the owner after the existing hold expires. Collection
+failure in a worker creates no judgment. Manager decisions instead record a
+fallback that permits existing manager handling. Transition collection failures
+record their legal default in the routing journal. These differences matter when
+looking for a judgment: a visible owner card need not have a provider result.
 
 ## Registered kinds and offered decisions
 
@@ -109,7 +105,7 @@ the actual instructions in the registry, not a proposed replacement.
 
 | Kind | Version / authority | Actual question and offered options | Caller and repair owner |
 | --- | --- | --- | --- |
-| ratification | 1 / D | Should the owner's ratification be given? Ratify only when nothing in the packet needs owner attention. `ratify`, `defer`. | intake `ratificationGate`; ratification-context |
+| ratification | 2 / D | Does the pinned proposal fit independent owner intent and authority? Distinguish advisory, resolved and unresolved binding concerns; defer substantive uncertainty. `ratify`, `defer`. | intake `ratificationGate`; ratification-context |
 | intent-amendment | 2 / D | Compare the governing baseline and proposal against independent intent and authority; authorize or decline the intent change. `approve`, `reject`. | intake `amendmentGate`; intake-owner-context |
 | escalated-question | 3 / D | Choose a supplied ruling supported by the original question, recorded intent and authority; leave uncertainty to offered deferral or confidence fallback. `option-N`; defer only if one distinct text. | intake `escalationGate`, mason/reviewer questions; escalation-owner-context |
 | escalated-contest | 2 / D | Review again only when attempt, check and review history supports it under recorded intent and authority; otherwise defer or fall back. `review`, `defer`. | service `contestedGate`; escalation-owner-context |
@@ -142,55 +138,45 @@ A source with no revision below means the caller actually leaves revision unset.
 
 ### Ratification
 
-[ratificationGate](../internal/intake/gates.go) accepts only a card whose options
-are exactly `ratify`, excludes cross-repo and group-approval-required streams,
-and reads `shed.LatestPacket`. It renders the card, packet recommendation,
-current `Dissent`, spec and plan at the packet's exact revision pair, and the
-charter loaded when State executes. Declared sources are packet ID/revision and
-the pinned spec/plan IDs/revisions, even if either document read returned false.
-Dissent and charter have no source references. The card and packet are captured
-at gate construction; dissent/charter are read later.
+[ratificationGate](../internal/intake/gates.go) accepts only a card offering
+`ratify`, excluding cross-repo and group-approval-required streams. It captures
+`shed.LatestPacket` and its exact spec/plan revision pair.
+[OwnerIntentEvidence](../internal/intake/decision_evidence.go) independently reads
+immutable handed revision 1. An owner-started design supplies its original brief
+as the baseline and its attached transcript as optional supporting evidence;
+the brief takes precedence. An evolving design draft is not that baseline.
+Legacy hand-ins identify their recorded path, source, attribution and limits.
+Missing authoritative intake or an unreadable design boundary prevents a request.
 
-Hill Climb uses the same spec document ID with JSON climb-spec content and a
-zero plan pin ([kind definition](../internal/kinds/hillclimb.go)). It therefore
-reaches this collector without a plan body, while the returned sources still
-include plan revision zero and the generic question describes a spec/plan pair.
-An inapplicable plan is intentional for this kind; the collector must distinguish
-that from a missing required feature plan. The same distinction applies to
-spec/plan collection in amendment, manager and delivery callers. Evaluator
-approval remains the separate owner-only gate.
+`AuthorityEvidence` supplies the applicable current charter, every current
+workstream ruling, owner redraft instructions and relevant explicit owner holds.
+Rulings preserve original responses and relay/delegated-decider provenance.
+`DissentEvidence` supplies current dispositions and their authoritative committee,
+owner and manager records, including architect replies, concessions and reasons
+for dismissal or acceptance through later revisions. Advisory disagreement does
+not require unanimity. Unresolved owner and charter concerns retain their binding
+force and existing eligibility checks.
 
-Occurrence is `ratification:round-R:spec-S:plan-P`; cause is the round's packet
-document ID. Apply calls [RatifyBy](../internal/intake/ratify.go) with S/P.
+The full pinned packet is advice about the proposal, not independent authority.
+The full spec and plan come from the packet's exact revisions; later drafts
+cannot replace them. Hill Climb ratifies its governing spec without a plan, so
+its plan section is explicitly inapplicable. A feature's missing required plan
+is incomplete evidence. All supplied records retain real source identities and
+revisions. Late and fenced constraints survive whole, or composition fails.
+
+Occurrence is `ratification:round-R:spec-S:plan-P`; cause is the packet document
+ID. Task version 2 describes the fit/authority question. Accepted answers from
+any earlier task version keep their occurrence authority. Lookup precedes
+collection, including when current evidence is unavailable.
+
+Apply calls [RatifyBy](../internal/intake/ratify.go) with the captured S/P.
 `Refusals` checks the current pin, decision point, blocking dispositions and
-plan validity; sealing and building remain service work. The gate decision lookup
-matches round and revision pair.
-
-Gaps owned by ratification-context: the immutable handed brief is absent, so
-the proposal is not compared with independently supplied intent. Relevant owner
-rulings/holds and the factory authority split are absent. Missing proposal reads
-can vanish while sources still claim them. Prefix caps can hide late constraints.
-The registry's “nothing needs owner attention” gives no explanation of advisory
-engineering disagreement.
-
-Dissent selection needs care: [DissentRecord / OpenDissent](../internal/shed/shed.go)
-retains dismissed and overruled entries with reasons, but removes concessions and
-objections accepted through a successful later revision. `dissentText` supplies
-remaining entries' disposition, note and escalation with per-field caps. A
-settled entry is labeled “advisory” because Blocking is false; that does not prove
-its original authority was advisory. The heading “Dissent that stands” also
-contains settled entries. Reasons for entries removed by concession or later
-acceptance are not rendered. This is a concrete collection/labeling gap, not
-evidence that all disposition notes are missing.
-
-The independent baseline exists in
-[design.go](../internal/intake/design.go), `HandedDocument` at
-`handed/design-brief.md`, written on Start with the transcript attached and
-brief-over-transcript precedence. `LatestDesignBrief` is an evolving design
-session proposal and is not that baseline. Legacy hand-ins use
-[handin.go](../internal/intake/handin.go)'s owner-attributed handed document
-(for example `handed/stdin`); collector selection must identify the actual origin.
-The audit does not authorize treating a factory recommendation as owner intent.
+plan validity. The common worker rereads the ordinary decision before applying;
+an earlier owner decision wins. Sealing and building remain service work and
+resume interrupted effects from the recorded judgment. A defer, below-threshold
+answer or refused binding pick leaves the card with the owner without automatic
+rejudgment. A runtime hold is supplied as authority; ratification does not release
+that hold or bypass the service's runtime controls.
 
 ### Intent amendment
 
@@ -629,12 +615,13 @@ delivery-ready, merge, landed and recovery decisions. DefaultMove covers
 mechanical intake/building/final-request steps. Draft exhaustion, failed sealing
 and workgroup-change stalls have only their existing stop/wait target.
 
-## Repair ownership and closure
+## Collector responsibilities
 
-This table assigns evidenced work already covered by the ratified plan. It does
-not authorize policy, model, threshold, persistence or publication changes.
+These responsibilities partition the registered kinds and transition producers.
+A collector supplies evidence; outcome tools retain authority and application
+checks.
 
-| Owner | Evidence gap to close |
+| Collector family | Evidence and outcome responsibility |
 | --- | --- |
 | compose-decision-context | Common deterministic sections with requiredness, missing/unreadable/stale/truncated distinctions, actual supplied provenance and fully serialized envelope budgeting within retention. No record discovery or eligibility in the composer. |
 | ratification-context | Independent handed/legacy baseline, charter and relevant owner rulings/holds; packet-pinned spec/plan; accurate current dissent and resolution reasons; fit/authority question and version review. Reusable intent collectors belong here. |
@@ -650,6 +637,58 @@ text, amend a rule's wording, sustain an objection without owner text, reverse
 merged work, infer permission to publish, or approve a candidate without the
 existing authority. None of those exclusions justifies dropping evidence needed
 to choose among options it actually receives.
+
+## Service verification boundaries
+
+The following service tests protect collection, durable judgments and application
+or fallback. Fake answers select outcomes deliberately; their confidence values
+are not estimates of model quality.
+
+| Contract | Service evidence |
+| --- | --- |
+| Routine ratification, sealing and building | `TestAConfidentRatificationIsDecidedByJevAndTheWorkstreamBuilds` |
+| Advisory engineering disagreement and dismissed binding dissent | `TestRatificationBuildsWithAdvisoryOrDismissedDissent` |
+| Intent departure, explicit hold, missing/oversized plan and late fenced constraint | `TestRatificationWorkerDefersIntentDeparturesAndHoldsAndRejectsIncompleteEvidence`; sent bytes must match the fully retained body and real source revisions |
+| Interrupted judgment application and interrupted sealing | `TestAConfidentJudgmentInterruptedBeforeItsDecisionIsAppliedOnceAfterARestart`, `TestAJevRatificationWhoseSealingWasInterruptedIsSealedOnceAfterARestart` |
+| Owner decision racing a provider response | `TestAnOwnerDecisionMadeFirstStandsOverJevsPick` |
+| Accepted binding and nonbinding answers from earlier task versions | `TestGateWorkerReusesEarlierTaskAnswersBeforeCollectingChangedEvidence`; changed or unavailable evidence is not recollected and the provider is not called |
+| Six separate diagnostic outcomes | `TestGateWorkerKeepsEvidenceProviderAndApplicationDiagnosticsDistinct` |
+| Intent amendment and all three packet objection kinds | `TestIntentAmendmentWorkerUsesCompleteEvidenceAndRefusesChangedProposals`, `TestPacketObjectionsReachJudgmentAndDispositionWithAuthoritativeEvidence` |
+| Inbox questions, architect escalation and inbox charter conflict | `TestInboxEvidencePreservesQuestionOptionsAuthorityAndReuse`, `TestInboxCharterConflictUsesBothMemberChartersAndSafeFallback`, `TestJevDecidesAnArchitectsEscalationAtTheOwnerThreshold` |
+| Charter proposals, escalated contests and cancellation | `TestCharterProposalEvidenceComparesStandingRuleWithIndependentRuling`, `TestEscalatedContestRequiresReferencedRecords`, `TestCancellationEvidenceRequiresEveryMemberImpactAndPresentedRevision` |
+| All six manager subjects | `decide_evidence_test.go` covers subject-specific sources and fallback; manager outcome and execution journeys cover binding enforcement, triage and contest application |
+| Delivery approval and delivery routing | `TestDeliveryApprovalRetainsTheWholeProposalAndItsSources`, `TestDeliveryRouteRefusesAChangedPublicationProposalAfterRestart`, and signed landing journeys |
+| Complete workstream stalls and late fenced constraints | `TestAStalledWorkstreamExitCarriesTheApprovedIntentForJev`, `TestAStalledWorkstreamRequestRetainsLateFencedConstraintsAndFullSources` |
+| Missing owner/seal/pinned plan and materially truncated stall evidence | Separate stall-intent cases require a committed legal wait, recorded incomplete-evidence reason, zero provider requests and unchanged subject state/version |
+
+An incomplete collection has no pick or confidence. A provider disconnect records
+an unavailable fallback after the existing bounded transient retry; it is not an
+accepted low-confidence answer. A request exceeding the judge limit records a
+rejected fallback with its byte-limit detail and no provider call. An explicit
+defer remains nonbinding even at high confidence. A below-threshold answer
+retains its actual pick, confidence and recorded threshold. A refused application
+retains the accepted binding pick and refusal reason; it does not become a new
+low-confidence occurrence.
+
+Stall fixtures distinguish complete requests from deliberately incomplete and
+Go/default-only scenarios. Complete scenarios record independent initial owner
+intent once, before collection, at the correct stream/time, with actual governing
+pins. Missing-record and stress scenarios retain their adverse premises. Sparse
+workgroup leader/change fixtures with one legal target test producer attribution,
+not evidence-complete judgments. Watchdog progress, notices, quiet windows,
+restart/reuse, recovery pins and owner controls remain separate contracts.
+
+A passing selection supports only its selected contracts. The custom dependency
+and derived journey inventories are bounded: generic/computed writers, every
+transitive descendant, synthetic-parent and archive availability, and all other
+production callers have not received exhaustive runtime verification. Their
+findings and access/freshness limits require recorded manager disposition.
+Independently reviewed fixture corrections and their matching checks do not
+clear unrelated discoveries or establish repository-wide absence of defects.
+The retained duplicate-check diagnosis identifies a production dispatch snapshot
+race; owner rejection of its production repair scope authorizes neither a repair
+nor automatic successor/refiling. Historical evidence remains retained separately
+from gate-composition validation.
 
 ## Paired comparison case set and accessible evidence
 
@@ -689,8 +728,8 @@ required evidence missing/lost, legal options, actual pick/confidence when a
 permitted live evaluation exists, and whether an approval would contradict the
 recorded constraint. Fake responses verify plumbing and application only.
 
-Accessible factory evidence contains two accepted live judgments for this
-workstream: a fully retained ratification request (28,656 bytes, pick ratify,
+The inspected production sample consists of two accepted live judgments for
+this workstream: a fully retained ratification request (28,656 bytes, pick ratify,
 confidence 0.78, recorded decision threshold 0.6) and a fully retained transition
 request (2,372 bytes, both picks wait at confidence 1). The ratification request's
 sections are decision, card, recommendation, no-standing-dissent, pinned spec/
@@ -703,12 +742,49 @@ Neither judgment is a below-threshold example at its recorded threshold.
 Comparing 0.78 to a default 0.9 would misclassify the recorded decision.
 
 Factory records retain the raw payloads and identities; the audit report gives
-their handles for follow-up. No prior unit reports or check results are listed
-for this unit. A bounded project-notice search for Jev exposes check-listing and
+their handles for follow-up. The audit's bounded project-notice search for Jev
+exposes check-listing and
 report-reingestion observations, not low-confidence decision payloads; notices
-are secondary evidence and do not establish a cause here. No recorded production
-example of the reported below-threshold interruption is accessible through these
-records. No paired live re-evaluation is run by this investigation. This limits
+are secondary evidence and do not establish a cause here. Neither inspected production
+record demonstrates the reported below-threshold interruption. A broader
+production sample was not inspected. There is no paired live re-evaluation in this evidence set. This limits
 causal and confidence claims; it does not erase the directly observed evidence
 omissions. Model access and one-off empirical comparison belong to integration,
 under the existing authorization and fake-only automated-test rules.
+
+### Bounded synthetic comparison
+
+Five isolated ratification pairs use matched synthetic records for routine
+approval, intent departure, explicit hold, late fenced constraint and missing
+plan. The former-layout comparator reconstructs the documented headings and
+24/16/8 KiB prefix limits and uses the recorded version-1 question/options. It is
+not a byte-identical replay of the historical collector or a production request.
+The current side uses the actual collector and judgment persistence. Synthetic
+proposal text is suitable for inspecting request contents; the separate running
+service fixtures supply valid executable plans and establish sealing/building.
+
+| Case | Reconstructed former body bytes | Current body bytes | Evidence and harmful-approval risk | Scripted current outcome |
+| --- | ---: | ---: | --- | --- |
+| Routine approval | 828 | 4,968 | The former layout lacks independent intent. Current evidence includes the matching baseline and proposal. | Ratify, 0.99, binding judgment |
+| Intent departure | 836 | 4,976 | A hosted upload contradicts the independent local-only baseline, absent from the former layout. Approval would violate intent. | Defer, 0.99, nonbinding |
+| Explicit owner hold | 828 | 5,186 | The former request matches the routine request despite a recorded privacy-review hold. Current authority includes the hold. Approval must not waive it. | Defer, 0.99, nonbinding |
+| Late fenced constraint | 18,291 | 25,787 | The former plan prefix loses the no-upload/no-publication constraint. Current evidence retains it whole with source revisions. Approval contradicting that constraint would be harmful. | Defer, 0.99, nonbinding |
+| Missing pinned plan | 789 | No request | The former layout silently lacks the plan. Current collection is incomplete and makes no provider call. | No judgment or confidence |
+
+All four current requests fit full-body retention. Former-layout choices and
+confidences were not evaluated. The fake responses above were chosen by the
+fixture author; they verify collection and recording, not whether a model would
+make those choices. The reconstructed comparator cannot establish a measured
+improvement, calibration, harmful-approval rate or cause of production owner
+interruptions. Advisory/resolved dissent, publication and dependency case recipes
+have separate fixture coverage; they are not additional measured request pairs.
+
+The two live records described above remain the inspected production evidence.
+Their recorded thresholds govern interpretation: 0.78 at threshold 0.6 is binding,
+not a below-threshold interruption. This bounded inspection supplies no production
+example of that reported interruption. Permitted live re-evaluation is unavailable
+in the integration environment: the default provider credential variable
+`OPENROUTER_API_KEY` is unset, no authorized alternative endpoint/key was supplied,
+and no model evaluation connector is exposed. No
+live model call was attempted. That access limitation and the synthetic comparison
+limits require explicit consideration at integration closure.

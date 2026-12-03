@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -78,7 +79,7 @@ func TestRatificationBuildsWithAdvisoryOrDismissedDissent(t *testing.T) {
 
 func TestRatificationWorkerDefersIntentDeparturesAndHoldsAndRejectsIncompleteEvidence(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"intent departure", "explicit owner hold", "missing pinned plan", "oversize pinned plan"} {
+	for _, scenario := range []string{"intent departure", "explicit owner hold", "late constraint", "missing pinned plan", "oversize pinned plan"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -97,6 +98,9 @@ func TestRatificationWorkerDefersIntentDeparturesAndHoldsAndRejectsIncompleteEvi
 				text := "Plan sends data to remote storage."
 				if scenario == "oversize pinned plan" {
 					text = strings.Repeat("x", 70000) + "Owner prohibits remote storage."
+				}
+				if scenario == "late constraint" {
+					text = strings.Repeat("Local export details.\n", 900) + "\n```text\nOwner prohibits remote storage.\n```"
 				}
 				put("plan", "plan.json", text)
 			}
@@ -149,6 +153,24 @@ func TestRatificationWorkerDefersIntentDeparturesAndHoldsAndRejectsIncompleteEvi
 				}
 				if scenario == "explicit owner hold" && !strings.Contains(state, "Wait for my storage review.") {
 					t.Fatalf("hold absent: %s", state)
+				}
+				_, record, found := decisionJudgment(t, f.repo, fixturekit.Stream, g.Kind, g.Key)
+				body, err := p.Requests()[0].Body(f.s.jev.Config().Model)
+				fixturekit.Must(t, err)
+				if !found || record.State != jev.StateAccepted || len(body) > 64*1024 || record.RequestBytes != len(body) || !bytes.Equal(body, record.Request) {
+					t.Fatalf("sent request not fully retained: found %v, bytes %d/%d", found, len(body), record.RequestBytes)
+				}
+				for _, want := range []jev.Source{{Kind: "handed", ID: intake.HandedDocument, Revision: 1}, {Kind: "spec", ID: "spec", Revision: 1}, {Kind: "plan", ID: "plan", Revision: 1}} {
+					found := false
+					for _, source := range record.Sources {
+						found = found || source == want
+					}
+					if !found {
+						t.Fatalf("retained request lacks source %+v: %+v", want, record.Sources)
+					}
+				}
+				if scenario == "late constraint" && !strings.Contains(state, "```text\nOwner prohibits remote storage.\n```") {
+					t.Fatal("late fenced constraint missing from judged and retained request")
 				}
 				f.restart(p)
 				f.w.handle(ctx, g)
