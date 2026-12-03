@@ -123,6 +123,21 @@ func TestAScriptedDepartureReopensTheWorkstreamAfterABlockingFinalReview(t *test
 	if rec.Outcome != router.OutcomeDeparted || rec.DecidedBy != trace.DecidedByJev || rec.Judgment != moved.Judgment || rec.Target != "reopen_building" {
 		t.Fatalf("route %+v", rec)
 	}
+	foundEvidence := false
+	for _, req := range p.TransitionRequests() {
+		state, err := json.Marshal(req.State)
+		fixturekit.Must(t, err)
+		if !strings.Contains(string(state), "final.reviewed_blocking") {
+			continue
+		}
+		if !strings.Contains(string(state), "The upload path never calls Dedupe.") || !strings.Contains(string(state), "Call Dedupe before sending a chunk.") || !strings.Contains(string(state), "Final review revision 1") || !strings.Contains(string(state), "Governing routing plan") {
+			t.Fatalf("final route evidence: %s", state)
+		}
+		foundEvidence = true
+	}
+	if !foundEvidence {
+		t.Fatal("no final-review transition request")
+	}
 	var span *router.SpanRoute
 	for _, s := range log.All() {
 		if s.Trigger == "final.reviewed_blocking" {

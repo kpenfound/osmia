@@ -1,38 +1,35 @@
 package router
 
 import (
-	"encoding/json"
-	"regexp"
-	"strings"
+	"fmt"
 	"time"
-	"unicode/utf8"
 
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
-const (
-	maxEntryText  = 4 << 10
-	maxHistory    = 10
-	maxReason     = 300
-	requestMargin = 8 << 10
-)
-
 type summary struct {
-	Task           string          `json:"task"`
-	Table          string          `json:"table"`
-	Trigger        string          `json:"trigger"`
-	Machine        string          `json:"machine"`
-	Subject        string          `json:"subject"`
-	State          string          `json:"state"`
-	MinutesInState int             `json:"minutes_in_state"`
-	Default        string          `json:"default"`
-	Targets        []summaryTarget `json:"targets"`
-	Intent         string          `json:"intent,omitempty"`
-	Facts          map[string]any  `json:"facts,omitempty"`
-	Evidence       []Entry         `json:"evidence,omitempty"`
-	History        []historyEntry  `json:"history,omitempty"`
-	Truncated      bool            `json:"truncated,omitempty"`
+	Task           string            `json:"task"`
+	Table          string            `json:"table"`
+	Trigger        string            `json:"trigger"`
+	Machine        string            `json:"machine"`
+	Subject        string            `json:"subject"`
+	State          string            `json:"state"`
+	MinutesInState int               `json:"minutes_in_state"`
+	Default        string            `json:"default"`
+	Targets        []summaryTarget   `json:"targets"`
+	Facts          map[string]any    `json:"facts,omitempty"`
+	History        []historyEntry    `json:"history,omitempty"`
+	Note           string            `json:"note,omitempty"`
+	Proposed       string            `json:"proposed,omitempty"`
+	Authority      *summaryAuthority `json:"authority,omitempty"`
+}
+
+type summaryAuthority struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Ref    string `json:"ref"`
 }
 
 type summaryTarget struct {
@@ -42,25 +39,13 @@ type summaryTarget struct {
 }
 
 type historyEntry struct {
+	ID         string `json:"id"`
+	Revision   int    `json:"revision"`
 	From       string `json:"from"`
 	To         string `json:"to"`
 	Reason     string `json:"reason"`
 	DecidedBy  string `json:"decided_by,omitempty"`
 	MinutesAgo int    `json:"minutes_ago"`
-}
-
-var fence = regexp.MustCompile("(?s)```.*?(```|$)")
-
-func plain(text string, limit int) string {
-	text = strings.TrimSpace(fence.ReplaceAllString(text, "[code omitted]"))
-	if len(text) <= limit {
-		return text
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "…"
 }
 
 func minutes(from, to time.Time) int {
@@ -72,7 +57,10 @@ func minutes(from, to time.Time) int {
 
 func buildSummary(x Exit, legal []Target, transitions []trace.Transition, now time.Time) summary {
 	s := summary{Task: jev.TransitionTask, Table: TableVersion, Trigger: x.Trigger, Machine: x.Machine, Subject: x.Subject, State: x.From, Default: x.Default,
-		Intent: plain(x.Evidence.Intent, maxEntryText)}
+		Facts: x.Evidence.Facts, Note: x.Note, Proposed: x.Proposed}
+	if x.Authority != nil {
+		s.Authority = &summaryAuthority{Kind: x.Authority.Kind, Target: x.Authority.Target, Ref: x.Authority.Ref}
+	}
 	for _, t := range legal {
 		bar := "default"
 		if t.Name != x.Default {
@@ -81,73 +69,53 @@ func buildSummary(x Exit, legal []Target, transitions []trace.Transition, now ti
 				bar = string(BarStrict)
 			}
 		}
-		s.Targets = append(s.Targets, summaryTarget{Name: t.Name, Description: plain(t.Description, 500), Bar: bar})
+		s.Targets = append(s.Targets, summaryTarget{Name: t.Name, Description: t.Description, Bar: bar})
 	}
-	if len(x.Evidence.Facts) > 0 {
-		s.Facts = map[string]any{}
-		for k, v := range x.Evidence.Facts {
-			switch val := v.(type) {
-			case string:
-				s.Facts[k] = plain(val, 200)
-			case bool, int, int64, uint64, float64, float32, uint, int32:
-				s.Facts[k] = val
-			}
-		}
-	}
-	for _, e := range x.Evidence.Records {
-		e.Text = plain(e.Text, maxEntryText)
-		s.Evidence = append(s.Evidence, e)
-	}
-	var mine []trace.Transition
 	for _, t := range transitions {
-		if t.Subject == x.Subject {
-			mine = append(mine, t)
+		if t.Subject != x.Subject {
+			continue
 		}
-	}
-	if n := len(mine); n > 0 {
-		s.MinutesInState = minutes(mine[n-1].At, now)
-	}
-	if len(mine) > maxHistory {
-		mine = mine[len(mine)-maxHistory:]
-	}
-	for _, t := range mine {
-		s.History = append(s.History, historyEntry{From: t.From, To: t.To, Reason: plain(t.Reason, maxReason), DecidedBy: trace.DisplayRole(t.DecidedBy), MinutesAgo: minutes(t.At, now)})
+		s.MinutesInState = minutes(t.At, now)
+		s.History = append(s.History, historyEntry{ID: t.ID, Revision: t.Revision, From: t.From, To: t.To, Reason: t.Reason, DecidedBy: trace.DisplayRole(t.DecidedBy), MinutesAgo: minutes(t.At, now)})
 	}
 	return s
 }
 
-func (s *summary) fit(limit int) ([]byte, error) {
-	for {
-		data, err := json.Marshal(s)
-		if err != nil || len(data) <= limit {
-			return data, err
-		}
-		s.Truncated = true
-		switch {
-		case len(s.History) > 0:
-			s.History = s.History[1:]
-		case len(s.Evidence) > 0:
-			longest := 0
-			for i, e := range s.Evidence {
-				if len(e.Text) > len(s.Evidence[longest].Text) {
-					longest = i
-				}
-			}
-			if t := s.Evidence[longest].Text; len(t) > 256 {
-				s.Evidence[longest].Text = plain(t, len(t)/2)
-			} else {
-				s.Evidence = s.Evidence[:len(s.Evidence)-1]
-			}
-		default:
-			return data, nil
-		}
+func evidenceInput(x Exit) decisioncontext.Input {
+	in := decisioncontext.Input{
+		Purpose:   "Judge the narrow questions of this exit using the current state and only the legal targets supplied by Go.",
+		Authority: decisioncontext.DecisionAuthority(true),
+		Criteria: []string{"Go alone filters legal targets and applies the decision table, hard prerequisites, departure bars and corroboration. A transition answer grants no owner or reviewer authority.",
+			"Judge fit, progress and intent against the supplied records. Missing evidence is not authorization to depart. The legal default remains the existing fallback."},
+		Sections: append([]decisioncontext.Section{}, x.Evidence.Sections...),
 	}
-}
-
-func summaryBudget(options []jev.TransitionOption) int {
-	used := requestMargin
-	for _, o := range options {
-		used += 3*(len(o.Description)+len(o.Name)) + 64
+	if x.Evidence.Intent != "" {
+		in.Sections = append(in.Sections, decisioncontext.Section{Label: "Caller purpose", Source: decisioncontext.Source{Kind: "exit", ID: OccurrenceKey(x)}, Required: true, Availability: decisioncontext.Available, Content: x.Evidence.Intent,
+			Detail: "Caller description of the work; independently recorded owner intent and governing documents take precedence."})
 	}
-	return max(jev.MaxDecisionBytes-used, 4<<10)
+	for i, e := range x.Evidence.Records {
+		source := decisioncontext.Source{Kind: e.Kind, ID: e.ID, Revision: e.Revision}
+		for _, s := range x.Evidence.Sources {
+			if s.Kind == e.Kind && s.ID == e.ID && source.Revision == 0 {
+				source.Revision = s.Revision
+			}
+		}
+		detail := e.Detail
+		if source.ID == "" || source.Revision == 0 {
+			detail += fmt.Sprintf(" Caller identifies %s %q without a document revision.", e.Kind, e.ID)
+			source = decisioncontext.Source{Kind: "exit", ID: fmt.Sprintf("%s/evidence/%d", OccurrenceKey(x), i+1)}
+			detail += " Derived evidence supplied by this exit, not an independently persisted record."
+		}
+		availability := e.Availability
+		if availability == "" {
+			availability = decisioncontext.Available
+		}
+		content := e.Text
+		if availability == decisioncontext.Empty || availability == decisioncontext.Inapplicable {
+			detail += " " + content
+			content = ""
+		}
+		in.Sections = append(in.Sections, decisioncontext.Section{Label: fmt.Sprintf("Caller evidence %d: %s", i+1, e.Kind), Source: source, Required: true, Availability: availability, Content: content, Detail: detail})
+	}
+	return in
 }

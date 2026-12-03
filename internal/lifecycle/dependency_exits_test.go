@@ -18,14 +18,28 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
 	"github.com/kpenfound/osmia/internal/lifecycle"
+	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/router"
+	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func recordDependencyAuthority(t *testing.T, f *edgeGraphFixture) {
+	t.Helper()
+	for _, stream := range []config.WorkstreamID{f.upstream, f.downstream} {
+		_, _, found, err := seal.Latest(f.repository, stream)
+		fixturekit.Must(t, err)
+		if found {
+			continue
+		}
+		recordSealed(t, f.repository, stream, f.s.Now(), "# Upload protocol\n\nPreserve resumable uploads and the shared widget contract.\n\n## Acceptance criteria\n\n1. Resume from acknowledged chunks.\n", []plan.Unit{unitOf("client", "Upload client", "Implement the shared upload contract.", "spec#1")})
+	}
+}
 
 func dropsAt(p float64) *jevfixture.Transitions {
 	return &jevfixture.Transitions{Script: func(a jevfixture.Ask) jevfixture.Reply {
@@ -62,6 +76,7 @@ func (f *edgeGraphFixture) waitState(t *testing.T) trace.WorkflowState {
 func TestADependentOnAnAbandonedUpstreamRaisesAnExitThatKeepsTheWaitByDefault(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := &jevfixture.Transitions{}
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)
@@ -98,6 +113,7 @@ func TestADependentOnAnAbandonedUpstreamRaisesAnExitThatKeepsTheWaitByDefault(t 
 func TestJevDropsADependencyOnAnAbandonedUpstream(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := dropsAt(0.95)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	specBefore, _, found, err := f.repository.ProjectSpecOf(f.downstream)
@@ -186,6 +202,7 @@ func TestJevDropsADependencyOnAnAbandonedUpstream(t *testing.T) {
 func TestADropBelowTheBarHoldsTheDependentAndWakesTheManager(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := dropsAt(0.8)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)
@@ -217,6 +234,7 @@ func TestADropBelowTheBarHoldsTheDependentAndWakesTheManager(t *testing.T) {
 func TestAClosedUpstreamPullRequestRaisesAnExitFromWaiting(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := dropsAt(0.95)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	ctx := context.Background()
@@ -274,6 +292,12 @@ func newTwoUpstreamFixture(t *testing.T) (*edgeGraphFixture, config.WorkstreamID
 	for _, id := range []config.WorkstreamID{first, second, dependent} {
 		fixturekit.Must(t, repository.CreateWorkstream(ctx, id, at, intake.RegistrationActor))
 	}
+	for _, id := range []config.WorkstreamID{first, second} {
+		recordSealed(t, repository, id, at, "# Upload protocol\n\nServe chunk uploads through the shared widget protocol.\n\n## Acceptance criteria\n\n1. Store and acknowledge chunks.\n",
+			[]plan.Unit{unitOf("endpoint", "Upload endpoint", "Serve resumable chunk uploads.", "spec#1")})
+	}
+	recordSealed(t, repository, dependent, at, "# Upload client\n\nPreserve resumable uploads across both upstream endpoints.\n\n## Acceptance criteria\n\n1. Resume from acknowledged chunks using the shared widget protocol.\n",
+		[]plan.Unit{unitOf("client", "Upload client", "Use the upload endpoints of "+string(first)+" and "+string(second)+".", "spec#1")})
 	g, err := trace.CreateWorkgroup(ctx, repository, []config.WorkstreamID{first, second, dependent}, at, intake.OwnerActor, "fixture")
 	fixturekit.Must(t, err)
 	spec := trace.ProjectSpec{Behavior: "The dependent needs both.", Graph: []trace.Edge{
@@ -287,6 +311,8 @@ func newTwoUpstreamFixture(t *testing.T) (*edgeGraphFixture, config.WorkstreamID
 func TestASecondUnresolvedEdgeStillBlocksAfterAWaiver(t *testing.T) {
 	t.Parallel()
 	f, second := newTwoUpstreamFixture(t)
+	specBefore, _, _, err := f.repository.ProjectSpecOf(f.downstream)
+	fixturekit.Must(t, err)
 	p := dropsAt(0.95)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)
@@ -296,7 +322,14 @@ func TestASecondUnresolvedEdgeStillBlocksAfterAWaiver(t *testing.T) {
 	if waived, err := lifecycle.EdgeWaived(f.repository, f.downstream, f.upstream, trace.EdgeHardBlock); err != nil || !waived {
 		t.Fatalf("the first edge is not waived: %v %v", waived, err)
 	}
+	dropped := lastOn(t, f.repository, f.downstream, lifecycle.DependencySubject(f.upstream, trace.EdgeHardBlock))
+	if dropped.To != lifecycle.DependencyWaived || dropped.DecidedBy != trace.DecidedByJev || dropped.Judgment == "" || !dropped.Departed() {
+		t.Fatalf("the first edge's departure %+v", dropped)
+	}
 	for i := 0; i < 3; i++ {
+		if i == 1 {
+			f.reopened(t)
+		}
 		if !f.holdsMason(t, f.downstream) {
 			t.Fatal("the second, unresolved edge no longer blocks the dependent")
 		}
@@ -322,6 +355,18 @@ func TestASecondUnresolvedEdgeStillBlocksAfterAWaiver(t *testing.T) {
 		}
 	}
 
+	if n := len(p.TransitionRequests()); n != 1 {
+		t.Fatalf("Jev was asked %d times for the first edge, want one across reconciliation and restart", n)
+	}
+	if again := lastOn(t, f.repository, f.downstream, dropped.Subject); again.ID != dropped.ID || again.Judgment != dropped.Judgment {
+		t.Fatalf("the first edge's departure changed: %+v", again)
+	}
+	waivers, revision, err := lifecycle.EdgeWaiversAt(f.repository, f.downstream)
+	fixturekit.Must(t, err)
+	if revision != 1 || len(waivers.Waivers) != 1 || waivers.Waivers[0].Upstream != f.upstream || waivers.Waivers[0].Judgment != dropped.Judgment {
+		t.Fatalf("the first edge's waiver %+v at revision %d", waivers, revision)
+	}
+
 	f.recordOwnerMerge(t, second, "d1e2f3a4b5c6d1e2f3a4b5c6d1e2f3a4b5c6d1e2")
 	f.resolvePasses(t)
 	if f.holdsMason(t, f.downstream) {
@@ -341,11 +386,17 @@ func TestASecondUnresolvedEdgeStillBlocksAfterAWaiver(t *testing.T) {
 	if merged != 1 {
 		t.Fatalf("%d merged edges, want only the second", merged)
 	}
+	specAfter, _, _, err := f.repository.ProjectSpecOf(f.downstream)
+	fixturekit.Must(t, err)
+	if !reflect.DeepEqual(specBefore, specAfter) {
+		t.Fatalf("resolving the dependencies changed the shared graph: %+v", specAfter)
+	}
 }
 
 func TestAWaivedMergeOrderEdgeFreesAnAlreadyPublishedDraft(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeMergeOrder)
+	recordDependencyAuthority(t, f)
 	p := dropsAt(0.95)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	ctx := context.Background()
@@ -401,6 +452,7 @@ func TestAWaivedMergeOrderEdgeFreesAnAlreadyPublishedDraft(t *testing.T) {
 func TestTheOwnerDropsADependencyAsAPinnedMove(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := &jevfixture.Transitions{}
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	ctx := context.Background()
@@ -649,7 +701,7 @@ func TestAWaivedMergeOrderEdgeLetsTheDraftBeMarkedReadyAfterAFreshApproval(t *te
 	f.Clock.Mu.Unlock()
 	fixturekit.Must(t, f.S.Lifecycle().EdgeResolverPass(ctx, repository))
 	if waived, err := lifecycle.EdgeWaived(repository, stream, upstream, trace.EdgeMergeOrder); err != nil || !waived {
-		t.Fatalf("the edge is not waived: %v %v", waived, err)
+		t.Fatalf("the edge is not waived: %v %v; routes %+v", waived, err, routeFor(t, repository, stream, lifecycle.TriggerUpstreamTerminal))
 	}
 	for i := 0; i < 2; i++ {
 		fixturekit.Must(t, f.S.Lifecycle().EdgeResolverPass(ctx, repository))
@@ -712,6 +764,7 @@ func TestAWaivedMergeOrderEdgeLetsTheDraftBeMarkedReadyAfterAFreshApproval(t *te
 func TestTheManagerDropsADependency(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := &jevfixture.Transitions{}
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	host, err := f.repository.ManagerHost(f.downstream)

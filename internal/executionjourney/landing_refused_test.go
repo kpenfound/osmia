@@ -2,6 +2,7 @@ package executionjourney
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -82,6 +83,26 @@ func TestARefusedLandingOfAStaleApprovalReturnsTheUnitToChecking(t *testing.T) {
 	rec := journey.RouteOf(t, repo, stream, "unit.landing_refused")
 	if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Default != execution.UnitChecking || rec.Target != execution.UnitChecking || rec.Authority != "" {
 		t.Fatalf("route %+v", rec)
+	}
+	requests := 0
+	for _, req := range p.TransitionRequests() {
+		body, err := json.Marshal(req.State)
+		fixturekit.Must(t, err)
+		var state struct {
+			Trigger string `json:"trigger"`
+			Context string `json:"context"`
+		}
+		fixturekit.Must(t, json.Unmarshal(body, &state))
+		if state.Trigger != execution.TriggerLandingRefused {
+			continue
+		}
+		requests++
+		if !strings.Contains(state.Context, fixturekit.HandedDesign) || !strings.Contains(state.Context, "stale candidate revision") {
+			t.Fatalf("landing refusal request lacks owner intent or stale approval evidence: %s", state.Context)
+		}
+	}
+	if requests != 1 || !rec.JevRequested || rec.Judgment == "" {
+		t.Fatalf("landing refusal requests %d, route %+v", requests, rec)
 	}
 	for _, op := range journey.LandOperations(t, repo, stream) {
 		in, err := execution.DecodeLand(op.Operation)

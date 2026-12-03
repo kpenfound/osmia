@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -156,11 +157,14 @@ func (a *Authority) pinned() bool {
 }
 
 // Entry is one record of an exit's evidence: the kind of record, its ID and
-// the text Jev reads. The router strips code from the text and caps it.
+// the whole text Jev reads, or an explicit collection limitation.
 type Entry struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id,omitempty"`
-	Text string `json:"text"`
+	Kind         string                       `json:"kind"`
+	ID           string                       `json:"id,omitempty"`
+	Text         string                       `json:"text"`
+	Revision     int                          `json:"revision,omitempty"`
+	Availability decisioncontext.Availability `json:"availability,omitempty"`
+	Detail       string                       `json:"detail,omitempty"`
 }
 
 // Evidence is what Jev reads about an exit beyond the subject's own history,
@@ -168,11 +172,15 @@ type Entry struct {
 // caller computed in code (attempt counts, minutes since progress); none comes
 // from a model.
 type Evidence struct {
-	// Intent is the sealed intent the subject serves.
-	Intent  string
-	Facts   map[string]any
-	Records []Entry
-	Sources []jev.Source
+	// Intent is the caller's purpose description. Independently collected owner
+	// intent and governing records take precedence.
+	Intent   string
+	Facts    map[string]any
+	Records  []Entry
+	Sources  []jev.Source
+	Sections []decisioncontext.Section
+	// Collect reads caller-specific evidence beside scheduling and after reuse.
+	Collect func(context.Context) ([]decisioncontext.Section, error)
 }
 
 // Prerequisites are the hard prerequisites that depend on state outside the

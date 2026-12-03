@@ -136,7 +136,9 @@ func routeWhileJevAnswers(t *testing.T, limit, way string) *limitRoute {
 	openRuntime(t, f, stream)
 	l.arm(t, f, repo, stream)
 	var reachErr error
+	reached := false
 	p := ways[way](func() error {
+		reached = true
 		reachErr = l.reach(t, f, repo, stream)
 		return reachErr
 	})
@@ -146,6 +148,9 @@ func routeWhileJevAnswers(t *testing.T, limit, way string) *limitRoute {
 	res, err := f.s.RouteExit(context.Background(), x)
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, reachErr)
+	if !reached || len(p.TransitionRequests()) == 0 {
+		t.Fatalf("application-time limit reached: %v, transition requests: %d, result: %+v", reached, len(p.TransitionRequests()), res)
+	}
 	r.res = res
 	return r
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,6 +136,9 @@ func exitFor(t *testing.T, f *buildFixture, cause string) router.Exit {
 	x, err := f.s.UnitExit(UnitExitInput{Repo: f.repository, Stream: stream, Unit: "resume", State: state, Trigger: TriggerChecksPassed, Cause: cause,
 		Default: UnitChecking, Targets: []string{UnitChecking, UnitReviewing}, Actor: ChecksActor})
 	must(t, err)
+	if !strings.Contains(x.Evidence.Intent, "Resume from the last chunk") || !strings.Contains(x.Evidence.Intent, "Acceptance:") {
+		t.Fatalf("direct unit exit lacks its assignment: %q", x.Evidence.Intent)
+	}
 	return x
 }
 

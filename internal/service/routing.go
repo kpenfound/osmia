@@ -22,6 +22,7 @@ func (s *Service) newRouter() *router.Router {
 	rebuild.Register(execution.UnitMachine, execution.RebuildUnitExit(s.execution))
 	rebuild.Register(intake.WorkstreamMachine, lifecycle.RebuildWorkstreamExit(s.lifecycle))
 	return &router.Router{
+		Collect: s.transitionEvidence,
 		Judge:   s.jev,
 		Stops:   s.routeStops,
 		Paused:  s.routePaused,

@@ -290,12 +290,16 @@ func RaiseFixtureContest(t *testing.T, r *trace.Repository, stream config.Workst
 	}, intake.ManagerActor, execution.EscalateContest, execution.ManagerContestPath)
 }
 
-// RecordBuild publishes the sealed documents and unit states atomically so
-// running controllers only see a complete build fixture.
+// RecordBuild records handed owner intent before publishing the sealed documents
+// and unit states atomically so running controllers see a complete build fixture.
 func RecordBuild(t *testing.T, f *ShedFixture, repository *trace.Repository, key, graph, backend, base string) config.WorkstreamID {
 	t.Helper()
 	w, err := InspectForTest(f.S).PrepareBuild(context.Background(), repository, backend, base)
 	fixturekit.Must(t, err)
+	fixturekit.Must(t, repository.RecordDocuments(context.Background(), []trace.Document{{
+		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1, Project: repository.Project(), Workstream: w.Stream, At: w.At, Actor: intake.OwnerActor, Cause: "fixture-" + key},
+		Path:   "handed/stdin", Source: "stdin", Content: fixturekit.HandedDesign,
+	}}))
 	return fixturekit.RecordBuild(t, repository, fixturekit.BuildInput{Stream: w.Stream, At: w.At, Key: key, Graph: graph, Spec: fixturekit.ValidSpec, Branch: w.Branch, Workspace: w.Directory, Base: base, BaseBranch: w.BaseBranch})
 }
 

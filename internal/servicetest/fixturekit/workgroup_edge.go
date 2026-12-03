@@ -31,6 +31,8 @@ func CrossRepoEdgeDependent(t *testing.T, cfg *config.Config, clone string, repo
 	t.Cleanup(func() { repo2.Close() })
 	upstream := config.WorkstreamID("w_000000000000000000000000000000c1")
 	Must(t, repo2.CreateWorkstream(ctx, upstream, now(), registration))
+	handed := trace.Document{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: "handed", Revision: 1, Project: repo2.Project(), Workstream: upstream, At: now(), Actor: owner, Cause: "fixture"}, Path: "handed/stdin", Content: HandedDesign, Source: "stdin"}
+	Must(t, repo2.RecordDocuments(ctx, []trace.Document{handed}))
 
 	bind(p2, repo2)
 

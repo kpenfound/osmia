@@ -26,15 +26,18 @@ const (
 	genericBaseIntent = "A workstream that builds on another workstream's branch waits while that base is abandoned, unsealed or missing."
 )
 
-func (f *edgeGraphFixture) edgeWaitCleared(t *testing.T, p *jevfixture.Transitions) string {
+func (f *edgeGraphFixture) edgeWaitCleared(t *testing.T, p *jevfixture.Transitions, want int) string {
 	t.Helper()
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)
 	f.recordOwnerMerge(t, f.upstream, "b1c2d3e4f5a6b1c2d3e4f5a6b1c2d3e4f5a6b1c2")
 	f.resolvePasses(t)
 	requests := p.TransitionRequests()
-	if len(requests) != 1 {
-		t.Fatalf("Jev got %d transition requests, want 1", len(requests))
+	if len(requests) != want {
+		t.Fatalf("Jev got %d transition requests, want %d", len(requests), want)
+	}
+	if want == 0 {
+		return ""
 	}
 	if n := len(intakefixture.RequestJSON(t, requests[0])); n > jev.MaxDecisionBytes {
 		t.Fatalf("the request is %d bytes, over %d", n, jev.MaxDecisionBytes)
@@ -67,7 +70,7 @@ func TestAnEdgeWaitExitCarriesTheApprovedIntentForJev(t *testing.T) {
 		Slices:    []trace.Slice{{Workstream: f.downstream, ContractCriteria: []int{2}}},
 	}, at, intake.OwnerActor, "fixture"))
 
-	text := f.edgeWaitCleared(t, &jevfixture.Transitions{})
+	text := f.edgeWaitCleared(t, &jevfixture.Transitions{}, 1)
 	requireIn(t, "the request", text,
 		"DEPENDENT-INTENT", "OUTCOME-ONE", "OUTCOME-TWO", "spec#2",
 		"WIDGET-CONTRACT", "widget-protocol", "contract sections and edges of the dependent",
@@ -76,20 +79,19 @@ func TestAnEdgeWaitExitCarriesTheApprovedIntentForJev(t *testing.T) {
 		"UPSTREAM-SUMMARY", "was merged into", "its latest final report is review 1",
 		`"blocking_edges":1`, `"observation_revision":`, "observed merged",
 	)
-	requireNotIn(t, "the request", text, genericEdgeIntent, "NOT-THE-INTENT", "codeInIntent", "unit docs (Docs)", "[cut:")
+	requireIn(t, "the request", text, "NOT-THE-INTENT", "codeInIntent")
+	requireNotIn(t, "the request", text, genericEdgeIntent, "unit docs (Docs)", "[cut:")
 	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerEdgeResolved); len(records) != 1 || records[0].State != router.StateCommitted {
 		t.Fatalf("route %+v", records)
 	}
 }
 
-func TestAnEdgeWaitExitWithMissingRecordsStillRoutes(t *testing.T) {
+func TestAnEdgeWaitExitWithMissingEvidenceUsesTheLegalDefault(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
-	text := f.edgeWaitCleared(t, &jevfixture.Transitions{})
-	requireIn(t, "the request", text, "has no sealed spec or plan", "missing from the records", "the upstream has no plan", "no final report is on record", "contracts")
-	requireNotIn(t, "the request", text, genericEdgeIntent)
+	f.edgeWaitCleared(t, &jevfixture.Transitions{}, 0)
 	records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerEdgeResolved)
-	if len(records) != 1 || records[0].State != router.StateCommitted || records[0].Outcome != router.OutcomeFollowed {
+	if len(records) != 1 || records[0].State != router.StateCommitted || records[0].Outcome != router.OutcomeFallback || records[0].Fallback != "incomplete-evidence" {
 		t.Fatalf("the exit did not route: %+v", records)
 	}
 	if state := f.waitState(t); state.Value != "available" {
@@ -97,7 +99,7 @@ func TestAnEdgeWaitExitWithMissingRecordsStillRoutes(t *testing.T) {
 	}
 }
 
-func TestAnEdgeWaitExitOfLargeRecordsStaysBoundedAndSaysWhatWasCut(t *testing.T) {
+func TestAnEdgeWaitExitWithOversizeRequiredEvidenceUsesTheLegalDefault(t *testing.T) {
 	t.Parallel()
 	const code = "CODE-MARKER-FUNC"
 	long := func(word string, n int) string { return strings.Repeat(word+" ", n) }
@@ -129,11 +131,9 @@ func TestAnEdgeWaitExitOfLargeRecordsStaysBoundedAndSaysWhatWasCut(t *testing.T)
 	fixturekit.Must(t, trace.RecordProjectSpec(ctx, f.repository, groups[0], trace.ProjectSpec{Behavior: "Large.", Contracts: contracts,
 		Graph: []trace.Edge{{From: f.upstream, To: f.downstream, Type: trace.EdgeHardBlock}}}, at, intake.OwnerActor, "fixture"))
 
-	text := f.edgeWaitCleared(t, &jevfixture.Transitions{})
-	requireIn(t, "the request", text, "[cut:", `"dependent_acceptance_outcomes":300`, `"contracts":60`, `"dependent_plan_units":150`, `"upstream_planned_units":150`, "[code omitted]", "shortened", `"blocking_edges":1`)
-	requireNotIn(t, "the request", text, code, genericEdgeIntent)
-	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerEdgeResolved); len(records) != 1 || records[0].Outcome != router.OutcomeFollowed {
-		t.Fatalf("the request was too large to answer: %+v", records)
+	f.edgeWaitCleared(t, &jevfixture.Transitions{}, 0)
+	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerEdgeResolved); len(records) != 1 || records[0].Outcome != router.OutcomeFallback || !strings.Contains(records[0].Reason, "incomplete") {
+		t.Fatalf("incomplete evidence did not keep the legal default: %+v", records)
 	}
 }
 
@@ -145,10 +145,7 @@ func TestABaseWaitExitCarriesTheApprovedIntentForJev(t *testing.T) {
 	repo, stream := parkAndRelease(t, f)
 	base, err := repo.WorkstreamBase(stream)
 	fixturekit.Must(t, err)
-	var findings []api.FinalFinding
-	for i := 0; i < 100; i++ {
-		findings = append(findings, api.FinalFinding{Severity: delivery.FindingAdvisory, Finding: strings.Repeat("finding ", 400)})
-	}
+	findings := []api.FinalFinding{{Severity: delivery.FindingAdvisory, Finding: strings.Repeat("finding ", 400)}}
 	recordFinalReport(t, repo, base.Base, f.S.Now(), api.FinalReport{Review: 1, Outcome: delivery.FinalReviewed, Summary: "BASE-SUMMARY says the base was abandoned", Findings: findings})
 
 	fixturekit.Must(t, f.S.Lifecycle().BaseWaitPass(context.Background(), repo))

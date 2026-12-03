@@ -96,6 +96,7 @@ func routeNotices(t *testing.T, repo *trace.Repository, stream config.Workstream
 func TestAnEdgeWaitThatClearsFollowsItsDefault(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := &jevfixture.Transitions{}
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 
@@ -129,6 +130,7 @@ func TestAnEdgeWaitThatClearsFollowsItsDefault(t *testing.T) {
 func TestAScriptedDepartureKeepsAnEdgeWaitingOnceForAnObservation(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := departTo("waiting", 0.9)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)
@@ -164,6 +166,7 @@ func TestAScriptedDepartureKeepsAnEdgeWaitingOnceForAnObservation(t *testing.T) 
 func TestAnEdgeWaitIsHeldWhenTheBestTargetIsBelowItsBar(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
+	recordDependencyAuthority(t, f)
 	p := departTo("waiting", 0.55)
 	journey.InspectForTest(f.s).SetRouterJudge(jevfixture.TransitionJudge(f.s.Now, p))
 	f.resolvePasses(t)

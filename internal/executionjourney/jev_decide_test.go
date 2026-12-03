@@ -77,16 +77,6 @@ func callDecideContest(ctx context.Context, tools *mcp.ClientSession) (string, e
 	return rawTool(ctx, tools, "decide", map[string]any{"kind": "contested-ruling", "subject": bounceUnit, "evidence": contestEvidence})
 }
 
-func recordContestIntent(t *testing.T, b *bounceFixture) {
-	t.Helper()
-	repo := b.f.Repository()
-	fixturekit.Must(t, repo.Append(context.Background(), trace.Document{
-		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1,
-			Project: repo.Project(), Workstream: b.stream, At: b.f.Clock.Now(), Actor: intake.OwnerActor, Cause: "fixture"},
-		Path: "handed/input.md", Content: fixturekit.HandedDesign,
-	}))
-}
-
 func TestAConfidentDecidePickBindsTheManagersContestedRuling(t *testing.T) {
 	t.Parallel()
 	provider := &jevfixture.Provider{Confidence: 0.96, Pick: func(options []string) string {
@@ -97,7 +87,6 @@ func TestAConfidentDecidePickBindsTheManagersContestedRuling(t *testing.T) {
 	}}
 	b := newBounceFixture(t, "reviews", withJev(t, provider))
 	defer b.stop(t)
-	recordContestIntent(t, b)
 	ctx := context.Background()
 
 	contest, contested, err := execution.UnitContest(b.f.Repository(), b.stream, bounceUnit)
@@ -196,7 +185,6 @@ func TestWithJevUnconfiguredTheManagerDecidesAndTheContestReachesTheOwner(t *tes
 	t.Parallel()
 	b := newBounceFixture(t, "reviews")
 	defer b.stop(t)
-	recordContestIntent(t, b)
 	ctx := context.Background()
 
 	done := make(chan [2]string, 1)

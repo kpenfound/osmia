@@ -118,11 +118,6 @@ func newRouteWorld(t *testing.T, o routeOptions) *routeWorld {
 
 	var repository *trace.Repository
 	w.stream, repository = f.BuildFixture().SeedGit(t, "route")
-	fixturekit.Must(t, repository.RecordDocuments(ctx, []trace.Document{{
-		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1,
-			Project: repository.Project(), Workstream: w.stream, At: fixturekit.DemoStart, Actor: fixturekit.OwnerActor, Cause: "fixture-intent"},
-		Path: "handed/stdin", Content: fixturekit.HandedDesign, Source: "stdin",
-	}}))
 	home := filepath.Dir(f.Clone)
 	w.upstream = strings.TrimSpace(fixturekit.DemoGit(t, home, "-C", f.Clone, "remote", "get-url", "upstream"))
 	w.pulls.Mu.Lock()

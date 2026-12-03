@@ -37,11 +37,6 @@ type triageKit struct {
 func newTriageKit(t *testing.T, key string, provider *jevtest.Provider) *triageKit {
 	t.Helper()
 	f, stream, repository, a := journey.NewFinalFixture(t, key)
-	fixturekit.Must(t, repository.Append(context.Background(), trace.Document{
-		Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1,
-			Project: repository.Project(), Workstream: stream, At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: "fixture"},
-		Path: "handed/input.md", Content: fixturekit.HandedDesign,
-	}))
 	_, op := journey.AssembleBoth(t, f, repository, a, stream,
 		map[string]string{"internal/trace/resume.go": "package trace\n"},
 		map[string]string{"internal/trace/dedupe.go": "package trace\n"})

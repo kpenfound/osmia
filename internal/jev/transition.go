@@ -25,7 +25,7 @@ const (
 	// TransitionVersion numbers the task's questions and the meaning of their
 	// answers. Bump it whenever either changes; decisions recorded under an
 	// older version stay as they were.
-	TransitionVersion = 1
+	TransitionVersion = 2
 	// TransitionKind is the kind of the occurrences a transition request is
 	// recorded under.
 	TransitionKind = "transition"
@@ -50,10 +50,10 @@ const (
 )
 
 const (
-	fitInstructions    = "The default next state is the right next state for this subject, given the evidence."
+	fitInstructions    = "The default next state is the right next state for this subject under the recorded owner intent, applicable authority, constraints and evidence."
 	stuckInstructions  = "This subject makes no progress if it is left in its current state."
-	intentInstructions = "Any way forward other than the default next state would change what the owner approved: its intent, its constraints or its scope."
-	pickInstructions   = "Choose the next state that is right for this subject, given the evidence. Each option says what it does."
+	intentInstructions = "Any way forward other than the default next state would change the recorded owner intent, constraints or scope, or contravene an applicable binding ruling or explicit owner hold."
+	pickInstructions   = "Choose the legal next state supported by the evidence and applicable authority for this subject. Each option says what it does. Incomplete evidence is not authorization for a departure; Go applies the decision rules."
 )
 
 var ownName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}$`)
@@ -213,7 +213,7 @@ func transitionQuestions(req TransitionRequest) (map[string]systemone.Question, 
 // answers. The occurrence is asked once: a recorded answer is returned as
 // recorded, whatever the request is now and after a restart, and the asks of
 // one occurrence are serialised. A request that fails (a timeout, a
-// cool-down, an outage, an unusable answer or a request over MaxDecisionBytes)
+// cool-down, an outage, an unusable answer or a request over full-body retention)
 // is a recorded fallback with no answers, and marks Jev degraded until a
 // request is answered. It must not run on the scheduling path.
 func (j *Judge) DecideTransition(ctx context.Context, repo *trace.Repository, req TransitionRequest) TransitionResult {
@@ -269,7 +269,7 @@ func (j *Judge) DecideTransition(ctx context.Context, repo *trace.Repository, re
 		Scope: scope, Cause: cause, Task: TransitionTask, Version: TransitionVersion,
 		Acceptance: acceptance("", threshold), Sources: req.Sources,
 		Occurrence: &Occurrence{Kind: TransitionKind, Key: req.Occurrence, Ask: asks, Threshold: threshold},
-		MaxBytes:   MaxDecisionBytes,
+		MaxBytes:   maxRecordedRequest,
 		Request:    systemone.Request{State: req.State, Questions: questions},
 		Accept: func(r systemone.Response) string {
 			for id, q := range questions {

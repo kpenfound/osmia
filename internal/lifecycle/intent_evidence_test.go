@@ -16,7 +16,6 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
-	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/plan"
@@ -39,6 +38,7 @@ func recordSealed(t *testing.T, repo *trace.Repository, stream config.Workstream
 		return trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: id, Revision: 1, Project: repo.Project(), Workstream: stream, At: at, Actor: intake.OwnerActor, Cause: "fixture"}
 	}
 	fixturekit.Must(t, repo.RecordDocuments(context.Background(), []trace.Document{
+		{Header: header(intake.HandedDocument), Path: "handed/stdin", Content: "Support resumable chunk uploads with a shared widget protocol."},
 		{Header: header(plan.SpecDocument), Path: plan.SpecPath, Content: spec},
 		{Header: header(plan.PlanDocument), Path: plan.PlanPath, Content: string(encoded)},
 		{Header: header(seal.DocumentID), Path: seal.Path, Content: string(sealed)},
@@ -133,13 +133,14 @@ func TestADependencyExitCarriesTheApprovedIntentForJev(t *testing.T) {
 		"Upstream endpoint", "Upstream auth", `"upstream_planned_units":2`, `"dependent_acceptance_outcomes":2`,
 		"UPSTREAM-SUMMARY", "abandoned for the test", "its latest final report is review 1",
 	)
-	requireNotIn(t, "the request", text, genericIntent, "NOT-THE-INTENT", "codeInIntent", "unit docs (Docs)", "[cut:")
+	requireIn(t, "the request", text, "NOT-THE-INTENT", "codeInIntent")
+	requireNotIn(t, "the request", text, genericIntent, "unit docs (Docs)", "[cut:")
 	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal); len(records) != 1 || records[0].State != router.StateCommitted {
 		t.Fatalf("route %+v", records)
 	}
 }
 
-func TestADependencyExitWhoseUpstreamHasNoPlanOrOutcomeStillRoutes(t *testing.T) {
+func TestADependencyExitWithoutRequiredUpstreamEvidenceKeepsTheDependency(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
 	recordSealed(t, f.repository, f.downstream, f.s.Now(), "# Dependent\n\n## Intent\n\nDEPENDENT-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n",
@@ -151,19 +152,16 @@ func TestADependencyExitWhoseUpstreamHasNoPlanOrOutcomeStillRoutes(t *testing.T)
 	f.resolvePasses(t)
 
 	requests := p.TransitionRequests()
-	if len(requests) != 1 {
-		t.Fatalf("Jev got %d transition requests, want 1", len(requests))
+	if len(requests) != 0 {
+		t.Fatalf("Jev got %d requests without upstream evidence", len(requests))
 	}
-	text := requestText(t, requests[0])
-	requireIn(t, "the request", text, "DEPENDENT-INTENT", "missing from the records", "the upstream has no plan", "no final report is on record", "no merge of its branch is on record", "contracts")
-	requireNotIn(t, "the request", text, genericIntent)
 	records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal)
-	if len(records) != 1 || records[0].State != router.StateCommitted || records[0].Outcome != router.OutcomeFollowed {
+	if len(records) != 1 || records[0].State != router.StateCommitted || records[0].Outcome != router.OutcomeFallback || records[0].Fallback != "incomplete-evidence" {
 		t.Fatalf("the exit did not route: %+v", records)
 	}
 }
 
-func TestADependencyExitOfADependentWithoutASealedSpecStillRoutes(t *testing.T) {
+func TestADependencyExitWithoutASealedSpecKeepsTheDependency(t *testing.T) {
 	t.Parallel()
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
 	p := &jevfixture.Transitions{}
@@ -173,13 +171,10 @@ func TestADependencyExitOfADependentWithoutASealedSpecStillRoutes(t *testing.T) 
 	f.resolvePasses(t)
 
 	requests := p.TransitionRequests()
-	if len(requests) != 1 {
-		t.Fatalf("Jev got %d transition requests, want 1", len(requests))
+	if len(requests) != 0 {
+		t.Fatalf("Jev got %d requests without governing intent", len(requests))
 	}
-	text := requestText(t, requests[0])
-	requireIn(t, "the request", text, "has no sealed spec or plan", "missing from the records")
-	requireNotIn(t, "the request", text, genericIntent)
-	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal); len(records) != 1 || records[0].State != router.StateCommitted {
+	if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal); len(records) != 1 || records[0].State != router.StateCommitted || records[0].Outcome != router.OutcomeFallback {
 		t.Fatalf("the exit did not route: %+v", records)
 	}
 }
@@ -189,6 +184,7 @@ func TestAnIntentChangingDropOfADependencyGoesToTheOwnerAndNothingIsDropped(t *t
 	f := newEdgeGraphFixture(t, trace.EdgeHardBlock)
 	recordSealed(t, f.repository, f.downstream, f.s.Now(), "# Dependent\n\n## Intent\n\nDEPENDENT-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n",
 		[]plan.Unit{unitOf("client", "Client", "Build the client", "spec#1")})
+	recordDependencyAuthority(t, f)
 	p := &jevfixture.Transitions{Script: func(a jevfixture.Ask) jevfixture.Reply {
 		if a.Trigger != lifecycle.TriggerUpstreamTerminal {
 			return jevfixture.DefaultFits(a)
@@ -249,7 +245,7 @@ func TestAnIntentChangingDropOfADependencyGoesToTheOwnerAndNothingIsDropped(t *t
 	}
 }
 
-func TestIntentEvidenceOfLargeRecordsStaysBoundedAndSaysWhatWasCut(t *testing.T) {
+func TestRequiredDependencyEvidenceThatCannotFitKeepsTheDependency(t *testing.T) {
 	t.Parallel()
 	const code = "CODE-MARKER-FUNC"
 	long := func(word string, n int) string { return strings.Repeat(word+" ", n) }
@@ -291,17 +287,11 @@ func TestIntentEvidenceOfLargeRecordsStaysBoundedAndSaysWhatWasCut(t *testing.T)
 		f.resolvePasses(t)
 
 		requests := p.TransitionRequests()
-		if len(requests) != 1 {
-			t.Fatalf("Jev got %d transition requests, want 1", len(requests))
+		if len(requests) != 0 {
+			t.Fatalf("Jev got %d incomplete requests", len(requests))
 		}
-		text := requestText(t, requests[0])
-		if n := len(intakefixture.RequestJSON(t, requests[0])); n > jev.MaxDecisionBytes {
-			t.Fatalf("the request is %d bytes, over %d", n, jev.MaxDecisionBytes)
-		}
-		requireIn(t, "the request", text, "[cut:", `"dependent_acceptance_outcomes":300`, `"contracts":60`, `"dependent_plan_units":150`, `"upstream_planned_units":150`, "[code omitted]", "shortened")
-		requireNotIn(t, "the request", text, code, genericIntent)
-		if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal); len(records) != 1 || records[0].Outcome != router.OutcomeFollowed {
-			t.Fatalf("the request was too large to answer: %+v", records)
+		if records := routeFor(t, f.repository, f.downstream, lifecycle.TriggerUpstreamTerminal); len(records) != 1 || records[0].Outcome != router.OutcomeFallback || records[0].Target != lifecycle.DependencyKept || !strings.Contains(records[0].Reason, "incomplete") {
+			t.Fatalf("unsafe route: %+v", records)
 		}
 	})
 }

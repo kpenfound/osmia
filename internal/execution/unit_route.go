@@ -9,6 +9,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -190,6 +191,27 @@ type UnitExitInput struct {
 // shared effects of a unit move, whose transition keeps the ID and the cause of
 // a move so the readers of moves recognise it.
 func (s *Controller) UnitExit(in UnitExitInput) (router.Exit, error) {
+	if in.Evidence.Intent == "" {
+		in.Evidence.Intent = s.unitIntent(in.Repo, in.Stream, in.Unit)
+	}
+	if in.Evidence.Intent == "" {
+		in.Evidence.Sections = append(in.Evidence.Sections, decisioncontext.Section{Label: "Sealed unit assignment", Required: true, Availability: decisioncontext.Missing, Detail: "The unit task and acceptance cannot be read from its governing sealed plan or follow-up."})
+	}
+	collect := in.Evidence.Collect
+	in.Evidence.Collect = func(ctx context.Context) ([]decisioncontext.Section, error) {
+		sections, err := unitRoutingEvidence(in.Repo, in.Stream, in.Unit, in.Documents, in.Evidence.Records)
+		if err != nil {
+			return nil, err
+		}
+		if collect != nil {
+			extra, err := collect(ctx)
+			if err != nil {
+				return nil, err
+			}
+			sections = append(sections, extra...)
+		}
+		return sections, nil
+	}
 	state := in.State
 	if state.Version == 0 && state.Value == "" {
 		var err error
@@ -297,9 +319,6 @@ func (s *Controller) UnitExit(in UnitExitInput) (router.Exit, error) {
 func (s *Controller) raise(ctx context.Context, scheduled bool, in UnitExitInput) (router.Result, error) {
 	if s.Router == nil {
 		return router.Result{}, errors.New("routing unit exits is unavailable")
-	}
-	if in.Evidence.Intent == "" {
-		in.Evidence.Intent = s.unitIntent(in.Repo, in.Stream, in.Unit)
 	}
 	x, err := s.UnitExit(in)
 	if err != nil {

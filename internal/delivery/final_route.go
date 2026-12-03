@@ -8,6 +8,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -86,6 +87,27 @@ func (a *FinalReviewer) finalExit(in finalExitInput) router.Exit {
 		},
 		Note: finalMoveNote(in.Report),
 		Evidence: router.Evidence{
+			Collect: func(context.Context) ([]decisioncontext.Section, error) {
+				docs, err := trace.Read[trace.Document](repo, stream)
+				if err != nil {
+					return nil, err
+				}
+				docs = append(docs, in.Documents...)
+				var out []decisioncontext.Section
+				seen := map[int]bool{}
+				for _, d := range docs {
+					if d.ID != FinalReportDocument || seen[d.Revision] {
+						continue
+					}
+					seen[d.Revision] = true
+					out = append(out, decisioncontext.Section{Label: fmt.Sprintf("Final review revision %d", d.Revision), Source: decisioncontext.Source{Kind: "final-report", ID: d.ID, Revision: d.Revision}, Required: true, Availability: decisioncontext.Available, Content: d.Content,
+						Detail: "Complete report with reviewed commit, outcome and all findings. Earlier revisions supply the review trajectory; the current report is supplied before this exit commits it."})
+				}
+				if len(out) == 0 {
+					out = append(out, decisioncontext.Section{Label: "Final review report", Required: true, Availability: decisioncontext.Missing, Detail: "The current full final review report is unavailable."})
+				}
+				return out, nil
+			},
 			Intent: "The assembled branch is read against the sealed spec and plan before the owner decides delivery.",
 			Facts: map[string]any{
 				"review": k, "blocking": len(in.Blocking), "advisory": len(in.Report.Findings) - CountSeverity(in.Report.Findings, FindingBlocking),

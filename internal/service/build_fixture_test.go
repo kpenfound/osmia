@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -27,9 +28,20 @@ func recordBuild(t *testing.T, f *shedFixture, repository *trace.Repository, key
 
 func newReviewFixture(t *testing.T, key string) (*shedFixture, config.WorkstreamID, *trace.Repository) {
 	t.Helper()
+	return newReviewFixtureWithIntent(t, key, true)
+}
+
+func newReviewFixtureWithIntent(t *testing.T, key string, withIntent bool) (*shedFixture, config.WorkstreamID, *trace.Repository) {
+	t.Helper()
 	f, _ := newMasonFixture(t, 1, intakefixture.IndependentPlan)
 	base := strings.TrimSpace(fixturekit.DemoGit(t, f.clone, "-C", f.clone, "rev-parse", "HEAD"))
 	stream, repository := seedBuild(t, f, key, intakefixture.IndependentPlan, config.WorkspacesGit, base)
+	if withIntent {
+		fixturekit.Must(t, repository.RecordDocuments(context.Background(), []trace.Document{{
+			Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: intake.HandedDocument, Revision: 1, Project: repository.Project(), Workstream: stream, At: f.clock.Now(), Actor: ownerActor, Cause: "fixture-" + key},
+			Path:   "handed/stdin", Source: "stdin", Content: fixturekit.HandedDesign,
+		}}))
+	}
 	seedReview(t, f, repository, stream, "resume", resumeReport)
 	return f, stream, repository
 }
