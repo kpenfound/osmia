@@ -65,8 +65,9 @@ type kindSpec struct {
 }
 
 var kinds = map[DecisionKind]kindSpec{
-	KindRatification: {1, "The state is a ratification packet of a feature the factory drafted: the spec and plan revisions, what the committee objected to and how those objections stand. " +
-		"Should the owner's ratification be given, so the feature is built as drafted? Choose ratify only when nothing in the packet needs the owner's attention.", false},
+	KindRatification: {2, "The state compares exact packet-pinned spec and plan revisions with independently recorded owner intent and applicable authority, including current dissent dispositions and their reasons. " +
+		"Does the evidence support ratifying these revisions as fitting that intent and authority? Advisory engineering disagreement does not require unanimity, and resolved concerns retain their recorded dispositions. " +
+		"Defer when substantive uncertainty, an intent departure, an unresolved binding issue or an explicit owner hold prevents ratification. A recommendation alone is not authorization.", false},
 	KindIntentAmendment:    {1, "The state is an amendment request that changes the approved intent of a feature, with the debate about it. Choose whether to approve or decline it.", false},
 	KindEscalatedQuestion:  {2, "The state is a question the manager escalated to the owner, with the options the manager wrote and its evidence. Choose the option the owner would choose.", false},
 	KindEscalatedContest:   {1, "The state is a unit of work contested after repeated failed attempts, escalated to the owner with the options its card offers. Choose the option the owner would choose.", false},

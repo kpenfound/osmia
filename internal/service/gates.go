@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -157,7 +159,13 @@ func (w *gateWorker) handle(ctx context.Context, g intake.Gate) {
 	}
 	state, sources, err := g.State(ctx)
 	if err != nil {
-		log.Warn("cannot build the owner gate's state", "error", err.Error())
+		reason := "collector-error"
+		if errors.Is(err, decisioncontext.ErrIncomplete) {
+			reason = "incomplete-evidence"
+		} else if errors.Is(err, decisioncontext.ErrBudget) {
+			reason = "composition-budget"
+		}
+		log.Warn("cannot build the owner gate's state", "reason", reason, "error", err.Error())
 		return
 	}
 	res = w.s.jev.Decide(ctx, repository, jev.DecisionRequest{

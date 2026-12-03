@@ -9,6 +9,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/questions"
@@ -283,30 +284,71 @@ func (s *Controller) ratificationGate(repository *trace.Repository, stream confi
 	project := repository.Project()
 	g := &Gate{Kind: jev.KindRatification, Project: project, Stream: stream, Key: jev.RatificationKey(packet.Round, packet.Revision.Spec, packet.Revision.Plan),
 		Label: fmt.Sprintf("the ratification of %s of workstream %s", packet.Revision, stream), Cause: shed.PacketDocumentID(packet.Round), Reached: doc.At,
-		Options: []jev.DecisionOption{{Name: "ratify", Description: "Ratify the spec and plan as drafted: the workstream is sealed and built."}}}
+		Options: []jev.DecisionOption{{Name: "ratify", Description: "Ratify these pinned spec and plan revisions as fitting the recorded owner intent and applicable authority; seal them and build the workstream."}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("The ratification gate of workstream %s. The only decision offered is to ratify %s, which seals the spec and the plan and builds the workstream. Anything else about the draft is the owner's.", stream, packet.Revision), 0)
-		GateSection(&b, "Card", e.Question+"\nBlocked: "+e.Blocked, 0)
-		GateSection(&b, "Manager's recommendation", packet.Recommendation, 0)
-		entries, err := Dissent(repository, stream)
+		sections, err := OwnerIntentEvidence(repository, stream)
 		if err != nil {
 			return "", nil, err
 		}
-		if len(entries) == 0 {
-			GateSection(&b, "Dissent", "No objection stands.", 0)
-		} else {
-			GateSection(&b, "Dissent that stands", dissentText(entries), 0)
+		authority, err := s.AuthorityEvidence(ctx, repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		if spec, ok := documentAt(repository, stream, plan.SpecDocument, packet.Revision.Spec); ok {
-			GateSection(&b, fmt.Sprintf("Spec (revision %d)", packet.Revision.Spec), spec, maxGateSpec)
+		sections = append(sections, authority...)
+		dissent, err := DissentEvidence(repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		if graph, ok := documentAt(repository, stream, plan.PlanDocument, packet.Revision.Plan); ok {
-			GateSection(&b, fmt.Sprintf("Plan (revision %d)", packet.Revision.Plan), graph, maxGatePlan)
+		sections = append(sections, dissent...)
+		packetEvidence := evidence("Pinned ratification packet", "packet", doc)
+		packetEvidence.Detail = "The packet pins the proposal revisions. Its recommendation is advice, not independent owner authorization. Current dissent dispositions are collected separately."
+		sections = append(sections, packetEvidence)
+		docs, err := trace.Read[trace.Document](repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), []jev.Source{{Kind: "packet", ID: shed.PacketDocumentID(packet.Round), Revision: doc.Revision},
-			{Kind: "spec", ID: plan.SpecDocument, Revision: packet.Revision.Spec}, {Kind: "plan", ID: plan.PlanDocument, Revision: packet.Revision.Plan}}, nil
+		for _, pin := range []struct {
+			id       string
+			revision int
+		}{{plan.SpecDocument, packet.Revision.Spec}, {plan.PlanDocument, packet.Revision.Plan}} {
+			section := decisioncontext.Section{Label: "Pinned proposal " + pin.id,
+				Source:   decisioncontext.Source{Kind: pin.id, ID: pin.id, Revision: pin.revision},
+				Required: true, Availability: decisioncontext.Missing, Detail: "The exact packet-pinned revision is required; a latest draft cannot replace it."}
+			if pin.revision == 0 {
+				kind, err := StreamKind(repository, stream)
+				if err != nil {
+					return "", nil, err
+				}
+				if pin.id == plan.PlanDocument && !kind.Documents.Planned() {
+					section.Availability = decisioncontext.Inapplicable
+					section.Detail = "This workstream kind ratifies a spec without a plan."
+				} else {
+					section.Detail = "The packet has no required proposal revision. Recover a packet with the required proposal."
+				}
+			} else {
+				for _, d := range docs {
+					if d.ID == pin.id && d.Revision == pin.revision {
+						section = evidence(section.Label, pin.id, d)
+						break
+					}
+				}
+			}
+			sections = append(sections, section)
+		}
+		req, _, err := jev.ComposeDecision(s.Current().Jev.Model, jev.DecisionRequest{Kind: g.Kind, Options: g.Options}, decisioncontext.Input{
+			Purpose:   fmt.Sprintf("Decide whether to ratify %s of workstream %s against independently recorded intent.", packet.Revision, stream),
+			Authority: decisioncontext.DecisionAuthority(true),
+			Criteria: []string{
+				"Compare the pinned proposal documents with the immutable owner intent baseline. The handed brief wins over any conflicting attached transcript.",
+				"Assess intent departures, applicable charter constraints, current rulings and explicit holds. Ratification does not authorize an exception or lift an owner control.",
+				"Distinguish advisory engineering disagreement, resolved or dismissed concerns and unresolved binding objections using their current dispositions and reasons.",
+				"Choose ratify only when the evidence supports fit to recorded intent and authority. Defer substantive uncertainty or unresolved binding issues through the existing owner path.",
+			}, Sections: sections,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		return req.State, req.Sources, nil
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != "ratify" {
