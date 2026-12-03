@@ -2,6 +2,7 @@ package recordspans
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,14 +45,26 @@ func TestNoContentReachesAnySpan(t *testing.T) {
 	noisy := []string{marker + "/a", marker + "/b"}
 	h.document("unit-u1-checks-1", "units/u1/checks-1.json", minute(30), checks, "u1", execution.UnitCheckRun{Unit: "u1", Run: 1, Status: "failed", Output: "output " + marker, Error: "error " + marker, Command: noisy, Failed: noisy, Flaky: noisy,
 		Selection: &execution.CheckSelection{Mode: "selected", Links: noisy, Detail: "detail " + marker, Reason: marker}, StartedAt: minute(25), FinishedAt: minute(30)})
+	timed := &api.CheckExecution{LaunchedAt: minute(56), EndedAt: minute(59)}
+	total := 4
+	for i, selection := range []execution.CheckSelection{
+		{Mode: "full", Reason: "refused", Detail: "detail " + marker, KeptRoots: noisy, Levels: map[string]string{marker: marker}, Total: &total},
+		{Mode: "full", Reason: "timeout: " + marker, Detail: "detail " + marker},
+		{Mode: "full", Reason: strings.ToLower(marker), Detail: "detail " + marker},
+		{Mode: strings.ToLower(marker), Links: noisy, Reason: "refused"},
+	} {
+		n := fmt.Sprint(i + 2)
+		h.document("unit-u1-checks-"+n, "units/u1/checks-"+n+".json", minute(60), checks, "u1", execution.UnitCheckRun{Unit: "u1", Run: i + 2, Status: "failed", Output: "output " + marker, Error: "error " + marker, Command: noisy, Failed: noisy, Flaky: noisy,
+			Selection: &selection, Execution: timed, StartedAt: minute(55), FinishedAt: minute(60)})
+	}
 	h.document("final-checks-1", "final/checks-1.json", minute(50), checks, "", delivery.FinalCheckRun{Review: 1, Status: "failed", Error: marker, Failed: noisy, StartedAt: minute(45), FinishedAt: minute(50)})
 	h.document("session-checks-1", "session-checks/checks-1.json", minute(60), owner, "", api.SessionCheckRun{Run: 1, Kind: "smart", Status: "incomplete", Output: "output " + marker, Error: marker, Checks: noisy, StartedAt: minute(55), FinishedAt: minute(60)})
 	h.document("spec-title", "spec.md", minute(5), owner, "", "# Title "+marker)
 	Recorder{Sink: h.sink}.Ended(h.repo, stream, minute(500), Archived)
 
 	spans := h.spans()
-	if len(spans) != 15 {
-		t.Fatalf("%d spans were sent, want 15: %v", len(spans), spans)
+	if len(spans) != 19 {
+		t.Fatalf("%d spans were sent, want 19: %v", len(spans), spans)
 	}
 	if n := len(named(spans, attemptSpan)); n != 1 {
 		t.Fatalf("%d retried failure spans were sent, want 1", n)

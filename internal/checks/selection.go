@@ -22,6 +22,9 @@ const (
 	SelectionTooMany  = "too_many_checks"
 	SelectionTooLarge = "change_too_large"
 	SelectionRefused  = "refused"
+
+	// SelectionRequested is an owner's explicit full session run.
+	SelectionRequested = "requested"
 )
 
 // The modes of a check selection.
@@ -57,6 +60,9 @@ func DescribeSelection(s api.CheckSelection) string {
 	if s.Reason == SelectionRefused {
 		return "every check ran: Dagger refused the links Jev selected (" + s.Detail + ")" + clause
 	}
+	if s.Reason == SelectionRequested {
+		return "every check ran: the owner asked for a full run" + clause
+	}
 	why := s.Reason
 	if s.Detail != "" {
 		why += ": " + s.Detail
@@ -69,6 +75,14 @@ func FullSelection(reason, detail string) api.CheckSelection {
 	return api.CheckSelection{Mode: SelectionFull, Reason: reason, Detail: detail}
 }
 
+func refusedSelection(selection api.CheckSelection, refusal string) api.CheckSelection {
+	full := FullSelection(SelectionRefused, refusal)
+	full.Candidates, full.Listed, full.Total, full.Judgment = selection.Candidates, selection.Listed, selection.Total, selection.Judgment
+	full.BreadthJudgment, full.DepthJudgment = selection.BreadthJudgment, selection.DepthJudgment
+	full.Roots, full.KeptRoots, full.Levels = selection.Roots, selection.KeptRoots, selection.Levels
+	return full
+}
+
 // RunSelection runs selection's checks in the export at dir and returns the
 // result with the selection that produced it. Selected links Dagger refuses
 // before that command starts any check run every check instead, under the same
@@ -79,10 +93,7 @@ func RunSelection(ctx context.Context, checks ReviewChecks, dir string, identity
 	if err != nil || refused.Refusal == "" || len(selection.Links) == 0 {
 		return refused, selection, err
 	}
-	full := FullSelection(SelectionRefused, refused.Refusal)
-	full.Candidates, full.Listed, full.Judgment = selection.Candidates, selection.Listed, selection.Judgment
-	full.BreadthJudgment, full.DepthJudgment = selection.BreadthJudgment, selection.DepthJudgment
-	full.Roots, full.KeptRoots, full.Levels = selection.Roots, selection.KeptRoots, selection.Levels
+	full := refusedSelection(selection, refused.Refusal)
 	result, err := checks.Check(ctx, dir, identity, nil)
 	result.Output = fmt.Sprintf("%s\nDagger refused the selected links, so every check runs.\n$ %s\n%s", refused.Output, strings.Join(Command(nil), " "), result.Output)
 	result.Truncated = result.Truncated || refused.Truncated
@@ -112,10 +123,10 @@ func Select(ctx context.Context, j *jev.Judge, repository *trace.Repository, sco
 	if err != nil {
 		return FullSelection(SelectionUnlisted, err.Error())
 	}
-	listed := len(links)
+	listed, total := len(links), checkselect.Leaves(links)
 	defer func() {
 		covered := coveredChecks(selection, links)
-		selection.Listed, selection.Covered = &listed, &covered
+		selection.Listed, selection.Total, selection.Covered = &listed, &total, &covered
 	}()
 	if len(links) == 0 {
 		return FullSelection(SelectionNoChecks, "the project lists no check links")

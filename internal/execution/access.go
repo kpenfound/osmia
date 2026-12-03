@@ -137,7 +137,8 @@ func (m *masons) PrepareUnitReview(ctx context.Context, stream config.Workstream
 }
 
 func (c *checkers) Selection(ctx context.Context, in checkInput, run *UnitCheckRun, dir, diff string, checks ReviewChecks) (CheckSelection, error) {
-	return c.selection(ctx, in, run, dir, diff, checks)
+	selection, _, err := c.selection(ctx, in, run, dir, diff, checks)
+	return selection, err
 }
 
 type Building = building

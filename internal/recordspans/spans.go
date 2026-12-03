@@ -13,10 +13,14 @@ package recordspans
 import (
 	"encoding/json"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/api"
+	checkrun "github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -169,8 +173,49 @@ type checkRun struct {
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 	Selection  *struct {
-		Covered *int `json:"covered"`
+		Mode    string `json:"mode"`
+		Reason  string `json:"reason"`
+		Total   *int   `json:"total"`
+		Covered *int   `json:"covered"`
 	} `json:"selection"`
+	Execution *api.CheckExecution `json:"execution"`
+}
+
+// CheckSelectionModes lists every selection mode a check run span may carry.
+var CheckSelectionModes = []string{checkrun.SelectionSelected, checkrun.SelectionFull}
+
+// CheckSelectionReasons lists every reason a full check run's span may carry.
+var CheckSelectionReasons = []string{
+	string(jev.ReasonUnconfigured), checkrun.SelectionUnlisted, checkrun.SelectionNoChecks, checkrun.SelectionTooMany, checkrun.SelectionTooLarge, checkrun.SelectionRefused,
+	string(jev.ReasonDeclined), string(jev.ReasonCoolingDown), string(jev.ReasonTimeout), string(jev.ReasonRateLimited), string(jev.ReasonUnavailable),
+	string(jev.ReasonRejected), string(jev.ReasonUnusable), string(jev.ReasonInterrupted), string(jev.ReasonUnrecorded), string(jev.ReasonCancelled),
+	checkrun.SelectionRequested,
+}
+
+func (run checkRun) selection() []telemetry.Attr {
+	var attrs []telemetry.Attr
+	if run.Selection != nil && run.Selection.Total != nil {
+		attrs = append(attrs, telemetry.CheckTotal(*run.Selection.Total))
+	}
+	execution := run.Execution
+	if execution == nil || execution.LaunchedAt.IsZero() {
+		return attrs
+	}
+	requested := false
+	if run.Selection != nil && slices.Contains(CheckSelectionModes, run.Selection.Mode) {
+		attrs = append(attrs, telemetry.CheckSelection(run.Selection.Mode))
+		if run.Selection.Mode == checkrun.SelectionFull && slices.Contains(CheckSelectionReasons, run.Selection.Reason) {
+			attrs = append(attrs, telemetry.CheckSelectionReason(run.Selection.Reason))
+			requested = run.Selection.Reason == checkrun.SelectionRequested
+		}
+	}
+	if !execution.Resumed && !requested && !execution.LaunchedAt.Before(run.StartedAt) {
+		attrs = append(attrs, telemetry.CheckDecide(execution.LaunchedAt.Sub(run.StartedAt)))
+	}
+	if !execution.EndedAt.Before(execution.LaunchedAt) {
+		attrs = append(attrs, telemetry.CheckRunning(execution.EndedAt.Sub(execution.LaunchedAt)))
+	}
+	return attrs
 }
 
 // CheckKind returns the kind of check run the document at docPath records and
@@ -218,6 +263,9 @@ func (r Recorder) check(d trace.CommitDetail, doc trace.Document) {
 	}
 	if run.Selection != nil && run.Selection.Covered != nil {
 		attrs = append(attrs, telemetry.Covered(*run.Selection.Covered))
+	}
+	if kind != CheckFinal {
+		attrs = append(attrs, run.selection()...)
 	}
 	r.Sink.Emit(telemetry.Span{
 		Name: telemetry.SpanName("check", "run"), Trace: telemetry.WorkstreamTrace(w),

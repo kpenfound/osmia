@@ -5461,6 +5461,22 @@
         },
         "type": "object"
       },
+      "CheckExecution": {
+        "properties": {
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "launched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resumed": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "CheckFailure": {
         "properties": {
           "name": {
@@ -5566,6 +5582,12 @@
             "type": "string"
           },
           "roots": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total": {
             "type": [
               "null",
               "integer"
@@ -10882,6 +10904,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "execution": {
+            "$ref": "#/components/schemas/CheckExecution"
           },
           "exit_code": {
             "type": "integer"

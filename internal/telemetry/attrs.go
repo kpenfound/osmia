@@ -50,6 +50,12 @@ var (
 	KeyAttempt       = Key("attempt")
 	KeySupersededBy  = Key("superseded_by")
 
+	KeyCheckDecideMS        = Key("check", "decide_ms")
+	KeyCheckRunMS           = Key("check", "run_ms")
+	KeyCheckTotal           = Key("check", "total")
+	KeyCheckSelection       = Key("check", "selection")
+	KeyCheckSelectionReason = Key("check", "selection_reason")
+
 	KeyVerifyRuns              = Key("verify", "runs")
 	KeyVerifyPass              = Key("verify", "pass")
 	KeyVerifyFail              = Key("verify", "fail")
@@ -110,6 +116,9 @@ var allowed = map[string]kind{
 	KeyAttempt: kindInt, KeySupersededBy: kindToken,
 	KeyGenAIOperation: kindToken, KeyGenAIProvider: kindID, KeyGenAIModel: kindID,
 	KeyGenAIAgentName: kindID, KeyGenAIAgentID: kindID,
+
+	KeyCheckDecideMS: kindInt, KeyCheckRunMS: kindInt, KeyCheckTotal: kindInt,
+	KeyCheckSelection: kindToken, KeyCheckSelectionReason: kindToken,
 
 	KeyVerifyRuns: kindInt, KeyVerifyPass: kindInt, KeyVerifyFail: kindInt, KeyVerifyInconclusive: kindInt, KeyVerifyLimited: kindInt,
 	KeyVerifyDeclaredRuns: kindInt, KeyVerifyDeclaredFlows: kindInt, KeyVerifyDeclaredUntagged: kindInt,
@@ -295,6 +304,22 @@ func PauseSource(source string) Attr { return String(KeyPauseSource, source) }
 
 // Covered is the number of checks a check run covered.
 func Covered(n int) Attr { return Int(KeyCovered, int64(n)) }
+
+// CheckDecide is how long a check run took to launch its first check.
+func CheckDecide(d time.Duration) Attr { return Int(KeyCheckDecideMS, d.Milliseconds()) }
+
+// CheckRunning is how long a check run ran checks.
+func CheckRunning(d time.Duration) Attr { return Int(KeyCheckRunMS, d.Milliseconds()) }
+
+// CheckTotal is the number of leaf checks listed for a check run.
+func CheckTotal(n int) Attr { return Int(KeyCheckTotal, int64(n)) }
+
+// CheckSelection is the mode a check run ran in, as an enumerated word.
+func CheckSelection(mode string) Attr { return String(KeyCheckSelection, mode) }
+
+// CheckSelectionReason is why a full check run ran every check, as an
+// enumerated word.
+func CheckSelectionReason(reason string) Attr { return String(KeyCheckSelectionReason, reason) }
 
 // SlotWait is how long a turn waited for its slot.
 func SlotWait(d time.Duration) Attr { return Int(KeySlotWaitMS, d.Milliseconds()) }

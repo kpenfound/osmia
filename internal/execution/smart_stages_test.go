@@ -147,9 +147,9 @@ func TestUnitChecksBreadthDepthRanking(t *testing.T) {
 	checks.ListErr = errors.New("listing must not run after restore")
 	calls := len(checks.Calls)
 	restored := UnitCheckRun{Operation: run.Operation}
-	saved, err := c.selection(t.Context(), ops[0].input, &restored, t.TempDir(), diff, checks)
+	saved, resumed, err := c.selection(t.Context(), ops[0].input, &restored, t.TempDir(), diff, checks)
 	must(t, err)
-	if !reflect.DeepEqual(saved, *s) || len(checks.Calls) != calls || len(p.Requests()) != 3 {
+	if !resumed || !reflect.DeepEqual(saved, *s) || len(checks.Calls) != calls || len(p.Requests()) != 3 {
 		t.Fatalf("restored %+v", saved)
 	}
 }

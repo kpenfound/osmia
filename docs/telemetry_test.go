@@ -2,6 +2,7 @@ package docs
 
 import (
 	_ "embed"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,47 @@ func TestTelemetryPageDescribesRetriedFailures(t *testing.T) {
 	} {
 		if !strings.Contains(telemetryDoc, "\n"+row) {
 			t.Errorf("docs/telemetry.md has no row %s", row)
+		}
+	}
+}
+
+// The check selection section lists every mode and reason a check run span can
+// carry, in its own tables and nothing else.
+func TestTelemetryPageListsEveryCheckSelectionValue(t *testing.T) {
+	_, section, ok := strings.Cut(telemetryDoc, "### Check selection and times\n")
+	if !ok {
+		t.Fatal("docs/telemetry.md has no check selection section")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	_, modes, _ := strings.Cut(section, "| `osmia.check.selection` | Meaning |")
+	modes, reasons, ok := strings.Cut(modes, "| `osmia.check.selection_reason` | From |")
+	if !ok {
+		t.Fatal("the check selection section has no tables of modes and reasons")
+	}
+	for _, c := range []struct {
+		kind, table string
+		want        []string
+	}{
+		{"mode", modes, recordspans.CheckSelectionModes},
+		{"reason", reasons, recordspans.CheckSelectionReasons},
+	} {
+		var listed []string
+		for _, line := range strings.Split(c.table, "\n") {
+			cells := strings.Split(line, "|")
+			if len(cells) < 3 {
+				continue
+			}
+			for i, word := range strings.Split(cells[1], "`") {
+				if i%2 == 1 {
+					listed = append(listed, word)
+				}
+			}
+		}
+		want := slices.Clone(c.want)
+		slices.Sort(listed)
+		slices.Sort(want)
+		if !slices.Equal(listed, want) {
+			t.Errorf("the check selection section lists the %ss %q, want %q", c.kind, listed, want)
 		}
 	}
 }

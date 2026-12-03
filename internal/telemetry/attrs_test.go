@@ -37,6 +37,7 @@ func TestAllowListedAttributes(t *testing.T) {
 		"scope": PauseScope("factory"), "source": PauseSource("owner"), "covered": Covered(3), "wait": SlotWait(1500 * time.Millisecond),
 		"cost": CostUSD(0.25), "known": CostKnown(false),
 		"attempt": Attempt(2), "superseded": SupersededBy("fallback"),
+		"decide": CheckDecide(time.Second), "running": CheckRunning(time.Second), "total": CheckTotal(4), "selection": CheckSelection("full"), "selection reason": CheckSelectionReason("too_many_checks"),
 		"operation": GenAIOperation("chat"), "provider": GenAIProvider("Anthropic"), "genai model": GenAIModel("claude-sonnet-5-5"),
 	} {
 		if !a.Valid() || !strings.HasPrefix(a.Key(), "osmia.") && !strings.HasPrefix(a.Key(), "gen_ai.") {
@@ -45,6 +46,9 @@ func TestAllowListedAttributes(t *testing.T) {
 	}
 	if got := SlotWait(1500 * time.Millisecond).Value().AsInt64(); got != 1500 {
 		t.Fatalf("slot wait %d", got)
+	}
+	if got := []int64{CheckDecide(1500 * time.Millisecond).Value().AsInt64(), CheckRunning(2500 * time.Millisecond).Value().AsInt64(), CheckTotal(4).Value().AsInt64()}; !slices.Equal(got, []int64{1500, 2500, 4}) {
+		t.Fatalf("check times and total %v", got)
 	}
 	if got := GenAIProvider("Anthropic").Value().AsString(); got != "anthropic" {
 		t.Fatalf("provider %q", got)

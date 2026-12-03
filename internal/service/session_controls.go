@@ -480,7 +480,9 @@ func (s *Service) sessionCheck(ctx context.Context, raw string) (SessionCheckRun
 	}
 	chosen := selection
 	evidence := newSessionTraceEvidence(ctx, repository, project, stream, SessionCheckStart{Run: run, Commit: head, Kind: sessionCheckKind(chosen), Selection: &chosen, StartedAt: startedAt}, s.now, s.log())
-	result, selection, engines, checkErr := checkrun.RunSelectionWithFallback(checkrun.WithTraceObserver(ctx, evidence.see), checks, cloud, cfg.Dagger.Resolve().Mode, timeout, remembered, dir, identity, selection)
+	timed, executed := checkrun.TimeExecution(checkrun.WithTraceObserver(ctx, evidence.see), s.now)
+	result, selection, engines, checkErr := checkrun.RunSelectionWithFallback(timed, checks, cloud, cfg.Dagger.Resolve().Mode, timeout, remembered, dir, identity, selection)
+	execution := executed()
 	latestLink := evidence.finish()
 	if result.TraceURL == "" {
 		result.TraceURL = latestLink
@@ -502,6 +504,7 @@ func (s *Service) sessionCheck(ctx context.Context, raw string) (SessionCheckRun
 		ExitCode:  result.ExitCode,
 		Failed:    failed,
 		Flaky:     result.Flaky,
+		Execution: execution,
 		StartedAt: startedAt,
 	}
 	if classifyErr != nil {

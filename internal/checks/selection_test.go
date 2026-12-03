@@ -42,8 +42,8 @@ func (s *scriptedChecks) Check(_ context.Context, _ string, _ Identity, links []
 
 func TestRunSelection(t *testing.T) {
 	t.Parallel()
-	listed := 9
-	selected := api.CheckSelection{Mode: SelectionSelected, Links: []string{"dag+check://x"}, Candidates: 3, Listed: &listed, Judgment: "judgment_1"}
+	listed, total, covered := 9, 7, 1
+	selected := api.CheckSelection{Mode: SelectionSelected, Links: []string{"dag+check://x"}, Candidates: 3, Listed: &listed, Total: &total, Covered: &covered, Judgment: "judgment_1"}
 	refused := CheckResult{ExitCode: 1, Output: "Error: no checks matched\n", Refusal: "no checks matched", TraceURL: "https://dagger.cloud/refused"}
 	passed := CheckResult{Output: "CHECKS  ✔ 2 passed\n"}
 
@@ -60,7 +60,7 @@ func TestRunSelection(t *testing.T) {
 			if len(checks.ran) != 2 || !slices.Equal(checks.ran[0], selected.Links) || checks.ran[1] != nil {
 				t.Fatalf("ran %q", checks.ran)
 			}
-			if ran.Mode != SelectionFull || ran.FallbackPicks != 0 || ran.Reason != SelectionRefused || ran.Detail != "no checks matched" || len(ran.Links) != 0 || ran.Judgment != "judgment_1" || ran.Candidates != 3 || ran.Listed != &listed {
+			if ran.Mode != SelectionFull || ran.FallbackPicks != 0 || ran.Reason != SelectionRefused || ran.Detail != "no checks matched" || len(ran.Links) != 0 || ran.Judgment != "judgment_1" || ran.Candidates != 3 || ran.Listed != &listed || ran.Total != &total || ran.Covered != nil {
 				t.Fatalf("selection %+v", ran)
 			}
 			if result.ExitCode != 3 || result.TraceURL != "https://dagger.cloud/full" || result.Refusal != "" {
@@ -190,6 +190,9 @@ func TestFallbackPicksPreserveThresholdAndFullRunPaths(t *testing.T) {
 			} else if selection.Mode != SelectionFull || selection.Reason != tc.reason || len(selection.Links) != 0 || selection.FallbackPicks != 0 {
 				t.Fatalf("full selection %+v, want %s", selection, tc.reason)
 			}
+			if listing := tc.name != "unconfigured"; (selection.Total != nil) != listing || listing && *selection.Total != checkselect.Leaves(checks.Links) {
+				t.Fatalf("total of %+v", selection)
+			}
 			if !slices.Equal(checks.Runs()[0], selection.Links) {
 				t.Fatalf("runner %v, selection %+v", checks.Runs(), selection)
 			}
@@ -205,6 +208,13 @@ func TestUnconfiguredSelectionDescribesWhyEveryCheckRan(t *testing.T) {
 	got := DescribeSelection(FullSelection(string(jev.ReasonUnconfigured), "OPENROUTER_API_KEY is not set"))
 	want := "every check ran: Jev did not select them (unconfigured: OPENROUTER_API_KEY is not set)"
 	if got != want {
+		t.Fatalf("description %q, want %q", got, want)
+	}
+}
+
+func TestRequestedFullRunIsDescribedAsTheOwners(t *testing.T) {
+	t.Parallel()
+	if got, want := DescribeSelection(FullSelection(SelectionRequested, "")), "every check ran: the owner asked for a full run"; got != want {
 		t.Fatalf("description %q, want %q", got, want)
 	}
 }

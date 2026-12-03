@@ -113,6 +113,11 @@ single identifier-shaped word, is dropped before the span is sent.
 | `osmia.superseded_by` | `fallback`, `retry` | `osmia.turn.attempt` |
 | `osmia.kind` | `unit`, `final`, `session` | `osmia.check.run` |
 | `osmia.covered` | how many of the project's listed checks the run covered, when the selection recorded it | `osmia.check.run` |
+| `osmia.check.decide_ms` | milliseconds from the check run's start, once it holds its check slot, to its first launch of `dagger check` | unit and session check runs: see [check selection and times](#check-selection-and-times) |
+| `osmia.check.run_ms` | milliseconds from the first launch of `dagger check` to the end of the check execution | the same spans |
+| `osmia.check.total` | how many individual (leaf) checks the project listed, in the same unit as `osmia.covered` | the same spans |
+| `osmia.check.selection` | `selected` or `full`: the mode that ran | the same spans |
+| `osmia.check.selection_reason` | why a full run ran every check, as one of the [fixed words](#check-selection-and-times) | the same spans, full runs only |
 | `osmia.pool.id` | the pool's identity: the role it serves, shared by every project that draws on it (`mason`, `reviewer`, `committee`, `architect`, `checks`) | slot spans, `osmia.pool.limit` |
 | `osmia.pool.roles` | the roles the pool serves | slot spans, `osmia.pool.limit` |
 | `osmia.pool.limit` | the pool's limit at the span's start (slot spans) or throughout (pool limit spans) | bounded pools |
@@ -347,6 +352,44 @@ restart left open ends by what became of its operation: see
 `interrupted` is a span that an earlier run left open and no one closed: a
 service that stopped without shutting down, or a slot interval a restart did
 not carry over. See [Restarts](#restarts).
+
+### Check selection and times
+
+Unit and session check runs carry what their record holds of
+[their selection](smart-checks.md#what-a-run-records) and its timing. A final
+review's run carries none of these attributes. Each one is sent only when its
+value is known, independently of the others, and is never replaced by zero or
+an empty word.
+
+- `osmia.check.decide_ms` leaves out the wait for a check slot. It is absent
+  from a run that resumed an earlier attempt's saved selection, because its
+  start is that attempt's, and from a `requested` run, which decided nothing.
+- `osmia.check.run_ms` includes Dagger's startup, reruns of failed checks, the
+  full rerun after a refused selection and cloud escalation. The declared
+  verification reruns made after the checks pass are left out. A resumed run's
+  value covers the resuming attempt alone, so no value holds time from before a
+  restart or while the service was down.
+- `osmia.check.total` counts as `osmia.covered` does, so a selected run's share
+  of the checks is `osmia.covered` divided by it. A run whose selection Dagger
+  refused keeps the total and has no `osmia.covered`. A run whose listing was
+  skipped or failed has no total.
+- A run whose checks never launched, or whose record holds no launch time,
+  carries neither time, no mode and no reason. It carries the total when its
+  record holds one.
+
+| `osmia.check.selection` | Meaning |
+| --- | --- |
+| `selected` | the links Jev selected ran |
+| `full` | every check ran, a run that Dagger refused and that was rerun in full included |
+
+A `selected` run carries no reason. A `full` run carries one of these words and
+no other; the causes are in [smart checks](smart-checks.md#what-a-run-records).
+
+| `osmia.check.selection_reason` | From |
+| --- | --- |
+| `unconfigured`, `unlisted`, `no_checks`, `too_many_checks`, `change_too_large`, `refused` | the service |
+| `declined`, `cooling_down`, `timeout`, `rate_limited`, `unavailable`, `rejected`, `unusable`, `interrupted`, `unrecorded`, `cancelled` | the fallback of the Jev judgment |
+| `requested` | an owner's explicit full session run |
 
 ### Verification measures
 
