@@ -213,7 +213,13 @@ func TestRatificationIncludesEveryCurrentWorkstreamRulingAndApplicableOwnerHold(
 	}
 	state, _, err := f.state(t)
 	fixturekit.Must(t, err)
-	for _, want := range []string{"Ruling a: keep local.", "Ruling l: keep local.", "Wait for my storage review.", "Ratification does not lift a pause."} {
+	for i := range 12 {
+		want := "Ruling " + string(rune('a'+i)) + ": keep local."
+		if !strings.Contains(state, want) {
+			t.Fatalf("authority lost %q: %s", want, state)
+		}
+	}
+	for _, want := range []string{"Wait for my storage review.", `"mode":"hard"`, `"source":"owner"`, "This decision does not lift a pause."} {
 		if !strings.Contains(state, want) {
 			t.Fatalf("authority lost %q: %s", want, state)
 		}

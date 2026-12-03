@@ -71,6 +71,9 @@ func (s *Controller) AuthorityEvidence(ctx context.Context, repository *trace.Re
 			charter.Availability, charter.Detail = decisioncontext.Unreadable, err.Error()
 		} else {
 			charter = evidence(charter.Label, "charter", d)
+			if strings.TrimSpace(d.Content) == "" {
+				charter.Availability, charter.Content, charter.Detail = decisioncontext.Empty, "", "The authoritative standing charter is empty; it adds no project rules."
+			}
 		}
 	}
 	out := []decisioncontext.Section{charter}
@@ -136,7 +139,7 @@ func (s *Controller) AuthorityEvidence(ctx context.Context, repository *trace.Re
 					return nil, err
 				}
 				holds.Availability, holds.Content = decisioncontext.Available, string(body)
-				holds.Detail = "Current explicit owner controls, including scope, mode, reason and time. Ratification does not lift a pause."
+				holds.Detail = "Current explicit owner controls, including scope, mode, reason and time. This decision does not lift a pause."
 			}
 		}
 	}

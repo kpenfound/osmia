@@ -23,11 +23,6 @@ import (
 // gate whose judgment cannot finish within it goes to the owner as it is.
 const GateHold = 10 * time.Minute
 
-const (
-	maxGateCharter = 8 << 10
-	maxGateText    = 2 << 10
-)
-
 const escalateOption = "escalate"
 
 // GateDecision is what a gate's records show of its ordinary decision.
@@ -220,17 +215,6 @@ func limitText(text string, limit int) string {
 	return text[:cut] + " [truncated]"
 }
 
-func (s *Controller) charterText(ctx context.Context, project config.ProjectID) string {
-	if s.LoadCharter == nil {
-		return ""
-	}
-	doc, _, err := s.LoadCharter(ctx, project)
-	if err != nil {
-		return ""
-	}
-	return doc.Content
-}
-
 func (s *Controller) ratificationGate(repository *trace.Repository, stream config.WorkstreamID, e InboxEntry) (*Gate, error) {
 	if !slices.Equal(e.Options, []string{"ratify"}) {
 		return nil, nil
@@ -304,7 +288,7 @@ func (s *Controller) ratificationGate(repository *trace.Repository, stream confi
 			Authority: decisioncontext.DecisionAuthority(true),
 			Criteria: []string{
 				"Compare the pinned proposal documents with the immutable owner intent baseline. The handed brief wins over any conflicting attached transcript.",
-				"Assess intent departures, applicable charter constraints, current rulings and explicit holds. Ratification does not authorize an exception or lift an owner control.",
+				"Assess intent departures, applicable charter constraints, current rulings and explicit holds. Ratification does not lift a pause. It does not authorize an exception or lift any other owner control.",
 				"Distinguish advisory engineering disagreement, resolved or dismissed concerns and unresolved binding objections using their current dispositions and reasons.",
 				"Choose ratify only when the evidence supports fit to recorded intent and authority. Defer substantive uncertainty or unresolved binding issues through the existing owner path.",
 			}, Sections: sections,
@@ -623,14 +607,6 @@ func TextOptions(texts []string) []jev.DecisionOption {
 	return options
 }
 
-func charterConflicts(e trace.InboxEntry) []string {
-	var out []string
-	for _, q := range e.Questions {
-		out = append(out, q.Asked.CharterConflict...)
-	}
-	return out
-}
-
 func (s *Controller) escalationGate(repository *trace.Repository, e trace.InboxEntry, view InboxEntry) (*Gate, *jev.Result, error) {
 	if e.Hold != "" || len(e.Questions) == 0 || e.Questions[0].Asked.ID == "" {
 		return nil, nil, nil
@@ -659,37 +635,16 @@ func (s *Controller) escalationGate(repository *trace.Repository, e trace.InboxE
 		return nil, nil, nil
 	}
 	first := e.Questions[0].Asked
-	project := repository.Project()
+	project := first.Project
 	number := e.Number
 	g := &Gate{Kind: kind, Project: project, Stream: first.Workstream, Key: jev.QuestionKey(first.ID),
 		Label: fmt.Sprintf("inbox entry %d of workstream %s", number, first.Workstream), Cause: fmt.Sprintf("escalation-%d", number), Reached: e.EscalatedAt, Options: options}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("The manager escalated inbox entry %d to the owner. Choose the option the owner would choose; the option is the owner's ruling.", number), 0)
-		switch kind {
-		case jev.KindCharterConflict:
-			GateSection(&b, "Charter conflict", "The question reports a conflict between the charters of the projects it touches: "+strings.Join(charterConflicts(e), "; "), 0)
-		case jev.KindArchitectEscalation:
-			GateSection(&b, "Asked by the architect", "The architect drafting the feature raised this question, such as the judgment that a selected project needs no change.", 0)
+		sections, err := s.escalationEvidence(ctx, repository, e)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "Question", view.Question, 0)
-		GateSection(&b, "What waits", view.Blocked, 0)
-		GateSection(&b, "Section in tension", e.Section, 0)
-		GateSection(&b, "The tension", e.Conflict, 0)
-		var asked strings.Builder
-		var sources []jev.Source
-		for _, q := range e.Questions {
-			fmt.Fprintf(&asked, "- Question %s, asked by %s", q.Asked.ID, q.Asked.AskedBy.ID)
-			if q.Asked.Unit != "" {
-				fmt.Fprintf(&asked, " for unit %s", q.Asked.Unit)
-			}
-			fmt.Fprintf(&asked, ": %s\n", limitText(q.Asked.Question, maxGateText))
-			sources = append(sources, jev.Source{Kind: "question", ID: q.Asked.ID, Revision: q.Latest.Revision})
-		}
-		GateSection(&b, "Questions as the askers put them", asked.String(), 0)
-		GateSection(&b, "Manager's recommendation", e.Recommendation, 0)
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), sources, nil
+		return s.composeEscalation(repository, g, fmt.Sprintf("Decide inbox entry %d using only the manager-written options. The selected text becomes the ruling. Original questions, blocked work and the manager's explanation are recorded in the escalation evidence.", number), sections)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		text := ""

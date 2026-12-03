@@ -17,22 +17,18 @@ func (s *Controller) charterGate(repository *trace.Repository, stream config.Wor
 	}
 	var options []jev.DecisionOption
 	if rule := strings.TrimSpace(p.Proposal.Rule); rule != "" {
-		options = append(options, jev.DecisionOption{Name: trace.CharterRatify, Description: "Ratify the rule as the manager wrote it: it is appended to the project's charter. Rule: " + limitText(rule, maxGateText)})
+		options = append(options, jev.DecisionOption{Name: trace.CharterRatify, Description: "Ratify the exact proposed rule supplied in the evidence: it is appended to the project's standing charter."})
 	}
 	options = append(options, jev.DecisionOption{Name: trace.CharterDecline, Description: "Decline the rule: the charter is unchanged and the ruling stays a one-off answer."})
 	project := repository.Project()
 	g := &Gate{Kind: jev.KindCharterProposal, Project: project, Stream: stream, Key: jev.CharterKey(question),
 		Label: fmt.Sprintf("the charter proposal of question %s of workstream %s", question, stream), Cause: p.Proposed.ID, Reached: p.Proposed.At, Options: options}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		GateSection(&b, "Decision", fmt.Sprintf("The manager proposed a standing charter rule from the owner's ruling on question %s of workstream %s. Choose whether the owner ratifies it as written or declines it. Changing the rule's words is the owner's and is not offered here.", question, stream), 0)
-		GateSection(&b, "Proposed rule", p.Proposal.Rule, 0)
-		if p.Proposal.Amends != "" {
-			GateSection(&b, "Amends", p.Proposal.Amends, 0)
+		sections, err := s.charterEvidence(ctx, repository, p)
+		if err != nil {
+			return "", nil, err
 		}
-		GateSection(&b, "The owner's ruling it comes from", p.Proposal.OwnerResponse, maxGateText)
-		GateSection(&b, "Charter", s.charterText(ctx, project), maxGateCharter)
-		return b.String(), []jev.Source{{Kind: "charter-proposal", ID: p.Proposed.ID, Revision: p.Latest.Revision}}, nil
+		return s.composeEscalation(repository, g, "Decide whether to make the proposed rule standing authority, comparing its exact text with the current charter baseline and independent source question and ruling. Ratification appends the rule as written; declining preserves the one-off ruling. Editing the wording requires the owner's words and is not offered.", sections)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		if res.Pick != trace.CharterDecline && (res.Pick != trace.CharterRatify || len(options) < 2) {

@@ -79,24 +79,26 @@ alone permits a refused result; the subject-specific owner handoff checks matter
 
 ### Section loss shared by ordinary gates
 
-[GateSection, limitText, documentAt and charterText](../internal/intake/gates.go)
+[GateSection, limitText and documentAt](../internal/intake/gates.go)
 trim whitespace, omit empty sections and take UTF-8-safe prefixes with a
 `[truncated]` marker. They do not establish that retained text is sufficient.
-`documentAt` collapses read failures and missing revisions into false;
-`charterText` collapses load failure into empty text.
+`documentAt` collapses read failures and missing revisions into false.
 
 | Content | Prefix bound before marker |
 | --- | --- |
 | Intake spec / plan / charter | 24 / 16 / 8 KiB |
-| Intake dissent argument, note, escalation; original escalated question | 2 KiB each |
+| Packet dissent argument, note, escalation | 2 KiB each |
 | Manager decision evidence | Whole sections within the 64 KiB serialized request budget; required losses produce recorded fallback |
 | Delivery approval brief / description / charter | 8 KiB each |
-| Cancellation impact summary / charter | 16 / 8 KiB |
 | Delivery-route spec summary / report | 2 / 12 KiB |
 
-All ordinary paths inherit the serialized 72 KiB limit and 64 KiB full retention
-limit. Unbounded fields still face those final limits. Missingness and truncation
-remain caller-specific outside the shared composition adapters.
+All ordinary paths have the serialized 72 KiB limit and 64 KiB full retention
+limit. The shared composition path for ratification, intent amendments, packet
+objections, inbox escalations, charter proposals, escalated contests,
+cancellation and the six manager subjects supplies required sections whole
+within full retention, or reports incomplete evidence. Manager subjects record
+an incomplete-evidence fallback; gate workers leave the decision with the owner.
+The prefix helpers and table bounds apply to callers that still use them.
 
 ## Registered kinds and offered decisions
 
@@ -108,8 +110,8 @@ the actual instructions in the registry, not a proposed replacement.
 | --- | --- | --- | --- |
 | ratification | 1 / D | Should the owner's ratification be given? Ratify only when nothing in the packet needs owner attention. `ratify`, `defer`. | intake `ratificationGate`; ratification-context |
 | intent-amendment | 2 / D | Compare the governing baseline and proposal against independent intent and authority; authorize or decline the intent change. `approve`, `reject`. | intake `amendmentGate`; intake-owner-context |
-| escalated-question | 2 / D | Choose the option the owner would choose from the manager's options/evidence. `option-N`; defer only if one distinct text. | intake `escalationGate`, mason/reviewer questions; escalation-owner-context |
-| escalated-contest | 1 / D | Choose the owner's option for a repeatedly contested unit. `review`, `defer`. | service `contestedGate`; escalation-owner-context |
+| escalated-question | 3 / D | Choose a supplied ruling supported by the original question, recorded intent and authority; leave uncertainty to offered deferral or confidence fallback. `option-N`; defer only if one distinct text. | intake `escalationGate`, mason/reviewer questions; escalation-owner-context |
+| escalated-contest | 2 / D | Review again only when attempt, check and review history supports it under recorded intent and authority; otherwise defer or fall back. `review`, `defer`. | service `contestedGate`; escalation-owner-context |
 | escalated-objection | 2 / D | Evaluate the objection against pinned evidence and authority; dismiss when settled or overrule through the offered path. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
 | question-routing | 3 / M | Route a building worker's question within intent, as an amendment or to the owner. `answer`, `route_amendment`, `escalate`. | service `questionSubject`; manager-decision-context |
 | contested-ruling | 3 / M | Choose how the manager rules on a contest. `review`, `revise`, `escalate`. | service `contestSubject`; manager-decision-context |
@@ -119,11 +121,11 @@ the actual instructions in the registry, not a proposed replacement.
 | final-review-triage | 3 / M | Does one blocking finding need code or go to the owner? `code`, `owner`. | service `triageSubject`; manager-decision-context |
 | delivery-route | 1 / D | Land only when nothing needs human eyes and the change is small and contained; otherwise pull request; defer when unclear. `land`, `pull-request`, `defer`. | delivery `DeliveryRouteGate`; delivery-decision-context |
 | delivery-approval | 2 / O | Mark ready with exactly the presented text only when nothing on the card needs owner attention. `approve`, `defer`. | service `deliveryGate`; delivery-decision-context |
-| charter-proposal | 2 / O | Ratify the manager's rule as written or decline. `ratify` if rule nonempty, `decline`; defer if only decline. | intake `charterGate`; escalation-owner-context |
+| charter-proposal | 3 / O | Ratify the exact proposed wording only when the independent source ruling and standing charter support it; otherwise decline or use existing fallback. `ratify` if rule nonempty, `decline`; defer if only decline. | intake `charterGate`; escalation-owner-context |
 | charter-conflict | 2 / O | Evaluate conflicting authoritative member charters with recorded intent and current authority under existing delegation. Packet: `dismissed`, `overruled`; inbox: `option-N`, with defer if one text. | intake `objectionGates` (intake-owner-context) and `escalationGate` (escalation-owner-context) |
-| architect-escalation | 2 / O | Choose the owner's option for an architect question, such as a selected project needing no change. `option-N`, with defer if one text. | intake `escalationGate`, non-routing asker role; escalation-owner-context |
+| architect-escalation | 3 / O | Choose a manager-written ruling supported by the actual architect question, recorded intent and authority; leave uncertainty to offered deferral or confidence fallback. `option-N`, with defer if one text. | intake `escalationGate`, non-routing asker role; escalation-owner-context |
 | owner-objection | 2 / O | Evaluate the binding owner objection against the exact proposal, intent and authority; dismiss when settled or overrule through existing delegation. `dismissed`, `overruled`. | intake `objectionGates`; intake-owner-context |
-| cancellation | 1 / O | Choose what the owner does with a cancellation impact summary. `approve-close`, `approve-draft`, `reject`. | service `cancellationGate`; escalation-owner-context |
+| cancellation | 2 / O | Choose cancellation and PR disposition from the complete affected-member impact, recorded intent and authority; leave uncertainty to existing fallback. `approve-close`, `approve-draft`, `reject`. | service `cancellationGate`; escalation-owner-context |
 
 `climb-evaluator-approval` is expressly owner-only in
 [decision.go](../internal/jev/decision.go). It has no task, version, threshold or
@@ -286,105 +288,113 @@ standing-charter producers use their own escalation collectors.
 
 ### Inbox escalations: three kinds from one producer
 
-[escalationGate](../internal/intake/gates.go) reads a trace inbox entry and its
-[InboxView](../internal/intake/inbox.go). It requires questions and no entry Hold,
-and suppresses a new gate when any member question carries a binding
-non-escalate question-routing judgment. A reported charter conflict selects
-charter-conflict; otherwise an asker thread role outside mason/reviewer selects
-architect-escalation; the remaining entries use escalated-question. Failure to
-resolve an asker thread suppresses the gate. The role test includes other
-non-routing roles, although the question text calls them architect questions.
+[escalationGate](../internal/intake/gates.go) preserves the existing role,
+hold, carried-judgment and manager-written-option checks. Worker questions use
+escalated-question, other asker roles use architect-escalation, and reported
+member-charter conflicts use charter-conflict. Automatic conflict questions
+without manager-written options remain with the owner. No inbox producer of
+owner-objection or escalated-objection is located; those kinds originate in the
+packet family.
 
-`TextOptions` offers each distinct nonempty manager-written text as option-N,
-using its original position. No option text means no gate; Jev writes no ruling
-text. State contains manager rephrasing, blocked work, section in tension,
-conflict text, original questions (2 KiB each), recommendation and current local
-charter. For conflicts it adds the question's supplied charter-conflict strings.
-Sources name each original question ID with its Latest revision, although the
-rendered question text comes from Asked; the inbox escalation, charter and
-rulings are not referenced.
+The shared composer receives each original Asked revision and the distinct
+Latest escalation revision, including the actual question, blocked work,
+manager explanation, recommendation and full authorized option text. Every
+affected question workstream supplies independent handed intent, its sealed
+governing documents when present, current rulings, runtime owner holds and
+current dissent with disposition reasons. Intake before sealing labels the
+seal inapplicable; a draft is not approved intent. Cited conflict rules resolve
+against the corresponding member project, and each full standing charter is
+supplied with its project and revision independently of the conflict report.
+Missing or ambiguous cited rules prevent a judgment request.
 
-Occurrence is `question:FIRST_ID`, in the first question's stream, even when an
-inbox escalation groups questions. Apply maps the chosen option to its captured
-full text and calls `RuleInboxBy`. [ruleInbox](../internal/intake/inbox.go) and the
-[trace inbox](../internal/trace/inbox.go) enforce hold/history/ruling state and
-permit completion of partial Jev rulings. Other questions' owner decisions are
-not overwritten.
-
-Gaps owned by escalation-owner-context: no independent brief or sealed intent,
-relevant owner rulings/holds, or independent governing texts for all conflict
-parties. Manager explanation and original questions are supplied, but supporting
-records are not collected. Unbounded manager options/card text can overflow the
-serialized request. An explicitly held entry is intentionally excluded rather
-than offered for Jev to override. Standing-charter or service-origin questions
-that arrive in this inbox use this same family; charter-proposal below is a
-different decision. No inbox producer of owner-objection or escalated-objection
-is located; those kinds are emitted by the packet family.
+Occurrence remains `question:FIRST_ID` in the first question's stream. Judgment
+scope uses that question's owning project when a shared authority reads member
+records. The selected option maps to the captured manager-written text through
+RuleInboxBy.
+Existing ordinary ruling checks, partial-ruling completion and owner decisions
+remain authoritative. Jev authors no new ruling text. Repository contents and
+whole conversations are intentionally omitted; these gates decide the supplied
+question and legal rulings from recorded authority.
 
 ### Escalated contest
 
-[contestedGate](../internal/service/gate_contested.go) requires an open contested
-card, the current contest transition and `ContestEscalated`. A carried
-non-escalate contested-ruling suppresses the gate. Only a card offering review
-qualifies. It renders card, manager note/recommendation, sealed unit task and
-acceptance if readable, and current charter. Its sole source is contest ID,
-without revision. Occurrence is `contest:CONTEST_ID`.
+[contestedGate](../internal/service/gate_contested.go) requires the current
+contest, a manager escalation and a card offering review. A carried binding
+manager decision suppresses another gate judgment. The composer receives
+independent intent and authority, the exact sealed spec and plan, unit
+transitions, all recorded unit document revisions and completed unit turns.
+These retain candidate/report identities, check outcomes and output, review
+findings, no-verdict attempts and manager decisions with their own revisions.
+A manager recommendation cannot replace attempt evidence. The collector resolves
+the current contest's cause and the turns named by reports and verdicts. A current
+review response pins its request identity and revision; that request's candidate
+identity must match a prepared review recorded before the request. Only this
+selected identity is composed from the request, with its source revision. Reviews
+pin their report path and revision; check runs pin their report revision and any
+captured output path and revision. Check-based reviews also require their named
+check run. Unversioned causes and check-run references must resolve at or before
+the referring record's time; their missing-evidence diagnostics use revision zero
+to indicate that the reference did not pin one. Other attempts and later records
+cannot satisfy a missing reference. A review turn without a verdict requires its
+completed response and prepared review identity, while its absent verdict is
+inapplicable. Missing referenced evidence, unreadable report/check/review records,
+missing governing intent and reported truncated check output prevent a complete
+request and leave the contest for the owner without a provider call. Required
+records fit whole or composition fails.
 
-Apply calls `RecordContestedRulingJudged` with review and a service-written note;
-the [execution ruling path](../internal/execution/review_ruling.go) rechecks the
-contest/candidate and resumes review. Gate decision lookup compares contest ID
-and subsequent transitions. Revision is intentionally not offered because it
-needs instructions on what to change.
-
-Gaps owned by escalation-owner-context: actual failed attempts, check results
-and reviews are absent; the note is not a substitute for them. There is no
-independent governing intent, relevant owner rulings/holds, or missing-unit
-diagnostic. Manager and owner contest collectors need the same authoritative
-attempt identities, with their distinct authority/options preserved.
+Occurrence remains `contest:CONTEST_ID`. Review resumes the existing candidate
+through RecordContestedRulingJudged and its contest/candidate checks; it does
+not approve code or replace a reviewer verdict. Revision instructions are
+intentionally absent because they require the owner's words. Code and other
+units' histories are omitted because this decision assesses the recorded
+contest of this unit.
 
 ### Charter proposal
 
-[charterGate](../internal/intake/gates_owner.go) selects the current proposed
-`CharterProposalState`. It renders the full proposed rule, Amends citation,
-stored OwnerResponse (2 KiB), and current local charter (8 KiB). The ratify option
-also repeats a 2 KiB prefix of the rule. Sources name Proposed ID with Latest
-revision. Occurrence is `charter:QUESTION_ID`.
+[charterGate](../internal/intake/gates_owner.go) composes the latest proposed
+rule record separately from the standing charter baseline. It independently
+reads the source ruling at the stored trace path and revision and the original
+question that ruling answers. Quoted OwnerResponse in a proposal is not a
+substitute for that ruling. Forwarded proposals retain their source project,
+workstream and question, with the originating workstream's governing evidence.
+Current intent, rulings, owner holds and dissent accompany the target charter.
+An Amends citation must resolve independently to its standing rule and full
+charter. Missing source history or an unavailable cited rule prevents judgment.
 
-Apply calls [RecordCharterDecisionBy](../internal/intake/charter_rules.go), which
-checks location, abandonment and proposed state with expected-version writes.
-The charter writer subsequently appends the exact stored proposed rule to the
-then-current charter and records its revision. The gate decides the proposed
-wording; editing it is deliberately absent. Declining leaves the ruling one-off.
-
-Gaps owned by escalation-owner-context: the source ruling ID/revision exists in
-the proposal but is not independently read, the originating question is absent,
-and the current charter revision/affected rule text is not identified. The full
-rule can overflow the request while the ruling and charter lose their tails.
-Relevant authority and owner controls must accompany the rule without silently
-changing its text or treating Jev's decisions as authored by the owner.
+Occurrence remains `charter:QUESTION_ID`. Ratify appends the exact supplied
+rule through RecordCharterDecisionBy; decline preserves the one-off ruling.
+The legal options offer no wording edits, and the ratify option references the
+full proposal evidence. Existing proposed-state and expected-version writes
+remain authoritative. No repository code or unrelated conversation is needed
+to assess whether the recorded ruling supports the proposed standing rule.
 
 ### Cancellation
 
-[cancellationGates / cancellationGate](../internal/service/gate_cancellation.go)
-selects presented cancel changes with no decision whose Host equals the scanned
-stream. It supplies `c.Summary()` (16 KiB) and current charter (8 KiB). The
-[workgroup summary](../internal/lifecycle/workgroup_change.go) contains mechanical
-impacts, requested change, failure and retired-member information; cancel does
-not render an amendment's before/after proposal sections. Source is the
-workgroup-change document at the captured revision.
+[cancellationGate](../internal/service/gate_cancellation.go) reads the exact
+presented change revision and composes its full cancellation request, impact
+summary, member states, unit actions, pull request identities and retired-member
+information. Every member must have an impact row. Each live affected member
+supplies its independent intent, current authority and applicable sealed
+governing documents. The complete projection names the workgroup-change record
+and revision; amendment Before/After drafts and debate are intentionally
+inapplicable to cancellation. Missing impact rows, a stale presented revision
+or required material exceeding the serialized retention budget prevent judgment.
 
-Occurrence is `cancellation:CHANGE_ID:revision-N`. Apply passes N and maps the
-pick to approve with close/draft, or reject. `DecideChange` locks the group,
-requires the current presented revision and legal PR disposition, and records a
-durable change for subsequent application. Merged work remains merged. A
-cross-repo workgroup trace has no member gate worker, so that cancellation
-remains the owner's.
+Occurrence remains `cancellation:CHANGE_ID:revision-N`. The options approve with
+close or draft PR disposition, or reject. DecideChange rechecks the presented
+revision under the group lock. Merged work remains merged and archived members
+receive no effect. Cross-repo workgroup traces have no member gate worker, so
+their cancellations remain with the owner. Owner-selected membership and
+existing group approvals are unchanged.
 
-Gaps owned by escalation-owner-context: prefix loss can drop later affected
-members or PR effects. No independently collected intent/owner controls or
-revision-labeled member/PR evidence is included. Merged code and amendment text
-are intentionally not rejudged: this decision is cancellation impact and PR
-disposition, not a merge reversal or intent amendment.
+These families use whole required sections and the actual serialized question
+and options envelope under full-request retention. Sources describe supplied
+records and revisions. Incomplete evidence and composition-budget errors use
+the gate worker's distinct diagnostics, send no provider request, and release
+the owner card through the existing hold expiry. Provider failures, explicit
+deferral, below-threshold confidence and refusal to apply a pick keep their
+existing separate handling. Recorded binding and nonbinding occurrences are
+looked up before collection and reused across restarts and task versions.
 
 ### Delivery approval
 

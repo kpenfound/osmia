@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/amendment"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/delivery"
@@ -144,6 +145,7 @@ func containsGate(gates []intake.Gate, id string) bool {
 
 func presentCancellation(t *testing.T, f *gateFixture) lifecycle.WorkgroupChange {
 	t.Helper()
+	seedEscalationIntent(t, f)
 	ctx := context.Background()
 	stream := fixturekit.Stream
 	groups, err := trace.EnsureWorkgroups(ctx, f.repo, []config.WorkstreamID{stream}, f.now(), serviceActor, "fixture")
@@ -151,7 +153,9 @@ func presentCancellation(t *testing.T, f *gateFixture) lifecycle.WorkgroupChange
 	_, err = f.repo.EnsureManager(ctx, stream, f.now(), serviceActor)
 	fixturekit.Must(t, err)
 	c := lifecycle.WorkgroupChange{ID: "cancel", Workgroup: groups[0].ID, Origin: stream, Host: stream, State: "presented",
-		Request: lifecycle.ChangeRequest{Key: "cancel", Kind: "cancel", Scope: "workgroup", Change: "Superseded by the owner"}}
+		Request: lifecycle.ChangeRequest{Key: "cancel", Kind: "cancel", Scope: "workgroup", Change: "Superseded by the owner"},
+		Members: []amendment.Member{{Workstream: stream, State: SketchedState, Units: map[string]string{}}},
+		Impact:  amendment.Impact{Streams: []amendment.StreamImpact{{Workstream: stream, Action: "cancel"}}}}
 	fixturekit.Must(t, f.s.lifecycle().SaveChange(ctx, f.repo, &c))
 	return c
 }

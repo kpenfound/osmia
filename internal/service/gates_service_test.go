@@ -629,6 +629,7 @@ func claimThread(t *testing.T, repo *trace.Repository, now time.Time, agent, rol
 
 func escalate(t *testing.T, f *gateFixture, role string, options ...string) coreadapter.Scope {
 	t.Helper()
+	seedEscalationIntent(t, f)
 	ctx := context.Background()
 	manager := claimThread(t, f.repo, f.now(), "manager", trace.StatusRole, "manager1", "")
 	asker := claimThread(t, f.repo, f.now(), "asker", role, "build_asker", "unit1")
@@ -820,6 +821,8 @@ func TestAConfidentJevReviewsAnEscalatedContestAgain(t *testing.T) {
 	if _, open, err := c.f.s.intake().ContestedCard(c.repo, c.stream, "resume"); err != nil || open {
 		t.Fatalf("the card of a gate Jev is deciding is shown: %v %v", open, err)
 	}
+	sources := requireEscalationState(t, *gate, "Completed unit turn", "The reviewer ends every turn without a verdict.", "units/resume/report.json", "units/resume/checks-1.json", "units/resume/review.json", "candidate")
+	requireEscalationSource(t, sources, "transition", contest.ID, contest.Revision)
 	w := newGateWorker(c.f.s, &activeProject{id: c.repo.Project(), repository: c.repo})
 	w.handle(ctx, *gate)
 

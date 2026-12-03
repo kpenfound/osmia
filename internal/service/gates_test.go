@@ -17,6 +17,7 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
+	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -114,7 +115,10 @@ type gateFixture struct {
 func newGateFixture(t *testing.T, p *gateJev) *gateFixture {
 	t.Helper()
 	cfg, repo, clock := hardPauseRepository(t, 0)
-	s := &Service{jev: gateJudge(clock.Now, p), cfg: cfg}
+	store, _, err := runtime.Open(runtime.Inputs{Config: cfg, Workstreams: map[config.ProjectID][]config.WorkstreamID{repo.Project(): {fixturekit.Stream}}})
+	fixturekit.Must(t, err)
+	t.Cleanup(func() { store.Close() })
+	s := &Service{jev: gateJudge(clock.Now, p), cfg: cfg, store: store}
 	s.options.Reconciliation.Now = clock.Now
 	active := &activeProject{id: repo.Project(), repository: repo}
 	s.projects = []*activeProject{active}

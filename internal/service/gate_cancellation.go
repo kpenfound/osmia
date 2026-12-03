@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"strings"
+	"slices"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/amendment"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/lifecycle"
@@ -61,13 +64,51 @@ func (s *Service) cancellationGate(repository *trace.Repository, stream config.W
 			{Name: cancelApproveDraft, Description: "Approve the cancellation and leave its open pull requests as drafts. Merged work stays as it is."},
 			{Name: cancelReject, Description: "Reject the cancellation: the work continues as approved."}}}
 	g.State = func(ctx context.Context) (string, []jev.Source, error) {
-		var b strings.Builder
-		intake.GateSection(&b, "Decision", fmt.Sprintf("The owner asked to cancel %s, and the impact summary below is presented for the owner's decision. Choose whether the owner approves it, and what happens to the open pull requests, or rejects it.", scope), 0)
-		intake.GateSection(&b, "Impact summary", c.Summary(), 16<<10)
-		if doc, _, err := s.loadCharter(ctx, project); err == nil {
-			intake.GateSection(&b, "Charter", doc.Content, 8<<10)
+		changes, err := readChanges(repository, stream)
+		if err != nil {
+			return "", nil, err
 		}
-		return b.String(), []jev.Source{{Kind: "workgroup-change", ID: workgroupChangeDocument(c.ID), Revision: c.Revision}}, nil
+		current := slices.IndexFunc(changes, func(now lifecycle.WorkgroupChange) bool {
+			return now.ID == c.ID && now.Revision == c.Revision && now.State == "presented" && now.Decision == nil
+		})
+		section := decisioncontext.Section{Label: "Presented cancellation and complete workgroup impact", Source: decisioncontext.Source{Kind: "workgroup-change", ID: workgroupChangeDocument(c.ID), Revision: c.Revision}, Required: true, Availability: decisioncontext.Stale, Detail: "Recover the current presented cancellation revision before deciding."}
+		var sections []decisioncontext.Section
+		if current >= 0 {
+			now := changes[current]
+			body, err := json.Marshal(struct {
+				Request lifecycle.ChangeRequest
+				Summary string
+				Members []amendment.Member
+				Impact  amendment.Impact
+				Retired []config.WorkstreamID
+			}{now.Request, now.Summary(), now.Members, now.Impact, now.Retired})
+			if err != nil {
+				return "", nil, err
+			}
+			section.Availability, section.Content = decisioncontext.Available, string(body)
+			section.Detail = "Projection of the exact presented revision: request, full summary, all member states, pull requests, unit actions and retired members. Amendment drafts/debate are inapplicable to cancellation. Merged work remains merged."
+			if len(now.Members) == 0 || len(now.Impact.Streams) != len(now.Members) {
+				section.Availability, section.Detail = decisioncontext.Missing, "Cancellation requires complete member and impact rows; recover the presented impact analysis."
+			}
+			for _, member := range now.Members {
+				if !slices.ContainsFunc(now.Impact.Streams, func(row amendment.StreamImpact) bool { return row.Workstream == member.Workstream }) {
+					section.Availability, section.Detail = decisioncontext.Missing, "Cancellation impact omits member "+string(member.Workstream)
+				}
+				if member.Retired {
+					continue
+				}
+				governing, err := s.intake().GoverningEvidence(ctx, repository, member.Workstream, false)
+				if err != nil {
+					return "", nil, err
+				}
+				for i := range governing {
+					governing[i].Label = string(member.Workstream) + ": " + governing[i].Label
+				}
+				sections = append(sections, governing...)
+			}
+		}
+		sections = append(sections, section)
+		return s.composeEscalation(repository, g, fmt.Sprintf("Decide the presented cancellation of %s and disposition of its open pull requests from the full affected workgroup impact. Approve-close closes open pull requests; approve-draft leaves them as drafts; reject continues approved work. Merged work stays merged and archived members receive no effect.", scope), sections)
 	}
 	g.Apply = func(ctx context.Context, res jev.Result) *APIError {
 		d := lifecycle.ChangeDecision{Revision: c.Revision, DecidedBy: trace.DecidedByJev, Judgment: res.Judgment}
