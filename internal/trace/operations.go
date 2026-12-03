@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -164,13 +165,15 @@ func (r *Repository) Operations(stream config.WorkstreamID) ([]OperationRecord, 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, v, err := r.loadWorkflow(stream)
+	v, err := r.readWorkflowView(stream)
 	if err != nil {
 		return nil, err
 	}
 	var records []OperationRecord
 	for _, o := range v.operations {
-		records = append(records, *o)
+		record := *o
+		record.History = slices.Clip(record.History)
+		records = append(records, record)
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].EventID < records[j].EventID })
 	return records, nil

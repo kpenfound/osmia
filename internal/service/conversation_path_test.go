@@ -109,7 +109,8 @@ func TestConversationScanAfterDrainPublishesNothing(t *testing.T) {
 	fixturekit.Must(t, err)
 	p := &conversationPath{s: &Service{options: opts}, repository: repo, drain: make(chan struct{})}
 	p.Quiesce()
-	fixturekit.Must(t, p.scan(ctx, nil))
+	_, err = p.scan(ctx, nil)
+	fixturekit.Must(t, err)
 	records, err := repo.Operations(fixturekit.Stream)
 	fixturekit.Must(t, err)
 	if len(records) != 0 {

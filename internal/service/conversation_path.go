@@ -84,32 +84,36 @@ func (p *conversationPath) Quiesce() {
 	defer p.scanning.Unlock()
 }
 
-func (p *conversationPath) scan(ctx context.Context, targets map[config.WorkgroupID]*conversationTarget) error {
+func (p *conversationPath) scan(ctx context.Context, targets map[config.WorkgroupID]*conversationTarget) (bool, error) {
 	p.scanning.Lock()
 	defer p.scanning.Unlock()
+	ok := true
 	if p.draining() {
-		return nil
+		return false, nil
 	}
 	if err := p.discover(ctx, targets); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
+		ok = false
 		p.s.log().Warn("conversation discovery failed; will retry", "project", string(p.repository.Project()), "error", err.Error())
 	}
 	for _, t := range targets {
 		if p.draining() {
-			return nil
+			return false, nil
 		}
 		if err := p.followUps(ctx, t.repository); err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
+			ok = false
 			p.s.log().Warn("follow-up scan failed; will retry", "project", string(p.repository.Project()), "error", err.Error())
 		}
 		if err := p.queue(ctx, t.repository); err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
+			ok = false
 			p.s.log().Warn("conversation queue scan failed; will retry", "project", string(p.repository.Project()), "error", err.Error())
 			continue
 		}
@@ -118,12 +122,13 @@ func (p *conversationPath) scan(ctx context.Context, targets map[config.Workgrou
 		t.gate.end()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
+			ok = false
 			p.s.log().Warn("conversation reconciliation scan failed; will retry", "project", string(p.repository.Project()), "error", err.Error())
 		}
 	}
-	return nil
+	return ok, nil
 }
 
 type conversationTarget struct {
@@ -165,6 +170,11 @@ func (p *conversationPath) run(ctx context.Context) (err error) {
 		defer ticker.Stop()
 		ticks = ticker.C
 	}
+	gate := p.s.scanGate(func() time.Duration { return followUpEvery })
+	if p.s.options.conversationTicks != nil || p.s.options.Reconciliation.Ticks != nil {
+		gate.Changes = nil
+	}
+	woken := false
 	for {
 		wake := p.s.conversationSignal.listen()
 		select {
@@ -174,15 +184,28 @@ func (p *conversationPath) run(ctx context.Context) (err error) {
 			return nil
 		default:
 		}
-		if err := p.scan(ctx, targets); err != nil {
-			return err
+		if woken || gate.Due() {
+			end := gate.Begin()
+			ok, err := p.scan(ctx, targets)
+			if err != nil {
+				return err
+			}
+			var retry time.Time
+			for _, t := range targets {
+				if at := t.controller.RetryAt(); !at.IsZero() && (retry.IsZero() || at.Before(retry)) {
+					retry = at
+				}
+			}
+			end(ok, retry)
 		}
+		woken = false
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-p.drain:
 			return nil
 		case <-wake:
+			woken = true
 		case <-ticks:
 		}
 	}

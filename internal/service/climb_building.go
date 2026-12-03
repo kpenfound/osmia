@@ -15,6 +15,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/intake"
 	kindreg "github.com/kpenfound/osmia/internal/kinds"
+	"github.com/kpenfound/osmia/internal/passgate"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -33,10 +34,12 @@ type climbWorker struct {
 	wg     sync.WaitGroup
 	mu     sync.Mutex
 	busy   map[config.WorkstreamID]bool
+	missed map[config.WorkstreamID]bool
+	gate   *passgate.Gate
 }
 
 func newClimbWorker(s *Service, active *activeProject) *climbWorker {
-	return &climbWorker{s: s, active: active, wake: make(chan struct{}, 1), busy: map[config.WorkstreamID]bool{}}
+	return &climbWorker{s: s, active: active, wake: make(chan struct{}, 1), busy: map[config.WorkstreamID]bool{}, missed: map[config.WorkstreamID]bool{}, gate: s.scanGate(nil)}
 }
 
 func (w *climbWorker) kick() {
@@ -56,20 +59,26 @@ func (w *climbWorker) run(ctx context.Context) {
 	defer w.wg.Wait()
 	ticker := time.NewTicker(climbRescan)
 	defer ticker.Stop()
+	kicked := false
 	for {
-		w.scan(ctx)
+		if kicked || w.gate.Due() {
+			end := w.gate.Begin()
+			end(w.scan(ctx), time.Time{})
+		}
+		kicked = false
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.wake:
+			kicked = true
 		case <-ticker.C:
 		}
 	}
 }
 
-func (w *climbWorker) scan(ctx context.Context) {
+func (w *climbWorker) scan(ctx context.Context) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	repository := w.active.repository
 	statuses, err := repository.Statuses()
@@ -77,7 +86,7 @@ func (w *climbWorker) scan(ctx context.Context) {
 		if ctx.Err() == nil {
 			w.s.log().Warn("cannot read the workstreams of the climb worker", "project", string(w.active.id), "error", err.Error())
 		}
-		return
+		return false
 	}
 	state, _ := w.s.effective()
 	for _, st := range statuses {
@@ -93,6 +102,7 @@ func (w *climbWorker) scan(ctx context.Context) {
 		stream := st.Workstream
 		w.mu.Lock()
 		if w.busy[stream] {
+			w.missed[stream] = true
 			w.mu.Unlock()
 			continue
 		}
@@ -100,11 +110,17 @@ func (w *climbWorker) scan(ctx context.Context) {
 		w.mu.Unlock()
 		w.wg.Add(1)
 		go func() {
+			failed := true
 			defer w.wg.Done()
 			defer func() {
 				w.mu.Lock()
 				delete(w.busy, stream)
+				missed := w.missed[stream]
+				delete(w.missed, stream)
 				w.mu.Unlock()
+				if missed || failed {
+					w.gate.Reset()
+				}
 			}()
 			machine := w.s.climbMachine(repository)
 			if err := machine.Reconcile(ctx, stream); err != nil && ctx.Err() == nil {
@@ -117,9 +133,12 @@ func (w *climbWorker) scan(ctx context.Context) {
 			}
 			if err := w.s.climbConcluder(repository).Reconcile(ctx, stream); err != nil && ctx.Err() == nil {
 				w.s.log().Warn("cannot conclude the climb", "project", string(w.active.id), "workstream", string(stream), "error", err.Error())
+				return
 			}
+			failed = false
 		}()
 	}
+	return true
 }
 
 // climbMachine returns the inner machine of the project's Hill Climb

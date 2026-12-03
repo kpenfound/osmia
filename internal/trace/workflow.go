@@ -189,18 +189,22 @@ func (log workflowLog) clone() workflowLog {
 	if log.Threads != nil {
 		threads := make(map[string]Thread, len(log.Threads))
 		for id, t := range log.Threads {
-			t.Turns = slices.Clone(t.Turns)
-			for i := range t.Turns {
-				q := &t.Turns[i]
-				q.Attempts = slices.Clone(q.Attempts)
-				q.Claim = clonePointer(q.Claim)
-				q.Response = clonePointer(q.Response)
-			}
-			threads[id] = t
+			threads[id] = t.clone()
 		}
 		log.Threads = threads
 	}
 	return log
+}
+
+func (t Thread) clone() Thread {
+	t.Turns = slices.Clone(t.Turns)
+	for i := range t.Turns {
+		q := &t.Turns[i]
+		q.Attempts = slices.Clone(q.Attempts)
+		q.Claim = clonePointer(q.Claim)
+		q.Response = clonePointer(q.Response)
+	}
+	return t
 }
 
 func (v *workflowView) clone() *workflowView {
@@ -233,6 +237,23 @@ func (r *Repository) readWorkflowView(stream config.WorkstreamID) (*workflowView
 	}
 	_, v, err := r.loadWorkflow(stream)
 	return v, err
+}
+
+func (r *Repository) readThreads(stream config.WorkstreamID) (map[string]Thread, error) {
+	if err := config.CheckWorkstreamIDs(stream); err != nil {
+		return nil, err
+	}
+	if r.stream != stream {
+		return nil, fmt.Errorf("unknown workstream %s", stream)
+	}
+	if _, err := r.workstreamManifest(stream); err != nil {
+		return nil, err
+	}
+	if c := r.workflows[stream]; c != nil {
+		return c.log.Threads, nil
+	}
+	log, _, err := r.loadWorkflow(stream)
+	return log.Threads, err
 }
 
 func (r *Repository) loadWorkflow(stream config.WorkstreamID) (workflowLog, *workflowView, error) {
@@ -626,7 +647,7 @@ func (r *Repository) Ready(stream config.WorkstreamID, now time.Time) ([]OutboxE
 }
 
 func (r *Repository) outbox(stream config.WorkstreamID, now time.Time) ([]OutboxEntry, error) {
-	_, v, err := r.loadWorkflow(stream)
+	v, err := r.readWorkflowView(stream)
 	if err != nil {
 		return nil, err
 	}
@@ -635,7 +656,9 @@ func (r *Repository) outbox(stream config.WorkstreamID, now time.Time) ([]Outbox
 		if !now.IsZero() && (e.Event.Operation != nil || e.Acknowledged || (e.Claim != nil && e.Claim.Session == r.session && e.Claim.Until.After(now))) {
 			continue
 		}
-		entries = append(entries, *e)
+		entry := *e
+		entry.History = slices.Clip(entry.History)
+		entries = append(entries, entry)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Event.ID < entries[j].Event.ID })
 	return entries, nil
@@ -743,4 +766,7 @@ func (r *Repository) WaitWorkflow(ctx context.Context, ticks <-chan time.Time) e
 
 // WakeWorkflow hints that execution capacity changed without a durable write.
 // As with commit hints, callers must discover eligible work from durable state.
-func (r *Repository) WakeWorkflow() { _ = r.wake.Notify(context.Background()) }
+func (r *Repository) WakeWorkflow() {
+	changes.Add(1)
+	_ = r.wake.Notify(context.Background())
+}

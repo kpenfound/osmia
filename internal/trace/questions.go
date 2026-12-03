@@ -115,7 +115,7 @@ func (r *Repository) QuestionActions(stream config.WorkstreamID) ([]QuestionStat
 		return nil, nil, err
 	}
 	defer target.mu.Unlock()
-	_, v, err := target.loadWorkflow(stream)
+	v, err := target.readWorkflowView(stream)
 	if err != nil {
 		return nil, nil, err
 	}
