@@ -1,6 +1,6 @@
 // Package recordspans derives the spans a trace commit closes and sends them
-// through the telemetry sink: one span per workstream state, unit state, turn
-// and check run, and the workstream's root span. It also sends the span of an
+// through the telemetry sink: one span per workstream state, unit state, turn,
+// retried failure and check run, and the workstream's root span. It also sends the span of an
 // exit the transition router decided.
 //
 // Every start and end is a time stored in the trace, and every ID is derived
@@ -65,6 +65,7 @@ func (r Recorder) Observe(d trace.CommitDetail) {
 	}
 	for _, turn := range d.Turns {
 		r.turn(d, turn)
+		r.attempts(d, turn)
 	}
 	for _, doc := range d.Documents {
 		r.check(d, doc)

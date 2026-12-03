@@ -36,6 +36,7 @@ func TestAllowListedAttributes(t *testing.T) {
 		"state": State("implementing"), "next": NextState("reviewing"), "reason": WaitReason("pool_full"), "kind": CheckKind("final"),
 		"scope": PauseScope("factory"), "source": PauseSource("owner"), "covered": Covered(3), "wait": SlotWait(1500 * time.Millisecond),
 		"cost": CostUSD(0.25), "known": CostKnown(false),
+		"attempt": Attempt(2), "superseded": SupersededBy("fallback"),
 		"operation": GenAIOperation("chat"), "provider": GenAIProvider("Anthropic"), "genai model": GenAIModel("claude-sonnet-5-5"),
 	} {
 		if !a.Valid() || !strings.HasPrefix(a.Key(), "osmia.") && !strings.HasPrefix(a.Key(), "gen_ai.") {
@@ -72,6 +73,9 @@ func TestAttributesOutsideTheAllowListAreRefused(t *testing.T) {
 		"negative count":          Covered(-1),
 		"negative limit":          PoolLimit(-1),
 		"negative cost":           CostUSD(-0.1),
+		"negative attempt":        Attempt(-1),
+		"attempt as text":         String(KeyAttempt, "2"),
+		"superseded by free text": SupersededBy("retry 1 of 2"),
 		"text in a list":          PoolRoles([]string{"mason", "free text here"}),
 		"empty list":              PoolRoles(nil),
 		"scalar key for list":     Strings(KeyRole, []string{"mason"}),

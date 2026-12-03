@@ -47,6 +47,8 @@ var (
 	KeyTrigger       = Key("trigger")
 	KeyConfidence    = Key("confidence")
 	KeyJudgment      = Key("judgment")
+	KeyAttempt       = Key("attempt")
+	KeySupersededBy  = Key("superseded_by")
 
 	KeyVerifyRuns              = Key("verify", "runs")
 	KeyVerifyPass              = Key("verify", "pass")
@@ -105,6 +107,7 @@ var allowed = map[string]kind{
 	KeyCovered: kindInt, KeySlotWaitMS: kindInt, KeyCostUSD: kindFloat, KeyCostKnown: kindBool,
 	KeyDecidedBy: kindToken, KeyDefaultState: kindToken, KeyDeviated: kindBool,
 	KeyTrigger: kindToken, KeyConfidence: kindToken, KeyJudgment: kindID,
+	KeyAttempt: kindInt, KeySupersededBy: kindToken,
 	KeyGenAIOperation: kindToken, KeyGenAIProvider: kindID, KeyGenAIModel: kindID,
 	KeyGenAIAgentName: kindID, KeyGenAIAgentID: kindID,
 
@@ -296,11 +299,18 @@ func Covered(n int) Attr { return Int(KeyCovered, int64(n)) }
 // SlotWait is how long a turn waited for its slot.
 func SlotWait(d time.Duration) Attr { return Int(KeySlotWaitMS, d.Milliseconds()) }
 
-// CostUSD is a turn's cost in US dollars, given only when the backend
-// reported it; CostKnown(false) says it did not.
+// Attempt is the number of an attempt within its turn.
+func Attempt(number int) Attr { return Int(KeyAttempt, int64(number)) }
+
+// SupersededBy says what followed a failed attempt in its turn, as an
+// enumerated word.
+func SupersededBy(how string) Attr { return String(KeySupersededBy, how) }
+
+// CostUSD is the cost of a turn or an attempt in US dollars, given only when
+// the backend reported it; CostKnown(false) says it did not.
 func CostUSD(usd float64) Attr { return Float(KeyCostUSD, usd) }
 
-// CostKnown records whether the backend reported the turn's cost.
+// CostKnown records whether the backend reported the cost.
 func CostKnown(known bool) Attr { return Bool(KeyCostKnown, known) }
 
 // GenAIOperation is the gen_ai.operation.name of a turn span, such as

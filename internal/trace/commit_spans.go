@@ -45,6 +45,9 @@ type FinishedTurn struct {
 	Role string
 	// Profile is the profile the turn's last attempt ran with.
 	Profile coreadapter.Profile
+	// Attempts lists every attempt of the turn, in order, as they are recorded
+	// with the response. It is empty for a turn recorded without attempts.
+	Attempts []TurnAttempt
 	// ClaimedAt is when a runner claimed the turn.
 	ClaimedAt time.Time
 }
@@ -146,7 +149,7 @@ func finishedTurn(t Thread, response TurnResponse) (FinishedTurn, bool) {
 		if q.Request.ID != response.RequestID || q.Request.Revision != response.RequestRevision {
 			continue
 		}
-		turn := FinishedTurn{Request: q.Request, Response: response, Role: t.Identity.Role, Profile: responseProfile(q)}
+		turn := FinishedTurn{Request: q.Request, Response: response, Role: t.Identity.Role, Profile: responseProfile(q), Attempts: q.Attempts}
 		if q.Claim != nil {
 			turn.ClaimedAt = q.Claim.At
 		}

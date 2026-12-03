@@ -235,7 +235,7 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 		}
 		unstarted := result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 && !hadSession
 		if unstarted && path == "resume" && errors.Is(runErr, coreadapter.ErrResumeUnavailable) {
-			forceReplay, reason, retry = true, "resume rejected before work; replay", ""
+			forceReplay, reason, retry = true, trace.ResumeRejectedReason, ""
 			continue
 		}
 		if !decision.Retry {

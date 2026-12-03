@@ -31,6 +31,7 @@ func TestTelemetryPageListsWhatTheCodeSends(t *testing.T) {
 		telemetry.SpanName("workstream", "state").String(),
 		telemetry.SpanName("unit", "state").String(),
 		telemetry.GenAIOperationInvokeAgent+" <role>",
+		telemetry.SpanName("turn", "attempt").String(),
 		telemetry.SpanName("check", "run").String(),
 		telemetry.SpanName("slot", string(slotspans.Held)).String(),
 		telemetry.SpanName("slot", string(slotspans.Wait)).String(),
@@ -49,6 +50,7 @@ func TestTelemetryPageListsWhatTheCodeSends(t *testing.T) {
 	documented(t, "unit cause", recordspans.UnitCauses...)
 	documented(t, "workstream cause", recordspans.CauseOwner, recordspans.CauseManager, recordspans.CauseService, recordspans.CauseAgent, recordspans.Archived, recordspans.Removed)
 	documented(t, "turn outcome", recordspans.TurnCompleted, recordspans.TurnWaiting, recordspans.TurnFailed, recordspans.TurnCancelled)
+	documented(t, "superseded by value", recordspans.SupersededByFallback, recordspans.SupersededByRetry)
 	documented(t, "verification flow outcome", recordspans.FlowFail, recordspans.FlowInconclusive)
 	documented(t, "check kind", recordspans.CheckUnit, recordspans.CheckFinal, recordspans.CheckSession)
 	documented(t, "slot outcome", slotspans.Released, slotspans.Granted, slotspans.Canceled, slotspans.Removed, slotspans.Blocked, slotspans.Abandoned, slotspans.Interrupted)
@@ -60,6 +62,23 @@ func TestTelemetryPageListsWhatTheCodeSends(t *testing.T) {
 	documented(t, "route trigger", recordspans.RouteTriggers...)
 	if !strings.Contains(telemetryDoc, "semantic conventions "+telemetry.GenAIConventionsVersion) {
 		t.Errorf("docs/telemetry.md does not name GenAI conventions %s", telemetry.GenAIConventionsVersion)
+	}
+}
+
+// A retried failure's span is listed with its parent, its times and the parts
+// its ID is derived from, and both values of osmia.superseded_by are explained.
+func TestTelemetryPageDescribesRetriedFailures(t *testing.T) {
+	for _, row := range []string{
+		"| `" + telemetry.SpanName("turn", "attempt").String() + "` | root | the attempt's recorded start to start plus duration |",
+		"| Turn attempt span | `osmia.span.workstream` | workstream ID, `turn-attempt`, ID of the turn's response record, its revision, attempt number |",
+		"| `" + telemetry.KeyAttempt + "` | the number of the attempt within its turn",
+		"| `" + telemetry.KeySupersededBy + "` | `" + recordspans.SupersededByFallback + "`, `" + recordspans.SupersededByRetry + "` |",
+		"| `" + recordspans.SupersededByFallback + "` | another profile |",
+		"| `" + recordspans.SupersededByRetry + "` | the same profile |",
+	} {
+		if !strings.Contains(telemetryDoc, "\n"+row) {
+			t.Errorf("docs/telemetry.md has no row %s", row)
+		}
 	}
 }
 
