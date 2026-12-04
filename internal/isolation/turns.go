@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/redact"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -83,8 +84,9 @@ type Turns struct {
 	// Chain returns the fallback profiles that follow a profile, for a client
 	// told which profiles it may fall back to. Nil names none.
 	Chain func(profile string) []string
-	// Capture may snapshot selected output through the service before cleanup.
-	// It runs even on execution errors, but never grants an agent VCS access.
+	// Capture snapshots selected output before cleanup, including execution errors.
+	// Unstarted admission refusals release their views without capture.
+	// Capture never grants an agent VCS access.
 	Capture func(context.Context, coreadapter.Scope, *FileView, coreadapter.SessionResult) error
 }
 
@@ -358,7 +360,9 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 		result.Records = records
 	}
 	if run.View != nil {
-		if r.Capture != nil {
+		var blocked *admission.Blocked
+		unstarted := errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0
+		if r.Capture != nil && !unstarted {
 			err = errors.Join(err, r.Capture(context.WithoutCancel(ctx), input.Scope, run.View, result))
 		}
 		if run.View != view {

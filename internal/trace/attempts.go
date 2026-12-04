@@ -108,7 +108,7 @@ func validateAttempts(q QueuedTurn) error {
 		if q.Claim == nil || a.Number != i+1 || a.At.Before(q.Claim.At) || a.At.IsZero() ||
 			!present(a.Profile.Name) || !present(a.Profile.Backend) ||
 			(a.Path != "resume" && a.Path != "replay") || !present(a.Reason) ||
-			a.SourceSequence >= q.Sequence || a.ReplayFrom > a.SourceSequence || a.Omitted < 0 ||
+			a.SourceSequence == q.Sequence || a.ReplayFrom == q.Sequence || a.Omitted < 0 ||
 			(a.Path == "resume" && !coreadapter.ValidSession(a.SourceSession)) ||
 			(i < len(q.Attempts)-1 && a.Result == nil && a.Admission == nil) ||
 			(a.Result == nil && (a.Failure != "" || a.FailureClass != "")) ||
@@ -126,6 +126,24 @@ func validateAttempts(q QueuedTurn) error {
 		last := q.Attempts[len(q.Attempts)-1]
 		if last.Result == nil || !equalJSON(*last.Result, q.Response.Result) || last.Failure != q.Response.Failure || last.FailureClass != q.Response.FailureClass {
 			return fmt.Errorf("response differs from final attempt")
+		}
+	}
+	return nil
+}
+
+func validateAttemptHistory(t Thread, q QueuedTurn) error {
+	for _, a := range q.Attempts {
+		for _, sequence := range []uint64{a.SourceSequence, a.ReplayFrom} {
+			if sequence == 0 {
+				continue
+			}
+			if sequence > uint64(len(t.Turns)) {
+				return fmt.Errorf("attempt history does not precede execution")
+			}
+			prior := t.Turns[sequence-1]
+			if prior.Response == nil || prior.CompletedAt.IsZero() || prior.historyOrder() >= q.historyOrder() {
+				return fmt.Errorf("attempt history does not precede execution")
+			}
 		}
 	}
 	return nil

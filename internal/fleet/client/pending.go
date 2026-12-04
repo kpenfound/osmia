@@ -30,6 +30,7 @@ const (
 // finished view and the result to send, until the server has answered for
 // both. A restarted client reads the records and sends what is left.
 type record struct {
+	ID         string `json:"id,omitempty"`
 	Turn       string `json:"turn"`
 	Project    string `json:"project"`
 	Workstream string `json:"workstream"`
@@ -51,7 +52,9 @@ type record struct {
 	next   time.Time
 }
 
-func (c *Client) turnDir(turn string) string { return filepath.Join(c.dir, "turns", turn) }
+func (r *record) key() string { return cmpOr(r.ID, r.Turn) }
+
+func (c *Client) turnDir(id string) string { return filepath.Join(c.dir, "turns", id) }
 
 func writeFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -69,7 +72,7 @@ func (c *Client) saveRecord(r *record) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(c.turnDir(r.Turn), "meta.json"), data)
+	return writeFile(filepath.Join(c.turnDir(r.key()), "meta.json"), data)
 }
 
 func (c *Client) saveResult(r *record, res api.TurnResult) error {
@@ -77,7 +80,7 @@ func (c *Client) saveResult(r *record, res api.TurnResult) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(c.turnDir(r.Turn), "result.json"), data); err != nil {
+	if err := writeFile(filepath.Join(c.turnDir(r.key()), "result.json"), data); err != nil {
 		return err
 	}
 	r.result = &res
@@ -102,7 +105,7 @@ func (c *Client) loadPending() error {
 			continue
 		}
 		r := new(record)
-		if json.Unmarshal(data, r) != nil || r.Turn != entry.Name() {
+		if json.Unmarshal(data, r) != nil || !plainName.MatchString(r.Turn) || r.key() != entry.Name() {
 			c.log.Warn("ignoring an unreadable turn record", "directory", dir)
 			continue
 		}
@@ -128,7 +131,7 @@ func (c *Client) loadPending() error {
 			return err
 		}
 		c.log.Info("a turn from an earlier run is waiting to be sent", "turn", r.Turn)
-		c.pending[r.Turn] = r
+		c.pending[r.key()] = r
 	}
 	return nil
 }
@@ -229,7 +232,9 @@ func (c *Client) sendNow(ctx context.Context, r *record) error {
 			return errors.New("not connected to the server")
 		}
 		var out api.TurnResultResponse
-		if err := c.post(ctx, api.ClientRoute(lease, "turns/"+r.Turn+"/result"), r.result, &out, resultTimeout); err != nil {
+		result := *r.result
+		result.Token = token
+		if err := c.post(ctx, api.ClientRoute(lease, "turns/"+r.Turn+"/result"), result, &out, resultTimeout); err != nil {
 			return fmt.Errorf("send the result: %w", err)
 		}
 		if !definitive(out.Answer) {
@@ -244,11 +249,11 @@ func (c *Client) sendNow(ctx context.Context, r *record) error {
 			return err
 		}
 	}
-	if err := os.RemoveAll(c.turnDir(r.Turn)); err != nil {
+	if err := os.RemoveAll(c.turnDir(r.key())); err != nil {
 		return err
 	}
 	c.mu.Lock()
-	delete(c.pending, r.Turn)
+	delete(c.pending, r.key())
 	c.mu.Unlock()
 	c.changed()
 	return nil

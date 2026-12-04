@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/isolation"
@@ -26,9 +28,10 @@ const (
 
 // turn is a turn this client runs.
 type turn struct {
-	offer  api.TurnOffer
-	ctx    context.Context
-	cancel context.CancelCauseFunc
+	recordID string
+	offer    api.TurnOffer
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
 
 	mu     sync.Mutex
 	phase  string
@@ -114,7 +117,7 @@ func (c *Client) handleOffer(offer api.TurnOffer) {
 	}
 	var t *turn
 	if reason == "" {
-		t = &turn{offer: offer, token: offer.ToolToken, phase: "starting"}
+		t = &turn{recordID: "attempt-" + rand.Text(), offer: offer, token: offer.ToolToken, phase: "starting"}
 		t.ctx, t.cancel = context.WithCancelCause(c.rootCtx)
 		c.running[offer.Turn] = t
 	}
@@ -159,13 +162,16 @@ func (c *Client) drop(t *turn) {
 // server has answered for them.
 func (c *Client) runTurn(t *turn) {
 	offer := t.offer
-	r := &record{Turn: offer.Turn, Project: offer.Project, Workstream: offer.Workstream, Thread: offer.Thread, Role: offer.Role, ReturnView: offer.ReturnView, Token: offer.ToolToken, State: stateRunning}
+	r := &record{ID: t.recordID, Turn: offer.Turn, Project: offer.Project, Workstream: offer.Workstream, Thread: offer.Thread, Role: offer.Role, ReturnView: offer.ReturnView, Token: offer.ToolToken, State: stateRunning}
 	if err := c.saveRecord(r); err != nil {
 		c.log.Error("cannot keep a record of the turn", "turn", offer.Turn, "error", err)
 	}
 	res, viewDir := c.execute(t)
 	r.mu.Lock()
 	r.ViewDir, r.State, r.Token = viewDir, stateFinished, t.uploadToken()
+	if res.Admission != nil {
+		r.ReturnView = false
+	}
 	r.mu.Unlock()
 	if err := c.saveResult(r, res); err != nil {
 		c.log.Error("cannot keep the turn's result on disk", "turn", offer.Turn, "error", err)
@@ -175,7 +181,7 @@ func (c *Client) runTurn(t *turn) {
 		c.log.Error("cannot keep a record of the turn", "turn", offer.Turn, "error", err)
 	}
 	c.mu.Lock()
-	c.pending[offer.Turn] = r
+	c.pending[r.key()] = r
 	delete(c.running, offer.Turn)
 	c.mu.Unlock()
 	t.cancel(nil)
@@ -197,7 +203,7 @@ func (c *Client) execute(t *turn) (api.TurnResult, string) {
 	offer := t.offer
 	started := c.now().UTC()
 	t.setPhase("fetching the files")
-	views := filepath.Join(c.turnDir(offer.Turn), "views")
+	views := filepath.Join(c.turnDir(t.recordID), "views")
 	view, err := c.buildView(t.ctx, offer, t.uploadToken(), views)
 	if err != nil {
 		c.log.Error("cannot build the turn's view", "turn", offer.Turn, "error", err)
@@ -212,6 +218,12 @@ func (c *Client) execute(t *turn) (api.TurnResult, string) {
 	t.setFiles(files)
 	t.setPhase("running the session")
 	res, err := c.session(t, view)
+	var blocked *admission.Blocked
+	if errors.As(err, &blocked) {
+		observed := blocked.Assessment.Normalize(c.now())
+		_ = view.Release(context.WithoutCancel(t.ctx))
+		return api.TurnResult{Admission: &observed, Token: t.uploadToken()}, ""
+	}
 	if err != nil {
 		res.IsError = true
 		if res.FinalResponse == "" {
@@ -259,14 +271,37 @@ func (c *Client) session(t *turn, view *isolation.FileView) (coreadapter.Session
 	}
 	isolated := coreadapter.Isolation{Workspace: view.Workspace(), Capabilities: offer.Capabilities, Environment: env, DenyVCS: true, DenyInheritedEnvironment: true, DenyDeliveryCredentials: true}
 	prepared := coreadapter.PreparedTurn{Execution: execution, Scope: coreadapter.Scope{Project: offer.Project, Workstream: offer.Workstream, Unit: offer.Unit, Thread: offer.Thread, Turn: offer.Turn, Role: offer.Role},
+		Task:    offer.Task,
 		Profile: offer.Settings, Sandbox: coreadapter.SandboxLease{Verified: isolated}, MCP: endpoints, SessionDirectory: sessionDir,
 		SystemPrompt: offer.SystemPrompt, Prompt: offer.Prompt, History: offer.History, AllowedOutcomes: offer.AllowedOutcomes}
 	if offer.ResumeID != "" {
 		prepared.Resume = &coreadapter.BackendSession{Backend: offer.Settings.Backend, ID: offer.ResumeID}
 	}
+	if offer.FinalAdmission {
+		prepared.BeforeStart = func(ctx context.Context, ref admission.Reference) error {
+			return c.refreshStart(ctx, t, ref)
+		}
+	}
 	res, err := (&coreadapter.TurnRunner{Executor: coreadapter.CoreExecutor{Required: isolated, Runner: c.engine}}).Run(t.ctx, prepared)
 	res.SessionDirectory = sessionDir
 	return res, err
+}
+
+func (c *Client) refreshStart(ctx context.Context, t *turn, ref admission.Reference) error {
+	var answer api.ClaimResponse
+	lease := c.currentLease()
+	err := c.post(ctx, api.ClientRoute(lease, "turns/"+t.offer.Turn+"/claim"), api.ClaimRequest{Start: &ref, Token: t.uploadToken()}, &answer, callTimeout)
+	if err == nil && answer.Admission != nil {
+		return &admission.Blocked{Assessment: answer.Admission.Normalize(c.now())}
+	}
+	if err == nil && answer.Answer == api.ClaimTaken {
+		return nil
+	}
+	explanation := "the service could not authorize this invocation"
+	if err != nil {
+		explanation = err.Error()
+	}
+	return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: explanation}.Normalize(c.now())}
 }
 
 // dagger gives a turn that runs Dagger this machine's own setting: Dagger Cloud

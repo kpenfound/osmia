@@ -40,6 +40,16 @@ func (r Runner) refresh(ctx context.Context, req trace.TurnRequest) error {
 	return r.assessment(ctx, req).Check(r.Now())
 }
 
+// StartRefresh supplies service admission for a persisted request after transport recovery.
+func (r Runner) StartRefresh(req trace.TurnRequest) admission.Refresh {
+	return func(ctx context.Context, ref admission.Reference) error {
+		if ref != req.Task {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: "logical delivery reference differs from the request"}.Normalize(r.Now())}
+		}
+		return r.refresh(ctx, req)
+	}
+}
+
 func (r Runner) settleAdmission(ctx context.Context, q trace.QueuedTurn, observed admission.Assessment) (trace.QueuedTurn, error) {
 	token := ""
 	if q.Claim != nil {

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/activity"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -157,7 +158,7 @@ func New(d Dispatcher) *Dispatcher {
 
 // Hooks are the fleet hooks that connect the protocol to turn dispatch.
 func (d *Dispatcher) Hooks() fleet.Hooks {
-	return fleet.Hooks{Progress: d.progress, Reattach: d.reattach, Result: d.result, LeaseEnded: d.leaseEnded}
+	return fleet.Hooks{BeforeStart: d.beforeStart, Progress: d.progress, Reattach: d.reattach, Result: d.result, LeaseEnded: d.leaseEnded}
 }
 
 // Bind supplies what a project's turns need to finish without their
@@ -182,19 +183,23 @@ func (d *Dispatcher) Remote(node fleet.Identity) isolation.Client {
 }
 
 type turnRecord struct {
-	Turn       string    `json:"turn"`
-	Project    string    `json:"project"`
-	Workstream string    `json:"workstream"`
-	Unit       string    `json:"unit,omitempty"`
-	Thread     string    `json:"thread"`
-	Agent      string    `json:"agent"`
-	Role       string    `json:"role"`
-	Node       string    `json:"node"`
-	Name       string    `json:"name,omitempty"`
-	TokenSum   string    `json:"token_sum"`
-	ReturnView bool      `json:"return_view,omitempty"`
-	Directory  string    `json:"session_directory,omitempty"`
-	At         time.Time `json:"at"`
+	Task       admission.Reference `json:"task"`
+	ClaimToken string              `json:"claim_token,omitempty"`
+	Attempt    int                 `json:"attempt,omitempty"`
+	Invoked    bool                `json:"invoked,omitempty"`
+	Turn       string              `json:"turn"`
+	Project    string              `json:"project"`
+	Workstream string              `json:"workstream"`
+	Unit       string              `json:"unit,omitempty"`
+	Thread     string              `json:"thread"`
+	Agent      string              `json:"agent"`
+	Role       string              `json:"role"`
+	Node       string              `json:"node"`
+	Name       string              `json:"name,omitempty"`
+	TokenSum   string              `json:"token_sum"`
+	ReturnView bool                `json:"return_view,omitempty"`
+	Directory  string              `json:"session_directory,omitempty"`
+	At         time.Time           `json:"at"`
 	// Capabilities and Skills are what the turn's tools were granted and whether
 	// it was given skills, which hosting them again after a restart needs.
 	Capabilities coreadapter.Capabilities `json:"capabilities"`
@@ -203,6 +208,13 @@ type turnRecord struct {
 
 func (r turnRecord) scope() coreadapter.Scope {
 	return coreadapter.Scope{Project: r.Project, Workstream: r.Workstream, Unit: r.Unit, Thread: r.Thread, Turn: r.Turn, Role: r.Role}
+}
+
+func (r turnRecord) viewPrefix() string {
+	if r.ClaimToken == "" {
+		return "turn-"
+	}
+	return fmt.Sprintf("turn-%s-%d-", filetransport.TokenSum(r.ClaimToken), r.Attempt)
 }
 
 func (d *Dispatcher) recordPath(turn string) string {
@@ -226,18 +238,25 @@ func (d *Dispatcher) resultPath(turn string) string {
 
 // saveResult stores a turn's complete result, flushed to disk, so that a
 // result the service answered as accepted survives a restart.
-func (d *Dispatcher) saveResult(turn string, res api.TurnResult) error {
+func (d *Dispatcher) saveResult(rec turnRecord, res api.TurnResult) error {
 	if d.Directory == "" {
 		return errors.New("the service has no directory to keep a returned result in")
 	}
-	data, err := json.Marshal(res)
+	data, err := json.Marshal(storedResult{TurnResult: res, ClaimToken: rec.ClaimToken, Attempt: rec.Attempt})
 	if err != nil {
 		return err
 	}
-	return writeDurable(d.resultPath(turn), data)
+	return writeDurable(d.resultPath(rec.Turn), data)
 }
 
-func (d *Dispatcher) loadResult(turn string) (api.TurnResult, bool) {
+type storedResult struct {
+	api.TurnResult
+	ClaimToken string `json:"claim_token,omitempty"`
+	Attempt    int    `json:"attempt,omitempty"`
+}
+
+func (d *Dispatcher) loadResult(rec turnRecord) (api.TurnResult, bool) {
+	turn := rec.Turn
 	if d.Directory == "" || turn == "" || strings.ContainsAny(turn, "/\\") {
 		return api.TurnResult{}, false
 	}
@@ -245,11 +264,14 @@ func (d *Dispatcher) loadResult(turn string) (api.TurnResult, bool) {
 	if err != nil {
 		return api.TurnResult{}, false
 	}
-	var res api.TurnResult
+	var res storedResult
 	if json.Unmarshal(data, &res) != nil {
 		return api.TurnResult{}, false
 	}
-	return res, true
+	if res.ClaimToken != rec.ClaimToken || res.Attempt != rec.Attempt {
+		return api.TurnResult{}, false
+	}
+	return res.TurnResult, true
 }
 
 // writeDurable writes data to path through a temporary file that is flushed
@@ -307,8 +329,9 @@ func (d *Dispatcher) loadRecord(turn string) (turnRecord, bool) {
 }
 
 type turnState struct {
-	d   *Dispatcher
-	rec turnRecord
+	d       *Dispatcher
+	rec     turnRecord
+	refresh admission.Refresh
 
 	mu          sync.Mutex
 	viewReady   chan struct{}
@@ -434,7 +457,7 @@ func (st *turnState) store(staging string) (string, error) {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", err
 	}
-	dir, err := os.MkdirTemp(parent, "turn-")
+	dir, err := os.MkdirTemp(parent, st.rec.viewPrefix())
 	if err != nil {
 		return "", err
 	}
@@ -467,7 +490,7 @@ func (st *turnState) takeResult(ctx context.Context, res api.TurnResult) (api.Vi
 		st.mu.Unlock()
 		return "", &api.APIError{Code: api.Malformed, Message: err.Error()}
 	}
-	if err := st.d.saveResult(st.rec.Turn, res); err != nil {
+	if err := st.d.saveResult(st.rec, res); err != nil {
 		st.mu.Unlock()
 		return "", err
 	}
@@ -608,6 +631,19 @@ func (d *Dispatcher) result(ctx context.Context, client fleet.Client, turn strin
 	if st.rec.Node != client.Identity.ID {
 		return "", &api.APIError{Code: api.Forbidden, Message: "the turn was offered to another client"}
 	}
+	st.mu.Lock()
+	wrongToken := res.Token != "" && filetransport.TokenSum(res.Token) != st.rec.TokenSum
+	st.mu.Unlock()
+	if wrongToken {
+		return api.ViewSuperseded, nil
+	}
+	st.mu.Lock()
+	unstarted := st.rec.ClaimToken != "" && !st.rec.Invoked
+	st.mu.Unlock()
+	if unstarted && res.Admission == nil && res.Result.Session.ID == "" && res.Result.Records == 0 && res.Result.FinalResponse == "" && res.Result.Outcome == nil && res.Result.Usage.Turns == 0 && res.Result.Usage.CostUSD == 0 {
+		observed := admission.Assessment{Disposition: admission.Unknown, Explanation: "client returned before final-start authorization"}.Normalize(d.Now())
+		res.Result, res.SessionFiles, res.Admission = coreadapter.SessionResult{}, nil, &observed
+	}
 	return st.takeResult(ctx, res)
 }
 
@@ -633,7 +669,7 @@ func (d *Dispatcher) upload(ctx context.Context, turn, staging string) (api.View
 
 func (d *Dispatcher) maybeFinish(ctx context.Context, st *turnState) {
 	st.mu.Lock()
-	if !st.adopted || st.finished || !st.resultTaken || st.rec.ReturnView && !st.viewTaken {
+	if !st.adopted || st.finished || !st.resultTaken || st.result.Admission == nil && st.rec.ReturnView && !st.viewTaken {
 		st.mu.Unlock()
 		return
 	}
@@ -649,7 +685,10 @@ func (d *Dispatcher) maybeFinish(ctx context.Context, st *turnState) {
 	result := res.Result
 	result.Client = st.rec.Node
 	var runErr error
-	if dir != "" {
+	if res.Admission != nil {
+		runErr = &admission.Blocked{Assessment: *res.Admission}
+	}
+	if dir != "" && res.Admission == nil {
 		view, err := isolation.AdoptView(dir, coreadapter.ReadWrite)
 		if err == nil {
 			if b.Capture != nil {
@@ -660,7 +699,8 @@ func (d *Dispatcher) maybeFinish(ctx context.Context, st *turnState) {
 		runErr = err
 	}
 	_, err := b.Runner.Adopt(ctx, config.WorkstreamID(st.rec.Workstream), st.rec.Agent, st.rec.Turn, result, runErr)
-	if err != nil {
+	var blocked *admission.Blocked
+	if err != nil && !errors.As(err, &blocked) {
 		ghlog.Logger(ctx).Warn("cannot record the result of a turn that reattached after a restart", "turn", st.rec.Turn, "error", err.Error())
 	}
 }
@@ -719,11 +759,14 @@ func (d *Dispatcher) HoldFromTrace(project config.ProjectID, repo *trace.Reposit
 					continue
 				}
 				rec, ok := d.loadRecord(q.Request.TurnID)
-				if !ok || rec.Project != string(project) || rec.Workstream != string(stream) {
+				if !ok || rec.Project != string(project) || rec.Workstream != string(stream) || rec.ClaimToken != "" && (rec.ClaimToken != q.Claim.Token || rec.Attempt != len(q.Attempts)) {
 					continue
 				}
 				rec.Agent = th.Identity.ID
 				st := newState(d, rec)
+				if b, ok := d.binding(project); ok {
+					st.refresh = b.Runner.StartRefresh(q.Request)
+				}
 				st.adopted, st.deadline = true, d.Now().Add(d.Hold)
 				d.restoreView(st)
 				d.restoreResult(st)
@@ -747,7 +790,7 @@ func (d *Dispatcher) restoreView(st *turnState) {
 	}
 	parent := filepath.Join(d.Views, st.rec.Project, st.rec.Workstream, st.rec.Thread, st.rec.Turn)
 	ready, err := os.ReadFile(filepath.Join(parent, "ready"))
-	if err != nil || !strings.HasPrefix(string(ready), "turn-") || string(ready) != filepath.Base(string(ready)) {
+	if err != nil || !strings.HasPrefix(string(ready), st.rec.viewPrefix()) || string(ready) != filepath.Base(string(ready)) {
 		return
 	}
 	dir := filepath.Join(parent, string(ready))
@@ -763,7 +806,7 @@ func (d *Dispatcher) restoreView(st *turnState) {
 // A turn that has its result and its view finishes and records its original
 // outcome once; one that still lacks its view waits for it.
 func (d *Dispatcher) restoreResult(st *turnState) {
-	res, ok := d.loadResult(st.rec.Turn)
+	res, ok := d.loadResult(st.rec)
 	if !ok {
 		return
 	}
@@ -798,6 +841,19 @@ func (d *Dispatcher) Sweep() []Expired {
 			d.mu.Unlock()
 		}
 		expired := st.adopted && !st.finished && d.expiredLocked(st)
+		if expired && st.rec.ClaimToken != "" && !st.rec.Invoked && !st.resultTaken {
+			observed := admission.Assessment{Disposition: admission.Unknown, Explanation: "client did not reattach before final-start authorization"}.Normalize(d.Now())
+			res := api.TurnResult{Admission: &observed}
+			if err := d.saveResult(st.rec, res); err != nil {
+				st.mu.Unlock()
+				continue
+			}
+			st.result, st.resultTaken = &res, true
+			close(st.resultReady)
+			st.mu.Unlock()
+			d.maybeFinish(context.Background(), st)
+			continue
+		}
 		if expired {
 			st.finished = true
 		}

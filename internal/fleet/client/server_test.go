@@ -266,6 +266,11 @@ func (s *server) clientRoute(w http.ResponseWriter, r *http.Request) {
 		case "claim":
 			var req api.ClaimRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Start != nil {
+				got, err := reg.RefreshStart(r.Context(), lease, node, turn, req)
+				answer(w, got, err)
+				return
+			}
 			got, err := reg.Claim(lease, node, turn, req)
 			answer(w, api.ClaimResponse{Answer: got}, err)
 		case "result":

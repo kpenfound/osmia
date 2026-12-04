@@ -226,6 +226,7 @@ func (r *Repository) settleTurnAdmission(ctx context.Context, stream config.Work
 			return q, fmt.Errorf("admission settlement precedes request")
 		}
 		q.Admission = &admission.Settlement{Assessment: observed, At: at}
+		q.HistoryOrder = t.nextHistoryOrder()
 		if observed.Disposition == admission.Obsolete {
 			q.CompletedAt = at
 		}
@@ -242,7 +243,10 @@ func (r *Repository) settleTurnAdmission(ctx context.Context, stream config.Work
 
 func threadStatus(t Thread) string {
 	status := "idle"
-	for _, q := range t.Turns {
+	for _, q := range t.orderedTurns() {
+		if q.Request.TurnID == t.Active && t.Active != "" {
+			return q.Status()
+		}
 		if q.Claim != nil || q.Admission != nil {
 			status = q.Status()
 		}

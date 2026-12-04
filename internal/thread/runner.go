@@ -145,8 +145,9 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 	req := q.Request
 	prepared.Task = req.Task
 	beforeStart := prepared.BeforeStart
+	refresh := r.StartRefresh(req)
 	prepared.BeforeStart = func(ctx context.Context, ref admission.Reference) error {
-		if err := r.refresh(ctx, req); err != nil {
+		if err := refresh(ctx, ref); err != nil {
 			return err
 		}
 		if beforeStart != nil {
@@ -239,6 +240,13 @@ func (r Runner) Adopt(ctx context.Context, stream config.WorkstreamID, agent, tu
 	q, err := r.Store.ReclaimTurn(ctx, stream, agent, turn)
 	if err != nil {
 		return q, err
+	}
+	var blocked *admission.Blocked
+	if errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 {
+		if n := len(q.Attempts); n > 0 {
+			q.Attempts[n-1].Admission = &admission.Settlement{Assessment: blocked.Assessment.Normalize(r.Now()), At: r.Now()}
+		}
+		return r.settleAdmission(ctx, q, blocked.Assessment)
 	}
 	t, err := r.Store.Thread(stream, agent)
 	if err != nil {

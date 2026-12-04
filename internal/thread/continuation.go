@@ -27,26 +27,12 @@ func ResumeFallbackAllowed(ctx context.Context) bool {
 }
 
 func source(t trace.Thread, before uint64, resumableRoles func(string) bool) (profile coreadapter.Profile, session coreadapter.BackendSession, boundary uint64, stopped, clean bool) {
-	for _, q := range t.Turns {
-		if q.Sequence >= before {
-			break
-		}
-		if q.Sequence < t.Epoch {
-			continue
-		}
-		if q.Admission != nil {
-			continue
-		}
-		cancelledBeforeSession := !q.CompletedAt.IsZero() && q.Response != nil && q.Response.Result.Cancelled && !coreadapter.ValidSession(q.Response.Result.Session)
+	for _, q := range t.CompletedBefore(before) {
+		cancelledBeforeSession := q.Response.Result.Cancelled && !coreadapter.ValidSession(q.Response.Result.Session)
 		if cancelledBeforeSession && (q.Response.Stop != nil || resumableRoles != nil && resumableRoles(t.Identity.Role)) {
 			continue
 		}
 		boundary = q.Sequence
-		responded := q.Response != nil && !q.CompletedAt.IsZero()
-		if !responded {
-			stopped, clean = false, false
-			continue
-		}
 		res := q.Response
 		profile = q.Request.Profile
 		if len(q.Attempts) > 0 {

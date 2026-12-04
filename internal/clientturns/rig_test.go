@@ -457,6 +457,16 @@ func writeIn(root, name string, data []byte) error {
 
 func (c *fakeClient) claim(offer api.TurnOffer, files map[string]string) {
 	c.r.t.Helper()
+	c.prepare(offer, files)
+	answer, err := c.r.fleet.RefreshStart(context.Background(), c.lease, c.node, offer.Turn, api.ClaimRequest{Start: &offer.Task, Token: offer.ToolToken})
+	must(c.r.t, err)
+	if answer.Answer != api.ClaimTaken {
+		c.r.t.Fatalf("final admission: %+v", answer)
+	}
+}
+
+func (c *fakeClient) prepare(offer api.TurnOffer, files map[string]string) {
+	c.r.t.Helper()
 	resp, err := c.r.fleet.Claim(c.lease, c.node, offer.Turn, api.ClaimRequest{Accept: true})
 	must(c.r.t, err)
 	if resp != api.ClaimTaken {

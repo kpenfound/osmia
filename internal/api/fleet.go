@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -11,7 +12,7 @@ import (
 // ClientProtocolVersion is the version of the client protocol. The server and
 // `osmia client` both compile it in, and the server refuses a client that
 // speaks another.
-const ClientProtocolVersion = 1
+const ClientProtocolVersion = 2
 
 // The client protocol codes beyond the common ones.
 const (
@@ -252,14 +253,18 @@ type TurnView struct {
 // settings (with no Dagger Cloud token variable) and the public environment.
 // A client uses its own provider login and its own Dagger setting.
 type TurnOffer struct {
-	Turn       string   `json:"turn"`
-	Project    string   `json:"project,omitempty"`
-	Workstream string   `json:"workstream,omitempty"`
-	Unit       string   `json:"unit,omitempty"`
-	Thread     string   `json:"thread,omitempty"`
-	Role       string   `json:"role"`
-	Profile    string   `json:"profile"`
-	Fallbacks  []string `json:"fallbacks,omitempty"`
+	// Task is the opaque logical delivery whose authority the service refreshes.
+	Task admission.Reference `json:"task"`
+	// FinalAdmission requires a service decision after client preparation.
+	FinalAdmission bool     `json:"final_admission,omitempty"`
+	Turn           string   `json:"turn"`
+	Project        string   `json:"project,omitempty"`
+	Workstream     string   `json:"workstream,omitempty"`
+	Unit           string   `json:"unit,omitempty"`
+	Thread         string   `json:"thread,omitempty"`
+	Role           string   `json:"role"`
+	Profile        string   `json:"profile"`
+	Fallbacks      []string `json:"fallbacks,omitempty"`
 	// Settings is the main profile as the server resolved it for this turn.
 	Settings        coreadapter.Profile           `json:"settings"`
 	ResumeID        string                        `json:"resume_id,omitempty"`
@@ -367,11 +372,13 @@ type PollResponse struct {
 	Messages []Message `json:"messages"`
 }
 
-// ClaimRequest answers a turn offer: the client takes the turn, or declines it
-// with a reason.
+// ClaimRequest accepts or declines an offer, or refreshes an accepted turn's
+// authority immediately before invocation using Start and its current token.
 type ClaimRequest struct {
-	Accept bool   `json:"accept"`
-	Reason string `json:"reason,omitempty"`
+	Accept bool                 `json:"accept"`
+	Reason string               `json:"reason,omitempty"`
+	Start  *admission.Reference `json:"start,omitempty"`
+	Token  string               `json:"token,omitempty"`
 }
 
 // The answers to a claim.
@@ -387,12 +394,16 @@ const (
 
 // ClaimResponse is the server's answer to a claim.
 type ClaimResponse struct {
-	Answer string `json:"answer" enum:"taken,gone,released"`
+	Answer    string                `json:"answer" enum:"taken,gone,released"`
+	Admission *admission.Assessment `json:"admission,omitempty"`
 }
 
 // TurnResult is what a client returns when a turn ends: the session's result
 // with everything the server reads from the session directory afterwards.
 type TurnResult struct {
+	// Admission settles an unstarted invocation without a model response.
+	Admission    *admission.Assessment     `json:"admission,omitempty"`
+	Token        string                    `json:"token,omitempty"`
 	Result       coreadapter.SessionResult `json:"result"`
 	SessionFiles []SessionFile             `json:"session_files,omitempty"`
 }

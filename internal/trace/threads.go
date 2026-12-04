@@ -1,6 +1,7 @@
 package trace
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,19 +50,70 @@ func (t Thread) Parked() bool {
 }
 
 type QueuedTurn struct {
-	Admission   *admission.Settlement `json:"admission,omitempty"`
-	Attempts    []TurnAttempt         `json:"attempts,omitempty"`
-	Sequence    uint64                `json:"sequence"`
-	Request     TurnRequest           `json:"request"`
-	Claim       *TurnClaim            `json:"claim,omitempty"`
-	Response    *TurnResponse         `json:"response,omitempty"`
-	CompletedAt time.Time             `json:"completed_at,omitempty"`
+	// HistoryOrder orders claims and admission settlements independently of queue
+	// position. Zero uses Sequence for traces without an explicit order.
+	HistoryOrder uint64                `json:"history_order,omitempty"`
+	Admission    *admission.Settlement `json:"admission,omitempty"`
+	Attempts     []TurnAttempt         `json:"attempts,omitempty"`
+	Sequence     uint64                `json:"sequence"`
+	Request      TurnRequest           `json:"request"`
+	Claim        *TurnClaim            `json:"claim,omitempty"`
+	Response     *TurnResponse         `json:"response,omitempty"`
+	CompletedAt  time.Time             `json:"completed_at,omitempty"`
 }
 type TurnClaim struct {
 	Token            string    `json:"token"`
 	ServiceSession   string    `json:"service_session"`
 	SessionDirectory string    `json:"session_directory"`
 	At               time.Time `json:"at"`
+}
+
+func (q QueuedTurn) historyOrder() uint64 {
+	if q.HistoryOrder != 0 {
+		return q.HistoryOrder
+	}
+	return q.Sequence
+}
+
+func (t Thread) orderedTurns() []QueuedTurn {
+	turns := slices.Clone(t.Turns)
+	slices.SortFunc(turns, func(a, b QueuedTurn) int { return cmp.Compare(a.historyOrder(), b.historyOrder()) })
+	return turns
+}
+
+func (t Thread) nextHistoryOrder() uint64 {
+	order := uint64(len(t.Turns))
+	for _, q := range t.Turns {
+		order = max(order, q.historyOrder())
+	}
+	return order + 1
+}
+
+// CompletedBefore returns completed turns in owned history order within the
+// current epoch. A claimed or completed sequence bounds the history at that
+// turn; an unclaimed or deferred request observes all completed history.
+func (t Thread) CompletedBefore(sequence uint64) []QueuedTurn {
+	before := t.nextHistoryOrder()
+	for _, q := range t.Turns {
+		if q.Sequence == sequence && q.Admission == nil && (q.Claim != nil || !q.CompletedAt.IsZero()) {
+			before = q.historyOrder()
+			break
+		}
+	}
+	turns := t.orderedTurns()
+	return slices.DeleteFunc(turns, func(q QueuedTurn) bool {
+		return q.Sequence == sequence || q.Sequence < t.Epoch || q.historyOrder() >= before || q.CompletedAt.IsZero() || q.Response == nil
+	})
+}
+
+func threadSession(t Thread) coreadapter.BackendSession {
+	session := t.Identity.Session
+	for _, q := range t.orderedTurns() {
+		if q.Response != nil && q.Response.Result.Session != (coreadapter.BackendSession{}) {
+			session = q.Response.Result.Session
+		}
+	}
+	return session
 }
 
 // Status reports one turn's execution state: running, captured, or the thread
@@ -102,13 +154,14 @@ type storedThread struct {
 }
 
 type storedTurn struct {
-	Admission   *admission.Settlement `json:"admission,omitempty"`
-	Attempts    []TurnAttempt         `json:"attempts,omitempty"`
-	Sequence    uint64                `json:"sequence"`
-	RequestID   string                `json:"request_id,omitempty"`
-	Claim       *TurnClaim            `json:"claim,omitempty"`
-	ResponseID  string                `json:"response_id,omitempty"`
-	CompletedAt time.Time             `json:"completed_at,omitempty"`
+	HistoryOrder uint64                `json:"history_order,omitempty"`
+	Admission    *admission.Settlement `json:"admission,omitempty"`
+	Attempts     []TurnAttempt         `json:"attempts,omitempty"`
+	Sequence     uint64                `json:"sequence"`
+	RequestID    string                `json:"request_id,omitempty"`
+	Claim        *TurnClaim            `json:"claim,omitempty"`
+	ResponseID   string                `json:"response_id,omitempty"`
+	CompletedAt  time.Time             `json:"completed_at,omitempty"`
 }
 
 func storeThreads(threads map[string]Thread) map[string]storedThread {
@@ -119,7 +172,7 @@ func storeThreads(threads map[string]Thread) map[string]storedThread {
 	for id, t := range threads {
 		s := storedThread{Identity: t.Identity, Session: t.Session, Status: t.Status, Active: t.Active, Epoch: t.Epoch}
 		for _, q := range t.Turns {
-			turn := storedTurn{Admission: q.Admission, Attempts: q.Attempts, Sequence: q.Sequence, RequestID: q.Request.ID, Claim: q.Claim, CompletedAt: q.CompletedAt}
+			turn := storedTurn{HistoryOrder: q.HistoryOrder, Admission: q.Admission, Attempts: q.Attempts, Sequence: q.Sequence, RequestID: q.Request.ID, Claim: q.Claim, CompletedAt: q.CompletedAt}
 			if q.Response != nil {
 				turn.ResponseID = q.Response.ID
 			}
@@ -151,7 +204,7 @@ func loadThreads(stored map[string]storedThread, records []Record, stream config
 	for id, s := range stored {
 		t := Thread{Identity: s.Identity, Session: s.Session, Status: s.Status, Active: s.Active, Epoch: s.Epoch}
 		for _, turn := range s.Turns {
-			q := QueuedTurn{Admission: turn.Admission, Attempts: turn.Attempts, Sequence: turn.Sequence, Claim: turn.Claim, CompletedAt: turn.CompletedAt}
+			q := QueuedTurn{HistoryOrder: turn.HistoryOrder, Admission: turn.Admission, Attempts: turn.Attempts, Sequence: turn.Sequence, Claim: turn.Claim, CompletedAt: turn.CompletedAt}
 			if turn.RequestID == "" {
 				return nil, fmt.Errorf("invalid queued turn")
 			}
@@ -185,12 +238,15 @@ func validateThreads(threads map[string]Thread, records []Record, project config
 			return err
 		}
 		expected[recordKey(a)] = a
-		status, active, session := "idle", "", a.Session
+		active := ""
 		seenTurns, seenTokens := map[string]bool{}, map[string]bool{}
-		pending := false
+		seenOrders := map[uint64]bool{}
 		for i, q := range t.Turns {
 			req := q.Request
 			if err := validateAttempts(q); err != nil {
+				return err
+			}
+			if err := validateAttemptHistory(t, q); err != nil {
 				return err
 			}
 			if err := validate(req); err != nil {
@@ -200,6 +256,10 @@ func validateThreads(threads map[string]Thread, records []Record, project config
 				return fmt.Errorf("invalid queued turn")
 			}
 			seenTurns[req.TurnID] = true
+			if q.HistoryOrder != 0 && (seenOrders[q.HistoryOrder] || q.Claim == nil && q.Admission == nil) {
+				return fmt.Errorf("invalid turn history order")
+			}
+			seenOrders[q.historyOrder()] = true
 			if _, ok := expected[recordKey(req)]; ok {
 				return ErrConflict
 			}
@@ -212,21 +272,22 @@ func validateThreads(threads map[string]Thread, records []Record, project config
 					(a.Disposition != admission.Obsolete && !a.NextObservation.After(q.Admission.At)) {
 					return fmt.Errorf("invalid admission settlement")
 				}
-				if q.Claim != nil && (!key(q.Claim.Token) || !key(q.Claim.ServiceSession) || q.Claim.At.Before(req.At)) {
+				if q.Claim != nil && (!key(q.Claim.Token) || !key(q.Claim.ServiceSession) || q.Claim.At.Before(req.At) || seenTokens[q.Claim.Token]) {
 					return ErrClaim
 				}
-				status = q.Status()
+				if q.Claim != nil {
+					seenTokens[q.Claim.Token] = true
+				}
 				continue
 			}
 			if q.Claim == nil {
 				if q.Response != nil || !q.CompletedAt.IsZero() {
 					return fmt.Errorf("unclaimed turn has result")
 				}
-				pending = true
 				continue
 			}
 			c := q.Claim
-			if pending || active != "" || !key(c.Token) || !key(c.ServiceSession) || !present(c.SessionDirectory) || c.At.IsZero() || c.At.Before(req.At) || seenTokens[c.Token] {
+			if !key(c.Token) || !key(c.ServiceSession) || !present(c.SessionDirectory) || c.At.IsZero() || c.At.Before(req.At) || seenTokens[c.Token] {
 				return fmt.Errorf("invalid turn claim or ordering")
 			}
 			seenTokens[c.Token] = true
@@ -242,18 +303,17 @@ func validateThreads(threads map[string]Thread, records []Record, project config
 					return ErrConflict
 				}
 				expected[recordKey(res)] = res
-				if res.Result.Session != (coreadapter.BackendSession{}) {
-					session = res.Result.Session
-				}
 			}
 			if q.CompletedAt.IsZero() {
+				if active != "" {
+					return fmt.Errorf("multiple active turn claims")
+				}
 				active = req.TurnID
 			} else if q.Response == nil || q.CompletedAt.Before(q.Response.At) {
 				return fmt.Errorf("invalid turn completion")
 			}
-			status = q.Status()
 		}
-		if t.Active != active || t.Status != status || t.Session != session {
+		if t.Active != active || t.Status != threadStatus(t) || t.Session != threadSession(t) {
 			return fmt.Errorf("thread state differs from turn history")
 		}
 	}
@@ -660,6 +720,7 @@ func (r *Repository) claimTurn(ctx context.Context, stream config.WorkstreamID, 
 			firstAt = q.Claim.At
 		}
 		q.Claim = &TurnClaim{Token: token, ServiceSession: r.session, SessionDirectory: directory, At: firstAt}
+		q.HistoryOrder = t.nextHistoryOrder()
 		q.Admission = nil
 		t.Turns[i], t.Active, t.Status = q, q.Request.TurnID, "running"
 		log.Threads[agent] = t
@@ -764,7 +825,8 @@ func (r *Repository) AbandonTurn(ctx context.Context, stream config.WorkstreamID
 			Failure: "the service stopped before the turn captured a result"}
 		settleAttempt(&q, &response)
 		q.Response, q.CompletedAt = &response, at
-		t.Turns[i], t.Active, t.Status = q, "", q.Status()
+		t.Turns[i], t.Active = q, ""
+		t.Status = threadStatus(t)
 		if response.Result.Session != (coreadapter.BackendSession{}) {
 			t.Session = response.Result.Session
 		}
@@ -814,6 +876,7 @@ func (r *Repository) RecoverUnclaimedTurn(ctx context.Context, stream config.Wor
 			at = q.Request.At
 		}
 		q.Claim = &TurnClaim{Token: EventID(q.Request.ID, "recovery-claim"), ServiceSession: r.session, SessionDirectory: directory, At: at}
+		q.HistoryOrder = t.nextHistoryOrder()
 		h := q.Request.Header
 		h.Project = r.project
 		h.Schema, h.ID, h.At, h.Actor = "osmia.trace.turn-response", EventID(q.Request.ID, "response"), at, Actor{Kind: "service", ID: "thread-recovery"}
@@ -821,7 +884,8 @@ func (r *Repository) RecoverUnclaimedTurn(ctx context.Context, stream config.Wor
 			Result:  coreadapter.SessionResult{SessionDirectory: directory, StartedAt: at, Cancelled: true, IsError: true, ErrorSubtype: "interrupted"},
 			Failure: "the service stopped before the turn claim was recorded"}
 		q.Response, q.CompletedAt = &response, at
-		t.Turns[i], t.Status = q, q.Status()
+		t.Turns[i] = q
+		t.Status = threadStatus(t)
 		log.Threads[agent] = t
 		return r.saveThread(ctx, stream, log, response)
 	}
@@ -937,6 +1001,7 @@ func (r *Repository) cancelTurns(ctx context.Context, stream config.WorkstreamID
 				}
 				q.Admission = &admission.Settlement{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: reason}, At: done}
 				q.CompletedAt = done
+				q.HistoryOrder = t.nextHistoryOrder()
 				t.Turns[i] = q
 				suppressed++
 				changed = true
@@ -954,6 +1019,7 @@ func (r *Repository) cancelTurns(ctx context.Context, stream config.WorkstreamID
 				done = req.At
 			}
 			if q.Claim == nil {
+				q.HistoryOrder = t.nextHistoryOrder()
 				q.Claim = &TurnClaim{Token: EventID(req.ID, "cancel"), ServiceSession: r.session, SessionDirectory: "none", At: done}
 			} else if done.Before(q.Claim.At) {
 				done = q.Claim.At
@@ -966,7 +1032,8 @@ func (r *Repository) cancelTurns(ctx context.Context, stream config.WorkstreamID
 				Failure: reason}
 			settleAttempt(&q, &response)
 			q.Response, q.CompletedAt = &response, done
-			t.Turns[i], t.Active, t.Status = q, "", q.Status()
+			t.Turns[i], t.Active = q, ""
+			t.Status = threadStatus(t)
 			if response.Result.Session != (coreadapter.BackendSession{}) {
 				t.Session = response.Result.Session
 			}
@@ -1015,7 +1082,8 @@ func (r *Repository) CompleteTurn(ctx context.Context, stream config.WorkstreamI
 			return ErrConflict
 		}
 		q.CompletedAt = at
-		t.Turns[i], t.Active, t.Status = q, "", q.Status()
+		t.Turns[i], t.Active = q, ""
+		t.Status = threadStatus(t)
 		log.Threads[agent] = t
 		return r.saveThread(ctx, stream, log)
 	}
