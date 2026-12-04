@@ -29,6 +29,7 @@ type flakeFixLive struct {
 	*shedFixture
 	stream config.WorkstreamID
 	group  string
+	faults *announceFaults
 }
 
 func startFlakeFixLive(t *testing.T, key string, outcomes ...fixturekit.CheckOutcome) *flakeFixLive {

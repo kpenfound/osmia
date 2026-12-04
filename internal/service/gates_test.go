@@ -99,7 +99,8 @@ func (f *fakeGate) decision() intake.GateDecision {
 }
 
 type gateFixture struct {
-	authorityGates []intake.Gate
+	authorityGates []*fakeGate
+	current        func(context.Context) ([]intake.Gate, error)
 	s              *Service
 	w              *gateWorker
 	repo           *trace.Repository
@@ -147,17 +148,24 @@ func (f *gateFixture) gate(kind jev.DecisionKind, key string, options ...string)
 			return nil
 		},
 		Decision: func() (intake.GateDecision, error) { return g.decision(), nil }}
-	f.authorityGates = append(f.authorityGates, g.gate)
+	f.authorityGates = append(f.authorityGates, g)
 	return g
 }
 
 func (f *gateFixture) bindGates() {
 	read := f.w.readGates
 	f.w.readGates = func(ctx context.Context) ([]intake.Gate, error) {
-		if len(f.authorityGates) > 0 {
-			return f.authorityGates, nil
+		switch {
+		case f.current != nil:
+			return f.current(ctx)
+		case len(f.authorityGates) == 0:
+			return read(ctx)
 		}
-		return read(ctx)
+		var gates []intake.Gate
+		for _, g := range f.authorityGates {
+			gates = append(gates, g.gate)
+		}
+		return gates, nil
 	}
 }
 

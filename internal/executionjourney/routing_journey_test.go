@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -55,17 +56,19 @@ func (l *askedLog) all() []string {
 }
 
 type routingJourney struct {
-	t      *testing.T
-	opts   journey.Options
-	s      *journey.Service
-	c      *journey.Client
-	repo   *trace.Repository
-	clock  *fixturekit.FixedClock
-	jev    *jevfixture.Transitions
-	asked  *askedLog
-	hooks  *fixturekit.Hooks
-	spans  *tracetest.InMemoryExporter
-	passes *atomic.Int64
+	t       *testing.T
+	opts    journey.Options
+	s       *journey.Service
+	c       *journey.Client
+	repo    *trace.Repository
+	clock   *fixturekit.FixedClock
+	jev     *jevfixture.Transitions
+	asked   *askedLog
+	hooks   *fixturekit.Hooks
+	spans   *tracetest.InMemoryExporter
+	passes  *atomic.Int64
+	manager *fixturekit.ManagerTurns
+	settled stallActivity
 }
 
 func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney {
@@ -101,9 +104,13 @@ func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney 
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: trace.UnitSubject(routingUnit) + "-report", Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, Unit: routingUnit, At: fixturekit.DemoStart, Actor: seeder, Cause: "seed"},
 		Path: "units/" + routingUnit + "/report.json", Content: string(report) + "\n"}}))
+	failed, err := json.Marshal(execution.UnitCheckRun{Unit: routingUnit, Run: 1, Candidate: routingCandidate, Base: "base-commit", Report: 1, Status: execution.ChecksFailed, Failed: []string{"dag://?check=test"}, ExitCode: 1, StartedAt: fixturekit.DemoStart, FinishedAt: fixturekit.DemoStart})
+	fixturekit.Must(t, err)
+	fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: execution.CheckDocumentID(routingUnit, 1), Revision: 1, Project: repo.Project(), Workstream: fixturekit.Stream, Unit: routingUnit, At: fixturekit.DemoStart, Actor: execution.ChecksActor, Cause: execution.ReportDocument(routingUnit)},
+		Path: execution.CheckPath(routingUnit, 1), Content: string(failed) + "\n"}}))
 	fixturekit.Must(t, repo.Close())
 
-	j := &routingJourney{t: t, opts: opts, clock: &fixturekit.FixedClock{At: fixturekit.DemoStart}, jev: p, asked: &askedLog{}, hooks: fixturekit.NewHooks(t), spans: tracetest.NewInMemoryExporter()}
+	j := &routingJourney{t: t, opts: opts, clock: &fixturekit.FixedClock{At: fixturekit.DemoStart}, jev: p, asked: &askedLog{}, hooks: fixturekit.NewHooks(t), spans: tracetest.NewInMemoryExporter(), manager: &fixturekit.ManagerTurns{}}
 	script := p.Script
 	p.Script = func(a jevfixture.Ask) jevfixture.Reply {
 		j.asked.add(a.Trigger)
@@ -112,14 +119,16 @@ func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney 
 		}
 		return script(a)
 	}
+	journey.RunManager(&opts, cfg, j.manager)
+	journey.AppendConfig(j.t, &opts, jevfixture.Config(jevfixture.Key(j.t, true)))
 	j.start(&opts)
+	j.settleNotices("the starting notices", "factory-policy-adaptive", j.blockedChecks())
 	return j
 }
 
 func (j *routingJourney) start(opts *journey.Options) {
 	j.t.Helper()
 	opts.Reconciliation.Now = j.clock.Now
-	journey.AppendConfig(j.t, opts, jevfixture.Config(jevfixture.Key(j.t, true)))
 	opts.JevProvider = j.jev.Factory()
 	opts.TelemetryExporter = j.spans
 	passes, onPass := intakefixture.ScheduleCounter()
@@ -139,6 +148,10 @@ func (j *routingJourney) stall(d time.Duration) {
 	j.clock.At = fixturekit.DemoStart.Add(d)
 	j.clock.Mu.Unlock()
 	j.access().ArmStallWatchdog(j.repo.Project())
+	intakefixture.Soon(j.t, "the completed watchdog observation", func() bool {
+		at, complete, _, _ := j.access().StallObservation(j.repo.Project(), fixturekit.Stream, routingUnit)
+		return complete && at.Equal(j.clock.Now())
+	})
 }
 
 func (j *routingJourney) awaitRoutes(what, trigger, subject string, n int) []router.Record {
@@ -259,6 +272,7 @@ func TestJourneyAStalledUnitIsDepartedFromByJev(t *testing.T) {
 		return jevfixture.DefaultFits(a)
 	}}
 	j := newRoutingJourney(t, p)
+	p.Wait = j.answerAfterWorkstreamRoute
 
 	j.stall(40 * time.Minute)
 	intakefixture.AwaitFurtherPasses(t, j.passes, 2)
@@ -266,8 +280,8 @@ func TestJourneyAStalledUnitIsDepartedFromByJev(t *testing.T) {
 		t.Fatalf("a unit quiet for 40 minutes raised %+v", recs)
 	}
 
-	j.stall(46 * time.Minute)
-	rec := j.awaitRoutes("the stalled exit of the unit", execution.TriggerStalled, trace.UnitSubject(routingUnit), 1)[0]
+	j.confirmStall()
+	rec := j.confirmedRoute("the stalled exit of the unit")
 	if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeDeparted || rec.Default != execution.TargetWait || rec.Target != intake.UnitReviewing || rec.DecidedBy != trace.DecidedByJev || rec.Judgment == "" || !rec.JevRequested {
 		t.Fatalf("route %+v", rec)
 	}
@@ -351,6 +365,8 @@ func TestJourneyAStalledUnitIsDepartedFromByJev(t *testing.T) {
 		t.Fatalf("Jev got %d transition requests, want 1", n)
 	}
 	j.jevOnlyAskedAboutExits()
+	j.settleNotices("the departure", moved.ID, routeTransition(j.workstreamRoute()), j.blockedReview())
+	j.assertRestartReceipt()
 }
 
 func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t *testing.T) {
@@ -374,8 +390,8 @@ func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t 
 	j := newRoutingJourney(t, p)
 	subject := trace.UnitSubject(routingUnit)
 
-	j.stall(46 * time.Minute)
-	first := j.awaitRoutes("the first stall", execution.TriggerStalled, subject, 1)[0]
+	j.confirmStall()
+	first := j.confirmedRoute("the first stall")
 	if first.State != router.StateHeld || first.Outcome != router.OutcomeHeld || first.Hold != router.HoldOrdersDisagree {
 		t.Fatalf("the first stall: %+v", first)
 	}
@@ -392,17 +408,15 @@ func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t 
 		t.Fatalf("the hold has no held route span")
 	}
 
-	j.stall(96 * time.Minute)
-	second := j.awaitRoutes("the stall after the hold", execution.TriggerStalled, subject, 2)[1]
-	if second.Occurrence == first.Occurrence || second.State != router.StateCommitted || second.Outcome != router.OutcomeFollowed || second.Target != execution.TargetWait {
-		t.Fatalf("the stall after the hold: %+v", second)
-	}
-	if hold, stalled := j.holdNotices(), j.stalledNotices(); hold != 1 || stalled != 1 {
-		t.Fatalf("the manager got %d notices of the hold and %d of the second stall, want one each", hold, stalled)
-	}
+	j.awaitHoldNotice(first)
+	j.stall(90 * time.Minute)
+	j.assertHeldReceipt(first)
 	if cards := j.recoveryCards(); len(cards) != 0 {
 		t.Fatalf("a stall inside its further window has %d recovery cards", len(cards))
 	}
+	j.stall(96 * time.Minute)
+	j.assertHeldReceipt(first)
+	cardAtWindow := j.awaitRecovery(first)
 
 	j.stall(146 * time.Minute)
 	var card api.InboxEntry
@@ -414,7 +428,7 @@ func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t 
 		return len(cards) == 1
 	})
 	m := card.Recovery
-	if m == nil || m.Origin != api.RecoveryStall || m.Subject != subject || m.From != execution.UnitChecking || m.Target != execution.UnitChecking || m.Machine != execution.UnitMachine || m.Occurrence != second.Occurrence || card.Unit != routingUnit {
+	if m == nil || m.Origin != api.RecoveryStall || m.Subject != subject || m.From != execution.UnitChecking || m.Target != execution.UnitChecking || m.Machine != execution.UnitMachine || m.Occurrence != first.Occurrence || card.Unit != routingUnit {
 		t.Fatalf("the card %+v pins %+v", card, m)
 	}
 	if card.Answer.Method != "POST" || card.Answer.Path != api.Prefix+"/recovery/"+string(fixturekit.Stream) {
@@ -438,6 +452,12 @@ func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t 
 		t.Fatalf("later passes made %d cards", len(cards))
 	}
 
+	j.assertHeldReceipt(first)
+	if !reflect.DeepEqual(cardAtWindow, card) {
+		t.Fatalf("the original recovery card changed: before=%+v after=%+v", cardAtWindow, card)
+	}
+	j.assertRestartReceipt()
+	j.assertHeldReceipt(first)
 	j.approveRecoveryCard(card, subject)
 	j.jevOnlyAskedAboutExits()
 }
@@ -451,6 +471,14 @@ func (j *routingJourney) approveRecoveryCard(card api.InboxEntry, subject string
 	var req api.RecoveryRequest
 	fixturekit.Must(t, json.Unmarshal(body, &req))
 	asked := len(j.jev.Requests())
+	other := req
+	other.Version++
+	if _, err := j.c.Recovery(ctx, fixturekit.Stream, other); err == nil {
+		t.Fatal("a request that does not pin the card's move was approved")
+	}
+	if state := intakefixture.UnitWorkflow(t, j.repo, fixturekit.Stream, routingUnit); state.Version != req.Version || len(j.recoveryCards()) != 1 {
+		t.Fatalf("a refused approval moved the unit: %+v", state)
+	}
 	res, err := j.c.Recovery(ctx, fixturekit.Stream, req)
 	fixturekit.Must(t, err)
 	if res.Subject != subject || res.Target != execution.UnitChecking || res.From != execution.UnitChecking || res.Detail == "" {
@@ -495,21 +523,20 @@ func TestJourneyAStallJevKeepsHoldingEndsOnARecoveryCardTheOwnerApproves(t *test
 	j := newRoutingJourney(t, p)
 	subject := trace.UnitSubject(routingUnit)
 
-	j.stall(46 * time.Minute)
-	j.awaitRoutes("the first stall", execution.TriggerStalled, subject, 1)
-	j.stall(96 * time.Minute)
-	holds := j.awaitRoutes("the stall after the first hold", execution.TriggerStalled, subject, 2)
-	for _, rec := range holds {
-		if rec.State != router.StateHeld || rec.Outcome != router.OutcomeHeld || rec.Hold != router.HoldOrdersDisagree {
-			t.Fatalf("a stall Jev held: %+v", rec)
-		}
+	j.confirmStall()
+	first := j.confirmedRoute("the first stall")
+	if first.State != router.StateHeld || first.Outcome != router.OutcomeHeld || first.Hold != router.HoldOrdersDisagree {
+		t.Fatalf("a stall Jev held: %+v", first)
 	}
-	if n := j.holdNotices(); n != 2 {
-		t.Fatalf("the manager got %d notices of the holds, want 2", n)
-	}
+	j.awaitHoldNotice(first)
+	j.stall(90 * time.Minute)
+	j.assertHeldReceipt(first)
 	if cards := j.recoveryCards(); len(cards) != 0 {
-		t.Fatalf("a stall held once has %d recovery cards", len(cards))
+		t.Fatalf("a stall inside its further window has %d recovery cards", len(cards))
 	}
+	j.stall(96 * time.Minute)
+	j.assertHeldReceipt(first)
+	cardAtWindow := j.awaitRecovery(first)
 
 	j.stall(146 * time.Minute)
 	var card api.InboxEntry
@@ -520,14 +547,17 @@ func TestJourneyAStallJevKeepsHoldingEndsOnARecoveryCardTheOwnerApproves(t *test
 		}
 		return len(cards) == 1
 	})
-	if m := card.Recovery; m == nil || m.Origin != api.RecoveryStall || m.Subject != subject || m.Target != execution.UnitChecking || m.Occurrence != holds[1].Occurrence {
+	if m := card.Recovery; m == nil || m.Origin != api.RecoveryStall || m.Subject != subject || m.Target != execution.UnitChecking || m.Occurrence != first.Occurrence {
 		t.Fatalf("the card %+v", card.Recovery)
 	}
 	j.stall(200 * time.Minute)
 	intakefixture.AwaitFurtherPasses(t, j.passes, 2)
-	if n := len(j.awaitRoutes("the stalled exits", execution.TriggerStalled, subject, 2)); n != 2 || len(j.recoveryCards()) != 1 {
-		t.Fatalf("a stall held twice was routed %d times and has %d cards", n, len(j.recoveryCards()))
+	j.assertHeldReceipt(first)
+	if cards := j.recoveryCards(); len(cards) != 1 || !reflect.DeepEqual(cards[0], cardAtWindow) || !reflect.DeepEqual(card, cardAtWindow) {
+		t.Fatalf("the held decision lost its original recovery card: %+v", cards)
 	}
+	j.assertRestartReceipt()
+	j.assertHeldReceipt(first)
 	j.approveRecoveryCard(card, subject)
 	j.jevOnlyAskedAboutExits()
 }

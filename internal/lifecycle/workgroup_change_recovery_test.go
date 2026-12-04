@@ -531,10 +531,16 @@ func TestADeltaThatRemovesAStartedOrMergedUnitPreservesIt(t *testing.T) {
 			agent := intake.MasonAgent("resume")
 			thread, err := repo.Thread(stream, agent)
 			fixturekit.Must(t, err)
-			queued := thread.Turns[len(thread.Turns)-1].Request
+			last := thread.Turns[len(thread.Turns)-1]
+			queued := last.Request
 			queued.TurnID = agent + "-queued"
 			queued.ID = "request_" + queued.TurnID
 			queued.At = f.S.Now()
+			queued.Cause, queued.ParentTurn = last.Response.ID, last.Request.TurnID
+			original, err := repo.TaskDelivery(queued.Task)
+			fixturekit.Must(t, err)
+			_, err = repo.ReserveTaskDelivery(ctx, original.Task, original.Assessment, queued)
+			fixturekit.Must(t, err)
 			_, err = repo.EnqueueTurn(ctx, queued)
 			fixturekit.Must(t, err)
 			thread, err = repo.Thread(stream, agent)

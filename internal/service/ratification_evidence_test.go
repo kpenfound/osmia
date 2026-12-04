@@ -121,7 +121,10 @@ func TestRatificationWorkerDefersIntentDeparturesAndHoldsAndRejectsIncompleteEvi
 					return state, nil
 				},
 			})
-			gates, err := c.WorkstreamGates(ctx, f.repo, trace.WorkstreamStatus{Workstream: fixturekit.Stream, State: SketchedState})
+			f.current = func(ctx context.Context) ([]intake.Gate, error) {
+				return c.WorkstreamGates(ctx, f.repo, trace.WorkstreamStatus{Workstream: fixturekit.Stream, State: SketchedState})
+			}
+			gates, err := f.current(ctx)
 			fixturekit.Must(t, err)
 			if len(gates) != 1 || gates[0].Kind != jev.KindRatification {
 				t.Fatalf("gates %+v", gates)

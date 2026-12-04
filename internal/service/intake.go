@@ -320,6 +320,8 @@ type streamWorkspaces = intake.StreamWorkspaces
 func (s *Service) intake() *intake.Controller {
 	return intake.New(intake.Dependencies{
 		EnqueueOwner:     s.enqueueOwnerTask,
+		EnqueuePlanning:  s.enqueuePlanning,
+		EnqueueAnswer:    s.enqueueAnswer,
 		EnqueueExecution: s.enqueueExecution,
 		EnqueueRuling:    s.enqueueRuling,
 		BuildState:       s.intakeBuildState, MasonBundle: s.intakeMasonBundle, BlockMason: s.intakeBlockMason, About: s.about,

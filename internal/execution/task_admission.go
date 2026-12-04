@@ -207,14 +207,14 @@ func (s *Controller) ObserveTask(ctx context.Context, repo *trace.Repository, ta
 			if err != nil {
 				return unknown(err)
 			}
-			_, delivered, problem, err := waitedQuestion(repo, stream, task.Target.Unit, th, asked)
+			waited, delivered, problem, err := waitedQuestion(repo, stream, task.Target.Unit, th, asked)
 			if err != nil {
 				return unknown(err)
 			}
 			if problem != "" {
 				return unknown(fmt.Errorf("%s", problem))
 			}
-			if !delivered {
+			if !delivered && !answerReady(waited, th) {
 				return pending("unit is waiting for its question or amendment")
 			}
 			wait, err := LatestUnitTransition(repo, stream, task.Target.Unit)

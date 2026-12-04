@@ -11,6 +11,7 @@ import (
 	slices "slices"
 	strings "strings"
 	sync "sync"
+	atomic "sync/atomic"
 	testing "testing"
 	time "time"
 
@@ -215,7 +216,15 @@ func TestStartDesignWorkgroupHandsOffBriefToTheManagersOwnThread(t *testing.T) {
 
 func TestDesignWorkgroupStartRecoversAfterRestartWithoutRewritingBrief(t *testing.T) {
 	t.Parallel()
-	s, c, project := journey.NewDesignFixture(t)
+	var interrupted atomic.Bool
+	s, c, project := journey.NewDesignFixture(t, func(opts *journey.Options) {
+		opts.Boundary = func(_ context.Context, name string) error {
+			if interrupted.Load() && (name == "design-brief-handed" || name == "design-factory-policy-recorded") {
+				return errors.New("interrupted before feature transition")
+			}
+			return nil
+		}
+	})
 	ctx := context.Background()
 	opened, err := c.OpenDesign(ctx, project)
 	fixturekit.Must(t, err)
@@ -224,12 +233,7 @@ func TestDesignWorkgroupStartRecoversAfterRestartWithoutRewritingBrief(t *testin
 	fixturekit.Must(t, intakefixture.RecordDesignDraft(t, repository, stream, "Decisions: preserve the API.\nIntent and tradeoffs: compatibility over flexibility.\nRejected options: breaking changes."))
 	before, err := repository.ManagerThread(stream)
 	fixturekit.Must(t, err)
-	s.Boundary = func(name string) error {
-		if name == "design-brief-handed" {
-			return errors.New("interrupted before feature transition")
-		}
-		return nil
-	}
+	interrupted.Store(true)
 	if _, err := c.DesignStart(ctx, stream); err == nil {
 		t.Fatal("expected the injected interruption")
 	}
@@ -238,6 +242,7 @@ func TestDesignWorkgroupStartRecoversAfterRestartWithoutRewritingBrief(t *testin
 	}
 	options := s.Options
 	fixturekit.Must(t, s.Close())
+	interrupted.Store(false)
 	restarted, client := journey.StartT(t, options)
 	result, err := client.DesignStart(ctx, stream)
 	if err != nil && !intakefixture.Failed(err, api.Conflict) && !intakefixture.Failed(err, api.NotFound) {

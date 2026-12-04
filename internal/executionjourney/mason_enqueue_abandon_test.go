@@ -75,23 +75,39 @@ func TestDesignProductionAbandonAcrossMasonEnqueue(t *testing.T) {
 			cleanup.Await(t)
 			th, err := repo.Thread(address, intake.MasonAgent(unit))
 			fixturekit.Must(t, err)
-			if len(th.Turns) != 1 {
-				t.Fatalf("late enqueue duplicated the request: %+v", th)
+			want := 1
+			if step == "mason-implementing" {
+				want = 0
 			}
-			q := th.Turns[0]
-			if q.Request.TurnID != execution.MasonTurnID(unit) || q.CompletedAt.IsZero() || q.Response == nil || !q.Response.Result.Cancelled || q.Response.Actor != intake.AbandonActor || q.Response.Failure != intake.CancelReason || len(q.Attempts) != 0 || th.Active != "" {
-				t.Fatalf("late request did not settle as cancelled in the same session: %+v", th)
+			if len(th.Turns) != want || th.Active != "" {
+				t.Fatalf("abandonment left %d requests, want %d: %+v", len(th.Turns), want, th)
 			}
-			responses, err := trace.Read[trace.TurnResponse](repo, address)
+			deliveries, err := repo.TaskDeliveries(address)
 			fixturekit.Must(t, err)
-			count := 0
-			for _, response := range responses {
-				if response.TurnID == q.Request.TurnID && response.AgentID == q.Request.AgentID {
-					count++
+			reserved := 0
+			for _, delivery := range deliveries {
+				if delivery.Request.AgentID == intake.MasonAgent(unit) {
+					reserved++
 				}
 			}
-			if count != 1 {
-				t.Fatalf("late request has %d cancellation responses", count)
+			if reserved != want {
+				t.Fatalf("abandonment left %d reserved requests, want %d: %+v", reserved, want, deliveries)
+			}
+			for _, q := range th.Turns {
+				if q.Request.TurnID != execution.MasonTurnID(unit) || q.CompletedAt.IsZero() || q.Response == nil || !q.Response.Result.Cancelled || q.Response.Actor != intake.AbandonActor || q.Response.Failure != intake.CancelReason || len(q.Attempts) != 0 || th.Active != "" {
+					t.Fatalf("late request did not settle as cancelled in the same session: %+v", th)
+				}
+				responses, err := trace.Read[trace.TurnResponse](repo, address)
+				fixturekit.Must(t, err)
+				count := 0
+				for _, response := range responses {
+					if response.TurnID == q.Request.TurnID && response.AgentID == q.Request.AgentID {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("late request has %d cancellation responses", count)
+				}
 			}
 			cleanup.Release()
 			journey.LifecycleAwait(t, f, "same-session late-request archive cleanup", func() bool {

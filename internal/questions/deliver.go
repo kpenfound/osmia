@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/envelope"
@@ -50,10 +51,11 @@ func Prompt(q trace.Question, ruling trace.Ruling) string {
 // Deliver queues the ruling's returned answer as the next turn of the thread
 // that asked, which unparks it, and reports whether it queued the turn. The
 // turn carries the asking turn's system prompt and unit, and the profile
-// profile returns for the asker's role and agent now. A question without a
+// chosen for the asker's role and agent. The optional enqueue function admits
+// the answer against its original task before recording it. A question without a
 // ruling, one whose answer is already on the thread, and one whose asking
 // agent the trace does not hold queue nothing.
-func Deliver(ctx context.Context, repository *trace.Repository, q trace.QuestionState, profile func(role, agent string) (coreadapter.Profile, error), at time.Time) (bool, error) {
+func Deliver(ctx context.Context, repository *trace.Repository, q trace.QuestionState, profile func(role, agent string) (coreadapter.Profile, error), at time.Time, enqueue ...func(context.Context, trace.TurnRequest) (trace.QueuedTurn, error)) (bool, error) {
 	if q.Ruling == nil {
 		return false, nil
 	}
@@ -79,7 +81,11 @@ func Deliver(ctx context.Context, repository *trace.Repository, q trace.Question
 		return false, fmt.Errorf("profile of role %s: %w", trace.DisplayRole(thread.Identity.Role), err)
 	}
 	turn := TurnID(asked.ID)
-	_, err = repository.EnqueueTurn(ctx, trace.TurnRequest{
+	accept := repository.EnqueueTurn
+	if len(enqueue) > 0 && enqueue[0] != nil {
+		accept = enqueue[0]
+	}
+	_, err = accept(ctx, trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: asked.Project, Workstream: stream, Unit: asked.Unit,
 			At: at, Actor: Actor, Cause: trace.QuestionSubject(asked.ID) + "_" + trace.QuestionAnswered, Depth: q.Ruling.Depth + 1},
 		AgentID: thread.Identity.ID, ThreadID: thread.Identity.ThreadID, TurnID: turn, Profile: p, SystemPrompt: system,
@@ -92,6 +98,8 @@ func Deliver(ctx context.Context, repository *trace.Repository, q trace.Question
 // The answer tool only records; this pass is the one path that delivers, so
 // an answer recorded before a crash is delivered by the first pass after it.
 type Deliverer struct {
+	// Enqueue admits an answer against its original task before delivery.
+	Enqueue func(context.Context, trace.TurnRequest) (trace.QueuedTurn, error)
 	// Workstreams supplies a guarded discovery snapshot; nil lists all workstreams.
 	Workstreams func() ([]config.WorkstreamID, error)
 
@@ -119,6 +127,7 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var deferred []error
 	for _, stream := range streams {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -143,16 +152,22 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 			if d.Settled != nil {
 				settled, err := d.Settled(q.Asked)
 				if err != nil {
-					return fmt.Errorf("workstream %s question %s: %w", stream, q.Asked.ID, err)
+					deferred = append(deferred, fmt.Errorf("workstream %s question %s: %w", stream, q.Asked.ID, err))
+					continue
 				}
 				if settled {
 					continue
 				}
 			}
-			if _, err := Deliver(ctx, d.Repository, q, d.Profile, d.Now()); err != nil {
+			if _, err := Deliver(ctx, d.Repository, q, d.Profile, d.Now(), d.Enqueue); err != nil {
+				var blocked *admission.Blocked
+				if errors.As(err, &blocked) {
+					deferred = append(deferred, err)
+					continue
+				}
 				return fmt.Errorf("workstream %s question %s: %w", stream, q.Asked.ID, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(deferred...)
 }

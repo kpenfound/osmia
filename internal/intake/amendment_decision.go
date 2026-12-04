@@ -771,10 +771,10 @@ func (a AmendmentDebate) AmendmentHeader(id string, stream config.WorkstreamID, 
 	return trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: id, Revision: 1, Project: a.Repository.Project(), Workstream: stream, Unit: unit, At: a.S.Now(), Actor: AmendmentActor, Cause: cause}
 }
 
-// Rule delivers the recorded ruling on a decided amendment, rejected,
-// unapplied or applied, to its requester's thread as the requester's next
-// turn, resumes the unit the request parked in the stage it preserved, and
-// moves the amendment to ruled. Each step finds
+// Rule resumes the unit that a decided amendment's request parked, in the
+// stage it preserved, delivers the recorded ruling, rejected, unapplied or
+// applied, to the requester's thread as the requester's next turn, and moves
+// the amendment to ruled. Each step finds
 // what an earlier pass did, so a restart between them completes the rest
 // once.
 func (a AmendmentDebate) Rule(ctx context.Context, stream config.WorkstreamID, req trace.Amendment, state trace.WorkflowState) error {

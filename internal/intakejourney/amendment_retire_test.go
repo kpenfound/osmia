@@ -2,6 +2,7 @@ package intakejourney
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
@@ -229,7 +231,7 @@ func TestStaleAmendmentHiddenBeforeRetirementAndRetiredOnStartup(t *testing.T) {
 
 func TestAmendmentRetirementRulingRecoversAtEveryBoundary(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"decision", "ruling queued", "unit resumed"} {
+	for _, boundary := range []string{"decision", "unit resumed", "ruling queued", "unpinned ruling queued before resume"} {
 		t.Run(boundary, func(t *testing.T) {
 			ctx := context.Background()
 			f, stream := journey.BuiltForAmendment(t, 1)
@@ -257,13 +259,25 @@ func TestAmendmentRetirementRulingRecoversAtEveryBoundary(t *testing.T) {
 			a := intake.AmendmentDebate{Debate: &intake.Debate{S: c.DebateDependencies(), Repository: repo}}
 			ac, _, err := intake.ReadAmendment(repo, stream, "1")
 			fixturekit.Must(t, err)
-			if boundary != "decision" {
-				fixturekit.Must(t, a.DeliverRuling(ctx, stream, ac.Request, ac.Decisions[0], intake.AmendmentDecided("1", 1), ac.Decisions[0].Note))
+			deliver := func(a intake.AmendmentDebate) error {
+				return a.DeliverRuling(ctx, stream, ac.Request, ac.Decisions[0], intake.AmendmentDecided("1", 1), ac.Decisions[0].Note)
 			}
-			if boundary == "unit resumed" {
+			if boundary == "unit resumed" || boundary == "ruling queued" {
+				var blocked *admission.Blocked
+				if err := deliver(a); !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Pending {
+					t.Fatalf("a ruling was admitted while its unit waits: %v", err)
+				}
 				trs, err := trace.Read[trace.Transition](repo, stream)
 				fixturekit.Must(t, err)
 				fixturekit.Must(t, a.ResumeUnit(ctx, stream, ac.Request, intake.AmendmentDecided("1", 1), "rejected", intake.AmendmentActor.ID, trs))
+			}
+			if boundary == "ruling queued" {
+				fixturekit.Must(t, deliver(a))
+			}
+			if boundary == "unpinned ruling queued before resume" {
+				unpinned := c.DebateDependencies()
+				unpinned.EnqueueRuling = nil
+				fixturekit.Must(t, deliver(intake.AmendmentDebate{Debate: &intake.Debate{S: unpinned, Repository: repo}}))
 			}
 			for range 2 {
 				reopen()
@@ -414,7 +428,6 @@ func TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses(t *testing.
 			ask := newAmendmentAskFixture(t, func(*journey.ShedFixture) {})
 			f, stream, repo := ask.ShedFixture, ask.stream, ask.repo
 			f.S.SetSole(&journey.ActiveProject{Repository: repo})
-			recordDraftFixtureSeal(t, f, repo, stream)
 			var err error
 			entered, release := make(chan struct{}), make(chan struct{})
 			var releaseOnce sync.Once
@@ -451,8 +464,8 @@ func TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses(t *testing.
 			c := f.S.Intake()
 			draft := &intake.AmendmentDrafter{Drafter: &intake.Drafter{S: c.DrafterDependencies(), Repository: repo}}
 			debate := intake.AmendmentDebate{Debate: &intake.Debate{S: c.DebateDependencies(), Repository: repo}}
-			admission := strings.HasSuffix(stage, "admission")
-			if admission {
+			admissionStage := strings.HasSuffix(stage, "admission")
+			if admissionStage {
 				held := draft.S.Held
 				draft.S.Held = func(repository *trace.Repository, stream config.WorkstreamID) error {
 					close(entered)
@@ -483,18 +496,18 @@ func TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses(t *testing.
 				fixturekit.Must(t, debate.Pass(ctx))
 				op = intakefixture.AmendmentOp(t, repo, stream, intake.AmendmentReplyAction)
 			}
-			if stage == "draft queued" || stage == "draft interrupted" || stage == "draft captured" || admission {
+			if stage == "draft queued" || stage == "draft interrupted" || stage == "draft captured" || admissionStage {
 				fixturekit.Must(t, draft.Enqueue(ctx, f.S.Current(), stream, "1", 1, op.ID, nil))
-				if stage == "draft interrupted" || stage == "draft captured" || admission {
+				if stage == "draft interrupted" || stage == "draft captured" || admissionStage {
 					q, err := repo.ClaimTurn(ctx, stream, intake.ArchitectAgent, "old-claim", filepath.Join(t.TempDir(), "session"), f.Clock.Now())
 					fixturekit.Must(t, err)
-					if stage == "draft captured" || admission {
+					if stage == "draft captured" || admissionStage {
 						h := q.Request.Header
 						h.Schema, h.ID, h.Actor, h.At = "osmia.trace.turn-response", trace.EventID(q.Request.ID, "response"), intake.ArchitectActor, f.Clock.Now()
 						response := trace.TurnResponse{Header: h, AgentID: q.Request.AgentID, ThreadID: q.Request.ThreadID, TurnID: q.Request.TurnID, RequestID: q.Request.ID, RequestRevision: q.Request.Revision, Result: coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: q.Request.Profile.Backend, ID: "captured"}, SessionDirectory: q.Claim.SessionDirectory, StartedAt: q.Claim.At, FinalResponse: "Draft captured"}}
-						response.Result.Cancelled = admission
+						response.Result.Cancelled = admissionStage
 						fixturekit.Must(t, repo.CaptureTurn(ctx, q.Claim.Token, response))
-						if admission {
+						if admissionStage {
 							fixturekit.Must(t, repo.CompleteTurn(ctx, stream, intake.ArchitectAgent, q.Request.TurnID, q.Claim.Token, f.Clock.Now()))
 						}
 					}
@@ -506,7 +519,7 @@ func TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses(t *testing.
 			beforeAdmission, err := repo.Thread(stream, intake.ArchitectAgent)
 			fixturekit.Must(t, err)
 			beforeRuns := slices.Clone(f.Runs())
-			running := strings.HasSuffix(stage, "running") || admission
+			running := strings.HasSuffix(stage, "running") || admissionStage
 			results := make(chan error, 1)
 			if running {
 				go func() {
@@ -542,11 +555,32 @@ func TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses(t *testing.
 					t.Fatal("retired operation did not settle")
 				}
 			}
-			if admission {
+			if admissionStage {
 				after, err := repo.Thread(stream, intake.ArchitectAgent)
 				fixturekit.Must(t, err)
-				if !reflect.DeepEqual(beforeAdmission, after) || !slices.Equal(beforeRuns, f.Runs()) {
-					t.Fatalf("retired draft admitted more work: before %+v after %+v; runs %v -> %v", beforeAdmission, after, beforeRuns, f.Runs())
+				if !slices.Equal(beforeRuns, f.Runs()) {
+					t.Fatalf("retired draft started models: %v -> %v", beforeRuns, f.Runs())
+				}
+				if stage != "draft claim admission" {
+					if !reflect.DeepEqual(beforeAdmission, after) {
+						t.Fatal("retirement changed reconciled effects before enqueue")
+					}
+				} else {
+					if !reflect.DeepEqual(beforeAdmission.Identity, after.Identity) || beforeAdmission.Epoch != after.Epoch || len(beforeAdmission.Turns) != len(after.Turns) || after.Active != "" {
+						t.Fatal("retirement changed thread identity or added work")
+					}
+					for i, prior := range beforeAdmission.Turns {
+						settled := after.Turns[i]
+						if !prior.CompletedAt.IsZero() || prior.Claim != nil || prior.Response != nil {
+							if !reflect.DeepEqual(prior, settled) {
+								t.Fatalf("retirement changed owned effects for %s", prior.Request.TurnID)
+							}
+							continue
+						}
+						if !reflect.DeepEqual(prior.Request, settled.Request) || !reflect.DeepEqual(prior.Attempts, settled.Attempts) || prior.Sequence != settled.Sequence || settled.Claim != nil || settled.Response != nil || settled.CompletedAt.IsZero() || settled.Admission == nil || settled.Admission.Assessment.Disposition != admission.Obsolete || settled.Status() != admission.SuppressedOutcome {
+							t.Fatalf("queued obsolete request did not settle without execution: turn %s status %s admission %+v", settled.Request.TurnID, settled.Status(), settled.Admission)
+						}
+					}
 				}
 				observed, err := driver.Inspect(ctx, op)
 				fixturekit.Must(t, err)
@@ -646,7 +680,6 @@ func TestRetirementLeavesDraftQuestionsOnTheirNormalPath(t *testing.T) {
 			ask := newAmendmentAskFixture(t, func(*journey.ShedFixture) {})
 			f, stream, repo := ask.ShedFixture, ask.stream, ask.repo
 			f.S.SetSole(&journey.ActiveProject{Repository: repo})
-			recordDraftFixtureSeal(t, f, repo, stream)
 			p := &intakefixture.Faults{}
 			f.Script("amend-1-1", nil, intakefixture.Parks(p))
 			answer := f.Answer("1", func(context.Context, agent.Request, *agent.Turn, *mcp.ClientSession) error {
@@ -692,8 +725,16 @@ func TestRetirementLeavesDraftQuestionsOnTheirNormalPath(t *testing.T) {
 					}
 				}
 			}
-			if !found {
-				t.Fatal("normal question path did not queue its answer")
+			if answerTime == "before retirement" && !found {
+				t.Fatal("queued answer lost its retirement settlement")
+			}
+			if answerTime == "after retirement" && found {
+				t.Fatal("retired task reserved or queued a late answer")
+			}
+			delivery, err := repo.TaskDelivery(th.Turns[len(th.Turns)-1].Request.Task)
+			fixturekit.Must(t, err)
+			if answerTime == "after retirement" && len(delivery.Continuations) != 0 {
+				t.Fatalf("retired task reserved a late answer: %+v", delivery)
 			}
 			fileCurrentAmendment(t, f, repo, stream, "2", 0)
 			fixturekit.Must(t, draft.Pass(ctx))
@@ -748,13 +789,6 @@ func TestAmendmentRetirementSkipsUnreadableAndTerminalRequests(t *testing.T) {
 	}
 }
 
-func recordDraftFixtureSeal(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, stream config.WorkstreamID) {
-	t.Helper()
-	content, err := seal.Encode(seal.Seal{Version: seal.Version, Seal: 1, Round: 1, Revision: shed.Pin{Spec: 1, Plan: 1}, SpecHash: seal.SpecHash(fixturekit.ValidSpec), Base: seal.Base{Remote: "origin", Branch: "main", Commit: "fixture-base"}, Branch: "fixture-branch", Workspace: t.TempDir()})
-	fixturekit.Must(t, err)
-	fixturekit.Must(t, repo.RecordDocuments(context.Background(), []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: seal.DocumentID, Revision: 1, Project: f.Project, Workstream: stream, At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: "fixture"}, Path: seal.Path, Content: string(content)}}))
-}
-
 func TestAmendmentRetirementOnlyReconcilesActiveBuilds(t *testing.T) {
 	t.Parallel()
 	for _, feature := range []string{intake.BuildingState, intake.AssembledState, intake.DeliveredState, intake.AbandonedState} {
@@ -795,10 +829,7 @@ func TestAmendmentRetirementOnlyReconcilesActiveBuilds(t *testing.T) {
 func TestAmendmentRetirementResumesAReviewer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f, stream := journey.BuiltForAmendment(t, 1)
-	f.Stop(t)
-	repo, err := trace.Open(f.S.Current().Root, f.S.Current().Project)
-	fixturekit.Must(t, err)
+	f, stream, repo := journey.NewReviewFixture(t, "amendment-retire-reviewer")
 	defer repo.Close()
 	f.S.SetSole(&journey.ActiveProject{Repository: repo})
 	requester := intakefixture.PresentAmendment(t, repo, f.Project, f.Clock.Now(), stream, intake.ReviewerRole, intakefixture.AmendedSpec, fixturekit.ValidPlan)

@@ -168,6 +168,7 @@ func (r *reviewers) Pass(ctx context.Context) error {
 		return err
 	}
 	state, _ := r.s.Effective()
+	var admissionWait error
 	for _, stream := range streams {
 		if session, err := isSession(r.repository, stream); err != nil {
 			return err
@@ -236,11 +237,16 @@ func (r *reviewers) Pass(ctx context.Context) error {
 				continue
 			}
 			if err := r.one(ctx, stream, unit, st, paused); err != nil {
-				return fmt.Errorf("workstream %s unit %s review: %w", stream, unit, err)
+				err = fmt.Errorf("workstream %s unit %s review: %w", stream, unit, err)
+				var blocked *admission.Blocked
+				if !errors.As(err, &blocked) {
+					return err
+				}
+				admissionWait = errors.Join(admissionWait, err)
 			}
 		}
 	}
-	return nil
+	return admissionWait
 }
 
 func (r *reviewers) FollowQuestion(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState) (string, error) {
@@ -326,6 +332,9 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 	turnID := ReviewTurnID(unit, state.Version)
 	if err == nil && len(th.Turns) != 0 {
 		last := th.Turns[len(th.Turns)-1]
+		if last.Status() == admission.SuppressedOutcome && slices.ContainsFunc(th.Turns, func(t trace.QueuedTurn) bool { return t.Request.TurnID == turnID }) {
+			return r.replaceReview(ctx, stream, unit, state, th, paused)
+		}
 		if strings.HasPrefix(last.Request.TurnID, "answer_") {
 			if th.Status == "interrupted" && th.Active == last.Request.TurnID && last.Response == nil {
 				if err := r.repository.AbandonTurn(ctx, stream, agent, last.Request.TurnID, r.s.Now()); err != nil {
@@ -341,7 +350,7 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 				if contested, err := contestInterrupted(ctx, r.s, r.repository, stream, unit, state, UnitReviewing, ReviewerActor, reviewerRole, th, r.s.Now()); err != nil || contested {
 					return err
 				}
-				return r.Recover(ctx, last)
+				return r.recoverReview(ctx, stream, unit, state, th, last)
 			}
 			if last.CompletedAt.IsZero() {
 				return nil
@@ -364,7 +373,7 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 				origin, originErr := r.answerOrigin(stream, unit, last)
 				currentAnswer = originErr == nil && (origin.Request.TurnID == turnID || strings.HasPrefix(origin.Request.TurnID, turnID+"-recover-"))
 			}
-			if currentAnswer && last.Status() == "idle" && last.Response.Result.Outcome != nil && last.Response.Result.Outcome.Status == VerdictOutcome {
+			if currentAnswer && last.Status() == "idle" && recordedVerdict(last) {
 				return r.finishReview(ctx, stream, unit, state, last)
 			}
 		}
@@ -383,7 +392,7 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 				if contested, err := contestInterrupted(ctx, r.s, r.repository, stream, unit, state, UnitReviewing, ReviewerActor, reviewerRole, th, r.s.Now()); err != nil || contested {
 					return err
 				}
-				return r.Recover(ctx, last)
+				return r.recoverReview(ctx, stream, unit, state, th, last)
 			}
 			if last.CompletedAt.IsZero() {
 				return nil
@@ -391,7 +400,7 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 			if contested, err := contestFailure(ctx, r.s, r.repository, stream, unit, state, UnitReviewing, ReviewerActor, reviewerRole, last, r.s.Now()); err != nil || contested {
 				return err
 			}
-			verdict := last.Response.Result.Outcome != nil && last.Response.Result.Outcome.Status == VerdictOutcome
+			verdict := recordedVerdict(last)
 			if last.Status() == "failed" && !verdict {
 				return r.contestFailedTurn(ctx, stream, unit, state, last)
 			}
@@ -464,6 +473,54 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 	return err
 }
 
+func recordedVerdict(q trace.QueuedTurn) bool {
+	return !q.CompletedAt.IsZero() && q.Response != nil && q.Response.Result.Outcome != nil && q.Response.Result.Outcome.Status == VerdictOutcome
+}
+
+func (r *reviewers) recoverReview(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState, th trace.Thread, last trace.QueuedTurn) error {
+	err := r.Recover(ctx, last)
+	var blocked *admission.Blocked
+	if errors.As(err, &blocked) && blocked.Assessment.Disposition == admission.Obsolete {
+		return r.replaceReview(ctx, stream, unit, state, th, false)
+	}
+	return err
+}
+
+func (r *reviewers) replaceReview(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState, th trace.Thread, paused bool) error {
+	turnID := ReviewTurnID(unit, state.Version)
+	for _, q := range slices.Backward(th.Turns) {
+		if recordedVerdict(q) && (q.Request.TurnID == turnID || strings.HasPrefix(q.Request.TurnID, turnID+"-recover-")) {
+			return r.finishReview(ctx, stream, unit, state, q)
+		}
+	}
+	if paused {
+		return nil
+	}
+	observed := r.s.ObserveTask(ctx, r.repository, admission.Task{Family: TaskFamily, Key: turnID,
+		Target:   admission.Target{Project: string(r.repository.Project()), Workstream: string(stream), Unit: unit, Kind: UnitReviewing, ID: reviewerAgent(unit)},
+		Decision: UnitReviewing})
+	if observed.Disposition == admission.Obsolete {
+		return nil
+	}
+	if err := observed.Check(r.s.Now()); err != nil {
+		return err
+	}
+	subject := trace.UnitSubject(unit)
+	id := fmt.Sprintf("%s%d", replacedReviewPrefix(unit), state.Version)
+	reason := fmt.Sprintf("the records of review turn %s changed before it recorded a verdict; the candidate is reviewed under the current records", turnID)
+	_, err := r.repository.Transact(ctx, trace.Transaction{ExpectedVersion: state.Version,
+		Transition: trace.Transition{
+			Header:  trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: id, Revision: 1, Project: r.repository.Project(), Workstream: stream, Unit: unit, At: r.s.Now(), Actor: ReviewerActor, Cause: ReviewDocument(unit)},
+			Subject: subject, From: UnitReviewing, To: UnitReviewing, Reason: reason},
+		Events: []trace.Event{trace.Progress(id, "unit", fmt.Sprintf("Unit %s stays reviewing: %s.", unit, reason))}})
+	if errors.Is(err, trace.ErrConflict) {
+		return nil
+	}
+	return err
+}
+
+func replacedReviewPrefix(unit string) string { return trace.UnitSubject(unit) + "-review-replaced-" }
+
 func (r *reviewers) contestMissingVerdict(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState, last trace.QueuedTurn) error {
 	id := trace.EventID(last.Response.ID, "contested")
 	reason := fmt.Sprintf("the reviewer's turn %s ended without recording a verdict", last.Request.TurnID)
@@ -500,6 +557,9 @@ func (r *reviewers) reviewGuidance(stream config.WorkstreamID, unit, candidate s
 	ruled := false
 	for i := len(transitions) - 1; i >= 0; i-- {
 		if t := transitions[i]; t.Subject == trace.UnitSubject(unit) {
+			if strings.HasPrefix(t.ID, replacedReviewPrefix(unit)) {
+				continue
+			}
 			switch {
 			case t.From == UnitReviewing && t.To == UnitReviewing && t.Actor == ReviewerActor:
 				guidance += "\n\nThe service asked for this review again: " + t.Reason + "."
@@ -893,7 +953,7 @@ func (r *reviewers) RefreshReview(ctx context.Context, stream config.WorkstreamI
 	}
 	refreshes, latest := 0, ""
 	for _, t := range slices.Backward(transitions) {
-		if t.Subject != subject {
+		if t.Subject != subject || strings.HasPrefix(t.ID, replacedReviewPrefix(unit)) {
 			continue
 		}
 		if t.From != UnitReviewing || t.To != UnitReviewing || !strings.HasPrefix(t.ID, subject+"-review-refresh-") {

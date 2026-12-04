@@ -173,9 +173,11 @@ func TestErrorReporterOpensANewIssueForASingleRecurrenceAfterClosing(t *testing.
 		fail := func() { r.opFail("workspace.draft", "draft failed for the unit") }
 		fail()
 		r.awaitIssues(reportRepo, 1)
+		r.awaitResolved()
 		r.clock.Advance(2 * time.Minute)
 		fail()
 		r.awaitComments(reportRepo, 1, 1)
+		r.awaitResolved()
 		r.gh.Close(reportRepo, 1)
 
 		r.clock.Advance(10 * time.Second)
@@ -192,12 +194,15 @@ func TestErrorReporterOpensANewIssueForASingleRecurrenceAfterClosing(t *testing.
 		r := newReporterRig(t, section(reportRepo, "max_comments_per_day = 1"), nil)
 		r.opFail("a.operation", "first failure")
 		r.awaitIssues(reportRepo, 1)
+		r.awaitResolved()
 		r.clock.Advance(2 * time.Minute)
 		r.opFail("a.operation", "first failure")
 		r.awaitComments(reportRepo, 1, 1)
+		r.awaitResolved()
 
 		r.opFail("b.operation", "second failure")
 		r.awaitIssues(reportRepo, 2)
+		r.awaitResolved()
 		r.clock.Advance(2 * time.Minute)
 		r.opFail("b.operation", "second failure")
 		r.quiet(reportRepo, 2)

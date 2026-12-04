@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/events"
@@ -91,13 +93,69 @@ func (s *Controller) ManagerEventsPrompt(project config.ProjectID, repository *t
 // unit's workspace is gone and a merged unit changes only through a
 // follow-up.
 func (s *Controller) Answers(cfg *config.Config, repository *trace.Repository) *questions.Deliverer {
-	return &questions.Deliverer{Repository: repository, Now: s.Now, Workstreams: func() ([]config.WorkstreamID, error) { return NonSessionWorkstreams(repository) },
+	return &questions.Deliverer{Enqueue: func(ctx context.Context, req trace.TurnRequest) (trace.QueuedTurn, error) {
+		if s.EnqueueAnswer != nil {
+			return s.EnqueueAnswer(ctx, repository, req)
+		}
+		return repository.EnqueueTurn(ctx, req)
+	}, Repository: repository, Now: s.Now, Workstreams: func() ([]config.WorkstreamID, error) { return NonSessionWorkstreams(repository) },
 		Profile: func(role, agent string) (coreadapter.Profile, error) {
 			return s.AgentProfile(cfg, role, agent)
 		},
 		Skip: func(stream config.WorkstreamID) (bool, error) { return Abandoned(repository, stream) },
 		Settled: func(q trace.Question) (bool, error) {
 			if q.Unit == "" {
+				th, err := repository.Thread(q.Workstream, q.AskedBy.ID)
+				if errors.Is(err, os.ErrNotExist) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				for _, turn := range th.Turns {
+					if turn.Request.TurnID != q.Turn {
+						continue
+					}
+					origin, _, err := repository.TaskOrigin(turn.Request)
+					if err != nil {
+						return false, err
+					}
+					if th.Identity.Role == CommitteeRole {
+						over, _, err := committeeRoundOver(repository, q.Workstream, origin.TurnID)
+						if err != nil || over {
+							return over, err
+						}
+					}
+					var task admission.Task
+					if origin.Task != (admission.Reference{}) {
+						delivery, err := repository.TaskDelivery(origin.Task)
+						if err != nil {
+							return false, err
+						}
+						if delivery.Task.Family != PlanningTaskFamily {
+							return false, nil
+						}
+						task = delivery.Task
+					} else if origin.Actor == DraftingActor || origin.Actor == ShedActor || origin.Actor == ArchitectActor {
+						task, err = s.PlanningTaskForTurn(context.Background(), repository, origin)
+						if err != nil {
+							var blocked *admission.Blocked
+							if errors.As(err, &blocked) && blocked.Assessment.Disposition == admission.Obsolete {
+								return true, nil
+							}
+							return false, err
+						}
+					} else {
+						return false, nil
+					}
+					observed := s.ObservePlanningTask(context.Background(), repository, task).ForTask(task, s.Now())
+					if observed.Disposition == admission.Obsolete {
+						return true, nil
+					}
+					if observed.Disposition == admission.Unknown {
+						return false, observed.Check(s.Now())
+					}
+				}
 				return false, nil
 			}
 			state, err := repository.Workflow(q.Workstream, trace.UnitSubject(q.Unit))

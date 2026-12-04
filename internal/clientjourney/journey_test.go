@@ -155,6 +155,11 @@ func completedTurn(t *testing.T, r *serverRig, stream config.WorkstreamID, unit,
 func TestAClientTakesTurnsAlongsideTheLocalClientAndDrains(t *testing.T) {
 	r := newServerRig(t, parallel(2, 2, intakefixture.DisjointPlan))
 	f := r.f
+	f.Engine.Mu.Lock()
+	for _, unit := range []string{"resume", "upload"} {
+		f.Engine.Turns[intake.MasonAgent(unit)+"-clarify-1"] = intakefixture.HoldMasonTurn
+	}
+	f.Engine.Mu.Unlock()
 	const node = "node-a"
 	rm := newRemoteMason()
 	m := r.machine(node)

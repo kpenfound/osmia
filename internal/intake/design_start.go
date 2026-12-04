@@ -274,13 +274,22 @@ func (s *Controller) DesignStartState(ctx context.Context, r *trace.Repository, 
 	return err
 }
 
+// ReconcileDesignStart continues an owner-started design. It begins the manager's
+// own conversation unless a refused project creation has already been reported
+// on it, so a later pass retires no report of its own.
 func (s *Controller) ReconcileDesignStart(ctx context.Context, r *trace.Repository, stream config.WorkstreamID) error {
 	intent, hasIntent, err := DesignStartIntentOf(r, stream)
 	if err != nil {
 		return err
 	}
-	if err := r.BeginFreshManager(ctx, stream); err != nil {
+	_, refused, err := DesignCreationRefusal(r, stream)
+	if err != nil {
 		return err
+	}
+	if !refused {
+		if err := r.BeginFreshManager(ctx, stream); err != nil {
+			return err
+		}
 	}
 	if hasIntent {
 		if err := s.PreparePinnedDesignStart(ctx, r, stream, intent); err != nil {

@@ -68,6 +68,12 @@ func QuestionDelivered(q trace.QuestionState, th trace.Thread) bool {
 	})
 }
 
+func answerReady(q trace.QuestionState, th trace.Thread) bool {
+	return q.State == trace.QuestionAnswered && q.Ruling != nil && slices.ContainsFunc(th.Turns, func(t trace.QueuedTurn) bool {
+		return t.Request.TurnID == q.Asked.Turn
+	})
+}
+
 func waitedQuestion(repository *trace.Repository, stream config.WorkstreamID, unit string, th trace.Thread, asked []trace.QuestionState) (trace.QuestionState, bool, string, error) {
 	latest, err := LatestUnitTransition(repository, stream, unit)
 	if err != nil {

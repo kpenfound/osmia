@@ -123,7 +123,10 @@ func TestPacketObjectionsReachJudgmentAndDispositionWithAuthoritativeEvidence(t 
 			h.ID = "concluded"
 			_, err = repo.Transact(ctx, trace.Transaction{Transition: trace.Transition{Header: h, Subject: intake.ShedSubject, To: "concluded-1", Reason: "Debate complete."}})
 			fixturekit.Must(t, err)
-			gates, err := c.WorkstreamGates(ctx, repo, trace.WorkstreamStatus{Workstream: stream, State: InShedState})
+			f.current = func(ctx context.Context) ([]intake.Gate, error) {
+				return c.WorkstreamGates(ctx, repo, trace.WorkstreamStatus{Workstream: stream, State: InShedState})
+			}
+			gates, err := f.current(ctx)
 			fixturekit.Must(t, err)
 			if scenario == "missing packet" {
 				if len(gates) != 0 || len(p.Requests()) != 0 {

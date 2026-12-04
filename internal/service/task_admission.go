@@ -11,6 +11,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/execution"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -137,6 +138,9 @@ func (s *Service) RegisterTaskObserver(family string, resolver admission.Resolve
 
 func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
 	return TaskAdmission{Store: store, Resolve: func(ctx context.Context, task admission.Task) admission.Assessment {
+		if task.Family == intake.PlanningTaskFamily {
+			return s.intake().ObservePlanningTask(ctx, store, task)
+		}
 		if task.Family == lifecycle.WorkgroupTaskFamily {
 			return s.lifecycle().AssessWorkgroupTask(ctx, store, task)
 		}
@@ -191,6 +195,9 @@ func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trac
 func (s *Service) assessTaskTurn(store *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
 	port := s.taskAdmission(store)
 	return func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+		if observed, handled := s.assessPlanningOrigin(ctx, store, req); handled {
+			return observed
+		}
 		if observed, handled := s.assessWorkgroupOrigin(ctx, store, req); handled {
 			return observed
 		}

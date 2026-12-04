@@ -3,11 +3,13 @@ package executionjourney
 import (
 	context "context"
 	json "encoding/json"
+	errors "errors"
 	os "os"
 	slices "slices"
 	strings "strings"
 	testing "testing"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/lifecycle"
@@ -194,10 +196,18 @@ func TestAmendmentCheckAcceptance(t *testing.T) {
 			}
 		})
 	}
-	fixturekit.Must(t, a.Enqueue(context.Background(), f.S.Current(), stream, "guidance", 1, "fixture", nil))
-	thread, err := repo.Thread(stream, intake.ArchitectAgent)
+	before, err := repo.Thread(stream, intake.ArchitectAgent)
 	fixturekit.Must(t, err)
-	intakefixture.AssertAcceptanceDraftInstructions(t, thread.Turns[len(thread.Turns)-1].Request.Prompt)
+	err = a.Enqueue(context.Background(), f.S.Current(), stream, "guidance", 1, "fixture", nil)
+	var blocked *admission.Blocked
+	if !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Unknown {
+		t.Fatalf("an amendment draft without its operation was admitted: %v", err)
+	}
+	after, err := repo.Thread(stream, intake.ArchitectAgent)
+	fixturekit.Must(t, err)
+	if len(after.Turns) != len(before.Turns) {
+		t.Fatalf("an unauthorized amendment draft reached the thread: %+v", after.Turns)
+	}
 }
 
 func TestDeliverDeltaCheckAcceptance(t *testing.T) {

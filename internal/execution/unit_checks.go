@@ -146,7 +146,10 @@ func (c *checkers) Scope(in checkInput) coreadapter.Scope {
 	return coreadapter.Scope{Project: string(c.repository.Project()), Workstream: string(in.Workstream), Unit: in.Unit, Thread: checksThread(in.Unit), Turn: CheckDocumentID(in.Unit, in.Run), Role: ChecksRole}
 }
 
-type checkers struct{ *masons }
+type checkers struct {
+	*masons
+	operationsRead func()
+}
 
 var _ coreadapter.Reconciler = (*checkers)(nil)
 
@@ -175,11 +178,14 @@ func (c *checkers) Pass(ctx context.Context) error {
 			}
 			continue
 		}
-		runs, err := CheckRuns(c.repository, stream)
+		ops, err := checkOperations(c.repository, stream)
 		if err != nil {
 			return err
 		}
-		ops, err := checkOperations(c.repository, stream)
+		if c.operationsRead != nil {
+			c.operationsRead()
+		}
+		runs, err := CheckRuns(c.repository, stream)
 		if err != nil {
 			return err
 		}

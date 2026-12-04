@@ -21,6 +21,7 @@ import (
 
 // DebateDependencies contains the boundaries used by the debate controller.
 type DebateDependencies struct {
+	EnqueuePlanning   func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueRuling     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueExecution  func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
 	RetireAmendment   func(context.Context, *trace.Repository, config.WorkstreamID, string) (bool, error)
@@ -51,6 +52,7 @@ type DebateDependencies struct {
 
 func (c *Controller) DebateDependencies() *DebateDependencies {
 	return &DebateDependencies{
+		EnqueuePlanning:   c.EnqueuePlanning,
 		EnqueueExecution:  c.EnqueueExecution,
 		EnqueueRuling:     c.EnqueueRuling,
 		RetireAmendment:   c.RetireStaleAmendment,
@@ -167,6 +169,7 @@ func (c *Controller) HandInDependencies() *HandInDependencies {
 
 // DrafterDependencies contains the boundaries used by the drafter controller.
 type DrafterDependencies struct {
+	EnqueuePlanning    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	RetireAmendment    func(context.Context, *trace.Repository, config.WorkstreamID, string) (bool, error)
 	About              func(repository *trace.Repository) *config.Config
 	ChangeHeld         func(repo *trace.Repository, stream config.WorkstreamID) (bool, error)
@@ -192,6 +195,7 @@ type DrafterDependencies struct {
 
 func (c *Controller) DrafterDependencies() *DrafterDependencies {
 	return &DrafterDependencies{
+		EnqueuePlanning:    c.EnqueuePlanning,
 		RetireAmendment:    c.RetireStaleAmendment,
 		About:              c.About,
 		ChangeHeld:         c.ChangeHeld,

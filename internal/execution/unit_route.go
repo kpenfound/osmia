@@ -40,6 +40,7 @@ const (
 	TriggerReviewNoVerdict   = "unit.review_no_verdict"
 	TriggerReviewRefused     = "unit.review_refused"
 	TriggerReviewNeedsChecks = "unit.review_needs_checks"
+	TriggerReviewReplaced    = "unit.review_replaced"
 	TriggerQuestionWait      = "unit.question_wait_broken"
 	TriggerQuestionFollow    = "unit.question_follow"
 	TriggerRebased           = "unit.rebased"

@@ -27,6 +27,8 @@ import (
 )
 
 type Dependencies struct {
+	EnqueuePlanning  func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueAnswer    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueExecution func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
 	EnqueueRuling    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueOwner     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)

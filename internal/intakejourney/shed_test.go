@@ -12,6 +12,7 @@ import (
 	testing "testing"
 	time "time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
@@ -536,8 +537,7 @@ func TestRoundRecordedBeforeAStopIsNotRecordedAgain(t *testing.T) {
 			second := th.Turns[0].Request
 			second.TurnID = intake.RoundTurnID(1, member, 2)
 			second.ID, second.At = "request_"+second.TurnID, f.Clock.Now()
-			_, err = repo.EnqueueTurn(ctx, second)
-			fixturekit.Must(t, err)
+			second = enqueueRetry(t, f, repo, th.Turns[0], second)
 			directory := filepath.Join(cfg.Root.String(), "shed", string(f.Project), string(stream), second.TurnID)
 			claimed, err := repo.ClaimTurn(ctx, stream, member, "earlier-session", filepath.Join(directory, "session"), f.Clock.Now())
 			fixturekit.Must(t, err)
@@ -687,4 +687,17 @@ func TestInShedReasonCountsTheCommitteeThatRuns(t *testing.T) {
 	if records, err := shed.Records(f.Repository(), stream); err != nil || len(records) != 3 {
 		t.Fatalf("records: %+v %v", records, err)
 	}
+}
+
+func enqueueRetry(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, interrupted trace.QueuedTurn, retry trace.TurnRequest) trace.TurnRequest {
+	t.Helper()
+	accepted, err := f.S.Intake().DebateDependencies().EnqueuePlanning(context.Background(), repo, retry)
+	if err != nil {
+		t.Fatalf("enqueue the retry: %v", err)
+	}
+	q := accepted.Request
+	if q.ID != retry.ID || q.TurnID != retry.TurnID || q.Task == (admission.Reference{}) || q.Task != interrupted.Request.Task || q.ParentTurn != interrupted.Request.TurnID || q.Cause != interrupted.Response.ID {
+		t.Fatalf("the retry lost its original task or ancestry: %+v", q)
+	}
+	return q
 }
