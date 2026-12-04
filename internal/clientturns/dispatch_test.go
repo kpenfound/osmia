@@ -13,6 +13,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/isolation"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -303,6 +304,25 @@ func TestASkillReadIsServedFromTheClientsPreparedSkills(t *testing.T) {
 	_, err := c.result("t1", res)
 	must(t, err)
 	waitFor(t, done, "the turn")
+}
+
+func TestHeartbeatProgressBeforeActivityStartsIsRetained(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, "mason")
+	client := fleet.Client{Identity: fleet.Identity{ID: "node-a"}}
+	st := newState(r.d, turnRecord{Turn: "t1", Node: client.Identity.ID, Project: string(project), Workstream: string(stream)})
+	r.d.mu.Lock()
+	r.d.states[st.rec.Turn] = st
+	r.d.mu.Unlock()
+	fraction := 0.25
+	r.d.progress(client, api.TurnProgress{Turn: st.rec.Turn, Phase: "editing the handler", Progress: &fraction})
+	st.begin()
+	defer st.end()
+
+	entries := r.acts.View()
+	if len(entries) != 1 || entries[0].Phase != "editing the handler" || entries[0].Progress == nil || *entries[0].Progress != fraction {
+		t.Fatalf("first heartbeat progress was lost: %+v", entries)
+	}
 }
 
 func TestHeartbeatProgressReachesTheActivityRegistryAndStallsAreFlagged(t *testing.T) {

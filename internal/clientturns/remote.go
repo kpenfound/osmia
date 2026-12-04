@@ -157,7 +157,7 @@ func (c *remote) Run(ctx context.Context, t isolation.ClientTurn) (isolation.Cli
 		return isolation.ClientRun{}, fmt.Errorf("client %s declined the turn: %s", c.node.Name, claim.Reason)
 	}
 	started := d.Now().UTC()
-	st.begin(d.Activity.Start("client-turn-"+scope.Turn, api.ActivityClientTurn, config.ProjectID(scope.Project), config.WorkstreamID(scope.Workstream), "running on "+st.name()))
+	st.begin()
 	st.recordEvent(ctx, trace.ClientPlaced, "", c.attempt(scope), api.ViewAccepted)
 
 	cancelled := false
