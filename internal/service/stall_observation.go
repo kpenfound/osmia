@@ -170,6 +170,9 @@ func (s *Service) resolveTask(ctx context.Context, task admission.Task) admissio
 	if task.Family == lifecycle.WorkgroupTaskFamily {
 		return s.resolveWorkgroupTask(ctx, task)
 	}
+	if task.Family == notificationFamily {
+		return s.resolveNotification(ctx, task)
+	}
 	if task.Family == stallFamily {
 		return s.resolveStall(ctx, task)
 	}
@@ -240,7 +243,6 @@ func (s *Service) resolveStall(ctx context.Context, task admission.Task) (result
 				return observation.assessment
 			}
 			if observation.task.Identity() != task.Identity() || observation.assessment.Disposition != admission.Actionable {
-				s.stalls.reset(active.id)
 				return admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "stall progressed or has an explanation"}
 			}
 			if !s.stalls.contains(task) {
@@ -248,7 +250,6 @@ func (s *Service) resolveStall(ctx context.Context, task admission.Task) (result
 			}
 			return observation.assessment
 		}
-		s.stalls.reset(active.id)
 		return admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "stall target is terminal or retired"}
 	}
 	return admission.Assessment{Disposition: admission.Unknown, Explanation: "stall source project is unavailable"}

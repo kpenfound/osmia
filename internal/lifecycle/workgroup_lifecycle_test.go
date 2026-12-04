@@ -16,7 +16,6 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/bundle"
 	"github.com/kpenfound/osmia/internal/config"
-	"github.com/kpenfound/osmia/internal/events"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/questions"
@@ -378,25 +377,9 @@ func TestDesignProductionSharedLifecycleAfterArchiveCleanupAndRestart(t *testing
 						if !e.Acknowledged {
 							return false
 						}
-						acknowledgments := 0
-						claims := map[string]bool{}
-						for _, action := range e.History {
-							if action.Kind == "acknowledge" {
-								acknowledgments++
-							}
-							if action.Kind == "claim" {
-								claims[events.TurnID(action.Token)] = true
-							}
-						}
-						delivered := 0
-						for _, turn := range manager.Turns {
-							if claims[turn.Request.TurnID] && !turn.CompletedAt.IsZero() && turn.Status() == "idle" {
-								delivered++
-							}
-						}
-						if acknowledgments != 1 || delivered != 1 {
-							t.Fatalf("event delivered or acknowledged more than once: acks=%d deliveries=%d", acknowledgments, delivered)
-						}
+						qs, err := repo.Questions(survivor)
+						fixturekit.Must(t, err)
+						assertSurvivorAnsweredOnce(t, manager, qs, "direct-"+boundary, e)
 						return true
 					}
 					return false

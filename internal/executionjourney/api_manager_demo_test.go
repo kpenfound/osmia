@@ -97,6 +97,7 @@ type managerFixture struct {
 	ownerReceipt   trace.TaskDelivery
 	classification trace.Document
 	beforeView     func(context.Context, *trace.Repository) error
+	expected       func(problem string) bool
 	masonAsked     chan struct{}
 	asked          sync.Once
 }
@@ -280,10 +281,11 @@ func (f *managerFixture) managerTurn(ctx context.Context, req agent.Request, _ *
 		return intakefixture.QuestionResult(req, "session-manager", "The upload API stays as it is."), nil
 	case actor != events.Actor:
 
-	case strings.Contains(req.Prompt, "asked by the mason: Where does state live?"):
+	case strings.Contains(req.Prompt, "asked by the mason: Where does state live?") || strings.Contains(req.Prompt, "asked by the reviewer: "+managerDemoQuestion):
 		f.events["questions"]++
-		if !strings.Contains(req.Prompt, "asked by the reviewer: "+managerDemoQuestion) {
-			f.problem("the questions were not delivered together", req.Prompt)
+		pending, err := f.current.Questions(fixturekit.Stream)
+		if err != nil || len(pending) != 2 || pending[0].State != trace.QuestionOpen || pending[1].State != trace.QuestionOpen {
+			f.problem("the manager lacks two outstanding questions", pending, err)
 		}
 		for _, id := range []string{"1", "2"} {
 			f.use(ctx, session, "decide", "decide", map[string]any{"kind": "question-routing", "subject": id, "evidence": "The manager investigated the question."})
@@ -504,6 +506,7 @@ func (f *managerFixture) await(phase string, ready func() bool) {
 			diagnose("service stopped")
 		default:
 		}
+		f.checkProblems()
 		if ready() {
 			return
 		}
@@ -537,9 +540,16 @@ func (f *managerFixture) checkProblems() {
 	f.t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.problems) != 0 {
-		f.t.Fatalf("fake agents saw:\n%s", strings.Join(f.problems, "\n"))
+	if unexpected := f.unexpectedProblems(); len(unexpected) != 0 {
+		f.t.Fatalf("fake agents saw:\n%s", strings.Join(unexpected, "\n"))
 	}
+}
+
+func (f *managerFixture) unexpectedProblems() []string {
+	if f.expected == nil {
+		return f.problems
+	}
+	return slices.DeleteFunc(slices.Clone(f.problems), f.expected)
 }
 
 func (f *managerFixture) askQuestions() api.ConversationEntry {

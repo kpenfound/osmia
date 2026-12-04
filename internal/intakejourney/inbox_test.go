@@ -116,6 +116,7 @@ func TestOwnerRulingResumesTheAskersAcrossRestarts(t *testing.T) {
 			select {
 			case <-relayed:
 
+				f.Problem("a recorded relay was delivered again:\n%s", req.Prompt)
 				f.Mu.Unlock()
 				return intakefixture.QuestionResult(req, "session-manager", "Already relayed"), nil
 			default:
@@ -145,7 +146,7 @@ func TestOwnerRulingResumesTheAskersAcrossRestarts(t *testing.T) {
 				f.Problem("event turn context lacks the notice:\n%s", req.Prompt)
 			}
 			return intakefixture.QuestionResult(req, "session-manager", "Relayed"), f.Use(ctx, tools, "relay-local", "relay_ruling", map[string]any{"question": "1", "text": "Add no dependency.", "scope": "local"})
-		case strings.Contains(req.Prompt, "Where does state live?") && strings.Contains(req.Prompt, "Is the log format fixed?") && strings.Contains(req.Prompt, "is open"):
+		case (strings.Contains(req.Prompt, "Where does state live?") || strings.Contains(req.Prompt, "Is the log format fixed?")) && strings.Contains(req.Prompt, "is open"):
 			defer f.Mu.Unlock()
 			return intakefixture.QuestionResult(req, "session-manager", "Escalated"), f.Use(ctx, tools, "escalate", "escalate", map[string]any{"questions": []string{"1", "2"},
 				"rephrasing": "Are state files and the log format part of the contract?", "blocked": "The upload unit and its review.", "options": []string{"Both fixed", "Both free"}, "recommendation": "Both fixed."})
@@ -186,7 +187,7 @@ func TestOwnerRulingResumesTheAskersAcrossRestarts(t *testing.T) {
 		defer f.Engine.Mu.Unlock()
 		out := map[string]int{}
 		for _, name := range f.Engine.Runs {
-			if strings.HasPrefix(name, "events_") {
+			if strings.HasPrefix(name, "events_") || strings.HasPrefix(name, "admission-") {
 				name = "events"
 			}
 			out[name]++
@@ -386,11 +387,20 @@ func TestOwnerRulingResumesTheAskersAcrossRestarts(t *testing.T) {
 	s, c, repo = lifetime()
 	f.Clock.Advance(24 * time.Hour)
 	f.Settle(t, s)
-	if got := runs(); !reflect.DeepEqual(got, map[string]int{"build": 1, "review": 1, "build_other": 1, "events": 5, "answer_1": 2, "answer_2": 1}) {
+	if got := runs(); !reflect.DeepEqual(got, map[string]int{"build": 1, "review": 1, "build_other": 1, "events": 4, "answer_1": 2, "answer_2": 1}) {
 		t.Fatalf("runs: %v", got)
 	}
 	if got := turnsOf(repo, fixturekit.Stream, "agent_reviewer"); len(got) != 2 {
 		t.Fatalf("reviewer turns: %v", got)
+	}
+	for _, ws := range []config.WorkstreamID{fixturekit.Stream, intakefixture.Quiet} {
+		entries, err := repo.Outbox(ws)
+		fixturekit.Must(t, err)
+		for _, e := range entries {
+			if e.Event.Operation == nil && !e.Acknowledged {
+				t.Fatalf("settled question event is unacknowledged in %s: %+v", ws, e)
+			}
+		}
 	}
 	stop(s, c)
 

@@ -207,6 +207,9 @@ func (s *Service) assessTaskTurn(store *trace.Repository) func(context.Context, 
 		if req.Task != (admission.Reference{}) {
 			return port.Assess(ctx, req.Task)
 		}
+		if observed, handled := s.legacyNotification(ctx, store, req); handled {
+			return observed
+		}
 		legacy, err := legacyWatchRequest(store, req)
 		if err != nil {
 			return admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}

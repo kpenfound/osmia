@@ -376,6 +376,7 @@ func (s *Service) intake() *intake.Controller {
 		Reseeder:                 s.reseederOf,
 		RemoteFileTool:           remoteFileTool,
 		Repository:               s.repository,
+		NotifyCreationRefusal:    s.enqueueCreationRefusal,
 		ProjectCreation: intake.ProjectCreation{Check: s.CheckProjectCreation, Reserve: s.ReserveProjectCreation,
 			State: s.ProjectCreation, Create: s.CreateProject, Stuck: s.StuckProjectCreation},
 		ResolveBase:           s.resolveBase,

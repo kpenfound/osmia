@@ -715,30 +715,6 @@ func ChangeRepositoryHeld(repo *trace.Repository, stream config.WorkstreamID, op
 	}
 	return true, nil
 }
-func (s *Controller) ChangeNotice(ctx context.Context, repo *trace.Repository, c WorkgroupChange) error {
-	_, err := repo.EnsureManager(ctx, c.Host, s.Now(), serviceActor)
-	if err != nil {
-		return err
-	}
-	th, err := repo.Thread(c.Host, trace.Manager)
-	if err != nil {
-		return err
-	}
-	id := "change-" + c.ID + "-impact"
-	if queuedTurn(th, id) {
-		return nil
-	}
-	body := c.Summary() + "\n\nThe owner approves this impact summary once. Later publication requires each workstream's own fresh delivery approval."
-	if c.Request.Kind == "cancel" {
-		body += "\n\nAt cancel time choose whether open PRs are closed or left as drafts. Merged work is untouched. Dependents shown as cancelled stop in the same operation."
-	}
-	profile, _, err := s.RoleExecution(s.Current(), trace.Manager)
-	if err != nil {
-		return err
-	}
-	_, err = repo.EnqueueTurn(ctx, trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1, Project: repo.Project(), Workstream: c.Host, At: s.Now(), Actor: amendmentActor, Cause: WorkgroupChangeDocument(c.ID)}, AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, TurnID: id, Profile: profile, SystemPrompt: "The impact summary is already visible as one action in this conversation. Acknowledge it briefly; do not repeat the table or approval question.", Prompt: body})
-	return err
-}
 
 // ChangeNoticeSubject is the workflow subject of a member workstream that
 // records each workgroup change notice written to its events.

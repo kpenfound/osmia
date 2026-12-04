@@ -11,6 +11,7 @@ import (
 	testing "testing"
 	time "time"
 
+	"github.com/kpenfound/agentcore/jev/jevtest"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -38,7 +39,14 @@ func TestParallelUnitsDemonstration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	f, masons, passed := journey.NewParallelMasonFixtureCounting(t, 2, 4, demoPlan)
+	activity, prepare := newClassificationActivity()
+	provider := &jevtest.Provider{}
+	f, masons := journey.NewParallelMasonFixturePrepared(t, config.WorkspacesGit, 2, 4, demoPlan, func(opts *journey.Options) {
+		prepare(opts)
+		opts.JevProvider = provider.Factory()
+	})
+	activity.attach(f)
+	passed := activity.passed
 	defer func() { f.Stop(t) }()
 	recovered := intake.MasonAgent("dedupe") + "-recover-1"
 	masons.Play[execution.MasonTurnID("resume")] = intakefixture.ReportDone("Uploads resume")
@@ -77,6 +85,8 @@ func TestParallelUnitsDemonstration(t *testing.T) {
 			t.Fatalf("advisories of %s while paused: %+v %v", stream, st.Advisories, err)
 		}
 	}
+
+	baseline := parallelManagerBaseline(t, f, activity, lo, hi)
 
 	var mu sync.Mutex
 	dedupeTurns := 0
@@ -136,7 +146,7 @@ func TestParallelUnitsDemonstration(t *testing.T) {
 
 	intakefixture.Mutation(t, f.C, "DELETE", "priority", api.ClearPriorityRequest{Project: f.Project})
 	f.Stop(t)
-	f.Start(t)
+	activity.start(t, f)
 
 	f.AwaitMasonRan(t, lo, "resume")
 	f.AwaitMasonRan(t, hi, "audit")
@@ -151,6 +161,10 @@ func TestParallelUnitsDemonstration(t *testing.T) {
 	th := f.Thread(t, hi, intake.MasonAgent("dedupe"))
 	if len(th.Turns) != 2 || th.Turns[0].Request.TurnID != execution.MasonTurnID("dedupe") || th.Turns[0].Status() != "interrupted" || th.Turns[1].Request.TurnID != recovered || th.Turns[1].Status() != "idle" {
 		t.Fatalf("dedupe's mason thread %+v", th.Turns)
+	}
+	if th.Turns[0].Request.Cause != execution.MasonTransitionID("dedupe") || th.Turns[0].Response == nil ||
+		th.Turns[1].Request.Cause != th.Turns[0].Response.ID || th.Turns[1].Request.Task != th.Turns[0].Request.Task {
+		t.Fatalf("dedupe recovery lost its original authority: %+v", th.Turns)
 	}
 	workspace := filepath.Join(f.Opts.Config.Root, intake.UnitsDirectory, string(f.Project), string(hi), "dedupe")
 	if data, err := os.ReadFile(filepath.Join(workspace, "internal", "trace", "dedupe.go")); err != nil || string(data) != "package trace\n" {
@@ -199,15 +213,51 @@ func TestParallelUnitsDemonstration(t *testing.T) {
 		paths = append(paths, e.Paths...)
 	}
 	slices.Sort(paths)
+	receipts := map[config.WorkstreamID]parallelAdvisoryReceipt{}
 	for mine, other := range map[config.WorkstreamID]config.WorkstreamID{lo: hi, hi: lo} {
 		message := fmt.Sprintf("Workstream %s of this project builds in subsystem internal: both sealed footprints cover internal.audit, internal.trace, internal.upload (seal 1 of this workstream, seal 1 of that one). Its changes may conflict with this workstream's before both pull requests are open. This is an advisory and blocks neither workstream; the owner can pause or reprioritise either.", other)
-		f.AwaitEventTurns(t, mine, message)
+		awaitAcknowledgedNotices(f, t, mine)
+		receipts[mine] = assertParallelAdvisory(t, f.Repository(), mine, other, message)
 		st, err := f.C.Status(ctx, mine)
 		fixturekit.Must(t, err)
 		want := []api.OverlapAdvisory{{Workstream: other, Seal: 1, OtherSeal: 1, Subsystems: []string{"internal"}, Entities: []string{"internal.audit", "internal.trace", "internal.upload"}, Paths: paths, Message: message}}
 		if st.State == nil || *st.State != intake.BuildingState || !reflect.DeepEqual(st.Advisories, want) {
 			t.Fatalf("status of %s: state %v, advisories %+v, want %+v", mine, st.State, st.Advisories, want)
 		}
+	}
+	assertParallelQuiet(t, f, activity, baseline)
+	assertParallelJudgments(t, f, activity, provider.Requests(), baseline)
+	pending := parallelPendingWork(t, f, lo, hi)
+	f.Stop(t)
+	reopened, err := trace.Open(f.S.Cfg.Root, f.S.Cfg.Project)
+	fixturekit.Must(t, err)
+	assertParallelReceipts(t, reopened, receipts)
+	fixturekit.Must(t, reopened.Close())
+	activity.start(t, f)
+	assertParallelWorkRetained(t, f, pending)
+	assertParallelQuiet(t, f, activity, baseline)
+	assertParallelJudgments(t, f, activity, provider.Requests(), baseline)
+	assertParallelReceipts(t, f.Repository(), receipts)
+	masons.Check(t)
+	if after := f.Thread(t, hi, intake.MasonAgent("dedupe")); !reflect.DeepEqual(th.Turns, after.Turns) {
+		t.Fatalf("restart changed or repeated dedupe's completed original/recovery journey: before=%+v after=%+v", th.Turns, after.Turns)
+	}
+	recoveries := 0
+	for _, req := range masons.Requests(hi) {
+		if req.Name == recovered {
+			recoveries++
+		}
+	}
+	if recoveries != 1 {
+		t.Fatalf("dedupe's supported recovery invoked %d models, want one", recoveries)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dedupeTurns != 1 {
+		t.Fatalf("restart repeated dedupe's original execution %d times", dedupeTurns)
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "internal", "trace", "dedupe.go")); err != nil || string(data) != "package trace\n" {
+		t.Fatalf("restart lost dedupe's original workspace file: %q %v", data, err)
 	}
 }
 

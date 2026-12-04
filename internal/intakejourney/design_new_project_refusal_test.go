@@ -54,7 +54,7 @@ func TestNewProjectStartRefusedAfterStartReachesTheInboxAndTheManager(t *testing
 		th, err := f.homeRepository(t).Thread(stream, trace.Manager)
 		fixturekit.Must(t, err)
 		return slices.DeleteFunc(slices.Clone(th.Turns), func(q trace.QueuedTurn) bool {
-			return !strings.HasPrefix(q.Request.TurnID, "design-project-refused-")
+			return !strings.HasPrefix(q.Request.Cause, "design-project-refused-")
 		})
 	}
 	f.await(t, "the manager's turn about the refusal", func() bool {

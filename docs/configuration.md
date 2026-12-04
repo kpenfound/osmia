@@ -533,7 +533,8 @@ does counts and neither does a drift rebase. The watchdog raises nothing while
 something legitimate explains the quiet: an open owner card about the subject,
 a pause that covers the subject, a running or queued turn younger than
 `stall_after`, an operation in flight, or a dependency wait on an upstream that
-has itself progressed within `stall_after` or is explained. A card of a
+has itself progressed within `stall_after` or is explained. The manager turn
+that delivers a stall's own decision does not explain that stall. A card of a
 workstream explains a unit's quiet only when it holds the whole workstream's
 work. Workgroup changes being drafted, debated, presented or applied are
 watched the same way. A unit that the current plan does not name is not

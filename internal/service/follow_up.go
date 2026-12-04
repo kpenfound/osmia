@@ -397,7 +397,8 @@ func watchDecisionDelivered(r *trace.Repository, host config.WorkstreamID, task 
 		return false, err
 	}
 	for _, delivery := range deliveries {
-		if delivery.Reference.Delivery == task.Identity() || delivery.Task.Family != followUpFamily || delivery.Task.Target != task.Target || delivery.Task.Decision != task.Decision || !slices.Equal(delivery.Task.Evidence, task.Evidence) {
+		notification := sameManagerDecision(task, delivery.Task)
+		if delivery.Reference.Delivery == task.Identity() || !notification && (delivery.Task.Family != followUpFamily || delivery.Task.Target != task.Target || delivery.Task.Decision != task.Decision || !slices.Equal(delivery.Task.Evidence, task.Evidence)) {
 			continue
 		}
 		for _, q := range th.Turns {
@@ -405,6 +406,9 @@ func watchDecisionDelivered(r *trace.Repository, host config.WorkstreamID, task 
 				continue
 			}
 			if q.Response != nil {
+				return true, nil
+			}
+			if notification && q.CompletedAt.IsZero() {
 				return true, nil
 			}
 			if slices.ContainsFunc(q.Attempts, func(a trace.TurnAttempt) bool { return a.Admission == nil }) {

@@ -19,6 +19,7 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	agent "github.com/kpenfound/agentcore/agent"
+	jevtest "github.com/kpenfound/agentcore/jev/jevtest"
 	config "github.com/kpenfound/osmia/internal/config"
 	runtime "github.com/kpenfound/osmia/internal/runtime"
 	seal "github.com/kpenfound/osmia/internal/seal"
@@ -71,13 +72,18 @@ func awaitAcknowledgedNotices(f *journey.ShedFixture, t *testing.T, stream confi
 
 func TestMasonStartsTheFirstOfTwoEntangledUnits(t *testing.T) {
 	t.Parallel()
-	passed, prepare := journey.CountingSchedule()
-	f, masons := journey.NewMasonFixturePrepared(t, 4, intakefixture.IndependentPlan, prepare)
+	activity, prepare := newClassificationActivity()
+	provider := &jevtest.Provider{}
+	f, masons := journey.NewMasonFixturePrepared(t, 4, intakefixture.IndependentPlan, func(opts *journey.Options) {
+		prepare(opts)
+		opts.JevProvider = provider.Factory()
+	})
+	activity.attach(f)
 	defer f.Stop(t)
 	stream := seedBuilding(f, t, "design", intakefixture.IndependentPlan)
 	f.AwaitMasonRan(t, stream, "resume")
 
-	intakefixture.AwaitPasses(t, passed, 3)
+	intakefixture.AwaitPasses(t, activity.passed, 3)
 	masons.Check(t)
 
 	if got, want := masonTransitions(t, f, stream), []intakefixture.TransitionMove{started("resume", startedReason(f, t, stream, "resume"))}; !reflect.DeepEqual(got, want) {
@@ -89,8 +95,9 @@ func TestMasonStartsTheFirstOfTwoEntangledUnits(t *testing.T) {
 	}
 	f.CheckUnits(t, stream, []api.UnitStatus{{Unit: "resume", State: intake.UnitImplementing}, deferred(f, t, stream, "dedupe", overlapping("resume"))})
 
-	f.AwaitEventTurns(t, stream, startNotice)
-	awaitAcknowledgedNotices(f, t, stream)
+	activity.assert(t, f, stream, 0)
+	activity.assertJudgments(t, f, stream, provider.Requests())
+	source, receipt := assertEntangledProgressReceipt(t, f.Repository(), stream, startedReason(f, t, stream, "resume"), startNotice)
 
 	th, err := f.Repository().Thread(stream, intake.MasonAgent("resume"))
 	fixturekit.Must(t, err)
@@ -131,6 +138,45 @@ func TestMasonStartsTheFirstOfTwoEntangledUnits(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.Opts.Config.Root, intake.UnitsDirectory, string(f.Project), string(stream), "dedupe")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the waiting unit has a workspace: %v", err)
 	}
+
+	before := assertEntangledMasonActivity(t, f, activity.log, stream)
+	activity.assert(t, f, stream, 0)
+	activity.assertJudgments(t, f, stream, provider.Requests())
+	f.Stop(t)
+	reopened, err := trace.Open(f.S.Cfg.Root, f.S.Cfg.Project)
+	fixturekit.Must(t, err)
+	persistedSource, persistedReceipt := assertEntangledProgressReceipt(t, reopened, stream, source.Reason, startNotice)
+	fixturekit.Must(t, reopened.Close())
+	if !reflect.DeepEqual(source, persistedSource) || !reflect.DeepEqual(receipt, persistedReceipt) {
+		t.Fatalf("reopen changed the implementing source or its acknowledgement: source=%+v receipt=%+v", persistedSource, persistedReceipt)
+	}
+
+	activity.start(t, f)
+	after := assertEntangledMasonActivity(t, f, activity.log, stream)
+	activity.assert(t, f, stream, 0)
+	activity.assertJudgments(t, f, stream, provider.Requests())
+	if len(after.Turns) != len(before.Turns)+1 {
+		t.Fatalf("restart queued %d mason turns, want the original %d and one recovery", len(after.Turns), len(before.Turns))
+	}
+	for i, turn := range before.Turns {
+		if !reflect.DeepEqual(turn.Request, after.Turns[i].Request) {
+			t.Fatalf("restart replaced original mason request %s", turn.Request.ID)
+		}
+	}
+	last := before.Turns[len(before.Turns)-1]
+	interrupted := after.Turns[len(before.Turns)-1]
+	if interrupted.Status() != "interrupted" || interrupted.Response == nil || after.Turns[len(before.Turns)].Request.Cause != interrupted.Response.ID {
+		t.Fatalf("restart lost live mason work %s: %+v", last.Request.ID, after)
+	}
+	persistedSource, persistedReceipt = assertEntangledProgressReceipt(t, f.Repository(), stream, source.Reason, startNotice)
+	if !reflect.DeepEqual(source, persistedSource) || !reflect.DeepEqual(receipt, persistedReceipt) {
+		t.Fatalf("restart duplicated or changed the progress receipt: source=%+v receipt=%+v", persistedSource, persistedReceipt)
+	}
+	f.CheckUnits(t, stream, []api.UnitStatus{{Unit: "resume", State: intake.UnitImplementing}, deferred(f, t, stream, "dedupe", overlapping("resume"))})
+	if _, err := os.Stat(filepath.Join(f.Opts.Config.Root, intake.UnitsDirectory, string(f.Project), string(stream), "dedupe")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("restart created the waiting unit's workspace: %v", err)
+	}
+	masons.Check(t)
 }
 
 func TestImplementingUnitGetsItsMasonTurnAfterARestart(t *testing.T) {

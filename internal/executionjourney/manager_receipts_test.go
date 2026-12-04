@@ -142,7 +142,7 @@ func (f *managerFixture) checkReceiptDocument(doc trace.Document, delivery trace
 	}
 	var viewed trace.TaskDelivery
 	if err := json.Unmarshal([]byte(doc.Content), &viewed); err != nil || !reflect.DeepEqual(viewed, delivery) {
-		f.problem("manager viewed admission identity and content", viewed, err)
+		f.problem("manager viewed admission identity and content", doc.Path, viewed, err)
 	}
 }
 

@@ -217,6 +217,30 @@ func (f *managerFleet) backgroundWith(t *testing.T, s *Service, i int, turn stri
 	fixturekit.Must(t, err)
 }
 
+func (f *managerFleet) notice(t *testing.T, s *Service, i int, subject string) *trace.OutboxEntry {
+	t.Helper()
+	repo := f.repo(t, s, i)
+	entries, err := repo.Outbox(f.streams[i])
+	fixturekit.Must(t, err)
+	transitions, err := trace.Read[trace.Transition](repo, f.streams[i])
+	fixturekit.Must(t, err)
+	for _, tr := range transitions {
+		for _, entry := range entries {
+			if tr.Subject == subject && entry.TransitionID == tr.ID {
+				return &entry
+			}
+		}
+	}
+	return nil
+}
+
+func (f *managerFleet) discovery(t *testing.T, s *Service, i int) {
+	t.Helper()
+	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "discovery-wave-1", Revision: 1, Project: f.ids[i], Workstream: f.streams[i], At: s.now(), Actor: serviceActor, Cause: "discovery"}
+	_, err := f.repo(t, s, i).Transact(context.Background(), trace.Transaction{Transition: trace.Transition{Header: h, Subject: "discovery-wave", To: "open", Reason: "necessary work was found"}, Events: []trace.Event{trace.Notice(h.ID, "discovery", "Restart coverage is missing; disposition: open")}})
+	fixturekit.Must(t, err)
+}
+
 func (f *managerFleet) thread(t *testing.T, s *Service, i int) trace.Thread {
 	t.Helper()
 	th, err := f.repo(t, s, i).ManagerThread(f.streams[i])

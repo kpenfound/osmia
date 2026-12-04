@@ -56,19 +56,21 @@ func (l *askedLog) all() []string {
 }
 
 type routingJourney struct {
-	t       *testing.T
-	opts    journey.Options
-	s       *journey.Service
-	c       *journey.Client
-	repo    *trace.Repository
-	clock   *fixturekit.FixedClock
-	jev     *jevfixture.Transitions
-	asked   *askedLog
-	hooks   *fixturekit.Hooks
-	spans   *tracetest.InMemoryExporter
-	passes  *atomic.Int64
-	manager *fixturekit.ManagerTurns
-	settled stallActivity
+	t         *testing.T
+	opts      journey.Options
+	s         *journey.Service
+	c         *journey.Client
+	repo      *trace.Repository
+	clock     *fixturekit.FixedClock
+	jev       *jevfixture.Transitions
+	asked     *askedLog
+	hooks     *fixturekit.Hooks
+	spans     *tracetest.InMemoryExporter
+	passes    *atomic.Int64
+	manager   *fixturekit.ManagerTurns
+	advice    *adviceLog
+	settled   stallActivity
+	decisions []settledDecision
 }
 
 func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney {
@@ -120,9 +122,10 @@ func newRoutingJourney(t *testing.T, p *jevfixture.Transitions) *routingJourney 
 		return script(a)
 	}
 	journey.RunManager(&opts, cfg, j.manager)
+	j.advice = recordAdvice(&opts)
 	journey.AppendConfig(j.t, &opts, jevfixture.Config(jevfixture.Key(j.t, true)))
 	j.start(&opts)
-	j.settleNotices("the starting notices", "factory-policy-adaptive", j.blockedChecks())
+	j.settleNotices("the starting notices", []string{"factory-policy-adaptive"}, j.blockedDecision(j.blockedChecks()))
 	return j
 }
 
@@ -365,7 +368,7 @@ func TestJourneyAStalledUnitIsDepartedFromByJev(t *testing.T) {
 		t.Fatalf("Jev got %d transition requests, want 1", n)
 	}
 	j.jevOnlyAskedAboutExits()
-	j.settleNotices("the departure", moved.ID, routeTransition(j.workstreamRoute()), j.blockedReview())
+	j.settleNotices("the departure", []string{moved.ID, routeTransition(j.workstreamRoute())}, j.blockedDecision(j.blockedReview()))
 	j.assertRestartReceipt()
 }
 
@@ -388,6 +391,7 @@ func TestJourneyAnUnresolvedHoldBecomesAStallAndARecoveryCardTheOwnerApproves(t 
 		return r
 	}}
 	j := newRoutingJourney(t, p)
+	p.Wait = j.answerAfterWorkstreamRoute
 	subject := trace.UnitSubject(routingUnit)
 
 	j.confirmStall()
@@ -521,6 +525,7 @@ func TestJourneyAStallJevKeepsHoldingEndsOnARecoveryCardTheOwnerApproves(t *test
 		return r
 	}}
 	j := newRoutingJourney(t, p)
+	p.Wait = j.answerAfterWorkstreamRoute
 	subject := trace.UnitSubject(routingUnit)
 
 	j.confirmStall()

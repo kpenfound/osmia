@@ -16,7 +16,6 @@ import (
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
-	"github.com/kpenfound/osmia/internal/events"
 	"github.com/kpenfound/osmia/internal/questions"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/status"
@@ -203,24 +202,7 @@ func TestDesignProductionLifecycleResolverAcrossArchiveCleanup(t *testing.T) {
 			if !e.Acknowledged {
 				return false
 			}
-			acks, deliveries := 0, 0
-			claims := map[string]bool{}
-			for _, action := range e.History {
-				if action.Kind == "acknowledge" {
-					acks++
-				}
-				if action.Kind == "claim" {
-					claims[events.TurnID(action.Token)] = true
-				}
-			}
-			for _, turn := range manager.Turns {
-				if claims[turn.Request.TurnID] && !turn.CompletedAt.IsZero() && turn.Status() == "idle" {
-					deliveries++
-				}
-			}
-			if acks != 1 || deliveries != 1 {
-				t.Fatalf("survivor event duplicated or lost: acks=%d deliveries=%d", acks, deliveries)
-			}
+			assertSurvivorAnsweredOnce(t, manager, qs, "survivor-after-resolver-cleanup", e)
 			return true
 		}
 		return false

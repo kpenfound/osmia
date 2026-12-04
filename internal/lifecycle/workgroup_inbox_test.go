@@ -11,12 +11,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -42,6 +44,7 @@ type crossRepoInboxFixture struct {
 	cfg                journey.Options
 	clock              *fixturekit.FixedClock
 	engine             *fixturekit.DemoEngine
+	core               atomic.Pointer[service.Service]
 	ticks              chan time.Time
 	project1, project2 config.ProjectID
 	stream1, stream2   config.WorkstreamID
@@ -125,7 +128,13 @@ clone = "`+home2+`"
 			},
 			Hosts: &coreadapter.MCPHost{Transport: &fixturekit.DemoTransport{Sessions: sessions}},
 		}
-		return thread.Dispatcher{Runner: thread.Runner{Jev: fixturekit.UnconfiguredJudge(nil), Store: r, Turns: &questions.Turns{Turns: turns, Repository: r}, Now: clock.Now},
+		return thread.Dispatcher{Runner: thread.Runner{Jev: fixturekit.UnconfiguredJudge(nil), Store: r, Turns: &questions.Turns{Turns: turns, Repository: r}, Now: clock.Now,
+			Assess: func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+				if live := f.core.Load(); live != nil {
+					return service.InspectForTest(live).AssessTurn(r)(ctx, req)
+				}
+				return admission.Assessment{Disposition: admission.Unknown, Explanation: "fixture service is starting"}
+			}},
 			Prepare: func(_ context.Context, in thread.TurnInput) (coreadapter.PreparedTurn, error) {
 				directory := filepath.Join(cfg.Root.String(), "sessions", string(r.Project()), in.Agent, in.Turn)
 				return coreadapter.PreparedTurn{SessionDirectory: directory}, os.MkdirAll(directory, 0700)
@@ -233,7 +242,8 @@ func (f *crossRepoInboxFixture) snapshot(s *journey.Service) (bool, string) {
 					response, failure = q.Response.ID, q.Response.Failure
 				}
 				details = append(details, fmt.Sprintf("%s/%s/%s/%s request=%s response=%s status=%s completed=%s attempts=%d failure=%q", repo.Project(), stream, th.Identity.ID, q.Request.TurnID, q.Request.ID, response, q.Status(), q.CompletedAt.Format(time.RFC3339Nano), len(q.Attempts), failure))
-				complete = complete && !q.CompletedAt.IsZero() && q.Response != nil && (q.Status() == "idle" || q.Status() == "waiting")
+				suppressed := q.Status() == "suppressed" && q.Response == nil && q.Admission != nil && q.Admission.Assessment.Disposition == admission.Obsolete && !slices.ContainsFunc(q.Attempts, func(a trace.TurnAttempt) bool { return a.Admission == nil })
+				complete = complete && !q.CompletedAt.IsZero() && (suppressed || q.Response != nil && (q.Status() == "idle" || q.Status() == "waiting"))
 			}
 		}
 		outbox, err := repo.Outbox(stream)
@@ -379,7 +389,7 @@ func TestCrossRepoWorkgroupInboxConsolidatesAndRulingResumesOnlyAffectedAskers(t
 			relayed = true
 			flagMu.Unlock()
 			return intakefixture.QuestionResult(req, "session-manager", "Relayed"), nil
-		case !escalated1 && !escalated2 && strings.Contains(req.Prompt, "asked by the mason: "+question1) && strings.Contains(req.Prompt, "asked by the mason: "+question2):
+		case !escalated1 && !escalated2 && (strings.Contains(req.Prompt, "asked by the mason: "+question1) || strings.Contains(req.Prompt, "asked by the mason: "+question2)):
 			flagMu.Unlock()
 			out, err := fixturekit.CallTool(ctx, tools, questions.EscalateTool, map[string]any{"questions": []string{string(f.stream1) + ":1", string(f.stream2) + ":1"},
 				"rephrasing": "Is the chunk store part of the contract?", "blocked": "Both workstreams.", "options": []string{"Yes", "No"}, "recommendation": "Yes."})
@@ -426,6 +436,7 @@ func TestCrossRepoWorkgroupInboxConsolidatesAndRulingResumesOnlyAffectedAskers(t
 
 	s, err := journey.Start(ctx, f.cfg)
 	fixturekit.Must(t, err)
+	f.core.Store(s.Core())
 	f.observePasses(s)
 	closed := false
 	defer func() {
@@ -626,6 +637,7 @@ func TestCrossRepoWorkgroupInboxConsolidatesAndRulingResumesOnlyAffectedAskers(t
 	closed = true
 	s, err = journey.Start(ctx, f.cfg)
 	fixturekit.Must(t, err)
+	f.core.Store(s.Core())
 	f.observePasses(s)
 	closed = false
 	c = journey.NewClient(s.Socket())

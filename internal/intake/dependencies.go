@@ -95,6 +95,7 @@ type Dependencies struct {
 	Reseeder              func(repo *trace.Repository) *kb.Reseeder
 	RemoteFileTool        func(r *trace.Repository, scope coreadapter.Scope, now func() time.Time) coreadapter.Tool
 	Repository            func(id config.ProjectID) (*trace.Repository, error)
+	NotifyCreationRefusal func(context.Context, *trace.Repository, trace.TurnRequest) error
 	ProjectCreation       ProjectCreation
 	ResolveBase           func(ctx context.Context, cfg *config.Config, repo *trace.Repository, stream config.WorkstreamID, g workspace.Provider) (seal.Base, error)
 	ResumeGroupApproval   func(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, id config.WorkgroupID, asked shed.Pin, projectSpecRevision int) (RatifyResponse, bool, *APIError)

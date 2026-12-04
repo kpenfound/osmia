@@ -45,7 +45,7 @@ const (
 		"[roles.manager]\nprofile = \"other\"\n"
 )
 
-func saveManagerTrace(t *testing.T, cfg *config.Config) {
+func saveManagerTrace(t *testing.T, cfg *config.Config, decision bool) {
 	t.Helper()
 	ctx := context.Background()
 	repo, err := trace.Open(cfg.Root, cfg.Project)
@@ -67,6 +67,9 @@ func saveManagerTrace(t *testing.T, cfg *config.Config) {
 	fixturekit.Must(t, err)
 	claimed, err := repo.ClaimTurn(ctx, stream, savedManagerName, "claim-saved", t.TempDir(), at)
 	fixturekit.Must(t, err)
+	if decision {
+		saveManagerDiscovery(t, repo, request, at.Add(500*time.Millisecond))
+	}
 	response := trace.TurnResponse{Header: header("osmia.trace.turn-response", "response_saved", "owner-message-1", owner, at.Add(time.Second)), AgentID: savedManagerName, ThreadID: savedManagerName, TurnID: "saved", RequestID: request.ID, RequestRevision: 1,
 		Result: coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: "codex", ID: "saved-session"}, SessionDirectory: claimed.Claim.SessionDirectory, StartedAt: at, FinalResponse: savedManagerAnswer}}
 	fixturekit.Must(t, repo.CaptureTurn(ctx, "claim-saved", response))
@@ -126,8 +129,10 @@ func TestAServiceWithTheManagerKeysResumesATraceSavedBeforeTheRename(t *testing.
 	opts, cfg := journey.ConversationFixture(t, "manager-end-to-end-")
 	fixturekit.WithListen(t, opts.Config.Root, "web = \"127.0.0.1:0\"\n")
 	appendManagerConfig(t, opts.Config.Root, managerEndToEndConfig)
-	saveManagerTrace(t, cfg)
+	saveManagerTrace(t, cfg, true)
 
+	passed, count := journey.CountingSchedule()
+	count(&opts)
 	turns := &fixturekit.ManagerTurns{Hold: make(chan struct{}), Entered: make(chan struct{})}
 	opts.Reconciliation.Now = func() time.Time { return time.Now().UTC() }
 	journey.RunManager(&opts, cfg, turns)
@@ -291,4 +296,13 @@ func TestAServiceWithTheManagerKeysResumesATraceSavedBeforeTheRename(t *testing.
 	if doc.Path != savedNewContestPath || doc.Actor.ID != savedManagerName || shed.ManagerPath(1) != savedShedPath {
 		t.Fatalf("a new manager decision is written at %q by %+v, and a new shed ruling at %q", doc.Path, doc.Actor, shed.ManagerPath(1))
 	}
+	awaitSavedManagerNotices(t, repo)
+	intakefixture.AwaitPasses(t, passed, 3)
+	assertSavedManagerDecision(t, repo, turns, sent.Turn)
+	c.Close()
+	fixturekit.Must(t, s.Close())
+	s, _ = journey.StartT(t, opts)
+	repo = s.Sole().Repository
+	intakefixture.AwaitPasses(t, passed, 3)
+	assertSavedManagerDecision(t, repo, turns, sent.Turn)
 }

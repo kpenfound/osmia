@@ -52,6 +52,31 @@ func TestManagerSlotsCapAFakeHearsayNoticeReachingFourteenProjects(t *testing.T)
 	f := newManagerFleet(t, 14, top, "hearsay_scope = \"work:osmia:project\"\n")
 	s, _ := start(t, f.opts)
 
+	intakefixture.Soon(t, "the notice to settle in all fourteen projects", func() bool {
+		for i := range f.streams {
+			if notice := f.notice(t, s, i, "memory-watch"); notice == nil || !notice.Acknowledged {
+				return false
+			}
+		}
+		return true
+	})
+	if _, started, _, _ := f.agent.snapshot(); len(started) != 0 {
+		t.Fatalf("external memory evidence started manager turns: %v", started)
+	}
+	for i := range f.streams {
+		deliveries, err := f.repo(t, s, i).TaskDeliveries(f.streams[i])
+		fixturekit.Must(t, err)
+		if th := f.thread(t, s, i); len(th.Turns) != 0 || len(deliveries) != 0 {
+			t.Fatalf("external memory evidence queued %d turns and reserved %d deliveries", len(th.Turns), len(deliveries))
+		}
+	}
+	if st := s.ManagerSlots(); st.Used != 0 || len(st.Waiting) != 0 || len(st.Unslotted) != 0 {
+		t.Fatalf("external memory evidence took manager slots: %+v", st)
+	}
+	for i := range f.streams {
+		f.discovery(t, s, i)
+	}
+
 	intakefixture.Soon(t, "three manager turns running and eleven waiting", func() bool {
 		st := s.ManagerSlots()
 		return st.Used == 3 && len(st.Waiting) == 11 && f.agent.runningCount() == 3
@@ -77,6 +102,17 @@ func TestManagerSlotsCapAFakeHearsayNoticeReachingFourteenProjects(t *testing.T)
 	}
 	if len(streams) != 14 {
 		t.Fatalf("notice turns reached %d workstreams: %v", len(streams), started)
+	}
+	for i := range f.streams {
+		th := f.thread(t, s, i)
+		if len(th.Turns) != 1 {
+			t.Fatalf("project %d has %d manager turns, want its discovery decision", i, len(th.Turns))
+		}
+		delivery, err := f.repo(t, s, i).TaskDelivery(th.Turns[0].Request.Task)
+		fixturekit.Must(t, err)
+		if delivery.Task.Family != notificationFamily || delivery.Task.Key != "discovery-wave" || delivery.Task.Target.Project != string(f.ids[i]) || delivery.Task.Target.Workstream != string(f.streams[i]) {
+			t.Fatalf("project %d delivered %+v", i, delivery.Task)
+		}
 	}
 	intakefixture.Soon(t, "every slot to be released after the wave", func() bool {
 		st := s.ManagerSlots()

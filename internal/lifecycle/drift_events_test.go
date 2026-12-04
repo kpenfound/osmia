@@ -21,6 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/questions"
+	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/service"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -45,6 +46,73 @@ func checkMoved(t *testing.T, e trace.OutboxEntry, stream config.WorkstreamID, m
 	if e.Event.ID != trace.EventID(e.TransitionID, trace.UpstreamMovedKey(move.Drift)) {
 		t.Fatalf("the upstream moved event of %s has ID %s", e.TransitionID, e.Event.ID)
 	}
+}
+
+func assertQuietUpstreamNotices(t *testing.T, f *journey.ShedFixture, stream config.WorkstreamID, want []trace.OutboxEntry) {
+	t.Helper()
+	check := func() {
+		t.Helper()
+		repository := f.Repository()
+		intakefixture.Soon(t, "the upstream notices of "+string(stream)+" to settle", func() bool {
+			return !slices.ContainsFunc(upstreamMovedEvents(t, repository, stream), func(e trace.OutboxEntry) bool { return !e.Acknowledged })
+		})
+		settled := upstreamMovedEvents(t, repository, stream)
+		if len(settled) != len(want) {
+			t.Fatalf("upstream notices %+v, want %+v", settled, want)
+		}
+		deliveries, err := repository.TaskDeliveries(stream)
+		fixturekit.Must(t, err)
+		manager, err := repository.ManagerThread(stream)
+		if !errors.Is(err, os.ErrNotExist) {
+			fixturekit.Must(t, err)
+		}
+		routes, err := router.Records(repository, stream)
+		fixturekit.Must(t, err)
+		f.Engine.Mu.Lock()
+		runs := slices.Clone(f.Engine.Runs)
+		f.Engine.Mu.Unlock()
+		for i, e := range settled {
+			acknowledged := 0
+			for _, action := range e.History {
+				if action.Kind == "acknowledge" {
+					acknowledged++
+				}
+			}
+			if e.Event != want[i].Event || e.TransitionID != want[i].TransitionID || acknowledged != 1 {
+				t.Fatalf("upstream notice %s settled as %+v, want %+v acknowledged once", e.TransitionID, e, want[i])
+			}
+			for _, delivery := range deliveries {
+				if strings.HasPrefix(delivery.Task.Cause, e.TransitionID+"/") {
+					t.Fatalf("upstream notice %s reserved a manager delivery: %+v", e.TransitionID, delivery)
+				}
+			}
+			for _, route := range routes {
+				if route.Transition == e.TransitionID && (route.Task != nil || route.Trigger != "unit.rebased" || !strings.HasPrefix(route.Cause, "operation_")) {
+					t.Fatalf("upstream notice %s started a routing judgment: %+v", e.TransitionID, route)
+				}
+			}
+			claimed := map[string]bool{}
+			for _, action := range e.History {
+				if action.Kind == "claim" {
+					claimed[events.TurnID(action.Token)] = true
+				}
+			}
+			for _, q := range manager.Turns {
+				if claimed[q.Request.TurnID] || q.Request.Cause == e.TransitionID || strings.Contains(q.Request.Prompt, e.Event.Body) {
+					t.Fatalf("upstream notice %s started manager turn %s", e.TransitionID, q.Request.TurnID)
+				}
+			}
+			for _, run := range runs {
+				if claimed[run] {
+					t.Fatalf("upstream notice %s invoked a model as %s", e.TransitionID, run)
+				}
+			}
+		}
+	}
+	check()
+	f.Stop(t)
+	f.Start(t)
+	check()
 }
 
 func managerDeliverer(t *testing.T, f *journey.ShedFixture, repository *trace.Repository, stream config.WorkstreamID) *events.Deliverer {

@@ -20,6 +20,7 @@ import (
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/scheduler"
+	"github.com/kpenfound/osmia/internal/thread"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -173,6 +174,7 @@ type stallReading struct {
 	reserved   bool
 	amendments map[string]bool
 	work       map[string]scheduler.WorkObservation
+	deliveries map[string]string
 }
 
 func (r stallReading) streamQuiet() scheduler.Quiet {
@@ -348,6 +350,10 @@ func (w stallWatch) assess(ctx context.Context, p *stallPass, stream config.Work
 	if r.progress.ownerRef != "" {
 		task.Evidence = append(task.Evidence, admission.Evidence{Ref: "owner-progress", Version: r.progress.ownerRef})
 	}
+	work.Operations = slices.DeleteFunc(slices.Clone(work.Operations), func(o scheduler.ObservedOperation) bool {
+		in, err := thread.DecodeTurn(o.Record.Operation)
+		return err == nil && r.deliveries[in.Agent+"/"+in.Turn] == task.Identity()
+	})
 	observed := stallAssessment(work, q.Since, now, after, task.Evidence)
 	var exit *router.Exit
 	if observed.Disposition == admission.Actionable {
@@ -609,9 +615,11 @@ func (w stallWatch) readTurns(ctx context.Context, r *stallReading, stream confi
 	r.live, r.done = map[string]time.Time{}, map[string]time.Time{}
 	r.completed = map[string][]admission.Evidence{}
 	r.threads = map[string][]trace.Thread{}
+	r.deliveries = map[string]string{}
 	for _, t := range threads {
 		if trace.ManagerLike(t.Identity.Role) {
 			for _, q := range t.Turns {
+				r.deliveries[t.Identity.ID+"/"+q.Request.TurnID] = q.Request.Task.Delivery
 				if q.CompletedAt.IsZero() && q.Request.Actor.Kind == ownerActor.Kind {
 					r.ownerWork = true
 				}

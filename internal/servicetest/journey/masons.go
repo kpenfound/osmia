@@ -23,11 +23,6 @@ func NewConfiguredMasonFixture(t *testing.T, capacity, drafted string) (*ShedFix
 	return NewMasonFixtureOn(t, config.WorkspacesGit, capacity, drafted)
 }
 
-func (f *ShedFixture) AwaitEventTurns(t *testing.T, stream config.WorkstreamID, want ...string) {
-	t.Helper()
-	intakefixture.AwaitEventTurns(t, f.Repository(), stream, want...)
-}
-
 // NewMasonFixturePrepared is NewMasonFixture whose options prepare changes
 // before the service starts.
 func NewMasonFixturePrepared(t *testing.T, masons int, drafted string, prepare func(*Options)) (*ShedFixture, *intakefixture.FakeMasons) {

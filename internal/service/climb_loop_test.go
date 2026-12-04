@@ -66,12 +66,12 @@ func (c *climbFixture) diagnose(t *testing.T, stream config.WorkstreamID) {
 		if !t.Failed() {
 			return
 		}
-		repo, err := trace.Open(cfg.Root, cfg.Project)
+		repo, live, closeTrace, err := c.diagnosticTrace(cfg)
 		if err != nil {
-			t.Logf("diagnostic trace: %v", err)
+			t.Logf("diagnostic trace unavailable: %v", err)
 			return
 		}
-		defer repo.Close()
+		defer closeTrace()
 		sealed, _, found, err := seal.Latest(repo, stream)
 		t.Logf("seal found=%v seal=%d revision=%+v error=%v", found, sealed.Seal, sealed.Revision, err)
 		cal, _, found, err := climb.ReadCalibration(repo, stream)
@@ -107,6 +107,7 @@ func (c *climbFixture) diagnose(t *testing.T, stream config.WorkstreamID) {
 		for _, a := range attempts {
 			t.Logf("attempt %d: %s %s %s", a.Number, a.Outcome, a.Cause, a.Reason)
 		}
+		c.logDelivery(t, repo, stream, live)
 	})
 }
 

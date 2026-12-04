@@ -797,9 +797,6 @@ func (s *Controller) AdvanceChanges(ctx context.Context, wt *trace.Repository, g
 				return err
 			}
 		case "presenting":
-			if err := s.ChangeNotice(ctx, wt, c); err != nil {
-				return err
-			}
 			c.State = "presented"
 			if err := s.SaveChange(ctx, wt, &c); err != nil {
 				return err
