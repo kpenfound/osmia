@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/kpenfound/osmia/internal/admission"
 )
 
 // ErrUnsupported means a requested capability cannot be provided. Adapters must
@@ -161,7 +163,11 @@ type BackendSession struct{ Backend, ID string }
 // History is rendered from the owned log when backend resume is unavailable.
 // AllowedOutcomes is an allowlist: an empty list accepts no reported status.
 type PreparedTurn struct {
-	Execution ExecutionSettings
+	// Task identifies the owning logical delivery, unchanged through retries and fallback.
+	Task admission.Reference
+	// BeforeStart refreshes service authority after preparation before each new session.
+	BeforeStart admission.Refresh `json:"-"`
+	Execution   ExecutionSettings
 	// Cleanup transfers per-turn leases to Run; other leases remain service-owned.
 	Cleanup                                         []Lease
 	WorkspaceLease                                  *WorkspaceLease

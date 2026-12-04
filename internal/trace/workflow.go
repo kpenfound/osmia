@@ -203,6 +203,7 @@ func (t Thread) clone() Thread {
 		q.Attempts = slices.Clone(q.Attempts)
 		q.Claim = clonePointer(q.Claim)
 		q.Response = clonePointer(q.Response)
+		q.Admission = clonePointer(q.Admission)
 	}
 	return t
 }

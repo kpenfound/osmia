@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/ghlog"
@@ -511,6 +512,12 @@ func (c *Controller) reconcile(ctx context.Context, stream config.WorkstreamID, 
 		}
 		return c.step(ctx, "after-retry")
 	}
+	deferObservation := func(blocked *admission.Blocked) error {
+		observed := blocked.Assessment.Normalize(c.options.Now())
+		action := attempt.Action("defer", c.options.Now())
+		action.Failure, action.RetryAt = observed.Explanation, observed.NextObservation
+		return attempt.Record(ctx, action)
+	}
 	if record.Result == nil {
 		if err := c.step(ctx, "before-inspection"); err != nil {
 			return err
@@ -525,6 +532,10 @@ func (c *Controller) reconcile(ctx context.Context, stream config.WorkstreamID, 
 				failure = attemptFailure(ctx, inspectCtx, c.attemptDeadline(), err)
 			}
 			cancel()
+			var blocked *admission.Blocked
+			if errors.As(err, &blocked) && blocked.Assessment.Disposition != admission.Obsolete {
+				return deferObservation(blocked)
+			}
 			if failure != "" {
 				err = errors.New(failure)
 			}
@@ -533,8 +544,8 @@ func (c *Controller) reconcile(ctx context.Context, stream config.WorkstreamID, 
 			observed = coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: fmt.Sprintf("Inspection failed: %v; evidence: %s", err, observed.Evidence)}
 		}
 		if bounded != nil && observed.State != coreadapter.EffectCompleted {
-			if status, limit := StatusOf(record), c.GiveUpLimit(); limit.Reached(status, c.options.Now()) {
-				ended, err := c.giveUp(ctx, bounded, record.Operation, GiveUpReason{Status: status, Limit: limit})
+			if status, limit := AssessOperation(record, c.options.Now(), true, c.GiveUpLimit()), c.GiveUpLimit(); status.State == "terminal_handling" {
+				ended, err := c.giveUp(ctx, bounded, record.Operation, GiveUpReason{Status: status.Status, Limit: limit})
 				if err != nil {
 					return retry(fmt.Sprintf("Give-up reconciliation failed: %v", err))
 				}
@@ -592,6 +603,10 @@ func (c *Controller) reconcile(ctx context.Context, stream config.WorkstreamID, 
 				}
 			}
 			if err != nil {
+				var blocked *admission.Blocked
+				if errors.As(err, &blocked) && blocked.Assessment.Disposition != admission.Obsolete {
+					return deferObservation(blocked)
+				}
 				reason := fmt.Sprintf("Effect returned error: %v", err)
 				if failure != "" {
 					reason = failure

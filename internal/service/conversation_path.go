@@ -315,7 +315,7 @@ func (p *conversationPath) queue(ctx context.Context, repository *trace.Reposito
 				continue
 			}
 			for _, q := range th.Turns {
-				if !q.CompletedAt.IsZero() {
+				if !q.CompletedAt.IsZero() || q.Admission != nil && p.s.now().Before(q.Admission.Assessment.NextObservation) {
 					continue
 				}
 				c := scheduler.Candidate{Project: repository.Project(), Workstream: stream, Thread: th, Turn: q}
@@ -344,6 +344,10 @@ func pendingConversation(records []trace.OperationRecord, th trace.Thread, befor
 		pending[in.Turn] = true
 	}
 	for _, q := range th.Turns {
+		if q.Admission != nil {
+			delete(pending, q.Request.TurnID)
+			continue
+		}
 		if q.Request.TurnID == before {
 			return false
 		}
@@ -395,7 +399,7 @@ func (p *conversationPath) holds(gate *managerGate, repository *trace.Repository
 			}
 			return gate.hold(stream, th, q)
 		}
-		if q.CompletedAt.IsZero() {
+		if q.CompletedAt.IsZero() && q.Admission == nil {
 			return true
 		}
 	}

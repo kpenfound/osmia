@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -84,19 +85,23 @@ func (d Dispatcher) find(in TurnInput) (trace.Thread, trace.QueuedTurn, bool, er
 	}
 	t, err := d.Runner.Store.Thread(in.Workstream, in.Agent)
 	if err != nil {
-		return t, trace.QueuedTurn{}, false, err
+		return t, trace.QueuedTurn{}, false, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
 	}
 	ready := true
 	for _, q := range t.Turns {
 		if q.Request.TurnID == in.Turn {
 			return t, q, ready, nil
 		}
-		ready = ready && !q.CompletedAt.IsZero()
+		ready = ready && (!q.CompletedAt.IsZero() || q.Admission != nil)
 	}
 	return t, trace.QueuedTurn{}, false, fmt.Errorf("turn %q was not accepted", in.Turn)
 }
 
 func turnResult(q trace.QueuedTurn) coreadapter.OperationResult {
+	if q.Status() == admission.SuppressedOutcome {
+		data, _ := json.Marshal(TurnResult{Sequence: q.Sequence, RequestID: q.Request.ID, Attempts: len(q.Attempts)})
+		return coreadapter.OperationResult{Outcome: admission.SuppressedOutcome, Evidence: q.Admission.Assessment.Explanation, Data: data}
+	}
 	data, _ := json.Marshal(TurnResult{Sequence: q.Sequence, RequestID: q.Request.ID, ResponseID: q.Response.ID, Attempts: len(q.Attempts)})
 	return coreadapter.OperationResult{Outcome: q.Status(), Evidence: "owned response " + q.Response.ID, Data: data}
 }
@@ -108,19 +113,28 @@ func (d Dispatcher) Inspect(ctx context.Context, op coreadapter.Operation) (core
 	if err != nil {
 		return coreadapter.Observation{}, err
 	}
+	if d.Runner.Now != nil {
+		if err := d.Runner.observeQueued(ctx, in.Workstream, in.Agent, in.Turn); err != nil {
+			return coreadapter.Observation{}, err
+		}
+	}
 	t, q, ready, err := d.find(in)
 	if err != nil {
 		return coreadapter.Observation{}, err
 	}
 	switch {
 	case !q.CompletedAt.IsZero():
-		if d.Relay != nil {
+		if d.Relay != nil && q.Admission == nil {
 			if err := d.Relay(ctx, t, q); err != nil {
 				return coreadapter.Observation{}, err
 			}
 		}
 		result := turnResult(q)
 		return coreadapter.Observation{State: coreadapter.EffectCompleted, Evidence: "turn completed", Result: &result}, nil
+	case q.Admission != nil && (d.Runner.Now == nil || d.Runner.Now().Before(q.Admission.Assessment.NextObservation)):
+		return coreadapter.Observation{}, &admission.Blocked{Assessment: q.Admission.Assessment}
+	case q.Admission != nil && ready:
+		return coreadapter.Observation{State: coreadapter.EffectAbsent, Evidence: "deferred turn is ready for current admission"}, nil
 	case q.Response != nil:
 		return coreadapter.Observation{State: coreadapter.EffectAbsent, Evidence: "captured result awaits completion"}, nil
 	case q.Claim != nil:
@@ -138,6 +152,11 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
+	if d.Runner.Now != nil {
+		if err := d.Runner.observeQueued(ctx, in.Workstream, in.Agent, in.Turn); err != nil {
+			return coreadapter.OperationResult{}, err
+		}
+	}
 	t, q, ready, err := d.find(in)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
@@ -149,6 +168,8 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 	var runErr error
 	if q.CompletedAt.IsZero() {
 		switch {
+		case q.Admission != nil && r.Now().Before(q.Admission.Assessment.NextObservation):
+			return coreadapter.OperationResult{}, &admission.Blocked{Assessment: q.Admission.Assessment}
 		case q.Response != nil:
 			cleanup := context.WithoutCancel(ctx)
 			err := func() error {
@@ -160,7 +181,7 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			if err != nil {
 				return coreadapter.OperationResult{}, err
 			}
-		case q.Claim != nil || !ready:
+		case q.Claim != nil && q.Admission == nil || !ready:
 			return coreadapter.OperationResult{}, ineligible(t, q)
 		default:
 			if d.Prepare == nil {
@@ -170,6 +191,7 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			if err != nil {
 				return coreadapter.OperationResult{}, err
 			}
+			prepared.Scope.Turn = in.Turn
 			_, runErr = r.RunNext(ctx, in.Workstream, in.Agent, prepared)
 		}
 		_, q, _, err = d.find(in)
@@ -180,7 +202,7 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			return coreadapter.OperationResult{}, errors.Join(runErr, errors.New("turn did not complete"))
 		}
 	}
-	if d.Relay != nil {
+	if d.Relay != nil && q.Admission == nil {
 		if err := d.Relay(ctx, t, q); err != nil {
 			return coreadapter.OperationResult{}, err
 		}

@@ -30,6 +30,7 @@ func (s *Service) threadRunner(cfg *config.Config, store *trace.Repository, turn
 	r.OnProviderLimit = s.recordProviderLimit
 	r.AdmitRole = s.admitRole
 	r.Jev = s.jev
+	r.Assess = s.assessTurn(store)
 	return r
 }
 

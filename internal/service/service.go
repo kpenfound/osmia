@@ -181,6 +181,7 @@ type activeProject struct {
 // Service is a running factory service. Start returns it once it is bound and
 // ready; Wait joins its shutdown.
 type Service struct {
+	taskObservers         taskObservers
 	conversationSignal    conversationSignal
 	memory                hearsay.Health
 	jev                   *jev.Judge

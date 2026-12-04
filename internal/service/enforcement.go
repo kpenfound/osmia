@@ -350,6 +350,7 @@ func Enforce(opts Options, e Enforcement) Options {
 			runner.OnProviderLimit = service.recordProviderLimit
 			runner.AdmitRole = service.admitRole
 			runner.Jev = service.jev
+			runner.Assess = service.assessTurn(r)
 			if service.clients != nil {
 				service.clients.Bind(r.Project(), clientturns.Binding{Repository: r, Runner: runner, Capture: turns.Capture, Rehost: turns.Rehost})
 			}

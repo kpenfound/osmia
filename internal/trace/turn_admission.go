@@ -24,6 +24,12 @@ func WithTurnAdmission(ctx context.Context, stream config.WorkstreamID, subject,
 	return context.WithValue(ctx, turnAdmissionKey{}, turnAdmission{stream, subject, state})
 }
 
+// WithoutTurnAdmission preserves ctx without its operation-specific workflow gate.
+// Queue observers use it when resolving requests owned by other operations.
+func WithoutTurnAdmission(ctx context.Context) context.Context {
+	return context.WithValue(ctx, turnAdmissionKey{}, turnAdmission{})
+}
+
 func admitTurn(ctx context.Context, stream config.WorkstreamID, view *workflowView) error {
 	condition, ok := ctx.Value(turnAdmissionKey{}).(turnAdmission)
 	if !ok || condition.stream != stream {
@@ -33,4 +39,24 @@ func admitTurn(ctx context.Context, stream config.WorkstreamID, view *workflowVi
 		return fmt.Errorf("%w: turn admission requires %s to be %s, now %s", ErrConflict, condition.subject, condition.state, got)
 	}
 	return nil
+}
+
+// CheckTurnAdmission refreshes the workflow gate carried by ctx without
+// claiming work or changing workflow state. Execution boundaries call it after waits.
+func (r *Repository) CheckTurnAdmission(ctx context.Context, stream config.WorkstreamID) error {
+	condition, ok := ctx.Value(turnAdmissionKey{}).(turnAdmission)
+	if !ok || condition.stream != stream {
+		return nil
+	}
+	r, err := r.scoped(stream)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, view, err := r.loadWorkflow(stream)
+	if err != nil {
+		return err
+	}
+	return admitTurn(ctx, stream, view)
 }

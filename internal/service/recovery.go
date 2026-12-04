@@ -47,7 +47,7 @@ func (s *Service) recoverSessions(ctx context.Context, cfg *config.Config, repos
 
 func (s *Service) recoverThread(ctx context.Context, cfg *config.Config, repository *trace.Repository, stream config.WorkstreamID, th trace.Thread) error {
 	for _, q := range th.Turns {
-		if !q.CompletedAt.IsZero() || q.Response != nil {
+		if !q.CompletedAt.IsZero() || q.Response != nil || q.Admission != nil {
 			continue
 		}
 		if s.holdsTurn(q.Request.TurnID) {
