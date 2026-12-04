@@ -191,7 +191,7 @@ func (r *TurnRunner) Run(ctx context.Context, turn PreparedTurn) (result Session
 				result.Outcome = &Outcome{Status: raw.Outcome.Status, Report: raw.Outcome.Note}
 			}
 		}
-	} else if runErr == nil && (turn.Profile.Backend != DaggerBackend || raw == nil || raw.IsError) {
+	} else if runErr == nil {
 		runErr = errors.New("executor returned no result")
 	}
 	if raw != nil && raw.CostCapped {
@@ -227,7 +227,7 @@ const invalidOutcome = "invalid_outcome"
 func translateTurn(t PreparedTurn) (agent.Request, error) {
 	var req agent.Request
 	p := t.Profile
-	if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode, DaggerBackend}, p.Backend) {
+	if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode}, p.Backend) {
 		return req, unsupported("backend", p.Backend)
 	}
 	if p.CostLimitUSD < 0 || math.IsNaN(p.CostLimitUSD) || math.IsInf(p.CostLimitUSD, 0) {
@@ -264,16 +264,11 @@ func translateTurn(t PreparedTurn) (agent.Request, error) {
 		return agent.Request{}, unsupported("tools", "granted tools require a service MCP endpoint")
 	}
 	req.Profile.AllowedTools = allowedTools(p.Backend, servers, t.Sandbox.Verified.Capabilities.Tools, len(req.Profile.Skills) != 0)
-	if p.Backend == DaggerBackend {
-		if t.Execution.Mode != agent.SandboxNone || p.Effort != "" {
-			return agent.Request{}, unsupported("Dagger execution", "native Dagger does not take sandbox or effort settings")
-		}
-		req.Profile.Sandbox = ""
-	} else if err := req.Profile.Validate(); err != nil {
+	if err := req.Profile.Validate(); err != nil {
 		return agent.Request{}, unsupported("sandbox", err.Error())
 	}
 	if t.Resume != nil {
-		if t.Resume.Backend != p.Backend || (p.Backend == agent.AgentCodex || p.Backend == DaggerBackend) || !ValidSession(*t.Resume) {
+		if t.Resume.Backend != p.Backend || p.Backend == agent.AgentCodex || !ValidSession(*t.Resume) {
 			return agent.Request{}, unsupported("resume", "backend/session cannot resume; caller must render history")
 		}
 		req.ResumeID = t.Resume.ID

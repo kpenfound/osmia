@@ -78,31 +78,6 @@ func TestTurnTranslationAndProvenance(t *testing.T) {
 	}
 }
 
-func TestNativeDaggerUsesServiceToolsAndReplaysHistory(t *testing.T) {
-	turn := prepared(t)
-	turn.Profile = Profile{Backend: DaggerBackend, Model: "chosen"}
-	turn.Execution = ExecutionSettings{Mode: agent.SandboxNone}
-	turn.Sandbox.Verified.Capabilities.Tools = []string{"file_write", "done"}
-	turn.MCP = []Endpoint{{URL: "http://127.0.0.1:12345/mcp", BearerTokenEnvironment: TokenEnvironment}}
-	executor := &fakeExecutor{run: func(context.Context) (*agent.Result, error) {
-		return &agent.Result{Agent: DaggerBackend, ResultText: "changed the file", NumTurns: 1}, nil
-	}}
-	runner := &TurnRunner{Executor: executor}
-	result, err := runner.Run(t.Context(), turn)
-	if err != nil || result.IsError || result.FinalResponse != "changed the file" || result.Outcome != nil {
-		t.Fatalf("result: %+v, %v", result, err)
-	}
-	req := executor.request
-	if req.Profile.Sandbox != "" || req.Profile.Model != "chosen" || req.Prompt != "history\n\ntask" ||
-		!reflect.DeepEqual(req.Profile.AllowedTools, []string{"mcp__osmia_0__file_write", "mcp__osmia_0__done"}) {
-		t.Fatalf("request: %+v", req)
-	}
-	turn.Resume = &BackendSession{Backend: DaggerBackend, ID: "past-turn"}
-	if _, err := runner.Run(t.Context(), turn); !errors.Is(err, ErrUnsupported) || executor.calls != 1 {
-		t.Fatalf("unexpected resume: %v; calls=%d", err, executor.calls)
-	}
-}
-
 func TestTurnSessionLimitFromResultText(t *testing.T) {
 	turn := prepared(t)
 	fake := &fakeExecutor{run: func(context.Context) (*agent.Result, error) {

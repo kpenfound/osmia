@@ -651,7 +651,7 @@ landing of a workstream on its base branch are posted to it once
 
 Profiles use lowercase names starting with a letter and containing letters,
 digits, `_` or `-`, at most 64 characters. Each profile requires `agent` (`claude`,
-`codex`, `opencode` or `dagger`) and a nonblank `model`. Model availability is checked by the
+`codex` or `opencode`) and a nonblank `model`. Model availability is checked by the
 provider at execution time, not through network access during loading.
 
 | Profile key | Default | Validation/meaning |
@@ -694,29 +694,6 @@ and, on Claude, the tool that loads skills. Sandbox settings describe requested 
 runs in any mode the platform can confine; one it cannot (for example `claude`
 on Linux) fails before launch with core's reason. Successful configuration
 loading does not imply that execution is available.
-
-### Native Dagger profiles
-
-```toml
-[profiles.dagger-editor]
-agent = "dagger"
-model = "qwen3.5:4b"
-
-[roles.mason]
-profile = "dagger-editor"
-```
-
-Leave `sandbox`, `skills`, `effort`, and `max_turns` unset. Configure the
-provider on the machine running the turn with `dagger agent` and `/setup`.
-Native Dagger requires an engine with `LLM.withOnlyMcpTools`. Check readiness
-with `osmia doctor`.
-Do not use a dollar session cap with this backend.
-
-A native Dagger turn exposes only the role's Osmia tools. File tools operate on
-the same view that Osmia captures after the turn. The model gets no native
-shell, web tools, repository modules, engine endpoint or direct filesystem
-mount. The service runs the candidate checks, and continuations replay the
-service's conversation log.
 
 ### Deprecated manager keys
 
