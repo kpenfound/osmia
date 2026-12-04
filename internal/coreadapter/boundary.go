@@ -293,6 +293,9 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	if err := e.Check(ctx, e.Required, settings); err != nil {
 		return nil, err
 	}
+	if req.Profile.Agent == DaggerBackend {
+		return e.runDagger(ctx, req, settings)
+	}
 	iso := e.Required
 	if req.SessionDir == "" {
 		return nil, unsupported("execution request", "session directory is required")

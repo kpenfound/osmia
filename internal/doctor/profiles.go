@@ -4,6 +4,8 @@ import (
 	"context"
 	"os/exec"
 
+	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/skills"
 )
 
@@ -37,6 +39,9 @@ func CheckTools(ctx context.Context, o Options, need Tools) []Check {
 	if need.Agent != "" {
 		r.agentTool(ctx, need.Agent, "install "+need.Agent+" on this machine; profiles that use it cannot run here without it")
 	}
+	if need.Agent == coreadapter.DaggerBackend {
+		r.scopedDagger(ctx)
+	}
 	if need.Container {
 		r.containerTool(ctx, "install and start the container engine on this machine; roles with sandbox = \"container\" run their turns in it")
 	}
@@ -50,6 +55,20 @@ func CheckTools(ctx context.Context, o Options, need Tools) []Check {
 		r.skill(ctx, ref)
 	}
 	return r.checks
+}
+
+func (r *run) scopedDagger(ctx context.Context) {
+	const check = "Dagger scoped MCP"
+	probe, ok := any(&agent.Runner{}).(interface{ CheckDaggerMCP(context.Context) error })
+	if !ok {
+		r.add(GroupToolchain, check, Fail, "agentcore has no scoped Dagger support", "install an Osmia build pinned to an agentcore version with scoped Dagger support")
+		return
+	}
+	if err := probe.CheckDaggerMCP(ctx); err != nil {
+		r.add(GroupToolchain, check, Fail, reason(err), "select a Dagger engine that provides LLM.withOnlyMcpTools")
+		return
+	}
+	r.add(GroupToolchain, check, Pass, "engine limits tools to the turn's MCP grant", "")
 }
 
 // skill checks that the repository a skill reference names answers.

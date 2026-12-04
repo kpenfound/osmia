@@ -959,17 +959,23 @@ func (c *Config) validateProfiles(path string, md toml.MetaData) error {
 		if !profileName.MatchString(name) {
 			return fieldError(path, prefix, "expected lowercase profile name (letters, digits, _ or -; max 64)")
 		}
-		if !slices.Contains([]string{"claude", "codex", "opencode"}, p.Agent) {
-			return fieldError(path, prefix+".agent", "expected claude, codex or opencode")
+		if !slices.Contains([]string{"claude", "codex", "opencode", coreadapter.DaggerBackend}, p.Agent) {
+			return fieldError(path, prefix+".agent", "expected claude, codex, opencode or dagger")
 		}
 		if strings.TrimSpace(p.Model) == "" {
 			return fieldError(path, prefix+".model", "model is required")
 		}
-		if !md.IsDefined("profiles", name, "effort") {
-			p.Effort = "medium"
-		}
-		if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, p.Effort) {
-			return fieldError(path, prefix+".effort", "expected low, medium, high, xhigh or max")
+		if p.Agent == coreadapter.DaggerBackend {
+			if md.IsDefined("profiles", name, "effort") {
+				return fieldError(path, prefix+".effort", "select reasoning effort in Dagger's provider configuration")
+			}
+		} else {
+			if !md.IsDefined("profiles", name, "effort") {
+				p.Effort = "medium"
+			}
+			if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, p.Effort) {
+				return fieldError(path, prefix+".effort", "expected low, medium, high, xhigh or max")
+			}
 		}
 		if !md.IsDefined("profiles", name, "timeout") {
 			p.Timeout = "45m"
@@ -1059,6 +1065,9 @@ func (c *Config) validateProfiles(path string, md toml.MetaData) error {
 		}
 		for _, first := range []string{r.Profile, r.EventsProfile} {
 			for next := first; next != ""; next = c.Profiles[next].Fallback {
+				if c.Profiles[next].Agent == coreadapter.DaggerBackend && (r.Sandbox != "none" || len(r.Skills) != 0) {
+					return fieldError(path, prefix, "native Dagger profiles cannot take a sandbox or skills")
+				}
 				if r.Sandbox == "claude" && c.Profiles[next].Agent != "claude" {
 					return fieldError(path, prefix+".sandbox", "claude sandbox requires claude in the entire fallback chain")
 				}
