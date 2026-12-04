@@ -549,10 +549,17 @@ func (st *turnState) keep(release func()) {
 	st.release = append(st.release, release)
 }
 
-func (st *turnState) begin(h *activity.Handle) {
+func (st *turnState) begin() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.activity = h
+	st.startActivity("running on " + st.name())
+}
+
+func (st *turnState) startActivity(phase string) {
+	st.activity = st.d.Activity.Start("client-turn-"+st.rec.Turn, api.ActivityClientTurn, config.ProjectID(st.rec.Project), config.WorkstreamID(st.rec.Workstream), phase)
+	if st.lastPhase != "" || st.lastFrac != nil {
+		st.showProgress()
+	}
 }
 
 func (st *turnState) end() {
@@ -585,11 +592,15 @@ func (d *Dispatcher) progress(client fleet.Client, p api.TurnProgress) {
 		return
 	}
 	st.lastPhase, st.lastFrac = p.Phase, p.Progress
-	phase := p.Phase
+	st.showProgress()
+}
+
+func (st *turnState) showProgress() {
+	phase := st.lastPhase
 	if phase == "" {
 		phase = "running on " + st.name()
 	}
-	st.activity.Progress(phase, p.Progress)
+	st.activity.Progress(phase, st.lastFrac)
 }
 
 func sameProgress(a, b *float64) bool {
@@ -899,7 +910,7 @@ func (d *Dispatcher) reattach(ctx context.Context, ident fleet.Identity, turn st
 		st.release = append(st.release, d.Transfers.Register(turn, filetransport.Turn{Token: token, Upload: d.upload}))
 	}
 	if st.activity == nil {
-		st.activity = d.Activity.Start("client-turn-"+turn, api.ActivityClientTurn, config.ProjectID(st.rec.Project), config.WorkstreamID(st.rec.Workstream), "reattached to "+st.name())
+		st.startActivity("reattached to " + st.name())
 	}
 	return token, true
 }

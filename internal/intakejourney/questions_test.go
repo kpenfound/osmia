@@ -64,6 +64,20 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 	engine.Turns["answer_1"] = asker("session-mason", "Which file holds the index?", answerPrompt, "Work: build")
 
 	answered, escalated := make(chan struct{}), make(chan struct{})
+	awaitManager := func(action string, done <-chan struct{}) {
+		t.Helper()
+		deadline := time.NewTimer(fixturekit.DemoTimeout)
+		defer deadline.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case ticks <- clock.Now():
+			case <-deadline.C:
+				t.Fatalf("manager did not %s", action)
+			}
+		}
+	}
 
 	firstDeliveries := 0
 	engine.Turns["*"] = func(ctx context.Context, req agent.Request, _ *agent.Turn, tools *mcp.ClientSession) (*agent.Result, error) {
@@ -234,16 +248,7 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 	settle(s)
 	clock.Advance(time.Minute)
 
-	for waiting := true; waiting; {
-		select {
-		case ticks <- clock.Now():
-		case <-answered:
-			waiting = false
-		case <-time.After(fixturekit.DemoTimeout):
-			s.Close()
-			t.Fatal("manager did not answer")
-		}
-	}
+	awaitManager("answer", answered)
 	if got := turnsOf(repo, fixturekit.DemoAgent); !slices.Equal(got, []string{"build"}) {
 		t.Fatalf("answer delivered inside the manager turn: %v", got)
 	}
@@ -271,12 +276,18 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 		t.Fatalf("questions after the answer: %v, mason parked %v", got, parked(repo, fixturekit.DemoAgent))
 	}
 	clock.Advance(time.Minute)
-	settle(s)
-	select {
-	case <-escalated:
-	default:
-		t.Fatal("manager did not escalate")
-	}
+	awaitManager("escalate", escalated)
+	intakefixture.Soon(t, "all three question events to be acknowledged", func() bool {
+		total, open := questionEvents(repo)
+		if total == 3 && open == 0 {
+			return true
+		}
+		select {
+		case ticks <- clock.Now():
+		default:
+		}
+		return false
+	})
 	fixturekit.Must(t, s.Close())
 
 	s, c := journey.StartT(t, opts)
