@@ -62,6 +62,94 @@ allowance. The `Allow` callback supplied by `internal/service/climb_loop.go`
 uses `routeStops`; pause and budget gates remain authority to hold execution,
 but do not establish a consecutive-interruption count.
 
+A queued attempt turn that admission settles as suppressed has no response.
+An in-place reseal does this: the climb journal and approval still authorize
+the attempt, but the turn's delivery pinned the earlier seal. A turn counts as
+unstarted when it is suppressed and none of its attempts reached a model; a
+turn suppressed before a fallback, after an attempt that did start, is not
+unstarted.
+
+Mason and Review replace a suppressed last turn only when every turn of that
+role in the attempt is unstarted. Mason then queues the attempt's first turn
+again as `climb-mason-<n>-seal-<seal>` from the current mason bundle and brief;
+Review queues `<reviewer>-review-seal-<seal>` for the same exact candidate.
+Each replacement is a fresh root under current authority: it has no parent turn
+and inherits no earlier review task, and its seal-numbered ID allows one
+replacement per seal. Because nothing of that role ran before it, the
+replacement takes over no executed history: its own interruptions, clean
+endings and review turns count from the start, and `MaxRecoveries`
+consecutive interruptions of the replacement and its recoveries still exhaust
+recovery.
+
+When a continuation, recovery or later review turn is suppressed after earlier
+turns of the role ran, its original delivery is no longer current and is not
+reissued under a new root. The host first takes a report or verdict that an
+earlier turn recorded. Otherwise Mason ends the attempt without a candidate and
+Review rejects the candidate, each naming the suppressed turn; the climb loop
+records that outcome and its own stop rules decide whether another attempt
+starts. No model starts for the suppressed turn and the original delivery keeps
+the requests it had. Unstarted suppressed turns count toward neither the mason
+clean-turn allowance nor the review-turn allowance.
+
+## Suppressed first turns
+
+A unit's first mason turn, and a climb attempt or review turn, can be settled
+as suppressed before it starts. `masons.Resume` counts a first mason turn as
+queued unless every first turn of the unit is unstarted and suppressed.
+`masons.Enqueue` then queues `<first turn>-seal-<seal>` as a fresh root under
+the current seal, so the unit does not stay implementing with nothing queued. A
+first turn suppressed after one of its attempts started still counts as queued,
+so it is not replaced with fresh retries. The climb host handles suppressed
+turns as described above.
+
+Reproductions, with fake providers and focused Dagger selections only:
+
+- `TestSuppressedFirstMasonTurnIsReplacedUnderTheCurrentSeal` starts unit
+  `resume`, reseals in place and runs the thread with a provider that fails the
+  test if called. Without the repair, six mason passes across two repository
+  reopens left the single suppressed turn and no replacement. With it, the
+  same passes add exactly one replacement with a new turn, a new task and no
+  parent. The replacement assesses actionable while the original task stays
+  obsolete, and it runs with one model start; the unit stays implementing.
+- `TestSuppressedClimbAttemptTurnIsReplacedUnderTheCurrentSeal` seeds a sealed
+  Hill Climb workstream with an owner approval and attempt journal, queues the
+  attempt's mason turn or review turn and reseals in place, so the journal
+  stays authorized while the queued turn is suppressed. Without the repair,
+  six `Mason` or `Review` calls across two reopens returned pending with one
+  turn for both roles. With it, both roles add exactly one replacement, which
+  assesses actionable and starts the model once with its own task.
+- `TestSuppressedClimbRecoveryKeepsItsInterruptionBound` covers both roles. With
+  two interruptions recorded and their second recovery suppressed by a reseal,
+  six calls across two reopens end the role naming the suppressed recovery,
+  add no turn, start no model and leave the original delivery with its root and
+  two recoveries. With the replacement allowed for any suppressed turn, the same
+  calls stayed pending behind a new first turn that reset the interruption
+  count. A replaced first turn interrupted three times exhausts recovery at
+  `MaxRecoveries`, with the replacement's delivery holding the replacement and
+  its two recoveries.
+
+Connected journeys run the configured service with fake agents: the real
+producers, scheduler and thread dispatcher, the execution boundary and a full
+service stop and start. The held turn waits at placement while the test
+reseals, so admission settles it at the final start.
+
+- `TestSuppressedFirstMasonTurnRecoversInTheRunningService` starts with the
+  unit's first turn queued under the old seal. Across three passes, a full
+  restart and three more passes, the suppressed turn starts no model, the one
+  replacement starts once with one attempt and records the unit's report once,
+  each delivery holds one request, and the original delivery stays obsolete.
+  With `Queued` counting a suppressed first turn as queued, the replacement
+  never appeared.
+- `TestSuppressedClimbTurnsRecoverInTheRunningService` runs a climb to owner
+  approval and holds attempt 1's turn. When the first mason or review turn is
+  held, the climb runs exactly one replacement, keeps the attempt and records
+  one attempt, with one request per delivery. When a continuation or second
+  review turn is held after a turn ran, the attempt is discarded naming the
+  suppressed turn, no replacement is queued, the suppressed turn starts no
+  model and the original delivery keeps its two requests. Each of these holds
+  across a full restart. With the replacement allowed for any suppressed turn,
+  both held-after-a-turn cases queued a new first turn.
+
 ## Existing bounded recovery policy
 
 `internal/execution/turn_failures.go` defines `MaxRecoveries = 3` and

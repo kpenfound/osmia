@@ -351,7 +351,7 @@ func (f followUps) observe(ctx context.Context, r *trace.Repository, host config
 		}
 	}
 	task := watchTask(r, host, x, observed)
-	delivered, err := watchDecisionDelivered(r, host, task)
+	delivered, err := watchDecisionDelivered(r, host, x.Turn, task)
 	if err != nil {
 		return err
 	}
@@ -387,7 +387,7 @@ func watchTask(r *trace.Repository, host config.WorkstreamID, x followUp, a admi
 	return admission.Task{Family: followUpFamily, Key: fmt.Sprintf("%s/%s/watch-%d", x.Decision.Kind, x.Decision.ID, x.Generation), Target: admission.Target{Project: string(r.Project()), Workstream: string(host), Member: string(x.Workstream), Kind: x.Decision.Kind, ID: x.Decision.ID}, Cause: fmt.Sprintf("%s/%d", x.ID, x.Generation), Decision: x.Decision.Kind + " " + x.Decision.ID, Evidence: a.Evidence}
 }
 
-func watchDecisionDelivered(r *trace.Repository, host config.WorkstreamID, task admission.Task) (bool, error) {
+func watchDecisionDelivered(r *trace.Repository, host config.WorkstreamID, origin string, task admission.Task) (bool, error) {
 	deliveries, err := r.TaskDeliveries(host)
 	if err != nil {
 		return false, err
@@ -396,13 +396,14 @@ func watchDecisionDelivered(r *trace.Repository, host config.WorkstreamID, task 
 	if err != nil {
 		return false, err
 	}
+	registered := slices.IndexFunc(th.Turns, func(q trace.QueuedTurn) bool { return q.Request.TurnID == origin })
 	for _, delivery := range deliveries {
 		notification := sameManagerDecision(task, delivery.Task)
 		if delivery.Reference.Delivery == task.Identity() || !notification && (delivery.Task.Family != followUpFamily || delivery.Task.Target != task.Target || delivery.Task.Decision != task.Decision || !slices.Equal(delivery.Task.Evidence, task.Evidence)) {
 			continue
 		}
-		for _, q := range th.Turns {
-			if q.Request.Task != delivery.Reference {
+		for i, q := range th.Turns {
+			if q.Request.Task != delivery.Reference || notification && i <= registered {
 				continue
 			}
 			if q.Response != nil {

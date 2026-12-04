@@ -25,6 +25,18 @@ import (
 
 func MasonTurnID(unit string) string { return masonAgent(unit) + "-implement" }
 
+func replacedMasonTurnID(unit string, seal int) string {
+	return fmt.Sprintf("%s-seal-%d", MasonTurnID(unit), seal)
+}
+
+func firstMasonTurn(unit, turn string) bool {
+	return turn == MasonTurnID(unit) || strings.HasPrefix(turn, MasonTurnID(unit)+"-seal-")
+}
+
+func unstartedSuppressed(q trace.QueuedTurn) bool {
+	return q.Status() == admission.SuppressedOutcome && !slices.ContainsFunc(q.Attempts, func(a trace.TurnAttempt) bool { return a.Admission == nil })
+}
+
 func MasonTransitionID(unit string) string {
 	return trace.UnitSubject(unit) + "-" + UnitImplementing
 }
@@ -868,12 +880,21 @@ func (m *masons) Queued(stream config.WorkstreamID, unit string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(t.Turns, func(q trace.QueuedTurn) bool { return q.Request.TurnID == MasonTurnID(unit) }), nil
+	return slices.ContainsFunc(t.Turns, func(q trace.QueuedTurn) bool {
+		return firstMasonTurn(unit, q.Request.TurnID) && !unstartedSuppressed(q)
+	}), nil
 }
 
 func (m *masons) Enqueue(ctx context.Context, stream config.WorkstreamID, unit string, mason bundle.Mason, moved trace.Transition) error {
 	agent := masonAgent(unit)
-	if _, err := m.repository.Thread(stream, agent); errors.Is(err, os.ErrNotExist) {
+	turn := MasonTurnID(unit)
+	if th, err := m.repository.Thread(stream, agent); err == nil {
+		if slices.ContainsFunc(th.Turns, func(q trace.QueuedTurn) bool {
+			return firstMasonTurn(unit, q.Request.TurnID) && unstartedSuppressed(q)
+		}) {
+			turn = replacedMasonTurnID(unit, mason.Seal)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
 		identity := trace.Agent{Header: trace.Header{Schema: "osmia.trace.agent", Version: trace.Version, ID: agent, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: moved.At, Actor: masonActor, Cause: moved.ID}, Role: masonRole, ThreadID: agent}
 		if err := m.repository.CreateThread(ctx, identity); err != nil {
 			return err
@@ -885,7 +906,6 @@ func (m *masons) Enqueue(ctx context.Context, stream config.WorkstreamID, unit s
 	if err != nil {
 		return err
 	}
-	turn := MasonTurnID(unit)
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: moved.At, Actor: masonActor, Cause: moved.ID, Depth: 1},
 		AgentID: agent, ThreadID: agent, TurnID: turn, Profile: profile, SystemPrompt: masonSystemPrompt(m.cfg.Project), Prompt: masonPrompt(mason)}
 	err = m.EnqueueTurn(ctx, req, admission.Evidence{Ref: "seal", Version: fmt.Sprint(mason.Seal)}, admission.Evidence{Ref: "spec", Version: fmt.Sprint(mason.Spec.Revision)}, admission.Evidence{Ref: "plan", Version: fmt.Sprint(mason.Plan.Revision)})

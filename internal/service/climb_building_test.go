@@ -208,6 +208,11 @@ func newClimbFixtureWith(t *testing.T, engine *evaluatorEngine, evaluatorPresent
 // set.
 func newClimbFixtureHosted(t *testing.T, engine *evaluatorEngine, evaluatorPresent bool, jevProvider *gateJev, spec string, pulls *fixturekit.FakePulls) *climbFixture {
 	t.Helper()
+	return newClimbFixturePrepared(t, engine, evaluatorPresent, jevProvider, spec, pulls, nil)
+}
+
+func newClimbFixturePrepared(t *testing.T, engine *evaluatorEngine, evaluatorPresent bool, jevProvider *gateJev, spec string, pulls *fixturekit.FakePulls, prepare func(*Options)) *climbFixture {
+	t.Helper()
 	extra := intakefixture.MasonRoles + "[kinds.hill-climb]\nskills = [\"" + climbBuildingSkill + "\"]\n"
 	if jevProvider != nil {
 		extra += gateJevConfig(gateKey(t, true))
@@ -225,6 +230,9 @@ func newClimbFixtureHosted(t *testing.T, engine *evaluatorEngine, evaluatorPrese
 		scanned(opts)
 		if jevProvider != nil {
 			opts.JevProvider = jevProvider.Factory()
+		}
+		if prepare != nil {
+			prepare(opts)
 		}
 	})
 	f.engine.Mu.Lock()

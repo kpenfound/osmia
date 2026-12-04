@@ -386,6 +386,75 @@ relative to the repository; line numbers refer to this source snapshot.
 | `internal/service/recovery.go` | 307: manager/designer/session restart continuation |
 | `internal/service/session_chat.go` | 257: owner session input |
 
+## Delivered coverage of the inventory
+
+This section maps the inventory above onto the admission paths and focused
+tests that now exist in the repository. The rows follow the producers of the
+call-site index; their enqueue lines have since moved, so each row names the
+current admission entry point instead. Every test uses fake agents and
+providers and runs only under Dagger.
+
+| Producer (index file) | Current admission entry | Focused coverage |
+| --- | --- | --- |
+| Generic event delivery (`events/events.go`) | `Options.Enqueue` → `enqueueNotification`; reservation by structured origin; legacy prose settles obsolete | `notification_admission_test.go` (outstanding decisions only, concurrent observers, legacy settlement, shared manager, failure bounds across restart, unknown evidence), `notification_workflow_test.go`, `stall_notification_refresh_test.go` |
+| Change-impact acknowledgement (`lifecycle/workgroup_change.go`) | No longer enqueued; a historical `change-<id>-impact` turn assesses obsolete because the impact is already presented | `TestOwnerInputRetainsAuthorityAcrossNotificationNames` |
+| Creation refusal (`intake/design_creation.go`) | `NotifyCreationRefusal` → `enqueueNotification` with the refusal task | `TestQueuedCreationRefusalSettlesWhenRegistrationProgresses` |
+| Owner manager, design and session input (`service/conversation.go`, `intake/design.go`, `service/session_chat.go`) | `enqueueOwnerTask` | `TestConfiguredConversationDispatcherRefreshesOwnerAuthority`, `TestLegacyOwnerContinuationResolvesOriginalRequestAndRetiresWithConversation`, `TestSessionRecoveryWithMissingAncestryDoesNotDispatchAcrossRestart` |
+| Manager watch (`service/follow_up.go`) | `followUps` observe → `port.Reserve`/`port.Enqueue` with the watch task | `follow_up_test.go` (structured watches, deadlines, replacement, cancellation, unknown retries, restart, concurrency, retirement, infrastructure retries), `follow_up_decision_test.go`, `legacy_watch_recovery_test.go`, `TestWatchAndNotificationShareOneOutstandingDecision`, `TestWatchRegisteredDuringADeliveredNoticeWakesOnceWhenItsBlockerClears`, `TestWatchFromADeliveredNoticeWakesOnceInTheRunningService` |
+| Stall notices (`service/stall_watchdog.go`, `stall_changes.go`) | Confirmed stall → notification admission | `stall_confirmation_test.go`, `TestConfirmedStallRoutesThroughNotificationAdmission` |
+| Unit first turn, clarification, contest ruling, recovery (`execution/masons.go`) | `masons.EnqueueTurn` → `enqueueExecution` with seal, spec and plan pins | `execution_admission_test.go`, `execution_continuation_admission_test.go`, `mason_continuation_progress_test.go`, `TestSuppressedFirstMasonTurnIsReplacedUnderTheCurrentSeal`, `TestSuppressedFirstMasonTurnRecoversInTheRunningService` |
+| Missing or refused done (`execution/turn_endings.go`) | Continuation on the original delivery | `TestUnknownMasonContinuationDoesNotBlockAnotherAuthorizedProducer`, `TestAnsweredExecutionContinuationRetainsOriginalTaskAndBounds` |
+| Conflict resolution and marker reminder (`execution/rebasing.go`) | `enqueueTurn` → execution admission | `TestConflictAdmissionPinsTheOutstandingRebaseAfterPreparation`, `marker_reminder_admission_test.go` |
+| Unit review, recovery, send-back (`execution/reviewers.go`) | `enqueueTurn` with the candidate pin | `reviewer_settlement_test.go`, `TestExecutionAssignmentWaitsBeforeEachModelStart` |
+| Hill Climb attempt, continuation, recovery, review (`execution/climb_host.go`) | `EnqueueTurn` with the climb journal pin | `TestClimbAdmissionRequiresRecordedCompatibleApprovalAndJournalAcrossRestart`, `climb_interruption_test.go`, `TestInterruptedLegacyDriftAndClimbProducersDeferAcrossReopen`, `TestSuppressedClimbAttemptTurnIsReplacedUnderTheCurrentSeal`, `TestSuppressedClimbRecoveryKeepsItsInterruptionBound`, `TestSuppressedClimbTurnsRecoverInTheRunningService` |
+| Amended implementation (`intake/amendment_apply.go`) | `EnqueueExecution` with seal, spec and plan pins | `TestExecutionAssignmentWaitsBeforeEachModelStart` (amended assignment) |
+| Requester ruling (`intake/amendment_decision.go`) | `EnqueueRuling` | `TestAmendmentRulingWithoutRecordedRequesterDefersWhileOwnerWorkRuns`, `TestWorkgroupRulingRecoversEnqueueAndRefreshesItsJournal` |
+| Drafts, committee members, replies, amendment drafts and debate replies (`intake/architect.go`, `shed.go`, `shed_reply.go`, `amendment_draft.go`, `amendment_debate.go`) | `enqueuePlanning` | `planning_task_admission_test.go`, `planning_settlement_test.go`, `TestRetiredAmendmentOperationsSettleAndLaterAmendmentProgresses` |
+| Answers (`questions/deliver.go`) | The family enqueue passed to `Deliver` | `TestAnswerAdmissionDefersOnlyTheIneligibleQuestion`, `TestWaitingUnitReceivesItsAnswerUnderItsOriginalTask`, `TestCommitteeAnswersRetireAtFinalStartWithOriginalAttribution` |
+| Drift repair, review and recovery (`lifecycle/drift_resolution.go`) | `enqueueDrift` → execution admission | `TestInterruptedLegacyDriftAndClimbProducersDeferAcrossReopen`, `TestInterruptedDriftRebaseRecoversWithoutReplayingAgain` |
+| Shared workgroup-spec draft and deltas (`lifecycle/workgroup_ratify.go`, `workgroup_change_turns.go`) | `EnqueueWorkgroup` with the shared task | `workgroup_admission_test.go`, `delta_intent_admission_test.go`, `workgroup_recovery_admission_test.go`, `workgroup_legacy_admission_test.go` |
+| Final and delivery-maintenance read (`delivery/final_review.go`) | `EnqueueTask` with the final task | `final_task_admission_test.go`, `TestSuppressedFinalReaderSettlesWithoutAReport` |
+| Hard-pause continuation (`service/pause.go`) | `enqueueContinuation` on the stopped turn's delivery | `TestHardPauseContinuationKeepsItsTaskAndStartsOnlyWhileCurrent` |
+| Restart continuation (`service/recovery.go`) | `enqueueContinuation` | `legacy_watch_recovery_test.go`, `TestLegacyOwnerContinuationResolvesOriginalRequestAndRetiresWithConversation` |
+
+The final start is shared by every row: `thread/final_start_test.go`,
+`isolation/admission_test.go`, `clientturns/*admission_test.go`,
+`fleet/client/admission_test.go` and `TestRemoteFinalAdmissionUsesServiceAuthorityOverTheScopedClaim`
+cover the refresh after placement and preparation, retries, fallback and
+remote claims. The direct judgments are covered by
+`TestJudgmentRetryRefreshesAuthorityAndKeepsOccurrenceAcrossRestart`,
+`TestJudgmentOccurrenceKeepsInterruptionBoundWhenRequestDetailsChange`,
+`TestGateWorkerRefreshesStateAndSourcesBeforeProviderAndRetry` and
+`TestGateRetiredDuringJudgmentPreventsItsProviderRetry`. Routing reaches a
+judgment only after notification or stall admission, as in
+`TestQueuedStallRouteRefreshesBeforeJudgment`. Classification runs only on an
+executed response, because a suppressed turn records no response.
+
+The Hill Climb interruption audit is settled by the effect-first mapping in
+[execution-admission-audit.md](execution-admission-audit.md#hill-climb-interruption-handling):
+Mason and Review stop at `MaxRecoveries` consecutive interruptions. A
+suppressed first mason turn, and a suppressed climb turn of a role none of whose
+turns has started, are replaced once per seal; a climb turn suppressed after
+earlier turns of its role ran ends that role instead of being replaced, so no
+interruption count is reset. See
+[Suppressed first turns](execution-admission-audit.md#suppressed-first-turns).
+
+Most rows are covered by component and provider tests that call the owning
+controller, host or runner directly over a real repository, reopening it for
+restart. The connected running-service journeys, which drive the configured
+producers, scheduler, thread dispatcher and execution boundary through a full
+service stop and start, are the three named above for the delivered-notice
+watch, the suppressed first mason turn and the suppressed climb turns, together
+with the provider units' running-service journeys. This mapping records where
+coverage exists; it does not by itself complete the inventory or close the
+assigned discoveries, which stay open until the integrated candidate has passed
+service checks, independent review and landing.
+
+The provider units' recorded limitations are unchanged and remain open: the
+archive-cleanup and owner-survivor continuation timeouts, intermittent
+notification and question failures, failed, isolated-pass, rerun-only and
+truncated check history, and the joined flake run named in the planning report.
+
 ## Verification
 
 The launch investigation changes no production executable code, schema,
