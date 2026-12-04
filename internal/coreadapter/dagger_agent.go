@@ -20,10 +20,7 @@ type DaggerMCPProvider interface {
 }
 
 func (e CoreEngine) DaggerMCPEnforcer(name, endpoint, token string, tools []string) agent.Enforcer {
-	if engine, ok := any(e.Runner).(DaggerMCPProvider); ok {
-		return engine.DaggerMCPEnforcer(name, endpoint, token, tools)
-	}
-	return nil
+	return e.Runner.DaggerMCPEnforcer(name, endpoint, token, tools)
 }
 
 func (e CoreExecutor) runDagger(ctx context.Context, req agent.Request, settings ExecutionSettings) (_ *agent.Result, runErr error) {
@@ -53,7 +50,7 @@ func (e CoreExecutor) runDagger(ctx context.Context, req agent.Request, settings
 	}
 	enforcer := provider.DaggerMCPEnforcer(name, entry.URL, token, iso.Capabilities.Tools)
 	if enforcer == nil {
-		return nil, unsupported("Dagger execution", "agentcore does not provide a scoped Dagger enforcer")
+		return nil, unsupported("Dagger execution", "execution engine returned no scoped Dagger enforcer")
 	}
 	access := agent.ReadOnly
 	if iso.Workspace.Access == ReadWrite {
@@ -86,8 +83,7 @@ func (e CoreExecutor) runDagger(ctx context.Context, req agent.Request, settings
 }
 
 func checkDaggerPolicy(policy agent.Policy, grants agent.Grants, pinned []string, server string, tools []string) error {
-	scoped, ok := any(policy).(interface{ ExactMCPTools(string) []string })
-	if !ok || !slices.Equal(slices.Sorted(slices.Values(scoped.ExactMCPTools(server))), slices.Sorted(slices.Values(tools))) ||
+	if !slices.Equal(slices.Sorted(slices.Values(policy.ExactMCPTools(server))), slices.Sorted(slices.Values(tools))) ||
 		policy.Agent != DaggerBackend || policy.Sandbox != agent.SandboxNone || policy.Image != "" || policy.VCS || policy.DaggerEngine != "" || len(policy.HostServers) != 0 || len(policy.Env) != 0 || len(policy.System) != 0 || len(policy.Binds) != 0 ||
 		policy.Tools == nil || len(policy.Tools) != 0 || !slices.Equal(policy.MCPServers, []string{server}) || len(policy.Mounts) != 1 {
 		return unsupported("Dagger session policy", "scope differs from the service grant")

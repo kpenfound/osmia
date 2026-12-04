@@ -708,8 +708,8 @@ profile = "dagger-editor"
 
 Leave `sandbox`, `skills`, `effort`, and `max_turns` unset. Configure the
 provider on the machine running the turn with `dagger agent` and `/setup`.
-Native Dagger requires an agentcore build with scoped Dagger support and a
-Dagger engine with `LLM.withOnlyMcpTools`. Check readiness with `osmia doctor`.
+Native Dagger requires an engine with `LLM.withOnlyMcpTools`. Check readiness
+with `osmia doctor`.
 Do not use a dollar session cap with this backend.
 
 A native Dagger turn exposes only the role's Osmia tools. File tools operate on

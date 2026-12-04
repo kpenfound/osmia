@@ -59,12 +59,7 @@ func CheckTools(ctx context.Context, o Options, need Tools) []Check {
 
 func (r *run) scopedDagger(ctx context.Context) {
 	const check = "Dagger scoped MCP"
-	probe, ok := any(&agent.Runner{}).(interface{ CheckDaggerMCP(context.Context) error })
-	if !ok {
-		r.add(GroupToolchain, check, Fail, "agentcore has no scoped Dagger support", "install an Osmia build pinned to an agentcore version with scoped Dagger support")
-		return
-	}
-	if err := probe.CheckDaggerMCP(ctx); err != nil {
+	if err := (&agent.Runner{}).CheckDaggerMCP(ctx); err != nil {
 		r.add(GroupToolchain, check, Fail, reason(err), "select a Dagger engine that provides LLM.withOnlyMcpTools")
 		return
 	}
