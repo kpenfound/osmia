@@ -26,12 +26,13 @@ type announceFaults struct {
 	mu   sync.Mutex
 	fail func(name string) bool
 	hits map[string]int
+	log  []string
 }
 
-func failEveryAnnouncement(string) bool { return true }
+func failEveryAnnouncement(name string) bool { return strings.HasPrefix(name, "flake-announce-") }
 
 func (a *announceFaults) boundary(name string) error {
-	if !strings.HasPrefix(name, "flake-announce-") {
+	if !strings.HasPrefix(name, "flake-") {
 		return nil
 	}
 	a.mu.Lock()
@@ -41,9 +42,23 @@ func (a *announceFaults) boundary(name string) error {
 	}
 	a.hits[name]++
 	if a.fail != nil && a.fail(name) {
+		a.log = append(a.log, name+" failed")
 		return errFlakeStop
 	}
+	a.log = append(a.log, name)
 	return nil
+}
+
+func (a *announceFaults) note(event string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.log = append(a.log, event)
+}
+
+func (a *announceFaults) order() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.log)
 }
 
 func (a *announceFaults) set(fail func(name string) bool) {
@@ -60,6 +75,7 @@ func (a *announceFaults) attempts(name string) int {
 
 func (l *flakeFixLive) failing(fail func(name string) bool) *announceFaults {
 	faults := &announceFaults{fail: fail}
+	l.faults = faults
 	l.s.setBoundary(faults.boundary)
 	return faults
 }
@@ -134,7 +150,7 @@ func (l *flakeFixLive) settledFootprint(t *testing.T, target config.WorkstreamID
 		l.awaitNoticeOf(t, o.Source.Workstream, o.ID)
 	}
 	before := l.footprint(t, target, os...)
-	noticesBefore := len(flakeNoticeBodies(t, l.repository(), os[0].Source.Workstream))
+	noticesBefore := l.settledNotices(t, os...)
 	for range 2 {
 		l.pass(t)
 	}
@@ -145,8 +161,8 @@ func (l *flakeFixLive) settledFootprint(t *testing.T, target config.WorkstreamID
 	if after := l.footprint(t, target, os...); after != before {
 		t.Fatalf("passes and a restart changed the announcements:\nbefore %s\nafter  %s", before, after)
 	}
-	if n := len(flakeNoticeBodies(t, l.repository(), os[0].Source.Workstream)); n != noticesBefore {
-		t.Fatalf("passes and a restart changed the notices from %d to %d", noticesBefore, n)
+	if after := l.settledNotices(t, os...); !slices.Equal(after, noticesBefore) {
+		t.Fatalf("passes and a restart changed the notices:\nbefore %v\nafter  %v\n%s", noticesBefore, after, l.noticeDiagnostics(os[0].Source.Workstream))
 	}
 }
 
@@ -251,7 +267,11 @@ func TestFlakeDecisionIsAnnouncedAfterAMissedWrite(t *testing.T) {
 				if shown != 1 {
 					t.Fatalf("the feed shows the decision %d times", shown)
 				}
-				l.settledFootprint(t, target, decided)
+				required := []flakes.Occurrence{first}
+				if decided.ID != first.ID {
+					required = append(required, decided)
+				}
+				l.settledFootprint(t, target, required...)
 				if got := l.entries(t, decided); len(got) != 1 {
 					t.Fatalf("%d entries after the restart", len(got))
 				}

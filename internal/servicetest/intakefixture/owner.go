@@ -159,15 +159,35 @@ func AmendmentRuling(t *testing.T, repository *trace.Repository, stream config.W
 func FileAmendment(t *testing.T, project config.ProjectID, now func() time.Time, repo *trace.Repository, stream config.WorkstreamID, id string) {
 	t.Helper()
 	ctx := context.Background()
+	current, sealDoc, sealed, err := seal.Latest(repo, stream)
+	fixturekit.Must(t, err)
+	if !sealed {
+		docs, err := trace.Read[trace.Document](repo, stream)
+		fixturekit.Must(t, err)
+		var spec, graph trace.Document
+		for _, doc := range docs {
+			if doc.ID == plan.SpecDocument {
+				spec = doc
+			}
+			if doc.ID == plan.PlanDocument {
+				graph = doc
+			}
+		}
+		current = seal.Seal{Version: seal.Version, Seal: 1, Round: 1, Revision: shed.Pin{Spec: spec.Revision, Plan: graph.Revision}, SpecHash: seal.SpecHash(spec.Content), Base: seal.Base{Remote: "upstream", Branch: "main", Commit: "fixture-base"}, Branch: "fixture-feature", Workspace: "/owned/fixture"}
+		encoded, err := seal.Encode(current)
+		fixturekit.Must(t, err)
+		sealDoc = trace.Document{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: seal.DocumentID, Revision: 1, Project: project, Workstream: stream, At: now(), Actor: intake.OwnerActor, Cause: "fixture-ratification"}, Path: seal.Path, Content: string(encoded)}
+		fixturekit.Must(t, repo.RecordDocuments(ctx, []trace.Document{sealDoc}))
+	}
 	turn := "turn_resume"
 	if id != "1" {
 		turn += "_" + id
 	}
-	request := trace.Amendment{Header: trace.Header{Schema: "osmia.trace.amendment", Version: trace.Version, ID: id, Revision: 1, Project: project, Workstream: stream, Unit: "resume", At: now(), Actor: trace.Actor{Kind: "agent", ID: "agent_mason_resume"}, Cause: "fixture"}, Requester: trace.Actor{Kind: "agent", ID: "agent_mason_resume"}, Role: "mason", Thread: "thread_mason_resume", Turn: turn, Citations: []string{"spec#1"}, Change: "Revise the criterion", Reason: "New constraint", Seal: 1, SealRevision: 1, SpecHash: "hash"}
+	request := trace.Amendment{Header: trace.Header{Schema: "osmia.trace.amendment", Version: trace.Version, ID: id, Revision: 1, Project: project, Workstream: stream, Unit: "resume", At: now(), Actor: trace.Actor{Kind: "agent", ID: "agent_mason_resume"}, Cause: "fixture"}, Requester: trace.Actor{Kind: "agent", ID: "agent_mason_resume"}, Role: "mason", Thread: "thread_mason_resume", Turn: turn, Citations: []string{"spec#1"}, Change: "Revise the criterion", Reason: "New constraint", Seal: current.Seal, SealRevision: sealDoc.Revision, SpecHash: current.SpecHash}
 	if err := repo.Append(ctx, request); err != nil {
 		t.Fatalf("append request: %v", err)
 	}
-	_, err := repo.Transact(ctx, trace.Transaction{ExpectedVersion: 0, Transition: trace.Transition{Header: trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "amendment_" + id + "_filed", Revision: 1, Project: project, Workstream: stream, At: now(), Actor: request.Actor, Cause: request.Cause}, Subject: intake.AmendmentSubject(id), To: "filed", Reason: "filed"}})
+	_, err = repo.Transact(ctx, trace.Transaction{ExpectedVersion: 0, Transition: trace.Transition{Header: trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "amendment_" + id + "_filed", Revision: 1, Project: project, Workstream: stream, At: now(), Actor: request.Actor, Cause: request.Cause}, Subject: intake.AmendmentSubject(id), To: "filed", Reason: "filed"}})
 	if err != nil {
 		t.Fatalf("file request: %v", err)
 	}

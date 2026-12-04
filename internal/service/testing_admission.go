@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/runtime"
@@ -75,6 +76,12 @@ func (a TestAccess) DesignerOverride(cfg *config.Config) (string, coreadapter.Pr
 }
 
 var TestOperationClass = operationClass
+
+// AssessTurn supplies service-owned admission to a fixture's custom dispatcher.
+func (a TestAccess) AssessTurn(repo *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
+	return a.s.assessTurn(repo)
+}
+
 var TestConversationOperation = conversationOperation
 var TestEnsureSessionThread = ensureSessionThread
 

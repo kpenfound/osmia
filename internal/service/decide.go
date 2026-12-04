@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/decisioncontext"
@@ -20,6 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/questions"
 	"github.com/kpenfound/osmia/internal/shed"
 	"github.com/kpenfound/osmia/internal/trace"
+	"slices"
 )
 
 const decideTool = "decide"
@@ -99,22 +101,25 @@ func (c *runtimeControls) decide(repository *trace.Repository, scope coreadapter
 		}
 		var sub decisionSubject
 		var why string
-		switch input.Kind {
-		case jev.KindQuestionRouting:
-			sub, why, err = s.questionSubject(ctx, repository, config.WorkstreamID(scope.Workstream), subject)
-		case jev.KindContestedRuling:
-			sub, why, err = s.contestSubject(ctx, target, stream, subject)
-		case jev.KindObjection:
-			sub, why, err = s.objectionSubject(ctx, target, stream, subject)
-		case jev.KindPlanAmendment:
-			sub, why, err = s.planAmendmentSubject(ctx, target, stream, subject)
-		case jev.KindDiscovery:
-			sub, why, err = s.discoverySubject(ctx, target, stream, subject)
-		case jev.KindTriage:
-			sub, why, err = s.triageSubject(ctx, target, stream, subject)
-		default:
-			return refuse(fmt.Sprintf("decide covers question-routing, contested-ruling, objection, plan-amendment, discovery-disposition and final-review-triage; %q is not one", input.Kind))
+		resolve := func(ctx context.Context) (decisionSubject, string, error) {
+			switch input.Kind {
+			case jev.KindQuestionRouting:
+				return s.questionSubject(ctx, repository, config.WorkstreamID(scope.Workstream), subject)
+			case jev.KindContestedRuling:
+				return s.contestSubject(ctx, target, stream, subject)
+			case jev.KindObjection:
+				return s.objectionSubject(ctx, target, stream, subject)
+			case jev.KindPlanAmendment:
+				return s.planAmendmentSubject(ctx, target, stream, subject)
+			case jev.KindDiscovery:
+				return s.discoverySubject(ctx, target, stream, subject)
+			case jev.KindTriage:
+				return s.triageSubject(ctx, target, stream, subject)
+			default:
+				return decisionSubject{}, "", fmt.Errorf("decide covers question-routing, contested-ruling, objection, plan-amendment, discovery-disposition and final-review-triage; %q is not one", input.Kind)
+			}
 		}
+		sub, why, err = resolve(ctx)
 		var refused *trace.QuestionRefused
 		if errors.As(err, &refused) {
 			return refuse(refused.Reason)
@@ -135,18 +140,48 @@ func (c *runtimeControls) decide(repository *trace.Repository, scope coreadapter
 		req := jev.DecisionRequest{
 			Scope: coreadapter.Scope{Project: string(sub.repository.Project()), Workstream: string(sub.stream), Unit: sub.unit, Thread: scope.Thread, Turn: scope.Turn, Role: scope.Role},
 			Kind:  sub.kind, Occurrence: sub.key, Options: sub.options}
-		in, err := s.managerDecisionEvidence(ctx, sub, scope, evidence)
-		if err == nil {
-			var composed jev.DecisionRequest
-			composed, _, err = jev.ComposeDecision(s.jev.Config().Model, req, in)
-			if err == nil {
-				req = composed
+		compose := func(ctx context.Context, sub decisionSubject) (jev.DecisionRequest, error) {
+			in, err := s.managerDecisionEvidence(ctx, sub, scope, evidence)
+			if err != nil {
+				return jev.DecisionRequest{}, err
 			}
+			composed, _, err := jev.ComposeDecision(s.jev.Config().Model, req, in)
+			return composed, err
 		}
+		composed, err := compose(ctx, sub)
 		if err != nil {
-			res = s.jev.DecisionFallback(ctx, sub.repository, req, err)
-		} else {
-			res = s.jev.Decide(ctx, sub.repository, req)
+			return decisionResult(sub, s.jev.DecisionFallback(ctx, sub.repository, req, err))
+		}
+		ctx = jev.WithAdmission(ctx, admission.Reference{}, func(ctx context.Context, _ admission.Reference) error {
+			if err := repository.ActiveTurn(scope); err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "requesting manager turn ended"}}
+			}
+			_, currentStream, refusal, err := repository.ManagerMember(config.WorkstreamID(scope.Workstream), input.Workstream)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if refusal != "" || currentStream != stream {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "manager membership changed"}}
+			}
+			current, why, err := resolve(ctx)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if why != "" || current.key != sub.key {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "decision subject moved on"}}
+			}
+			fresh, err := compose(ctx, current)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if fresh.State != composed.State || !slices.Equal(fresh.Sources, composed.Sources) {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "decision evidence changed"}}
+			}
+			return nil
+		})
+		res = s.jev.Decide(ctx, sub.repository, composed)
+		if res.Blocked != nil {
+			return nil, res.Blocked
 		}
 		return decisionResult(sub, res)
 	}

@@ -924,7 +924,7 @@
     },
     "/v1/clients/{lease}/turns/{turn}/claim": {
       "post": {
-        "summary": "Tailnet listener only: take or decline an offered turn; gone means the offer was withdrawn and the turn must not run",
+        "summary": "Tailnet listener only: take or decline an offered turn, or refresh service admission after preparation using its opaque task reference and current token; only taken permits invocation, and an admission disposition settles an unstarted turn",
         "operationId": "postClientsByLeaseTurnsByTurnClaim",
         "parameters": [
           {
@@ -5053,6 +5053,55 @@
         },
         "type": "object"
       },
+      "AdmissionAssessment": {
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "disposition": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/AdmissionEvidence"
+            },
+            "type": "array"
+          },
+          "explanation": {
+            "type": "string"
+          },
+          "next_observation": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AdmissionEvidence": {
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AdmissionReference": {
+        "properties": {
+          "delivery": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AgentStatus": {
         "properties": {
           "attempt": {
@@ -5679,12 +5728,21 @@
           },
           "reason": {
             "type": "string"
+          },
+          "start": {
+            "$ref": "#/components/schemas/AdmissionReference"
+          },
+          "token": {
+            "type": "string"
           }
         },
         "type": "object"
       },
       "ClaimResponse": {
         "properties": {
+          "admission": {
+            "$ref": "#/components/schemas/AdmissionAssessment"
+          },
           "answer": {
             "enum": [
               "taken",
@@ -12128,6 +12186,9 @@
             },
             "type": "array"
           },
+          "final_admission": {
+            "type": "boolean"
+          },
           "history": {
             "type": "string"
           },
@@ -12157,6 +12218,9 @@
           },
           "system_prompt": {
             "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/AdmissionReference"
           },
           "thread": {
             "type": "string"
@@ -12219,6 +12283,9 @@
       },
       "TurnResult": {
         "properties": {
+          "admission": {
+            "$ref": "#/components/schemas/AdmissionAssessment"
+          },
           "result": {
             "$ref": "#/components/schemas/CoreadapterSessionResult"
           },
@@ -12227,6 +12294,9 @@
               "$ref": "#/components/schemas/SessionFile"
             },
             "type": "array"
+          },
+          "token": {
+            "type": "string"
           }
         },
         "type": "object"

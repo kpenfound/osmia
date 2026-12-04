@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -37,35 +40,43 @@ func watchedChange(state string) bool {
 }
 
 type changeWatch struct {
-	id      string
-	what    string
-	state   string
-	version uint64
-	since   time.Time
-	failure string
-	endable bool
+	id          string
+	what        string
+	state       string
+	version     uint64
+	since       time.Time
+	failure     string
+	endable     bool
+	evidence    string
+	application []config.WorkstreamID
 }
 
 func (c changeWatch) subject() string { return lifecycle.WorkgroupChangeDocument(c.id) }
 
 type changeJournal struct {
-	trace *trace.Repository
-	host  config.WorkstreamID
-	at    config.WorkstreamID
+	trace   *trace.Repository
+	host    config.WorkstreamID
+	at      config.WorkstreamID
+	members []trace.CrossRepoMember
 }
 
 func (w stallWatch) changes(ctx context.Context, p *stallPass, host config.WorkstreamID) error {
-	return w.journal(ctx, p, changeJournal{trace: w.repository, host: host, at: host}, func() (config.WorkgroupID, error) {
-		groups, _, err := trace.Workgroups(w.repository)
-		if err != nil {
-			return "", err
+	groups, _, err := trace.Workgroups(w.repository)
+	if err != nil {
+		return err
+	}
+	g, ok := trace.WorkgroupOf(groups, host)
+	if ok && (len(g.Members) == 0 || g.Members[0] != host) {
+		return nil
+	}
+	members := []trace.CrossRepoMember{{Project: w.repository, Workstream: host}}
+	if ok {
+		members = nil
+		for _, stream := range g.Members {
+			members = append(members, trace.CrossRepoMember{Project: w.repository, Workstream: stream})
 		}
-		g, ok := trace.WorkgroupOf(groups, host)
-		if !ok || len(g.Members) == 0 || g.Members[0] != host {
-			return "", nil
-		}
-		return g.ID, nil
-	})
+	}
+	return w.journal(ctx, p, changeJournal{trace: w.repository, host: host, at: host, members: members}, func() (config.WorkgroupID, error) { return g.ID, nil })
 }
 
 func (w stallWatch) crossRepoChanges(ctx context.Context, p *stallPass, streams []config.WorkstreamID) error {
@@ -84,7 +95,7 @@ func (w stallWatch) crossRepoChanges(ctx context.Context, p *stallPass, streams 
 			continue
 		}
 		seen[id] = true
-		if err := w.crossRepoGroupChanges(ctx, p, id, streams); err != nil && !errors.Is(err, trace.ErrLocked) {
+		if err := w.crossRepoGroupChanges(ctx, p, id, streams); err != nil {
 			failed = append(failed, fmt.Errorf("workgroup changes of %s: %w", id, err))
 		}
 	}
@@ -108,7 +119,18 @@ func (w stallWatch) crossRepoGroupChanges(ctx context.Context, p *stallPass, id 
 		return err
 	}
 	defer wt.Close()
-	return w.journal(ctx, p, changeJournal{trace: wt, host: g.Members[0], at: leader}, func() (config.WorkgroupID, error) { return id, nil })
+	var members []trace.CrossRepoMember
+	for _, stream := range g.Members[1:] {
+		repo, err := w.s.lifecycle().ChangeMemberRepository(wt, stream)
+		if errors.Is(err, trace.ErrMemberRetired) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		members = append(members, trace.CrossRepoMember{Project: repo, Workstream: stream})
+	}
+	return w.journal(ctx, p, changeJournal{trace: wt, host: g.Members[0], at: leader, members: members}, func() (config.WorkgroupID, error) { return id, nil })
 }
 
 func (w stallWatch) journal(ctx context.Context, p *stallPass, j changeJournal, workgroup func() (config.WorkgroupID, error)) error {
@@ -128,7 +150,17 @@ func (w stallWatch) journal(ctx context.Context, p *stallPass, j changeJournal, 
 		if !watchedChange(c.State) {
 			continue
 		}
-		watch := changeWatch{id: c.ID, what: "workgroup change " + c.ID, state: c.State, version: uint64(c.Revision), since: moved[lifecycle.WorkgroupChangeDocument(c.ID)], failure: c.Failure, endable: lifecycle.StalledChangeEndable(c.State)}
+		watch := changeWatch{id: c.ID, what: "workgroup change " + c.ID, state: c.State, version: uint64(c.Revision), since: moved[lifecycle.WorkgroupChangeDocument(c.ID)], failure: c.Failure, endable: lifecycle.StalledChangeEndable(c.State), evidence: changeEvidence(c)}
+		if c.State == "approved" || c.State == "applying" || c.State == "releasing" {
+			for _, row := range c.Impact.Streams {
+				if c.MemberPending(row.Workstream) {
+					watch.application = append(watch.application, row.Workstream)
+					if followup := c.Followups[row.Workstream]; followup != "" {
+						watch.application = append(watch.application, followup)
+					}
+				}
+			}
+		}
 		if err := w.change(ctx, p, j, watch); err != nil {
 			return err
 		}
@@ -155,109 +187,168 @@ func (w stallWatch) journal(ctx context.Context, p *stallPass, j changeJournal, 
 	return nil
 }
 
+func changeEvidence(c lifecycle.WorkgroupChange) string {
+	c.Revision = 0
+	data, _ := json.Marshal(c)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
 func changeRevisionTimes(repository *trace.Repository, host config.WorkstreamID) (map[string]time.Time, error) {
 	docs, err := trace.Documents(repository, host, false)
 	if err != nil {
 		return nil, err
 	}
-	out, revisions := map[string]time.Time{}, map[string]int{}
-	for _, d := range docs {
-		if !strings.HasPrefix(d.ID, changeSubjectPrefix) || d.Revision < revisions[d.ID] {
+	out := map[string]time.Time{}
+	evidence := map[string]string{}
+	revisions := map[string]int{}
+	for _, doc := range docs {
+		if !strings.HasPrefix(doc.ID, changeSubjectPrefix) || doc.Revision <= revisions[doc.ID] {
 			continue
 		}
-		out[d.ID], revisions[d.ID] = d.At, d.Revision
+		var change lifecycle.WorkgroupChange
+		if err := json.Unmarshal([]byte(doc.Content), &change); err != nil {
+			return nil, err
+		}
+		current := changeEvidence(change)
+		if current != evidence[doc.ID] {
+			out[doc.ID] = doc.At
+		}
+		evidence[doc.ID], revisions[doc.ID] = current, doc.Revision
 	}
 	return out, nil
 }
 
 func (w stallWatch) change(ctx context.Context, p *stallPass, j changeJournal, c changeWatch) error {
-	host := j.at
-	key := stallKey(w.repository.Project(), host, c.subject())
-	turn, done, err := changeTurns(j, c.id)
+	threads, done, completed, err := changeTurns(j, c.id)
 	if err != nil {
 		return err
 	}
-	q := scheduler.Quiet{Since: latest(c.since, done), Turn: turn}
-	if w.s.store != nil {
-		st, _ := w.s.effective()
-		_, q.Paused = scheduler.Pausing(st.Pauses, w.repository.Project(), host)
-	}
-	identity := q.Since
-	if scheduler.Explain(q, p.now, p.after, p.limit) == scheduler.NotExplained && p.now.Sub(latest(q.Since, w.s.stalls.last(key))) >= p.after {
-		if q.Operations, err = w.changeOperations(p, c.id); err != nil {
+	work := scheduler.WorkObservation{Complete: true, Threads: threads}
+	for _, member := range j.members {
+		mw := w
+		mw.repository = member.Project
+		_, paused := w.s.pausing(member.Project.Project(), member.Workstream)
+		work.Paused = work.Paused || paused
+		if c.state == "applying" || c.state == "releasing" {
+			base, err := baseWaiting(member.Project, member.Workstream)
+			if err != nil {
+				return err
+			}
+			edge, err := edgeWaiting(member.Project, member.Workstream)
+			if err != nil {
+				return err
+			}
+			work.Dependency = work.Dependency || base || edge
+		}
+		application := slices.Contains(c.application, member.Workstream)
+		if application {
+			idle, err := lifecycle.ChangeIdle(member.Project, member.Workstream)
+			if err != nil {
+				return err
+			}
+			work.External = work.External || !idle
+			turns, at, evidence, err := changeTurns(changeJournal{trace: member.Project, host: member.Workstream}, c.id)
+			if err != nil {
+				return err
+			}
+			work.Threads = append(work.Threads, turns...)
+			done, completed = latest(done, at), append(completed, evidence...)
+		}
+		role := "architect"
+		if c.state == "debating" {
+			role = "committee"
+		}
+		capacity, reserved := w.s.pool.WorkWait(member.Project.Project(), member.Workstream, role, &w.cfg.Capacity)
+		work.Capacity, work.Reserved = work.Capacity || capacity, work.Reserved || reserved
+
+		records, err := member.Project.Operations(member.Workstream)
+		if err != nil {
 			return err
 		}
+		for _, record := range records {
+			if record.Acknowledged {
+				continue
+			}
+			if application && record.Operation.Action == lifecycle.SealAction {
+				work.Operations = append(work.Operations, mw.observedOperation(record, w.s.holdingCause(member.Project)(member.Workstream, record.Operation)))
+				continue
+			}
+			if record.Operation.Action != deltaTurnAction {
+				continue
+			}
+			in, err := lifecycle.DecodeDeltaTurn(record.Operation)
+			if err != nil {
+				return err
+			}
+			if in.Change != c.id {
+				continue
+			}
+			work.Operations = append(work.Operations, mw.observedOperation(record, w.s.holdingCause(member.Project)(member.Workstream, record.Operation)))
+		}
 	}
-	if scheduler.Explain(q, p.now, p.after, p.limit) != scheduler.NotExplained {
-		w.s.stalls.note(key, p.now)
+	identity := latest(c.since, done)
+	task := stallTask(j.trace, j.host, "", c.state, c.version, identity)
+	task.Evidence = append(task.Evidence, completed...)
+	task.Key, task.Target.Kind, task.Target.ID = "change/"+c.id, "workgroup-change", c.id
+	task.Cause = string(w.repository.Project()) + "/" + string(j.at)
+	ref := lifecycle.WorkgroupChangePath(c.id)
+	if c.state == "requested" {
+		ref = trace.ProjectAmendmentsPath + "#" + strings.TrimPrefix(c.id, "contract-")
 	}
-	q.Since = latest(q.Since, w.s.stalls.last(key))
-	verdict := scheduler.Assess(q, p.now, p.after, p.limit)
-	if !verdict.Stalled {
+	task.Evidence[0] = admission.Evidence{Ref: ref, Version: c.state + "/" + c.evidence}
+	observed := stallAssessment(work, identity, p.now, p.after, task.Evidence)
+	key := stallKey(j.trace.Project(), j.host, c.subject())
+	p.observations[key] = stallObservation{task: task, assessment: observed, deliver: func(ctx context.Context) error {
+		x := w.changeExit(j.at, c, scheduler.Stall{Stalled: true, Quiet: p.now.Sub(identity)}, identity, p.now)
+		x.Cause, x.HeaderCause, x.Task = task.Identity(), task.Identity(), &task
+		x.Evidence.Facts["stall_identity"] = task.Identity()
+		x.Evidence.Facts["complete_scans"] = 2
+		x.TransitionID = func(router.Target) string { return task.Identity() }
+		if rec, err := router.Lookup(w.repository, j.at, x); err != nil {
+			return err
+		} else if rec != nil && rec.Finished() {
+			return w.openChangeRecovery(ctx, j.at, c, *rec, p.now, p.after)
+		}
+		submit := w.submit
+		if submit == nil {
+			submit = func(x router.Exit) bool { return w.s.SubmitExit(x, nil) }
+		}
+		submit(x)
 		return nil
-	}
-	x := w.changeExit(host, c, verdict, identity, p.now)
-	if rec, err := router.Lookup(w.repository, host, x); err != nil {
-		return err
-	} else if rec != nil && rec.Finished() {
-		return w.openChangeRecovery(ctx, host, c, *rec, p.now, p.after)
-	}
-	submit := w.submit
-	if submit == nil {
-		submit = func(x router.Exit) bool { return w.s.SubmitExit(x, nil) }
-	}
-	submit(x)
+	}}
 	return nil
 }
 
-func changeTurns(j changeJournal, id string) (time.Time, time.Time, error) {
+func changeTurns(j changeJournal, id string) ([]trace.Thread, time.Time, []admission.Evidence, error) {
 	threads, err := j.trace.Threads(j.host)
 	if err != nil {
-		return time.Time{}, time.Time{}, err
+		return nil, time.Time{}, nil, err
 	}
 	cause := lifecycle.WorkgroupChangeDocument(id)
-	var live, done time.Time
+	var out []trace.Thread
+	var completed []admission.Evidence
+	var done time.Time
 	for _, t := range threads {
 		for _, q := range t.Turns {
 			if q.Request.Cause != cause {
 				continue
 			}
 			if q.CompletedAt.IsZero() {
-				live = latest(live, turnActivity(q))
-			} else {
+				out = append(out, trace.Thread{Identity: t.Identity, Turns: []trace.QueuedTurn{q}})
+			} else if q.Response != nil && (!q.Response.Result.Cancelled || len(q.Attempts) > 0) {
 				done = latest(done, q.CompletedAt)
+				completed = append(completed, admission.Evidence{Ref: "turn/" + q.Request.ID, Version: fmt.Sprintf("%s/%d", q.Response.ID, q.Response.Revision)})
 			}
 		}
 	}
-	return live, done, nil
-}
-
-func (w stallWatch) changeOperations(p *stallPass, id string) ([]scheduler.Operation, error) {
-	cause := w.s.holdingCause(w.repository)
-	var out []scheduler.Operation
-	for _, status := range p.statuses {
-		records, err := w.repository.Operations(status.Workstream)
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range records {
-			if rec.Result != nil || rec.Acknowledged || rec.Operation.Action != deltaTurnAction {
-				continue
-			}
-			if in, err := lifecycle.DecodeDeltaTurn(rec.Operation); err != nil || in.Change != id {
-				continue
-			}
-			out = append(out, operationFacts(rec, cause(status.Workstream, rec.Operation)))
-		}
-	}
-	return out, nil
+	return out, done, completed, nil
 }
 
 func (w stallWatch) changeExit(host config.WorkstreamID, c changeWatch, v scheduler.Stall, since, now time.Time) router.Exit {
 	minutes := int(v.Quiet / time.Minute)
 	cause := fmt.Sprintf("stalled-%d-%s", c.version, since.UTC().Format("20060102T150405Z"))
 	facts := map[string]any{"minutes_quiet": minutes, "state": c.state, "revision": c.version, "last_progress": since.UTC().Format(time.RFC3339), "operations_without_result": len(v.Unresolved)}
-	body := fmt.Sprintf("%s has sat %s for %d minutes (since %s) and nothing explains the quiet: no pause, running or queued delta turn younger than the window or delta turn operation in flight.", strings.ToUpper(c.what[:1])+c.what[1:], c.state, minutes, since.UTC().Format(time.RFC3339))
+	body := fmt.Sprintf("%s has sat %s for %d minutes (since %s) and nothing explains the quiet: no pause, running or queued delta turn or delta turn operation in flight.", strings.ToUpper(c.what[:1])+c.what[1:], c.state, minutes, since.UTC().Format(time.RFC3339))
 	if c.failure != "" {
 		facts["held"] = c.failure
 		body += " It is held: " + c.failure + "."
@@ -272,7 +363,7 @@ func (w stallWatch) changeExit(host config.WorkstreamID, c changeWatch, v schedu
 		records = append(records, router.Entry{Kind: "operation", Text: text})
 	}
 	reason := fmt.Sprintf("Stalled: %s sat %s for %d minutes with nothing to explain it", c.what, c.state, minutes)
-	id := fmt.Sprintf("%s-stalled-%d", c.subject(), c.version)
+	id := cause
 	return router.Exit{
 		Repo: w.repository, Project: w.repository.Project(), Workstream: host, Machine: intake.WorkstreamMachine,
 		Subject: c.subject(), Trigger: intake.TriggerStalled, Cause: cause, HeaderCause: cause, Actor: stallActor, At: now,

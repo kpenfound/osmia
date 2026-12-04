@@ -8,6 +8,7 @@ import (
 	strings "strings"
 	testing "testing"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/delivery"
 	"github.com/kpenfound/osmia/internal/execution"
@@ -34,6 +35,76 @@ const amendedIndependentPlan = `{"version": 2, "units": [
   {"id": "report", "title": "Report skipped chunks", "task": "Report skipped chunks", "acceptance": ["spec#2 holds, shown by skips are reported (reviewer-judgement)"], "criteria": ["spec#2"], "depends_on": [], "footprint": ["internal.trace"]}
 ]}
 `
+
+func fileApprovalAmendment(t *testing.T, f *journey.ShedFixture, repository *trace.Repository, stream config.WorkstreamID, id string, input trace.AmendmentRequest) trace.Amendment {
+	t.Helper()
+	ctx := context.Background()
+	s := f.S.Intake()
+	at := f.Clock.Now()
+	_, err := repository.EnsureManager(ctx, stream, at, intake.OwnerActor)
+	fixturekit.Must(t, err)
+	profile, _, err := s.RoleExecution(s.About(repository), trace.Manager)
+	fixturekit.Must(t, err)
+	original, err := s.EnqueueOwner(ctx, repository, trace.TurnRequest{
+		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_events_" + id, Revision: 1,
+			Project: repository.Project(), Workstream: stream, At: at, Actor: intake.OwnerActor, Cause: "owner-message"},
+		AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: "events_" + id, Profile: profile,
+		SystemPrompt: "Respond to the owner's amendment request.", Prompt: input.Change,
+	})
+	if err != nil {
+		t.Fatalf("enqueue amendment requester: %v", err)
+	}
+	if original.Request.ID != "request_events_"+id || original.Request.TurnID != "events_"+id || original.Request.Task == (admission.Reference{}) {
+		t.Fatalf("amendment requester lost its identity or authority: %+v", original)
+	}
+	var request trace.Amendment
+	starts := 0
+	runner := s.ThreadRunner(s.About(repository), repository, fixturekit.TurnsFunc(func(ctx context.Context, prepared coreadapter.PreparedTurn) (coreadapter.SessionResult, error) {
+		if err := prepared.BeforeStart(ctx, prepared.Task); err != nil {
+			return coreadapter.SessionResult{}, err
+		}
+		if prepared.Scope.Turn != original.Request.TurnID {
+			return coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: prepared.Profile.Backend, ID: "amendment-requester"},
+				SessionDirectory: prepared.SessionDirectory, StartedAt: at, FinalResponse: "Received the ruling."}, nil
+		}
+		starts++
+		if prepared.Task != original.Request.Task {
+			t.Fatalf("amendment ran under another task: %+v", prepared.Task)
+		}
+		filed, err := repository.FileAmendment(ctx, trace.Manager, prepared.Scope, input, at)
+		if err != nil {
+			t.Fatalf("file amendment from requester: %v", err)
+		}
+		request = filed.Amendment
+		return coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: prepared.Profile.Backend, ID: "amendment-requester"},
+			SessionDirectory: prepared.SessionDirectory, StartedAt: at, FinalResponse: "Filed the amendment."}, err
+	}), f.Clock.Now)
+	th, err := repository.Thread(stream, trace.Manager)
+	fixturekit.Must(t, err)
+	for _, q := range th.Turns {
+		if q.Request.TurnID == original.Request.TurnID || !q.CompletedAt.IsZero() {
+			continue
+		}
+		earlier, err := runner.RunNext(ctx, stream, trace.Manager, coreadapter.PreparedTurn{
+			Scope: coreadapter.Scope{Turn: q.Request.TurnID}, SessionDirectory: t.TempDir(),
+		})
+		if err != nil || earlier.CompletedAt.IsZero() || earlier.Response == nil {
+			t.Fatalf("complete the requester's earlier turn %s: %v; turn=%+v", q.Request.TurnID, err, earlier)
+		}
+	}
+	completed, err := runner.RunNext(ctx, stream, trace.Manager, coreadapter.PreparedTurn{
+		Scope: coreadapter.Scope{Turn: original.Request.TurnID}, SessionDirectory: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("complete amendment requester: %v; turn=%+v", err, completed)
+	}
+	if starts != 1 || completed.CompletedAt.IsZero() || completed.Response == nil || completed.Request.Task != original.Request.Task ||
+		request.Requester != (trace.Actor{Kind: "agent", ID: trace.Manager}) || request.Thread != original.Request.ThreadID ||
+		request.Turn != original.Request.TurnID || request.Cause != original.Request.ID || request.ID != id {
+		t.Fatalf("amendment did not retain its completed requester: request=%+v turn=%+v", request, completed)
+	}
+	return request
+}
 
 func approveAmendment(t *testing.T, f *journey.ShedFixture, repository *trace.Repository, stream config.WorkstreamID, spec, graph string) (intake.AmendmentDebate, trace.Amendment) {
 	t.Helper()
@@ -66,20 +137,25 @@ func approveAmendmentAs(t *testing.T, f *journey.ShedFixture, repository *trace.
 	affected, err := json.Marshal(intake.AffectedRevision(sealedSpec, spec, before, after))
 	fixturekit.Must(t, err)
 	at := f.Clock.Now()
-	manager := trace.Actor{Kind: "agent", ID: trace.Manager}
 	header := func(schema, id string, by trace.Actor) trace.Header {
 		return trace.Header{Schema: schema, Version: trace.Version, ID: id, Revision: 1, Project: repository.Project(), Workstream: stream, At: at, Actor: by, Cause: "fixture"}
 	}
-	request := trace.Amendment{Header: header("osmia.trace.amendment", id, manager), Requester: manager, Role: trace.Manager, Thread: trace.Manager, Turn: "events_" + id,
-		Citations: []string{"spec#1"}, Change: "Resume from a durable checkpoint", Reason: "Acknowledgements are not durable", Seal: sealed.Seal, SealRevision: sealDoc.Revision, SpecHash: sealed.SpecHash}
-	fixturekit.Must(t, repository.Append(ctx, request))
+	request := fileApprovalAmendment(t, f, repository, stream, id, trace.AmendmentRequest{
+		Citations: []string{"spec#1"}, Change: "Resume from a durable checkpoint", Reason: "Acknowledgements are not durable",
+		Seal: sealed.Seal, SealRevision: sealDoc.Revision, SpecHash: sealed.SpecHash,
+	})
 	document := func(id, path, content string) trace.Document {
 		return trace.Document{Header: header("osmia.trace.document", id, intake.ArchitectActor), Path: path, Content: content}
+	}
+	filed, err := repository.Workflow(stream, intake.AmendmentSubject(request.ID))
+	fixturekit.Must(t, err)
+	if filed.Value != "filed" {
+		t.Fatalf("amendment was not filed by its requester: %+v", filed)
 	}
 	_, err = repository.RecordDocumentsWith(ctx, []trace.Document{
 		document("amendment_"+id+"_spec", "amendments/"+id+"/spec.md", spec), document("amendment_"+id+"_plan", "amendments/"+id+"/plan.json", graph),
 		document("amendment_"+id+"_affected", "amendments/"+id+"/affected.json", string(affected)), document("amendment-"+id+"-presented-packet", intake.AmendmentPacketPath(id), `{"round":1}`+"\n"),
-	}, trace.Transaction{Transition: trace.Transition{Header: header("osmia.trace.transition", "amendment-"+id+"-presented", intake.ShedActor), Subject: intake.AmendmentSubject(id), To: intake.AmendmentPresented, Reason: "presented"}})
+	}, trace.Transaction{ExpectedVersion: filed.Version, Transition: trace.Transition{Header: header("osmia.trace.transition", "amendment-"+id+"-presented", intake.ShedActor), Subject: intake.AmendmentSubject(id), From: filed.Value, To: intake.AmendmentPresented, Reason: "presented"}})
 	fixturekit.Must(t, err)
 	f.S.SetSole(&journey.ActiveProject{Repository: repository})
 	out, apiErr := f.S.DecideAmendment(ctx, string(stream), id, api.AmendmentDecisionRequest{Decision: intake.AmendmentApprove, Note: "Checkpoints are what we meant.", Packet: 1})
@@ -166,7 +242,7 @@ func TestApprovedAmendmentReworksItsUnitAndLandsUnaffectedApprovals(t *testing.T
 		t.Fatalf("the reworked unit is %+v: %v", state, err)
 	}
 	moved := intakefixture.TransitionByID(t, repository, stream, intake.AmendmentUnitID("resume", "1", true))
-	if moved.From != intake.UnitApproved || moved.To != intake.UnitImplementing || moved.Actor != intake.AmendmentActor || !strings.Contains(moved.Reason, "amendment 1 changed its criteria;") {
+	if moved.From != intake.UnitApproved || moved.To != intake.UnitImplementing || moved.Actor != intake.AmendmentActor || !strings.Contains(moved.Reason, "amendment 1 changed its criteria; its mason builds it again against seal 2, spec revision 2 and plan revision 1") {
 		t.Fatalf("rework %+v", moved)
 	}
 	if turns := intakefixture.MasonTurns(t, repository, stream, "resume", intake.AmendmentMasonTurn("resume", "1")); len(turns) != 0 {
@@ -175,6 +251,12 @@ func TestApprovedAmendmentReworksItsUnitAndLandsUnaffectedApprovals(t *testing.T
 
 	intakefixture.Step(t, a, stream, req, intake.AmendmentRuled)
 	intakefixture.Step(t, a, stream, req, intake.AmendmentRuled)
+	rulings := intakefixture.AmendmentRuling(t, repository, stream, req.Requester.ID)
+	if len(rulings) != 1 || rulings[0].Request.Task == (admission.Reference{}) ||
+		rulings[0].Request.Cause != intake.AmendmentDecided("1", 1) || rulings[0].Request.Actor != intake.AmendmentActor ||
+		rulings[0].Request.SystemPrompt != "Respond to the owner's amendment request." {
+		t.Fatalf("ruling did not retain the original requester exactly once: %+v", rulings)
+	}
 	turns := intakefixture.MasonTurns(t, repository, stream, "resume", intake.AmendmentMasonTurn("resume", "1"))
 	if len(turns) != 1 || turns[0].Request.Cause != moved.ID || turns[0].Request.Actor != intake.AmendmentActor {
 		t.Fatalf("mason turns %+v", turns)

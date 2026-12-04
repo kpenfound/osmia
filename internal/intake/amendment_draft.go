@@ -255,7 +255,7 @@ func (a *AmendmentDrafter) Inspect(_ context.Context, op coreadapter.Operation) 
 		return coreadapter.Observation{}, err
 	}
 	for _, turn := range ChainTurns(thread, AmendmentChain(thread, request.ID, asked)) {
-		if turn.Claim != nil && turn.Response == nil && thread.Status != "interrupted" {
+		if runningClaim(turn) && thread.Status != "interrupted" {
 			return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "architect turn " + turn.Request.TurnID + " is running"}, nil
 		}
 	}
@@ -282,6 +282,7 @@ func (a *AmendmentDrafter) Apply(ctx context.Context, op coreadapter.Operation) 
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
+	defer settleFinishedAmendment(a.Repository, stream, &result, &err)
 	defer settleRetiredAmendment(a.Repository, stream, request.ID, &result, &err)
 	if _, err := a.S.RetireAmendment(ctx, a.Repository, stream, request.ID); err != nil {
 		return coreadapter.OperationResult{}, err
@@ -326,7 +327,7 @@ func (a *AmendmentDrafter) Apply(ctx context.Context, op coreadapter.Operation) 
 			pending = &chain[i]
 		}
 		switch {
-		case pending != nil && pending.Claim != nil && pending.Response == nil:
+		case pending != nil && runningClaim(*pending):
 			if thread.Status != "interrupted" {
 				return coreadapter.OperationResult{}, errors.New("architect turn " + pending.Request.TurnID + " is still running")
 			}
@@ -366,6 +367,8 @@ func (a *AmendmentDrafter) Apply(ctx context.Context, op coreadapter.Operation) 
 			}
 		case last.Status() == "idle":
 			return a.Record(ctx, op.ID, stream, request, origins[last.Request.TurnID])
+		case suppressedPlanning(last) != nil:
+			return coreadapter.OperationResult{}, suppressedPlanning(last)
 		default:
 			return a.Finish(ctx, op.ID, stream, request.ID, "invalid", "architect turn failed: "+last.Response.Failure, nil)
 		}
@@ -395,7 +398,7 @@ request.json, draft/%s, charter.md and context.md.
 Deliver the changed %s with %s, in the same JSON shape and under the same validation as the original. The owner has approved the evaluator and the protected paths of the climb spec as it stands, so keep every field the request does not touch, and say in your closing message what the change alters. To decline, deliver decline.txt with your reason.`, id, kinds.ClimbSpecPath, kinds.ClimbSpecPath, DraftTool) + Answered("amendment", answers)
 		req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, At: a.S.Now(), Actor: DraftingActor, Cause: operation, Depth: 1},
 			AgentID: ArchitectAgent, ThreadID: ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: ClimbSystemPrompt(cfg.Project), Prompt: prompt}
-		_, err = a.Repository.EnqueueTurn(ctx, req)
+		_, err = enqueuePlanning(ctx, a.S.EnqueuePlanning, a.Repository, req)
 		return err
 	}
 	prompt := fmt.Sprintf(`Draft amendment %s.
@@ -412,7 +415,7 @@ Deliver only the changed spec.md and/or plan.json with %s; unchanged documents a
 - Every dependency names an existing unit, the graph is acyclic, and every footprint resolves against the entity map.`, id, DraftTool) + AcceptanceDraftInstructions + Answered("amendment", answers)
 	system := AmendmentSystemPrompt(cfg.Project)
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, At: a.S.Now(), Actor: DraftingActor, Cause: operation, Depth: 1}, AgentID: ArchitectAgent, ThreadID: ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: system, Prompt: prompt}
-	_, err = a.Repository.EnqueueTurn(ctx, req)
+	_, err = enqueuePlanning(ctx, a.S.EnqueuePlanning, a.Repository, req)
 	return err
 }
 

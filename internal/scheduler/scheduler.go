@@ -446,7 +446,7 @@ func (s *Scheduler) read() (reading, error) {
 	var candidates []Candidate
 	for _, stream := range l.streams {
 		for _, t := range l.threads[stream] {
-			q, ok := next(t)
+			q, ok := next(t, s.options.Now())
 			if !ok || l.dispatched[turnKey{stream, t.Identity.ID, q.Request.TurnID}] {
 				continue
 			}
@@ -653,7 +653,7 @@ func (s *Scheduler) roleRefusal(used usage, c Candidate) string {
 
 func inFlightTurn(t trace.Thread, stream config.WorkstreamID, dispatched map[turnKey]bool) (trace.QueuedTurn, bool) {
 	for _, q := range t.Turns {
-		if q.CompletedAt.IsZero() {
+		if q.CompletedAt.IsZero() && q.Admission == nil {
 			if q.Claim != nil {
 				return q, t.Status != "interrupted"
 			}
@@ -669,9 +669,15 @@ type turnKey struct {
 	turn       string
 }
 
-func next(t trace.Thread) (trace.QueuedTurn, bool) {
+func next(t trace.Thread, now time.Time) (trace.QueuedTurn, bool) {
 	for _, q := range t.Turns {
 		if q.CompletedAt.IsZero() {
+			if q.Admission != nil {
+				if now.Before(q.Admission.Assessment.NextObservation) {
+					continue
+				}
+				return q, true
+			}
 			return q, q.Claim == nil
 		}
 	}

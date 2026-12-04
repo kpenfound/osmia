@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/jev"
@@ -18,6 +19,7 @@ import (
 // by the caller; thread identity, profile and messages come from the durable queue.
 // No backend transcript is consulted. Now is required so callers control time.
 type Runner struct {
+	Assess       func(context.Context, trace.TurnRequest) admission.Assessment
 	Store        *trace.Repository
 	Turns        coreadapter.Turns
 	Now          func() time.Time
@@ -26,7 +28,7 @@ type Runner struct {
 	Fallbacks map[string]coreadapter.Profile
 	// OnProviderLimit records a blocked provider report after its attempt is durable.
 	OnProviderLimit func(coreadapter.Profile, coreadapter.ProviderLimit) error
-	// AdmitRole checks a role pause before claiming a queued turn.
+	// AdmitRole checks a role pause at admission and before each attempt.
 	AdmitRole func(string) bool
 	// MaxRetries bounds the same-profile retries of an infrastructure failure.
 	MaxRetries int
@@ -76,24 +78,62 @@ type Placed struct {
 // persistence errors leave the turn reserved for reconciliation with its
 // durable evidence.
 // Callers must not share per-turn resource leases between competing invocations.
-func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent string, prepared coreadapter.PreparedTurn) (trace.QueuedTurn, error) {
+func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent string, prepared coreadapter.PreparedTurn) (q trace.QueuedTurn, err error) {
+	defer func() {
+		for i := len(prepared.Cleanup) - 1; i >= 0; i-- {
+			if prepared.Cleanup[i] != nil {
+				err = errors.Join(err, prepared.Cleanup[i].Release(context.WithoutCancel(ctx)))
+			}
+		}
+		if workspace := prepared.WorkspaceLease; workspace != nil && !prepared.RetainWorkspace && workspace.Lease != nil {
+			err = errors.Join(err, workspace.Lease.Release(context.WithoutCancel(ctx)))
+		}
+	}()
 	if r.Store == nil || r.Turns == nil || r.Now == nil {
 		return trace.QueuedTurn{}, fmt.Errorf("thread runner requires store, turns and clock")
 	}
 	if r.MaxRetries < 0 || r.MaxRetries > 10 {
 		return trace.QueuedTurn{}, fmt.Errorf("max retries must be between zero and ten")
 	}
-	if r.AdmitRole != nil {
-		thread, err := r.Store.Thread(stream, agent)
-		if err != nil {
-			return trace.QueuedTurn{}, err
+	if err := r.observeQueued(ctx, stream, agent, prepared.Scope.Turn); err != nil {
+		return trace.QueuedTurn{}, err
+	}
+	if expected := prepared.Scope.Turn; expected != "" {
+		t, readErr := r.Store.Thread(stream, agent)
+		if readErr != nil {
+			return q, readErr
 		}
-		if !r.AdmitRole(thread.Identity.Role) {
-			return trace.QueuedTurn{}, fmt.Errorf("provider usage limit pauses role %s", trace.DisplayRole(thread.Identity.Role))
+		for _, pending := range t.Turns {
+			if pending.Request.TurnID != expected {
+				continue
+			}
+			if !pending.CompletedAt.IsZero() {
+				if pending.Admission != nil {
+					return pending, &admission.Blocked{Assessment: pending.Admission.Assessment}
+				}
+				return pending, nil
+			}
+			if pending.Admission != nil && r.Now().Before(pending.Admission.Assessment.NextObservation) {
+				return pending, &admission.Blocked{Assessment: pending.Admission.Assessment}
+			}
 		}
 	}
-	q, err := r.Store.ClaimTurn(ctx, stream, agent, rand.Text(), prepared.SessionDirectory, r.Now())
+	q, err = r.Store.ClaimTurnFor(ctx, stream, agent, prepared.Scope.Turn, rand.Text(), prepared.SessionDirectory, r.Now())
 	if err != nil {
+		if errors.Is(err, trace.ErrNoTurn) {
+			t, readErr := r.Store.Thread(stream, agent)
+			if readErr != nil {
+				return q, readErr
+			}
+			for _, pending := range t.Turns {
+				if pending.CompletedAt.IsZero() && pending.Admission != nil {
+					return pending, &admission.Blocked{Assessment: pending.Admission.Assessment}
+				}
+			}
+			if prepared.Scope.Turn != "" {
+				return q, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Pending, Complete: true, Explanation: "prepared turn waits for an earlier eligible request"}.Normalize(r.Now())}
+			}
+		}
 		return q, err
 	}
 	observeClaim(ctx, q)
@@ -103,6 +143,25 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 		return q, err
 	}
 	req := q.Request
+	prepared.Task = req.Task
+	beforeStart := prepared.BeforeStart
+	refresh := r.StartRefresh(req)
+	prepared.BeforeStart = func(ctx context.Context, ref admission.Reference) error {
+		if err := refresh(ctx, ref); err != nil {
+			return err
+		}
+		if beforeStart != nil {
+			return beforeStart(ctx, ref)
+		}
+		return nil
+	}
+	if err := r.refresh(ctx, req); err != nil {
+		var blocked *admission.Blocked
+		if errors.As(err, &blocked) {
+			return r.settleAdmission(ctx, q, blocked.Assessment)
+		}
+		return q, err
+	}
 	prepared.Scope = coreadapter.Scope{Project: string(r.Store.Project()), Workstream: string(stream), Unit: req.Unit, Thread: req.ThreadID, Turn: req.TurnID, Role: t.Identity.Role}
 	prepared.Profile, prepared.SystemPrompt, prepared.Prompt = req.Profile, req.SystemPrompt, req.Prompt
 	if req.Context != "" {
@@ -110,7 +169,7 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 	}
 	var advice string
 	if run := execution(ctx); r.Advise != nil && stopped(run) == nil {
-		if advice = r.Advise(run, req, prepared.Scope); stopped(run) != nil {
+		if advice = r.Advise(jev.WithAdmission(run, req.Task, r.StartRefresh(req)), req, prepared.Scope); stopped(run) != nil {
 			advice = ""
 		}
 		if advice != "" {
@@ -118,6 +177,10 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 		}
 	}
 	result, runErr, persistErr := r.execute(ctx, t, &q, prepared)
+	var blocked *admission.Blocked
+	if persistErr == nil && errors.As(runErr, &blocked) {
+		return r.settleAdmission(ctx, q, blocked.Assessment)
+	}
 	if persistErr != nil && result.StartedAt.IsZero() {
 		return q, errors.Join(runErr, persistErr)
 	}
@@ -177,6 +240,13 @@ func (r Runner) Adopt(ctx context.Context, stream config.WorkstreamID, agent, tu
 	q, err := r.Store.ReclaimTurn(ctx, stream, agent, turn)
 	if err != nil {
 		return q, err
+	}
+	var blocked *admission.Blocked
+	if errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 {
+		if n := len(q.Attempts); n > 0 {
+			q.Attempts[n-1].Admission = &admission.Settlement{Assessment: blocked.Assessment.Normalize(r.Now()), At: r.Now()}
+		}
+		return r.settleAdmission(ctx, q, blocked.Assessment)
 	}
 	t, err := r.Store.Thread(stream, agent)
 	if err != nil {

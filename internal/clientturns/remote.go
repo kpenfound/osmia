@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -52,6 +53,7 @@ func (c *remote) offer(t isolation.ClientTurn, token string) api.TurnOffer {
 	execution := p.Execution
 	execution.DaggerCloudTokenEnv = ""
 	offer := api.TurnOffer{Turn: scope.Turn, Project: scope.Project, Workstream: scope.Workstream, Unit: scope.Unit, Thread: scope.Thread, Role: scope.Role,
+		Task: p.Task, FinalAdmission: true,
 		Profile: p.Profile.Name, Fallbacks: c.runnable(t.Fallbacks), Settings: p.Profile, SystemPrompt: p.SystemPrompt, Prompt: p.Prompt, History: p.History,
 		AllowedOutcomes: p.AllowedOutcomes, Capabilities: t.Capabilities, Execution: execution, RunsDagger: t.RunsDagger, Environment: t.Environment,
 		ToolToken: token, ReturnView: t.ReturnView, View: api.TurnView{Kind: api.ViewArchive}}
@@ -92,16 +94,34 @@ func (c *remote) Run(ctx context.Context, t isolation.ClientTurn) (isolation.Cli
 		token = randomToken()
 	}
 	rec := turnRecord{Turn: scope.Turn, Project: scope.Project, Workstream: scope.Workstream, Unit: scope.Unit, Thread: scope.Thread, Role: scope.Role,
+		Task: t.Prepared.Task,
 		Node: c.node.ID, Name: c.node.Name, TokenSum: filetransport.TokenSum(token), ReturnView: t.ReturnView, Directory: t.Prepared.SessionDirectory, At: d.Now().UTC(),
 		Capabilities: t.Capabilities, Skills: len(t.SkillRefs) != 0}
 	if err := d.saveRecord(rec); err != nil {
 		return isolation.ClientRun{}, err
 	}
 	rec.Agent = c.agent(scope)
+	if b, ok := d.binding(config.ProjectID(scope.Project)); ok && b.Repository != nil {
+		th, err := b.Repository.Thread(config.WorkstreamID(scope.Workstream), rec.Agent)
+		if err != nil {
+			return isolation.ClientRun{}, err
+		}
+		for _, q := range th.Turns {
+			if q.Request.TurnID == scope.Turn && q.Claim != nil {
+				rec.ClaimToken = q.Claim.Token
+				rec.Attempt = len(q.Attempts)
+			}
+		}
+	}
 	if err := d.saveRecord(rec); err != nil {
 		return isolation.ClientRun{}, err
 	}
 	st := newState(d, rec)
+	if t.Prepared.BeforeStart != nil {
+		st.refresh = func(_ context.Context, ref admission.Reference) error {
+			return t.Prepared.BeforeStart(ctx, ref)
+		}
+	}
 	d.mu.Lock()
 	d.states[scope.Turn] = st
 	d.mu.Unlock()
@@ -143,7 +163,12 @@ func (c *remote) Run(ctx context.Context, t isolation.ClientTurn) (isolation.Cli
 	cancelled := false
 	select {
 	case <-st.resultReady:
-		st.waitView(ctx, d.ViewWait)
+		st.mu.Lock()
+		blocked := st.result.Admission != nil
+		st.mu.Unlock()
+		if !blocked {
+			st.waitView(ctx, d.ViewWait)
+		}
 	case <-st.lost:
 		st.waitView(ctx, d.LateWait)
 	case <-ctx.Done():
@@ -155,10 +180,19 @@ func (c *remote) Run(ctx context.Context, t isolation.ClientTurn) (isolation.Cli
 	st.mu.Lock()
 	st.finished = true
 	res, dir := st.result, st.viewDir
+	unstarted := st.rec.ClaimToken != "" && !st.rec.Invoked
 	st.mu.Unlock()
 
 	run := isolation.ClientRun{}
 	var runErr error
+	if res == nil && unstarted && !cancelled {
+		observed := admission.Assessment{Disposition: admission.Unknown, Explanation: "client was lost before final-start authorization"}.Normalize(d.Now())
+		blocked := &admission.Blocked{Assessment: observed}
+		return run, errors.Join(blocked, d.saveResult(st.rec, api.TurnResult{Admission: &observed, Token: token}))
+	}
+	if res != nil && res.Admission != nil {
+		return run, &admission.Blocked{Assessment: *res.Admission}
+	}
 	if dir != "" {
 		view, err := isolation.AdoptView(dir, coreadapter.ReadWrite)
 		if err != nil {

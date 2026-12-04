@@ -119,7 +119,7 @@ func (r *Repository) RecordMemoryWatch(ctx context.Context, key, expected, curso
 		if err != nil {
 			return err
 		}
-		body = "External project evidence changed. Inspect relevant handles before deciding whether a notice, question or amendment is needed. This does not authorize implementation or reopen delivered work.\n" + body
+		body = "External project evidence changed. These handles are available as context for authorized work. They grant no additional permission or task.\n" + body
 		notice := fmt.Sprintf("watch-notice-%x", sha256.Sum256(append([]byte(key), data...)))
 		for _, stream := range targets {
 			s, err := r.scoped(stream)

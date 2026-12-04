@@ -122,7 +122,7 @@ func (v *workflowView) operation(a OperationAction) error {
 			return ErrConflict
 		}
 		base.Result = a.Result
-	case "retry":
+	case "retry", "defer":
 		if o.Result != nil || !present(a.Failure) || !a.RetryAt.After(a.At) {
 			return ErrConflict
 		}
@@ -147,7 +147,7 @@ func (v *workflowView) operation(a OperationAction) error {
 		o.EffectStarted = true
 	case "result":
 		o.Result = a.Result
-	case "retry":
+	case "retry", "defer":
 		o.Claim, o.RetryAt = nil, a.RetryAt
 	case "acknowledge":
 		o.Claim, o.Acknowledged = nil, true

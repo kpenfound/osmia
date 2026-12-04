@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -231,7 +232,8 @@ const (
 // fallback is never a pick: Pick and Confidence are set only for Binding and
 // Nonbinding results.
 type Result struct {
-	Status ResultStatus
+	Blocked *admission.Blocked
+	Status  ResultStatus
 	// Pick is the option Jev chose and Confidence its confidence; Deferred
 	// says Jev picked Defer, and Pick is then empty.
 	Pick       string
@@ -541,6 +543,9 @@ func (j *Judge) decide(ctx context.Context, repo *trace.Repository, req Decision
 		},
 	}
 	d := j.Evaluate(ctx, repo, judgment)
+	if d.Blocked != nil {
+		return Result{Status: None, Blocked: d.Blocked}
+	}
 	if d.Outcome != Accepted {
 		res := fallback(d.Reason, d.Detail)
 		res.Judgment = d.ID

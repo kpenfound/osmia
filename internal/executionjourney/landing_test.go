@@ -27,7 +27,12 @@ var dedupeReport = "skip acknowledged chunks"
 
 func newLandingFixture(t *testing.T, drafted string) (*journey.ShedFixture, *intakefixture.FakeMasons) {
 	t.Helper()
-	f, masons := journey.NewMasonFixture(t, 1, drafted)
+	return newLandingFixturePrepared(t, drafted, nil)
+}
+
+func newLandingFixturePrepared(t *testing.T, drafted string, prepare func(*journey.Options)) (*journey.ShedFixture, *intakefixture.FakeMasons) {
+	t.Helper()
+	f, masons := journey.NewMasonFixturePrepared(t, 1, drafted, prepare)
 	manager := &intakefixture.Manager{P: &intakefixture.Faults{}, Released: map[string]bool{}, Held: map[string]chan struct{}{}}
 	intakefixture.ScriptLanding(f.Engine, masons, execution.MasonTurnID, manager.Turn)
 	return f, masons
@@ -40,7 +45,9 @@ func landedCommits(f *journey.ShedFixture, t *testing.T, stream config.Workstrea
 
 func TestApprovedUnitLandsAndReadiesItsDependent(t *testing.T) {
 	t.Parallel()
-	f, masons := newLandingFixture(t, fixturekit.ValidPlan)
+	passed, prepare := journey.CountingSchedule()
+	f, masons := newLandingFixturePrepared(t, fixturekit.ValidPlan, prepare)
+	calls := fixturekit.NewPromptLog(f.Engine)
 	defer f.Stop(t)
 	stream, _ := f.BuiltAs(t, "landing")
 	f.AwaitMerged(t, stream, "resume")
@@ -111,7 +118,42 @@ func TestApprovedUnitLandsAndReadiesItsDependent(t *testing.T) {
 	if got := strings.TrimSpace(fixturekit.DemoGit(t, filepath.Dir(f.Clone), "-C", f.Clone, "merge-base", intake.FeatureBranch(stream), execution.UnitBranch(stream, "dedupe"))); got != commit {
 		t.Fatalf("the dependent unit started from %s, not the landed %s", got, commit)
 	}
-	f.AwaitEventTurns(t, stream, fmt.Sprintf("Unit resume merged: it landed as %s on %s.", commit, intake.FeatureBranch(stream)))
+	awaitAcknowledgedNotices(f, t, stream)
+	intakefixture.AwaitPasses(t, passed, 3)
+	assertSettledUnitNotice(t, f.Repository(), stream, m.ID, trace.ProgressKind, fmt.Sprintf("Unit resume merged: it landed as %s on %s.", commit, intake.FeatureBranch(stream)))
+	manager, err := f.Repository().ManagerThread(stream)
+	fixturekit.Must(t, err)
+	planning := map[string]int{}
+	for _, turn := range manager.Turns {
+		delivery, err := f.Repository().TaskDelivery(turn.Request.Task)
+		fixturekit.Must(t, err)
+		task := delivery.Task
+		if task.Decision != "present ratification packet" || task.Key != trace.FeatureSubject || task.Target.Project != string(f.Project) || task.Target.Workstream != string(stream) || len(task.Evidence) == 0 || turn.CompletedAt.IsZero() {
+			t.Fatalf("automatic landing queued a manager request without a planning decision: %+v delivery=%+v", turn, delivery)
+		}
+		source := slices.IndexFunc(transitions, func(tr trace.Transition) bool {
+			return tr.ID == task.Evidence[0].Version && tr.Subject == task.Evidence[0].Ref
+		})
+		if source < 0 || transitions[source].Subject != trace.FeatureSubject || transitions[source].To != intake.InShedState || transitions[source].Cause != intake.SkipTransition {
+			t.Fatalf("planning delivery lacks its original skipped-debate authority: %+v", delivery)
+		}
+		planning[turn.Request.TurnID] = 0
+	}
+	modelCalls := 0
+	for _, call := range calls.Turns() {
+		if call.Profile != trace.Manager {
+			continue
+		}
+		if _, ok := planning[call.Name]; !ok {
+			t.Fatalf("automatic landing invoked a manager without a planning request: %+v", call)
+		}
+		planning[call.Name]++
+		if planning[call.Name] > 1 {
+			t.Fatalf("planning request %s invoked multiple manager models: %d", call.Name, planning[call.Name])
+		}
+		modelCalls++
+	}
+	t.Logf("manager activity after landing and three further passes: %d planning requests, %d planning model calls; zero merge requests or model calls", len(planning), modelCalls)
 }
 
 func TestLandingIsSerialAndARebasedApprovalReturnsToReview(t *testing.T) {

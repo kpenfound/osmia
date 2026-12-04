@@ -25,8 +25,9 @@ type replayContext struct {
 	Exchanges []replayExchange `json:"exchanges"`
 }
 
-// Replay renders only completed owned request/final-response pairs before the
-// claimed sequence. System prompts, supplied history and backend files are excluded.
+// Replay renders completed owned request/final-response pairs in execution order
+// preceding the claimed turn. System prompts, supplied history and backend files
+// are excluded.
 func Replay(t trace.Thread, before uint64, limits ReplayLimits) (string, uint64, int, error) {
 	if limits.MaxTurns == 0 {
 		limits.MaxTurns = 20
@@ -38,13 +39,7 @@ func Replay(t trace.Thread, before uint64, limits ReplayLimits) (string, uint64,
 		return "", 0, 0, fmt.Errorf("invalid replay limits")
 	}
 	pairs := []replayExchange{}
-	for _, q := range t.Turns {
-		if q.Sequence >= before {
-			break
-		}
-		if q.Sequence < t.Epoch || q.Response == nil || q.CompletedAt.IsZero() {
-			continue
-		}
+	for _, q := range t.CompletedBefore(before) {
 		r := q.Response
 		if r.Failure != "" || r.Result.IsError || r.Result.Cancelled || r.Result.TimedOut || r.Result.ExitCode != 0 || r.Result.Signal != 0 {
 			continue

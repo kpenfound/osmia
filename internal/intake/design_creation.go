@@ -150,8 +150,12 @@ func (s *Controller) NotifyDesignCreationRefusal(ctx context.Context, r *trace.R
 	}
 	body := fmt.Sprintf("The new project %s that this design's start creates could not be created: %s. The workgroup does not start until it is. The service tries the creation again on every pass, so it goes on once the cause is put right (for example GITHUB_TOKEN set in the service's environment, or the repo name or clone path freed); the owner's inbox shows the refusal. Tell the owner in plain words what happened and what to fix.", intent.NewProject.Repo, refusal.Reason)
 	host := th.Identity.Workstream
-	_, err = r.EnqueueTurn(ctx, trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + refusal.ID, Revision: 1, Project: r.Project(), Workstream: host, At: s.Now(), Actor: ServiceActor, Cause: refusal.ID},
-		AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, TurnID: refusal.ID, Profile: profile, SystemPrompt: "The service reports a refused project creation below. Tell the owner briefly what it means and what to fix.", Prompt: body})
+	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + refusal.ID, Revision: 1, Project: r.Project(), Workstream: host, At: s.Now(), Actor: ServiceActor, Cause: refusal.ID},
+		AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, TurnID: refusal.ID, Profile: profile, SystemPrompt: "The service reports a refused project creation below. Tell the owner briefly what it means and what to fix.", Prompt: body}
+	if s.NotifyCreationRefusal != nil {
+		return s.NotifyCreationRefusal(ctx, r, req)
+	}
+	_, err = r.EnqueueTurn(ctx, req)
 	return err
 }
 

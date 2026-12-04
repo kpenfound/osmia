@@ -543,6 +543,39 @@ func TestStoppedChecksRunAgain(t *testing.T) {
 	}
 }
 
+func TestARunThatCompletesDuringAPassIsNotRequestedAgain(t *testing.T) {
+	t.Parallel()
+	const link = "dag://go/packages/tests/test?go-test=TestFlaky"
+	checks := &fakeChecks{Outcomes: []checkOutcome{{Result: api.CheckResult{Output: passedReport, Flaky: []string{link}}}}}
+	f, stream, repository := newChecksFixture(t, "checks-overlap", checks)
+	c := &checkers{masons: f.controller()}
+	must(t, c.Pass(context.Background()))
+	requested := func() []trace.OperationRecord {
+		ops, err := repository.Operations(stream)
+		must(t, err)
+		return slices.DeleteFunc(ops, func(op trace.OperationRecord) bool { return op.Operation.Action != CheckAction })
+	}
+	ops := requested()
+	if len(ops) != 1 || ops[0].Result != nil {
+		t.Fatalf("the first pass requested %+v", ops)
+	}
+	c.operationsRead = func() {
+		c.operationsRead = nil
+		if _, err := attemptOperation(t, f.s, repository, stream, ops[0].Operation, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, c.Pass(context.Background()))
+	must(t, c.Pass(context.Background()))
+	if got := requested(); len(got) != 1 || got[0].Result == nil || len(checks.Runs()) != 1 {
+		t.Fatalf("%d check runs were requested and %d ran: %+v", len(got), len(checks.Runs()), got)
+	}
+	run := onlyRun(t, repository, stream)
+	if run.Run != 1 || run.Status != ChecksPassed || !slices.Equal(run.Flaky, []string{link}) || unitState(t, repository, stream, "resume") != UnitReviewing {
+		t.Fatalf("check run %+v left the unit %s", run, unitState(t, repository, stream, "resume"))
+	}
+}
+
 func TestChecksOfAReplacedCandidateDoNotRun(t *testing.T) {
 	t.Parallel()
 	checks := &fakeChecks{Outcomes: passing()}

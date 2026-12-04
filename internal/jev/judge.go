@@ -17,6 +17,7 @@ import (
 
 	corejev "github.com/kpenfound/agentcore/jev"
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -92,6 +93,7 @@ const (
 // Decision is a judgment's result. Use the answers only when Outcome is
 // Accepted; on a fallback, take the path the workflow takes without Jev.
 type Decision struct {
+	Blocked *admission.Blocked
 	// ID is the judgment's trace record, empty when nothing was recorded.
 	ID      string
 	Outcome Outcome
@@ -110,6 +112,7 @@ type Decision struct {
 // The states of a judgment record. A started revision with no later one is
 // an interrupted attempt; accepted and fallback revisions are final.
 const (
+	StateDeferred = "deferred"
 	StateStarted  = "started"
 	StateAccepted = "accepted"
 	StateFallback = "fallback"
@@ -119,9 +122,10 @@ const (
 // state: a started revision before each attempt's request, and one final
 // revision. A fallback that sends no request has only its final revision.
 type Record struct {
-	Scope   coreadapter.Scope `json:"scope"`
-	Task    string            `json:"task"`
-	Version int               `json:"version"`
+	Admission *admission.Assessment `json:"admission,omitempty"`
+	Scope     coreadapter.Scope     `json:"scope"`
+	Task      string                `json:"task"`
+	Version   int                   `json:"version"`
 	// Acceptance is the judgment's configured acceptance values.
 	Acceptance string `json:"acceptance,omitempty"`
 	// Occurrence is the subject occurrence a decision judgment belongs to.
@@ -180,7 +184,13 @@ type Judge struct {
 
 func (j *Judge) core() *corejev.Judge {
 	j.once.Do(func() {
-		j.asker = &corejev.Judge{Config: func() corejev.Settings { return j.Config().Settings() }, Provider: j.Provider, Getenv: j.Getenv, Now: j.Now}
+		j.asker = &corejev.Judge{Config: func() corejev.Settings { return j.Config().Settings() }, Provider: func(settings corejev.Settings, key string) Provider {
+			var provider Provider = systemone.Client{BaseURL: settings.URL, Model: settings.Model, APIKey: key}
+			if j.Provider != nil {
+				provider = j.Provider(settings, key)
+			}
+			return admittedProvider{provider}
+		}, Getenv: j.Getenv, Now: j.Now}
 	})
 	return j.asker
 }
@@ -246,7 +256,7 @@ func (j *Judge) Evaluate(ctx context.Context, repo *trace.Repository, judgment J
 	if err != nil {
 		return Decision{ID: id, Outcome: Fallback, Reason: ReasonUnrecorded, Detail: "judgment record cannot be read"}
 	}
-	if revision > 0 && latest.State != StateStarted {
+	if revision > 0 && latest.State != StateStarted && latest.State != StateDeferred {
 		return latest.decision(id, true)
 	}
 	base := Record{Scope: judgment.Scope, Task: judgment.Task, Version: judgment.Version, Acceptance: judgment.Acceptance, Occurrence: judgment.Occurrence, Model: settings.Model, Sources: judgment.Sources, Digest: digest, RequestBytes: len(body)}
@@ -254,7 +264,19 @@ func (j *Judge) Evaluate(ctx context.Context, repo *trace.Repository, judgment J
 		base.Request = body
 	}
 	w := writer{repo: repo, judgment: judgment, id: id, revision: revision, now: j.now}
-	attempt := latest.Attempt + 1
+	previousAttempts := latest.Attempt
+	if occurrence := judgment.Occurrence; occurrence != nil {
+		records, err := occurrenceRecords(repo, stream, DecisionKind(occurrence.Kind), occurrence.Key)
+		if err != nil {
+			return Decision{ID: id, Outcome: Fallback, Reason: ReasonUnrecorded, Detail: "judgment attempt history cannot be read"}
+		}
+		for _, r := range records {
+			if r.record.Occurrence.Ask == occurrence.Ask {
+				previousAttempts = max(previousAttempts, r.record.Attempt)
+			}
+		}
+	}
+	attempt := previousAttempts + 1
 	record := context.WithoutCancel(ctx)
 	finish := func(r Record) Decision {
 		r.Attempt = attempt
@@ -263,10 +285,17 @@ func (j *Judge) Evaluate(ctx context.Context, repo *trace.Repository, judgment J
 		}
 		return r.decision(id, false)
 	}
-	if revision > 0 && latest.Attempt >= maxAttempts {
-		attempt = latest.Attempt
+	if err := CheckAdmission(ctx); err != nil {
+		var blocked *admission.Blocked
+		if errors.As(err, &blocked) {
+			return Decision{ID: id, Outcome: Fallback, Blocked: blocked}
+		}
+		return Decision{ID: id, Outcome: Fallback, Reason: ReasonCancelled, Detail: err.Error()}
+	}
+	if previousAttempts >= maxAttempts {
+		attempt = previousAttempts
 		r := base
-		r.State, r.Reason, r.Detail = StateFallback, ReasonInterrupted, fmt.Sprintf("%d attempts were interrupted", latest.Attempt)
+		r.State, r.Reason, r.Detail = StateFallback, ReasonInterrupted, fmt.Sprintf("%d attempts were interrupted", previousAttempts)
 		return finish(r)
 	}
 	if judgment.rejection != "" {
@@ -295,7 +324,23 @@ func (j *Judge) Evaluate(ctx context.Context, repo *trace.Repository, judgment J
 		return Decision{ID: id, Outcome: Fallback, Reason: ReasonUnrecorded, Detail: "judgment start cannot be recorded"}
 	}
 
-	asked := j.core().Evaluate(ctx, judgment.Request)
+	call, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	guard := &judgmentCall{cancel: cancel}
+	call = context.WithValue(call, callKey{}, guard)
+	asked := j.core().Evaluate(call, judgment.Request)
+	var blocked *admission.Blocked
+	if errors.As(context.Cause(call), &blocked) {
+		r := base
+		r.State, r.Attempt, r.Admission = StateDeferred, previousAttempts, &blocked.Assessment
+		if guard.invoked {
+			r.Attempt = attempt
+		}
+		if err := w.write(record, r); err != nil {
+			return Decision{ID: id, Outcome: Fallback, Reason: ReasonUnrecorded, Detail: err.Error(), Blocked: blocked}
+		}
+		return Decision{ID: id, Outcome: Fallback, Blocked: blocked}
+	}
 	if asked.Reason == ReasonCancelled {
 		return Decision{ID: id, Outcome: Fallback, Reason: ReasonCancelled, Detail: "turn ended during the judgment"}
 	}
@@ -348,7 +393,7 @@ func load(repo *trace.Repository, stream config.WorkstreamID, id string) (Record
 		return Record{}, 0, nil
 	}
 	var r Record
-	if latest.Path != Path(id) || json.Unmarshal([]byte(latest.Content), &r) != nil || r.Attempt < 1 {
+	if latest.Path != Path(id) || json.Unmarshal([]byte(latest.Content), &r) != nil || (r.Attempt < 1 && r.State != StateDeferred) {
 		return Record{}, 0, fmt.Errorf("judgment record %s is damaged", id)
 	}
 	return r, latest.Revision, nil

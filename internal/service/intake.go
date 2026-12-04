@@ -319,7 +319,12 @@ type streamWorkspaces = intake.StreamWorkspaces
 
 func (s *Service) intake() *intake.Controller {
 	return intake.New(intake.Dependencies{
-		BuildState: s.intakeBuildState, MasonBundle: s.intakeMasonBundle, BlockMason: s.intakeBlockMason, About: s.about,
+		EnqueueOwner:     s.enqueueOwnerTask,
+		EnqueuePlanning:  s.enqueuePlanning,
+		EnqueueAnswer:    s.enqueueAnswer,
+		EnqueueExecution: s.enqueueExecution,
+		EnqueueRuling:    s.enqueueRuling,
+		BuildState:       s.intakeBuildState, MasonBundle: s.intakeMasonBundle, BlockMason: s.intakeBlockMason, About: s.about,
 		ApprovalTrace:            s.approvalTrace,
 		Router:                   routerPort{s},
 		ArchivedWorkstream:       s.archivedWorkstream,
@@ -371,6 +376,7 @@ func (s *Service) intake() *intake.Controller {
 		Reseeder:                 s.reseederOf,
 		RemoteFileTool:           remoteFileTool,
 		Repository:               s.repository,
+		NotifyCreationRefusal:    s.enqueueCreationRefusal,
 		ProjectCreation: intake.ProjectCreation{Check: s.CheckProjectCreation, Reserve: s.ReserveProjectCreation,
 			State: s.ProjectCreation, Create: s.CreateProject, Stuck: s.StuckProjectCreation},
 		ResolveBase:           s.resolveBase,

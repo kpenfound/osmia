@@ -771,10 +771,10 @@ func (a AmendmentDebate) AmendmentHeader(id string, stream config.WorkstreamID, 
 	return trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: id, Revision: 1, Project: a.Repository.Project(), Workstream: stream, Unit: unit, At: a.S.Now(), Actor: AmendmentActor, Cause: cause}
 }
 
-// Rule delivers the recorded ruling on a decided amendment, rejected,
-// unapplied or applied, to its requester's thread as the requester's next
-// turn, resumes the unit the request parked in the stage it preserved, and
-// moves the amendment to ruled. Each step finds
+// Rule resumes the unit that a decided amendment's request parked, in the
+// stage it preserved, delivers the recorded ruling, rejected, unapplied or
+// applied, to the requester's thread as the requester's next turn, and moves
+// the amendment to ruled. Each step finds
 // what an earlier pass did, so a restart between them completes the rest
 // once.
 func (a AmendmentDebate) Rule(ctx context.Context, stream config.WorkstreamID, req trace.Amendment, state trace.WorkflowState) error {
@@ -797,14 +797,14 @@ func (a AmendmentDebate) Rule(ctx context.Context, stream config.WorkstreamID, r
 			outcomes = append(outcomes, t.Reason)
 		}
 	}
-	if err := a.DeliverRuling(ctx, stream, req, d, cause, strings.Join(outcomes, "; ")); err != nil {
-		return err
-	}
 	verb := map[string]string{AmendmentApplied: "approved", AmendmentRejected: "rejected", AmendmentUnapplied: "approved but could not apply"}[state.Value]
 	if d.Decision == AmendmentWithdraw {
 		verb = "withdrew"
 	}
 	if err := a.ResumeUnit(ctx, stream, req, cause, verb, d.Actor, transitions); err != nil {
+		return err
+	}
+	if err := a.DeliverRuling(ctx, stream, req, d, cause, strings.Join(outcomes, "; ")); err != nil {
 		return err
 	}
 	id := "amendment-" + req.ID + "-" + AmendmentRuled
@@ -869,7 +869,13 @@ func (a AmendmentDebate) DeliverRuling(ctx context.Context, stream config.Workst
 	if err != nil {
 		return err
 	}
-	_, err = a.Repository.EnqueueTurn(ctx, trace.TurnRequest{
+	enqueue := a.Repository.EnqueueTurn
+	if a.S.EnqueueRuling != nil {
+		enqueue = func(ctx context.Context, req trace.TurnRequest) (trace.QueuedTurn, error) {
+			return a.S.EnqueueRuling(ctx, a.Repository, req)
+		}
+	}
+	_, err = enqueue(ctx, trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, Unit: req.Unit,
 			At: a.S.Now(), Actor: AmendmentActor, Cause: cause, Depth: 1},
 		AgentID: th.Identity.ID, ThreadID: th.Identity.ThreadID, TurnID: turn, Profile: profile, SystemPrompt: system,

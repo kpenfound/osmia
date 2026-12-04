@@ -17,6 +17,7 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -119,8 +120,11 @@ func TestDesignProductionLifecyclePreservesPendingProjectJournal(t *testing.T) {
 	worker, err := origin.Thread(f.Stream1, intake.MasonAgent("accept"))
 	fixturekit.Must(t, err)
 	h := trace.Header{Schema: "osmia.trace.turn-request", Version: 1, Revision: 1, ID: "request_lifecycle_project_journal", Project: f.Project, Workstream: f.Stream1, Unit: "accept", At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: "workstream_created"}
-	_, err = origin.EnqueueTurn(ctx, trace.TurnRequest{Header: h, AgentID: worker.Identity.ID, ThreadID: worker.Identity.ThreadID, TurnID: "lifecycle-project-journal", Profile: coreadapter.Profile{Name: "default", Backend: "claude", Model: "test"}, SystemPrompt: "You are the admitted member mason.", Prompt: "May the cross-repo acknowledgment contract change?"})
+	queued, err := f.S.Execution().EnqueueExecution(ctx, origin, trace.TurnRequest{Header: h, AgentID: worker.Identity.ID, ThreadID: worker.Identity.ThreadID, TurnID: "lifecycle-project-journal", Profile: coreadapter.Profile{Name: "default", Backend: "claude", Model: "test"}, SystemPrompt: "You are the admitted member mason.", Prompt: "May the cross-repo acknowledgment contract change?"})
 	fixturekit.Must(t, err)
+	if queued.Request.ID != h.ID || queued.Request.TurnID != "lifecycle-project-journal" || queued.Request.Cause != h.Cause || queued.Request.Task == (admission.Reference{}) {
+		t.Fatalf("worker lost producer identity or reserved authority: %+v", queued.Request)
+	}
 	journey.LifecycleAwait(t, f, "production contract routing", func() bool {
 		qs, err := origin.Questions(f.Stream1)
 		fixturekit.Must(t, err)

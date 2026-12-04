@@ -15,6 +15,7 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
+	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	agent "github.com/kpenfound/agentcore/agent"
 	questions "github.com/kpenfound/osmia/internal/questions"
@@ -26,7 +27,9 @@ import (
 func TestSequentialImplementation(t *testing.T) {
 	t.Parallel()
 	p := &intakefixture.Faults{}
-	f, fake, _ := newAskingMasonFixture(t, 1, fixturekit.ValidPlan, p)
+	passed, prepare := journey.CountingSchedule()
+	f, fake, _ := newAskingMasonFixturePrepared(t, 1, fixturekit.ValidPlan, p, prepare)
+	calls := fixturekit.NewPromptLog(f.Engine)
 	defer f.Stop(t)
 	factory := runtime.Target{Scope: "factory"}
 	f.Engine.Mu.Lock()
@@ -38,6 +41,7 @@ func TestSequentialImplementation(t *testing.T) {
 	if got := masonTransitions(t, f, stream); len(got) != 0 {
 		t.Fatalf("mason started while the factory was paused: %+v", got)
 	}
+	before := f.Thread(t, stream, trace.Manager).Turns
 	intakefixture.Mutation(t, f.C, "DELETE", "pause", factory)
 
 	awaitMasonTransitions(f, t, stream, 2)
@@ -63,8 +67,15 @@ func TestSequentialImplementation(t *testing.T) {
 		t.Fatalf("parked workspace lost the mason's work: %q %v", data, err)
 	}
 	startNotice := "Unit resume is implementing: its mason works on it in its unit workspace on " + execution.UnitBranch(stream, "resume") + "."
-	f.AwaitEventTurns(t, stream, startNotice, "Question 1 is open, asked by the mason: "+intakefixture.AskedQuestion)
 	awaitAcknowledgedNotices(f, t, stream)
+	intakefixture.AwaitPasses(t, passed, 3)
+	assertSettledUnitNotice(t, f.Repository(), stream, execution.MasonTransitionID("resume"), trace.ProgressKind, startNotice)
+	decisions := assertQuestionManagerActivity(t, f.Repository(), stream, calls, before, "answer question 1")
+	question := f.Question(t, stream, "1")
+	mason := f.Thread(t, stream, intake.MasonAgent("resume"))
+	if question.Asked.Question != intakefixture.AskedQuestion || question.Asked.Turn != execution.MasonTurnID("resume") || question.Asked.Thread != mason.Identity.ThreadID || question.Asked.Unit != "resume" || question.Asked.Cause != mason.Turns[0].Request.ID || question.Latest.Cause != decisions[0].Request.ID || question.Latest.Escalation == nil || question.Latest.Escalation.Inbox != 1 || !reflect.DeepEqual(question.Latest.Escalation.Questions, []string{"1"}) || question.Ruling != nil {
+		t.Fatalf("original question and escalation provenance: %+v", question)
+	}
 
 	f.Answer("1", func(ctx context.Context, req agent.Request, _ *agent.Turn, tools *mcp.ClientSession) error {
 		if !strings.Contains(req.Prompt, intakefixture.RelayedRuling) {
@@ -113,8 +124,16 @@ func TestSequentialImplementation(t *testing.T) {
 		t.Fatalf("mason transitions %+v", transitions)
 	}
 	finishNotice := "Unit resume is checking: its mason reported done on turn " + questions.TurnID("1") + "; its report is units/resume/report.json revision 1. Headline: Uploads resume; Needs you: Review the candidate."
-	f.AwaitEventTurns(t, stream, finishNotice)
 	awaitAcknowledgedNotices(f, t, stream)
+	intakefixture.AwaitPasses(t, passed, 3)
+	assertSettledUnitNotice(t, f.Repository(), stream, execution.CheckingTransitionID("resume", 1), trace.NoticeKind, finishNotice)
+	decisions = assertQuestionManagerActivity(t, f.Repository(), stream, calls, before, "answer question 1", "relay owner ruling 1")
+	question = f.Question(t, stream, "1")
+	if question.Ruling == nil || question.Ruling.Revision != 2 || question.Ruling.Decision != trace.DecisionRuling || question.Ruling.OwnerResponse != intakefixture.OwnerRuling || question.Ruling.ReturnedAnswer != intakefixture.RelayedRuling || question.Ruling.Scope != trace.ScopeLocal || question.Ruling.Cause != decisions[1].Request.ID || thread.Turns[1].Request.Cause != trace.QuestionSubject("1")+"_"+trace.QuestionAnswered {
+		t.Fatalf("owner ruling and original answer provenance: question=%+v answer=%+v", question, thread.Turns[1])
+	}
+	p.Check(t)
+	fake.Check(t)
 	if got := reports(f, t, stream, "dedupe"); len(got) != 0 {
 		t.Fatalf("dependent unit has a report: %+v", got)
 	}

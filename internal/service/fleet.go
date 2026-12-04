@@ -116,6 +116,11 @@ func (s *Service) fleetRequest(w http.ResponseWriter, r *http.Request) bool {
 	case len(parts) == 3 && parts[0] == "turns" && parts[2] == "claim":
 		var req api.ClaimRequest
 		if decode(w, r, &req) {
+			if req.Start != nil {
+				answer, err := s.fleet.RefreshStart(r.Context(), lease, ident, parts[1], req)
+				answerWith(w, 200)(answer, err)
+				return true
+			}
 			answer, err := s.fleet.Claim(lease, ident, parts[1], req)
 			answerWith(w, 200)(api.ClaimResponse{Answer: answer}, err)
 		}

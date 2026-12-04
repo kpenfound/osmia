@@ -150,7 +150,7 @@ func TestJevClassificationAskedOnceAcrossRestart(t *testing.T) {
 	scope := coreadapter.Scope{Project: string(project), Workstream: string(stream), Thread: "thread", Turn: "turn", Role: "mason"}
 	classify := func(repo *trace.Repository) trace.TurnClassification {
 		response := trace.TurnResponse{Classification: &trace.TurnClassification{Class: "unclear", Evidence: "no phrase", Window: "All work is complete. Nothing else changed.", By: trace.ClassifiedByRule}}
-		if !(Runner{Store: repo, Jev: judge}).judgeClassification(context.Background(), req, scope, &response) {
+		if !(Runner{Store: repo, Jev: judge, Now: func() time.Time { return timestamp }}).judgeClassification(context.Background(), req, scope, &response) {
 			t.Fatal("judgment fell back")
 		}
 		return *response.Classification

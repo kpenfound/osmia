@@ -133,6 +133,17 @@ func BriefForReport(repository *trace.Repository, stream config.WorkstreamID, re
 	return b, true, nil
 }
 
+// ManagerBriefNeeded reports whether the current reviewed branch still needs
+// a manager's brief under the existing delivery and owner approval gates.
+func (s *Controller) ManagerBriefNeeded(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID) (bool, error) {
+	target, reason, err := s.briefTarget(ctx, repository, stream, nil)
+	if err != nil || reason != "" {
+		return false, err
+	}
+	_, found, err := BriefForReport(repository, stream, target.report, target.revision)
+	return !found, err
+}
+
 // BriefInput is one record_delivery_brief call: the review it names, the
 // final report's number and revision, and the brief's content.
 type BriefInput struct {

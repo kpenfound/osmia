@@ -562,7 +562,6 @@ func TestArchitectRedraftsAfterAFailedTurn(t *testing.T) {
 func TestArchitectDraftWaitsForARunner(t *testing.T) {
 	t.Parallel()
 	f := journey.NewArchitectFixture(t)
-	ctx := context.Background()
 	entered := make(chan struct{})
 	var once sync.Once
 	f.Engine.Mu.Lock()
@@ -618,12 +617,7 @@ func TestArchitectDraftWaitsForARunner(t *testing.T) {
 	fixturekit.Must(t, err)
 	repo, err := trace.Open(cfg.Root, config.Project{ID: f.Project, Clone: f.Clone})
 	fixturekit.Must(t, err)
-	th, err := repo.Thread(stream, intake.ArchitectAgent)
-	fixturekit.Must(t, err)
-	second := th.Turns[0].Request
-	second.ID, second.TurnID, second.At = "request_draft-1-2", "draft-1-2", f.Clock.Now()
-	_, err = repo.EnqueueTurn(ctx, second)
-	fixturekit.Must(t, err)
+	queueDraftAttempt(t, f, repo, stream, 2)
 	fixturekit.Must(t, repo.Close())
 	f.Start(t)
 	retried(count, 2)
@@ -751,10 +745,7 @@ func TestArchitectDraftSurvivesRestart(t *testing.T) {
 				runs = append(runs, "draft-1-2")
 			} else {
 
-				second := th.Turns[0].Request
-				second.ID, second.TurnID, second.At = "request_draft-1-2", "draft-1-2", f.Clock.Now()
-				_, err = repo.EnqueueTurn(ctx, second)
-				fixturekit.Must(t, err)
+				second := queueDraftAttempt(t, f, repo, stream, 2)
 				directory := filepath.Join(cfg.Root.String(), "architect", string(f.Project), string(stream), "draft-1-2")
 				claimed, err := repo.ClaimTurn(ctx, stream, intake.ArchitectAgent, "earlier-session", filepath.Join(directory, "session"), f.Clock.Now())
 				fixturekit.Must(t, err)
@@ -946,12 +937,7 @@ func TestAbandonStopsTheArchitectDraft(t *testing.T) {
 		repo, err := trace.Open(cfg.Root, config.Project{ID: f.Project, Clone: f.Clone})
 		fixturekit.Must(t, err)
 		defer repo.Close()
-		th, err := repo.Thread(stream, intake.ArchitectAgent)
-		fixturekit.Must(t, err)
-		second := th.Turns[0].Request
-		second.ID, second.TurnID, second.At = "request_draft-1-2", "draft-1-2", f.Clock.Now()
-		_, err = repo.EnqueueTurn(ctx, second)
-		fixturekit.Must(t, err)
+		queueDraftAttempt(t, f, repo, stream, 2)
 		h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: intake.AbandonTransition, Revision: 1, Project: f.Project, Workstream: stream, At: f.Clock.Now(), Actor: intake.OwnerActor, Cause: intake.AbandonTransition}
 		_, err = repo.SetFeatureStateUnless(ctx, h, intake.AbandonedState, "Superseded", intake.AbandonedState, intake.DeliveredState)
 		fixturekit.Must(t, err)
@@ -970,7 +956,7 @@ func TestAbandonStopsTheArchitectDraft(t *testing.T) {
 		if got := f.Runs(); !slices.Equal(got, []string{"draft-1-1"}) {
 			t.Fatalf("backend runs %v", got)
 		}
-		th, err = repo.Thread(stream, intake.ArchitectAgent)
+		th, err := repo.Thread(stream, intake.ArchitectAgent)
 		fixturekit.Must(t, err)
 		if len(th.Turns) != 2 || th.Turns[1].Response == nil || !th.Turns[1].Response.Result.Cancelled || th.Turns[1].Response.Actor != intake.AbandonActor || th.Turns[1].Response.Failure != intake.CancelReason {
 			t.Fatalf("thread: %+v", th)
@@ -1024,4 +1010,28 @@ func TestSchedulerLeavesArchitectTurnsToTheDrafter(t *testing.T) {
 			}
 		}
 	}
+}
+
+func queueDraftAttempt(t *testing.T, f *journey.ArchitectFixture, repo *trace.Repository, stream config.WorkstreamID, attempt int) trace.TurnRequest {
+	t.Helper()
+	operations, err := repo.Operations(stream)
+	fixturekit.Must(t, err)
+	for _, record := range operations {
+		if record.Operation.Action != intake.DraftAction {
+			continue
+		}
+		in, err := intake.DecodeDraft(record.Operation)
+		fixturekit.Must(t, err)
+		drafter := &intake.Drafter{S: f.S.Intake().DrafterDependencies(), Repository: repo}
+		fixturekit.Must(t, drafter.Enqueue(context.Background(), f.S.Current(), stream, in, attempt, record.Operation.ID, nil))
+		th, err := repo.Thread(stream, intake.ArchitectAgent)
+		fixturekit.Must(t, err)
+		for _, q := range th.Turns {
+			if q.Request.TurnID == intake.DraftTurnID(in.Draft, attempt) {
+				return q.Request
+			}
+		}
+	}
+	t.Fatal("draft producer did not queue the requested attempt")
+	return trace.TurnRequest{}
 }

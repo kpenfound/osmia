@@ -153,6 +153,33 @@ func (j *climbJourney) presented(t *testing.T, stream config.WorkstreamID) api.D
 	return presentation
 }
 
+func (j *climbJourney) briefSettled(t *testing.T, stream config.WorkstreamID) api.DeliveryPresentation {
+	t.Helper()
+	var presentation api.DeliveryPresentation
+	within(t, "the delivery brief's turn to end", func() bool {
+		p, err := j.c.Delivery(context.Background(), stream)
+		if err != nil || p.Brief == nil || p.Brief.State == api.BriefWaiting {
+			return false
+		}
+		presentation = p
+		return true
+	})
+	return presentation
+}
+
+func (j *climbJourney) deliveryCard(t *testing.T, stream config.WorkstreamID) api.InboxEntry {
+	t.Helper()
+	inbox, err := j.c.Inbox(context.Background())
+	fixturekit.Must(t, err)
+	var card api.InboxEntry
+	for _, e := range inbox.Entries {
+		if e.Kind == api.InboxDelivery && e.Workstream == stream {
+			card = e
+		}
+	}
+	return card
+}
+
 func (j *climbJourney) attemptsEndpoint(t *testing.T, stream config.WorkstreamID) ClimbAttemptsResponse {
 	t.Helper()
 	var out ClimbAttemptsResponse
@@ -394,14 +421,12 @@ func TestAClimbThatKeptNothingOffersTheEvaluatorOnlyPullRequestAndDecliningItCon
 		}
 	}
 
-	inbox, err := j.c.Inbox(ctx)
-	fixturekit.Must(t, err)
-	var card api.InboxEntry
-	for _, e := range inbox.Entries {
-		if e.Kind == api.InboxDelivery && e.Workstream == stream {
-			card = e
-		}
+	settled := j.briefSettled(t, stream)
+	if settled.Brief.State != api.BriefNoneRecorded || settled.ReviewRevision != presentation.ReviewRevision || settled.Report.Commit != presentation.Report.Commit || settled.DraftHash != presentation.DraftHash || settled.Approval != nil {
+		t.Fatalf("the settled presentation %+v of %+v", settled, presentation)
 	}
+	j.assertBriefDelivered(t, stream, 1)
+	card := j.deliveryCard(t, stream)
 	if card.Decline == nil || card.Decline.Path != card.Answer.Path+"/decline" || len(card.Options) != 2 || card.Options[0] != "approve" || card.Options[1] != "decline" || !strings.Contains(card.Question, "kept no attempt") {
 		t.Fatalf("the delivery card %+v", card)
 	}

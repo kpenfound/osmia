@@ -512,7 +512,7 @@ func TestDriftConflictDemonstration(t *testing.T) {
 	}
 	checkMoved(t, moved[0], stream, move, "feature branch "+intake.FeatureBranch(stream)+" conflicts with upstream in "+fixturekit.MasonWrote)
 	checkMoved(t, moved[1], stream, move, "unit audit's approval no longer holds")
-	f.AwaitEventTurns(t, stream, moved[0].Event.Body, moved[1].Event.Body)
+	assertQuietUpstreamNotices(t, f, stream, moved)
 	st, err = f.C.Status(ctx, stream)
 	fixturekit.Must(t, err)
 	if want := (&api.DriftStatus{Drift: 1, Outcome: lifecycle.DriftRebased, At: rebased.At, Reason: rebased.Reason, Moved: []string{moved[0].Event.Body, moved[1].Event.Body}}); !reflect.DeepEqual(st.Drift, want) {

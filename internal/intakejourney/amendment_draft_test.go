@@ -80,12 +80,11 @@ func TestArchitectAmendmentDrafts(t *testing.T) {
 				t.Fatalf("absent amendment observation has no evidence: %+v", observation)
 			}
 			if tc.name == "plan-only" {
-				profile, _, err := f.S.RoleExecution(f.S.Current(), intake.ArchitectRole)
-				fixturekit.Must(t, err)
 				turn := "amend-1-1"
-				request := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: f.Project, Workstream: stream, At: f.Clock.Now(), Actor: intake.DraftingActor, Cause: operation.Operation.ID, Depth: 1}, AgentID: intake.ArchitectAgent, ThreadID: intake.ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: "Draft the amendment", Prompt: "Draft the amendment from request.json and draft/."}
-				_, err = repo.EnqueueTurn(context.Background(), request)
+				fixturekit.Must(t, a.Enqueue(context.Background(), f.S.Current(), stream, "1", 1, operation.Operation.ID, nil))
+				queued, err := repo.Thread(stream, intake.ArchitectAgent)
 				fixturekit.Must(t, err)
+				intakefixture.AssertAcceptanceDraftInstructions(t, queued.Turns[len(queued.Turns)-1].Request.Prompt)
 				_, err = a.Dispatch(context.Background(), stream, turn)
 				fixturekit.Must(t, err)
 				fixturekit.Must(t, repo.Close())

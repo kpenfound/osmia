@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/activity"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -26,6 +27,7 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/shed"
+	"github.com/kpenfound/osmia/internal/thread"
 	"github.com/kpenfound/osmia/internal/trace"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
@@ -78,10 +80,30 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		}
 		return nil
 	}
+	var started atomic.Pointer[service.Service]
+	if threads := o.Threads; threads != nil {
+		o.Threads = func(repo *trace.Repository, cfg *config.Config) (coreadapter.Reconciler, error) {
+			bound, err := threads(repo, cfg)
+			if err != nil {
+				return nil, err
+			}
+			if dispatcher, ok := bound.(thread.Dispatcher); ok && dispatcher.Runner.Assess == nil {
+				dispatcher.Runner.Assess = func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+					if live := started.Load(); live != nil {
+						return service.InspectForTest(live).AssessTurn(repo)(ctx, req)
+					}
+					return admission.Assessment{Disposition: admission.Unknown, Explanation: "fixture service is starting"}
+				}
+				bound = dispatcher
+			}
+			return bound, nil
+		}
+	}
 	core, err := servicetest.StartContext(ctx, o.Options, h)
 	if err != nil {
 		return nil, err
 	}
+	started.Store(core)
 	s.bind(core)
 	if o.Controls != nil {
 		o.Controls.Service.Store(s)

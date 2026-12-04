@@ -556,9 +556,9 @@ func (d *Drafter) Inspect(_ context.Context, op coreadapter.Operation) (coreadap
 	}
 	last := turns[len(turns)-1]
 	switch {
-	case last.Claim != nil && last.Response == nil && t.Status != "interrupted":
+	case runningClaim(last) && t.Status != "interrupted":
 		return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "architect turn " + last.Request.TurnID + " is running"}, nil
-	case last.Claim != nil && last.Response == nil:
+	case runningClaim(last):
 		return coreadapter.Observation{State: coreadapter.EffectAbsent, Evidence: "architect turn " + last.Request.TurnID + " was interrupted by a service stop"}, nil
 	case last.Claim == nil:
 		return coreadapter.Observation{State: coreadapter.EffectAbsent, Evidence: "architect turn " + last.Request.TurnID + " is queued and unclaimed"}, nil
@@ -583,10 +583,12 @@ var ErrNoArchitect = errors.New("this service has no agent runner for the archit
 // starting another. A pause covering the workstream leaves the operation
 // pending instead of starting a turn, and a turn a hard pause stopped is
 // continued within its attempt once the pause is lifted.
+// A draft whose planning task is obsolete, such as one of a finished
+// workstream, settles as failed without a model call.
 // A failed turn and an invalid draft are terminal failures recorded as draft
 // transitions; storage errors and a missing architect runner leave the
 // operation pending for another attempt.
-func (d *Drafter) Apply(ctx context.Context, op coreadapter.Operation) (coreadapter.OperationResult, error) {
+func (d *Drafter) Apply(ctx context.Context, op coreadapter.Operation) (result coreadapter.OperationResult, err error) {
 	in, err := DecodeDraft(op)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
@@ -606,6 +608,9 @@ func (d *Drafter) Apply(ctx context.Context, op coreadapter.Operation) (coreadap
 		return coreadapter.OperationResult{}, errors.New("the project is not active")
 	}
 	n := in.Draft
+	defer settleObsoletePlanning(d.Repository, stream, DraftSubject, fmt.Sprintf("drafting-%d", n), func(reason string) (coreadapter.OperationResult, error) {
+		return d.Terminal(ctx, op.ID, stream, n, "failed", fmt.Sprintf("draft %d failed: %s", n, reason))
+	}, &result, &err)
 	if d.S.Reseed != nil {
 		d.S.Reseed(ctx, d.Repository)
 	}
@@ -635,7 +640,7 @@ func (d *Drafter) Apply(ctx context.Context, op coreadapter.Operation) (coreadap
 			pending = &chain[i]
 		}
 		switch {
-		case pending != nil && pending.Claim != nil && pending.Response == nil:
+		case pending != nil && runningClaim(*pending):
 			if t.Status != "interrupted" {
 				return coreadapter.OperationResult{}, errors.New("architect turn " + pending.Request.TurnID + " is still running")
 			}
@@ -703,6 +708,8 @@ func (d *Drafter) Apply(ctx context.Context, op coreadapter.Operation) (coreadap
 			}
 		case last.Status() == "idle":
 			return d.Record(ctx, op.ID, stream, n, origins[last.Request.TurnID])
+		case suppressedPlanning(last) != nil:
+			return coreadapter.OperationResult{}, suppressedPlanning(last)
 		default:
 			reason := last.Response.Failure
 			if reason == "" {
@@ -793,7 +800,7 @@ func (d *Drafter) Enqueue(ctx context.Context, cfg *config.Config, stream config
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: d.Repository.Project(), Workstream: stream, At: d.S.Now(), Actor: DraftingActor, Cause: operation, Depth: 1},
 		AgentID: ArchitectAgent, ThreadID: ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: systemPrompt, Prompt: prompt}
-	_, err = d.Repository.EnqueueTurn(ctx, req)
+	_, err = enqueuePlanning(ctx, d.S.EnqueuePlanning, d.Repository, req)
 	return err
 }
 

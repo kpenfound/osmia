@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/amendment"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/checks"
@@ -40,6 +41,22 @@ func (c *climbFixture) amendClimbSpec(t *testing.T, stream config.WorkstreamID, 
 	header := func(schema, id string, by trace.Actor) trace.Header {
 		return trace.Header{Schema: schema, Version: trace.Version, ID: id, Revision: 1, Project: repository.Project(), Workstream: stream, At: at, Actor: by, Cause: "fixture"}
 	}
+	_, err = repository.EnsureManager(ctx, stream, at, ownerActor)
+	fixturekit.Must(t, err)
+	profile, _, err := c.s.roleExecution(c.s.about(repository), trace.Manager)
+	fixturekit.Must(t, err)
+	originalHeader := header("osmia.trace.turn-request", "request_events_1", ownerActor)
+	originalHeader.At = c.s.now()
+	original, err := c.s.enqueueOwnerTask(ctx, repository, trace.TurnRequest{
+		Header:  originalHeader,
+		AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: "events_1", Profile: profile,
+		SystemPrompt: "Respond to the owner's requested climb amendment.", Prompt: "The owner changed the climb. Amend the climb spec.",
+	})
+	fixturekit.Must(t, err)
+	if original.Request.ID != "request_events_1" || original.Request.TurnID != "events_1" || original.Request.Task == (admission.Reference{}) {
+		t.Fatalf("amendment requester lost its identity or authority: %+v", original)
+	}
+	t.Logf("amendment requester: request=%s turn=%s cause=%s task=%+v", original.Request.ID, original.Request.TurnID, original.Request.Cause, original.Request.Task)
 	request := trace.Amendment{Header: header("osmia.trace.amendment", "1", manager), Requester: manager, Role: trace.Manager, Thread: trace.Manager, Turn: "events_1",
 		Citations: []string{"climb#metric"}, Change: "Amend the climb spec", Reason: "The owner changed the climb", Seal: sealed.Seal, SealRevision: sealDoc.Revision, SpecHash: sealed.SpecHash}
 	document := func(id, path, content string) trace.Document {
@@ -237,6 +254,34 @@ func TestAnAmendmentThatAddsAProtectedFixtureMidClimbEndsTheOpenAttemptOnceRecal
 	c.playAttempt(4, map[string]string{"src/a4.go": "package src\n"}, "skip a copy")
 	stream := c.ratified(t)
 	c.diagnose(t, stream)
+	checkpoint := func(label string) {
+		t.Helper()
+		repo := c.repository()
+		sealed, _, found, err := seal.Latest(repo, stream)
+		fixturekit.Must(t, err)
+		if !found {
+			t.Fatal("the workstream has no seal")
+		}
+		cal, _, calibrated, err := climb.ReadCalibration(repo, stream)
+		fixturekit.Must(t, err)
+		approval, approved, err := climb.ReadApproval(repo, stream)
+		fixturekit.Must(t, err)
+		open, active, err := climb.OpenAttempt(repo, stream)
+		fixturekit.Must(t, err)
+		t.Logf("authority %s: seal=%d spec=%d calibration=%t/%d approval=%t/%d epoch=%d inner=%s open=%t attempt=%d phase=%s journal-spec=%d journal-epoch=%d parent=%s candidate=%s",
+			label, sealed.Seal, sealed.Revision.Spec, calibrated, cal.SpecRevision, approved, approval.SpecRevision, approval.EpochNumber(),
+			c.inner(t, stream), active, open.Number, open.Phase, open.SpecRevision, open.Epoch, open.Parent, open.Candidate)
+		if manager, err := repo.Thread(stream, trace.Manager); err == nil {
+			for _, q := range manager.Turns {
+				if q.Request.TurnID == "events_1" || q.Request.TurnID == intake.AmendmentRulingTurn("1") {
+					delivery, err := repo.TaskDelivery(q.Request.Task)
+					fixturekit.Must(t, err)
+					t.Logf("authority %s requester/ruling: request=%s turn=%s cause=%s status=%s task=%+v pins=%+v",
+						label, q.Request.ID, q.Request.TurnID, q.Request.Cause, q.Status(), q.Request.Task, delivery.Task.Evidence)
+				}
+			}
+		}
+	}
 	c.awaitInner(t, stream, climb.InnerAwaitingApproval)
 	firstCard, _ := c.card(t)
 	_, err := c.c.ApproveClimb(ctx, stream, approvalOf(firstCard))
@@ -247,13 +292,16 @@ func TestAnAmendmentThatAddsAProtectedFixtureMidClimbEndsTheOpenAttemptOnceRecal
 		t.Fatalf("open attempt %+v %v %v", open, found, err)
 	}
 	kept := c.attemptsRecorded(t, stream)[0]
+	checkpoint("before amendment")
 
 	amended := strings.Replace(climbBuildingSpec, `"testdata/corpus"]`, `"testdata/corpus", "testdata/extra"]`, 1)
 	amended = strings.Replace(amended, `"max_attempts": 20`, `"max_attempts": 4`, 1)
 	c.amendClimbSpec(t, stream, amended)
 	c.awaitAmendmentApplied(t, stream)
+	checkpoint("applied while measurement is held")
 	close(release)
 	waitFor(t, "the recalibration's first run", blocked6)
+	checkpoint("open attempt settled")
 
 	attempts := c.attemptsRecorded(t, stream)
 	if len(attempts) != 2 || attempts[1].Number != 2 || attempts[1].Outcome != climb.OutcomeDiscarded || attempts[1].Cause != climb.CauseAmended || attempts[1].SpecRevision != 1 || attempts[1].Epoch != 1 {
@@ -270,6 +318,7 @@ func TestAnAmendmentThatAddsAProtectedFixtureMidClimbEndsTheOpenAttemptOnceRecal
 	// calibrates again on the same commit and records nothing twice.
 	c.restart(t)
 	within(t, "the evaluator to be calibrated again under climb spec revision 2", func() bool { return c.calibratedUnder(t, stream, 2) })
+	checkpoint("recalibrated after restart")
 	cal, _, _, err := climb.ReadCalibration(c.repository(), stream)
 	fixturekit.Must(t, err)
 	if cal.Commit != kept.Commit || cal.Calibration.Baseline != 90 || cal.Recalibrated == nil || !slices.Equal(cal.Recalibrated.Fields, []string{climb.FieldProtected}) || !slices.Contains(cal.Protected, "testdata/extra") {
@@ -282,6 +331,7 @@ func TestAnAmendmentThatAddsAProtectedFixtureMidClimbEndsTheOpenAttemptOnceRecal
 	c.restart(t)
 	c.awaitInner(t, stream, climb.InnerAwaitingApproval)
 	awaitGateScans(t, c.scans)
+	checkpoint("awaiting renewed approval after restart")
 	if engine.count() != calls || c.amendedMoves(t, stream) != 1 || len(c.attemptsRecorded(t, stream)) != 2 {
 		t.Fatalf("after the restart: %d evaluator calls (was %d), %d moves to calibrating, %d attempts", engine.count(), calls, c.amendedMoves(t, stream), len(c.attemptsRecorded(t, stream)))
 	}
@@ -298,7 +348,9 @@ func TestAnAmendmentThatAddsAProtectedFixtureMidClimbEndsTheOpenAttemptOnceRecal
 
 	_, err = c.c.ApproveClimb(ctx, stream, approvalOf(newCard))
 	fixturekit.Must(t, err)
+	checkpoint("renewed explicit owner approval")
 	c.awaitAttempts(t, stream, 4)
+	checkpoint("authorized attempts completed")
 	attempts = c.attemptsRecorded(t, stream)
 	a3, a4 := attempts[2], attempts[3]
 	if a3.Cause != climb.CauseProtected || a3.Measurement != nil || !strings.Contains(a3.Reason, "testdata/extra/a.txt") || a3.Epoch != 2 || a3.SpecRevision != 2 || a3.Best != 90 {

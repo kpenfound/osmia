@@ -18,7 +18,6 @@ import (
 	agent "github.com/kpenfound/agentcore/agent"
 	config "github.com/kpenfound/osmia/internal/config"
 	coreadapter "github.com/kpenfound/osmia/internal/coreadapter"
-	events "github.com/kpenfound/osmia/internal/events"
 	isolation "github.com/kpenfound/osmia/internal/isolation"
 	issues "github.com/kpenfound/osmia/internal/issues"
 	plan "github.com/kpenfound/osmia/internal/plan"
@@ -51,7 +50,7 @@ func (h *handoverManager) turn(ctx context.Context, req agent.Request, _ *agent.
 	h.mu.Lock()
 	h.prompts[stream] = append(h.prompts[stream], req.Prompt)
 	h.mu.Unlock()
-	if strings.Contains(req.Prompt, "Workstream state changed from handed to sketched") {
+	if strings.Contains(req.Prompt, "Summarize the validated plan.") {
 		out, err := fixturekit.CallTool(ctx, tools, status.ToolName, map[string]any{
 			"goal": "Ship resumable uploads.",
 			"note": "The architect's plan passed validation.", "agents": []string{"The architect is idle."}})
@@ -154,7 +153,6 @@ func TestHandInToSketchedPlan(t *testing.T) {
 		t.Fatalf("hand-ins shared a workstream: %v", streams)
 	}
 
-	sketches := map[config.WorkstreamID]string{}
 	for _, stream := range streams {
 		f.Await(t, stream, intakefixture.Sketched)
 
@@ -189,10 +187,41 @@ func TestHandInToSketchedPlan(t *testing.T) {
 			sketch.Reason != "the architect's draft 2 passed validation: spec.md revision 2 with 2 acceptance criteria and plan.json revision 2 with 2 units" {
 			t.Fatalf("sketched transition of %s: %+v", stream, sketch)
 		}
-		sketches[stream] = sketch.Reason
 		if events := intakefixture.AllTransitions(t, f.S.Cfg.Root, f.Project, stream); !slices.ContainsFunc(events, func(tr trace.Transition) bool { return tr.From == "handed" && tr.To == "sketched" }) {
 			t.Fatalf("transitions of %s: %+v", stream, events)
 		}
+	}
+
+	intakefixture.Soon(t, "planning observations to settle", func() bool {
+		for _, stream := range streams {
+			entries, err := f.Repository().Outbox(stream)
+			fixturekit.Must(t, err)
+			for _, entry := range entries {
+				if entry.Event.Operation == nil && !entry.Acknowledged {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	for _, stream := range streams {
+		th, err := f.Repository().ManagerThread(stream)
+		fixturekit.Must(t, err)
+		if len(th.Turns) != 0 {
+			t.Fatalf("routine planning observations queued manager turns of %s: %+v", stream, th.Turns)
+		}
+	}
+	manager.mu.Lock()
+	calls := len(manager.prompts)
+	manager.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("routine planning observations invoked %d managers", calls)
+	}
+
+	const ownerMessage = "Summarize the validated plan."
+	for _, stream := range streams {
+		_, err := f.C.Send(ctx, stream, ownerMessage)
+		fixturekit.Must(t, err)
 	}
 
 	intakefixture.Soon(t, "every workstream to carry a status", func() bool {
@@ -200,13 +229,15 @@ func TestHandInToSketchedPlan(t *testing.T) {
 		fixturekit.Must(t, err)
 		ready := len(list.Workstreams) == 3
 		for _, st := range list.Workstreams {
-			ready = ready && st.Status != nil
+			th, err := f.Repository().ManagerThread(st.Workstream)
+			fixturekit.Must(t, err)
+			ready = ready && st.Status != nil && len(th.Turns) == 1 && !th.Turns[0].CompletedAt.IsZero()
 		}
 		return ready
 	})
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	for i, stream := range streams {
+	for _, stream := range streams {
 		got, err := f.C.Status(ctx, stream)
 		fixturekit.Must(t, err)
 		st := got.Status
@@ -217,18 +248,14 @@ func TestHandInToSketchedPlan(t *testing.T) {
 		if manager.written[string(stream)] != `{"stored":true,"revision":1}` {
 			t.Fatalf("set_status of %s: %q", stream, manager.written[string(stream)])
 		}
-		prompts := strings.Join(manager.prompts[string(stream)], "\n")
-		for _, want := range []string{
-			events.Preamble,
-			"Workstream state changed to handed: the owner handed in handed/" + inputs[i].handed + " from " + inputs[i].source,
-			"Workstream state changed from handed to sketched: " + sketches[stream],
-		} {
-			if !strings.Contains(prompts, want) {
-				t.Fatalf("manager of %s was not told %q:\n%s", stream, want, prompts)
-			}
+		prompts := manager.prompts[string(stream)]
+		if len(prompts) != 1 || !strings.Contains(prompts[0], ownerMessage) {
+			t.Fatalf("manager of %s did not run once for owner input: %q", stream, prompts)
 		}
-		if strings.Contains(prompts, "is invalid") {
-			t.Fatalf("manager of %s heard of the invalid draft:\n%s", stream, prompts)
+		th, err := f.Repository().ManagerThread(stream)
+		fixturekit.Must(t, err)
+		if len(th.Turns) != 1 || th.Turns[0].Request.Actor != intake.OwnerActor || th.Turns[0].Status() != "idle" {
+			t.Fatalf("owner request of %s: %+v", stream, th.Turns)
 		}
 	}
 	drafts := slices.DeleteFunc(f.Runs(), func(run string) bool { return !strings.HasPrefix(run, "draft-") })

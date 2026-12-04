@@ -22,6 +22,20 @@ func (a TestAccess) ArmStallWatchdog(project config.ProjectID) {
 	a.s.stalls.ran[project] = time.Now().Add(-time.Hour)
 }
 
+// StallObservation reads the completed scan time and the target's confirmation.
+func (a TestAccess) StallObservation(project config.ProjectID, stream config.WorkstreamID, unit string) (time.Time, bool, string, int) {
+	a.s.stalls.mu.Lock()
+	defer a.s.stalls.mu.Unlock()
+	scan, ok := a.s.stalls.scans[project]
+	confirmation := a.s.stalls.confirmed[stallKey(project, stream, unit)]
+	return scan.at, ok && !scan.running, confirmation.identity, confirmation.count
+}
+
+// ObserveStalls runs the watchdog's complete observation pass without waiting for its wall-clock cadence.
+func (a TestAccess) ObserveStalls(ctx context.Context, repo *trace.Repository) error {
+	return (stallWatch{s: a.s, cfg: a.s.about(repo), repository: repo}).Pass(ctx)
+}
+
 // RoutingTokenEnv names the variables PublishToHearsay reads the credentials
 // of its fake publisher from; a test sets the publisher's.
 const (

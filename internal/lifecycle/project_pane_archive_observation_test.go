@@ -13,6 +13,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	config "github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/delivery"
@@ -176,17 +177,17 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 									t.Fatalf("initial build failed after delivery: %s", action.Failure)
 								}
 							}
-							if q.CompletedAt.IsZero() || q.Response == nil {
+							if q.CompletedAt.IsZero() || op.Result == nil || !op.Acknowledged {
 								return false
 							}
-							if q.Response.Failure != "" || q.Response.Result.Cancelled {
-								t.Fatalf("initial turn %s failed: %s (cancelled=%v)", q.Request.TurnID, q.Response.Failure, q.Response.Result.Cancelled)
+							if op.Result.Outcome != admission.SuppressedOutcome || op.Result.Evidence != "feature no longer authorizes execution" {
+								t.Fatalf("initial turn of a delivered feature settled as %+v", op.Result)
 							}
-							if op.Result == nil || !op.Acknowledged {
-								return false
+							if len(th.Turns) != 1 || th.Active != "" || q.Status() != admission.SuppressedOutcome || q.Claim != nil || q.Response != nil || len(q.Attempts) != 0 {
+								t.Fatalf("initial turn of a delivered feature started: %+v", q)
 							}
-							if op.Result.Outcome != "idle" {
-								t.Fatalf("initial turn did not settle idle: %+v", op.Result)
+							if !reflect.DeepEqual(q.Request, req) {
+								t.Fatalf("initial turn's request changed: %+v, want %+v", q.Request, req)
 							}
 							return true
 						}

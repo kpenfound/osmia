@@ -335,7 +335,7 @@ func (a AmendmentDebate) Inspect(ctx context.Context, op coreadapter.Operation) 
 			return coreadapter.Observation{}, err
 		}
 		for _, turn := range thread.Turns {
-			if strings.HasPrefix(turn.Request.TurnID, AmendmentReplyPrefix(id, round)) && turn.Claim != nil && turn.Response == nil && thread.Status != "interrupted" {
+			if strings.HasPrefix(turn.Request.TurnID, AmendmentReplyPrefix(id, round)) && runningClaim(turn) && thread.Status != "interrupted" {
 				return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "architect reply turn is running"}, nil
 			}
 		}
@@ -350,7 +350,7 @@ func (a AmendmentDebate) Inspect(ctx context.Context, op coreadapter.Operation) 
 				return coreadapter.Observation{}, err
 			}
 			for _, turn := range thread.Turns {
-				if strings.HasPrefix(turn.Request.TurnID, fmt.Sprintf("amend-%s-round-%d-", id, round)) && turn.Claim != nil && turn.Response == nil && thread.Status != "interrupted" {
+				if strings.HasPrefix(turn.Request.TurnID, fmt.Sprintf("amend-%s-round-%d-", id, round)) && runningClaim(turn) && thread.Status != "interrupted" {
 					return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "committee turn is running"}, nil
 				}
 			}
@@ -364,6 +364,7 @@ func (a AmendmentDebate) Apply(ctx context.Context, op coreadapter.Operation) (r
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}
+	defer settleFinishedAmendment(a.Repository, stream, &result, &err)
 	defer settleRetiredAmendment(a.Repository, stream, id, &result, &err)
 	if _, err := a.S.RetireAmendment(ctx, a.Repository, stream, id); err != nil {
 		return coreadapter.OperationResult{}, err
@@ -420,7 +421,7 @@ func (a AmendmentDebate) RoundNumber(ctx context.Context, op coreadapter.Operati
 			}
 			return *result, nil
 		}
-		if err := errors.Join(failures...); err != nil {
+		if err := joinPlanningFailures(failures); err != nil {
 			return coreadapter.OperationResult{}, err
 		}
 		for _, q := range waiting {
@@ -500,7 +501,7 @@ func (a AmendmentDebate) Reply(ctx context.Context, op coreadapter.Operation, st
 			queued = &t.Turns[i]
 		}
 	}
-	if queued != nil && queued.Claim != nil && queued.Response == nil && t.Status == "interrupted" {
+	if queued != nil && runningClaim(*queued) && t.Status == "interrupted" {
 		if err := a.Repository.AbandonTurn(ctx, stream, ArchitectAgent, queued.Request.TurnID, a.S.Now()); err != nil {
 			return coreadapter.OperationResult{}, err
 		}
@@ -552,7 +553,7 @@ func (a AmendmentDebate) Reply(ctx context.Context, op coreadapter.Operation, st
 		}
 		prompt := fmt.Sprintf("Answer once for amendment %s, round %d. Read request.json, affected.json, spec.md, plan.json, charter.md and context.md. Use %s to answer each standing objection. You answer this round once; do not redraft or decide for the owner. Dissent: %s", id, n, shed.ReplyTool, strings.Join(lines, "; "))
 		req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, At: a.S.Now(), Actor: ArchitectActor, Cause: op.ID, Depth: 1}, AgentID: ArchitectAgent, ThreadID: ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: ArchitectSystemPrompt(a.S.About(a.Repository).Project), Prompt: prompt}
-		if _, err := a.Repository.EnqueueTurn(ctx, req); err != nil {
+		if _, err := enqueuePlanning(ctx, a.S.EnqueuePlanning, a.Repository, req); err != nil {
 			return coreadapter.OperationResult{}, err
 		}
 		t, err = a.Repository.Thread(stream, ArchitectAgent)

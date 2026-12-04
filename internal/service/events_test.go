@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/coreadapter/adaptertest"
-	"github.com/kpenfound/osmia/internal/events"
 	"github.com/kpenfound/osmia/internal/projectstore"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
@@ -21,7 +19,7 @@ import (
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
-func TestServiceDeliversEventsToTheManagerOnceAcrossRestart(t *testing.T) {
+func TestServiceKeepsRoutineEventsQuietAcrossRestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	home, err := os.MkdirTemp("", "ev-")
@@ -97,12 +95,6 @@ func TestServiceDeliversEventsToTheManagerOnceAcrossRestart(t *testing.T) {
 	fixturekit.Must(t, s.store.SetProfile(trace.Manager, "other"))
 	clock.Advance(2 * time.Minute)
 	pass(s)
-	select {
-	case <-ran:
-	case <-time.After(fixturekit.DemoTimeout):
-		s.Close()
-		t.Fatal("event turn did not run in the pass that queued it")
-	}
 	pass(s)
 	fixturekit.Must(t, s.Close())
 
@@ -119,20 +111,13 @@ func TestServiceDeliversEventsToTheManagerOnceAcrossRestart(t *testing.T) {
 	fixturekit.Must(t, err)
 	defer repo.Close()
 	calls := fake.Calls()
-	if len(calls) != 1 {
-		t.Fatalf("backend runs %+v", calls)
-	}
-	call := calls[0]
-	if call.Scope.Role != trace.Manager || !strings.HasPrefix(call.Prompt, events.Preamble) ||
-		!strings.Contains(call.Prompt, "Reassess this in-flight workstream") ||
-		!strings.Contains(call.Prompt, "Workstream state changed to handed: Owner moved the feature to handed") ||
-		!strings.Contains(call.Prompt, "Workstream state changed from handed to planning: Owner moved the feature to planning") {
-		t.Fatalf("event turn %+v", call)
+	if len(calls) != 0 {
+		t.Fatalf("routine observations invoked a model: %+v", calls)
 	}
 	th, err = repo.ManagerThread(fixturekit.Stream)
 	fixturekit.Must(t, err)
-	if len(th.Turns) != 1 || th.Turns[0].CompletedAt.IsZero() || th.Turns[0].Request.Profile.Name != "other" || th.Turns[0].Request.Profile.Backend != "codex" {
-		t.Fatalf("manager thread %+v", th)
+	if len(th.Turns) != 0 {
+		t.Fatalf("routine observations queued manager work: %+v", th.Turns)
 	}
 	worker, err := repo.Thread(fixturekit.Stream, fixturekit.DemoAgent)
 	fixturekit.Must(t, err)

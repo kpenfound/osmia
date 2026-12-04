@@ -35,7 +35,7 @@ type absentFixture struct {
 
 func newAbsentFixture(t *testing.T, states map[string]string) *absentFixture {
 	t.Helper()
-	f := &absentFixture{stallFixture: newStallFixture(t, "", nil), logs: &fixturekit.SyncBuffer{}}
+	f := &absentFixture{stallFixture: newStallFixture(t, "[capacity]\nper_workstream = 8\n", nil), logs: &fixturekit.SyncBuffer{}}
 	f.s.logger = slog.New(slog.NewJSONHandler(f.logs, nil))
 	f.s.setSole(&activeProject{repository: f.repo})
 	units := []string{stallUnit}
@@ -51,7 +51,7 @@ func (f *absentFixture) sealPlan(t *testing.T, units ...string) {
 	t.Helper()
 	p := plan.Plan{Version: plan.Version}
 	for _, unit := range units {
-		p.Units = append(p.Units, plan.Unit{ID: unit, Title: unit, Task: "Build it", Acceptance: []string{"It works."}, Criteria: []string{"spec#1"}})
+		p.Units = append(p.Units, plan.Unit{ID: unit, Title: unit, Task: "Build it", Footprint: []string{unit + "/**"}, Acceptance: []string{"It works."}, Criteria: []string{"spec#1"}})
 	}
 	encoded, err := plan.Encode(p)
 	fixturekit.Must(t, err)
@@ -101,7 +101,7 @@ func (f *absentFixture) stallUntilCards(t *testing.T) {
 	t.Helper()
 	w := f.watch("45m")
 	f.clock.QuietFor(46 * time.Minute)
-	f.pass(t, w)
+	f.confirm(t, w)
 	for _, x := range f.log.occurrences() {
 		if _, err := f.s.RouteExit(context.Background(), x); err != nil {
 			t.Fatal(err)
@@ -109,6 +109,21 @@ func (f *absentFixture) stallUntilCards(t *testing.T) {
 	}
 	f.clock.QuietFor(100 * time.Minute)
 	f.pass(t, w)
+}
+
+func (f *absentFixture) unreadablePasses(t *testing.T) {
+	t.Helper()
+	w := f.watch("45m")
+	f.log.reset()
+	for range 2 {
+		f.clock.Advance(time.Minute)
+		if err := w.Pass(context.Background()); err == nil || !strings.Contains(err.Error(), unreadablePlanCause) {
+			t.Fatalf("a scan with an unreadable plan = %v", err)
+		}
+	}
+	if got := f.log.occurrences(); len(got) != 0 {
+		t.Fatalf("a scan with an unreadable plan raised %+v", got)
+	}
 }
 
 func (f *absentFixture) cardsByUnit(t *testing.T) map[string]InboxEntry {
@@ -139,7 +154,7 @@ func TestAUnitAnAmendmentRemovedIsNeverRaisedAsStalled(t *testing.T) {
 	f.stallUntilCards(t)
 	for _, quiet := range []time.Duration{3 * time.Hour, 48 * time.Hour, 30 * 24 * time.Hour} {
 		f.clock.QuietFor(quiet)
-		f.pass(t, f.watch("45m"))
+		f.confirm(t, f.watch("45m"))
 		for _, gone := range []string{"gone", "gone-ready", "gone-started"} {
 			if f.stalled(gone) {
 				t.Fatalf("unit %s is absent from the plan and was raised as stalled after %s", gone, quiet)
@@ -165,13 +180,13 @@ func TestAStalledFollowUpUnitIsRaised(t *testing.T) {
 	t.Parallel()
 	f := newAbsentFixture(t, map[string]string{"gone": UnitPlanned})
 	f.remove(t, []string{"gone"}, stallUnit)
-	content, err := json.Marshal([]followup.Unit{{Review: 1, Criterion: "spec#1", Gap: "Close the gap.", Unit: plan.Unit{ID: "followup", Title: "Close the gap"}}})
+	content, err := json.Marshal([]followup.Unit{{Review: 1, Criterion: "spec#1", Gap: "Close the gap.", Unit: plan.Unit{ID: "followup", Title: "Close the gap", Footprint: []string{"followup/**"}}}})
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, f.repo.RecordDocuments(context.Background(), []trace.Document{{Header: f.stallDocument(followup.DocumentID, 1), Path: followup.Path, Content: string(content)}}))
 	f.transition(t, "stall-seed-followup", trace.UnitSubject("followup"), "", UnitPlanned, "followup", stallSeeder, fixturekit.DemoStart)
 
 	f.clock.QuietFor(46 * time.Minute)
-	f.pass(t, f.watch("45m"))
+	f.confirm(t, f.watch("45m"))
 	if !f.stalled("followup") || f.stalled("gone") {
 		t.Fatalf("follow-up stalled %t, removed unit stalled %t", f.stalled("followup"), f.stalled("gone"))
 	}
@@ -192,7 +207,7 @@ func TestAStalledEvaluatorUnitOfAHillClimbWorkstreamIsRaised(t *testing.T) {
 	}
 
 	f.clock.QuietFor(46 * time.Minute)
-	f.pass(t, f.watch("45m"))
+	f.confirm(t, f.watch("45m"))
 	if len(f.exitsOf(stream, trace.UnitSubject(climb.EvaluatorUnitID))) == 0 {
 		t.Fatal("the stalled evaluator unit was not raised")
 	}
@@ -347,17 +362,28 @@ func TestAMoveWhosePlanBecomesUnreadableBeforeItIsAppliedFails(t *testing.T) {
 	}
 }
 
-func TestAPlanThatCannotBeReadHidesNoStallAndNoCard(t *testing.T) {
+func TestAPlanThatCannotBeReadRaisesNoStallAndHidesNoCard(t *testing.T) {
 	t.Parallel()
+	quiet := newAbsentFixture(t, map[string]string{"waits": UnitPlanned})
+	quiet.breakPlan(t)
+	quiet.clock.QuietFor(3 * time.Hour)
+	quiet.unreadablePasses(t)
+	if cards := quiet.cardsByUnit(t); len(cards) != 0 {
+		t.Fatalf("with an unreadable plan the units have the cards %+v", cards)
+	}
+	quiet.logs.Reset()
+	w := quiet.watch("45m")
+	quiet.firstPassed(w)
+	quiet.clock.Advance(time.Minute)
+	fixturekit.Must(t, w.Run(context.Background()))
+	if !strings.Contains(quiet.logs.String(), unreadablePlanCause) {
+		t.Fatalf("the watchdog logged no cause: %s", quiet.logs)
+	}
+
 	f := newAbsentFixture(t, map[string]string{"waits": UnitPlanned})
-	f.breakPlan(t)
 	f.stallUntilCards(t)
-	if cards := f.cardsByUnit(t); len(cards) != 2 {
-		t.Fatalf("with an unreadable plan the stalled units have the cards %+v", cards)
-	}
-	if !strings.Contains(f.logs.String(), unreadablePlanCause) {
-		t.Fatalf("the watchdog logged no cause: %s", f.logs)
-	}
+	f.breakPlan(t)
+	f.unreadablePasses(t)
 	f.logs.Reset()
 	cards := f.cardsByUnit(t)
 	if _, ok := cards["waits"]; !ok || len(cards) != 2 || !strings.Contains(f.logs.String(), unreadablePlanCause) {
@@ -446,13 +472,16 @@ func TestARemovedUnitIsNoOutstandingWorkWhateverThePlanSays(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range map[string]func(*testing.T, *absentFixture){
 		"the plan names it again": func(*testing.T, *absentFixture) {},
-		"the plan is unreadable":  func(t *testing.T, f *absentFixture) { f.breakPlan(t) },
+		"the plan is unreadable": func(t *testing.T, f *absentFixture) {
+			f.breakPlan(t)
+			f.unreadablePasses(t)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newAbsentFixture(t, map[string]string{"gone": UnitRemoved})
-			prepare(t, f)
 			f.stallUntilCards(t)
+			prepare(t, f)
 			if cards := f.cardsByUnit(t); len(cards) != 1 || cards[stallUnit].Unit != stallUnit {
 				t.Fatalf("the inbox lists %+v", cards)
 			}

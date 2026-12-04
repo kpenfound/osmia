@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"github.com/kpenfound/osmia/internal/admission"
 	"log/slog"
 	"sync"
 	"time"
@@ -26,9 +27,14 @@ import (
 )
 
 type Dependencies struct {
-	BuildState  func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
-	MasonBundle func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
-	BlockMason  func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
+	EnqueuePlanning  func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueAnswer    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueExecution func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
+	EnqueueRuling    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueOwner     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	BuildState       func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
+	MasonBundle      func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
+	BlockMason       func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
 
 	About                func(repository *trace.Repository) *config.Config
 	ApprovalTrace        func(ctx context.Context, repo *trace.Repository, id config.WorkgroupID) (*trace.Repository, trace.Workgroup, error)
@@ -89,6 +95,7 @@ type Dependencies struct {
 	Reseeder              func(repo *trace.Repository) *kb.Reseeder
 	RemoteFileTool        func(r *trace.Repository, scope coreadapter.Scope, now func() time.Time) coreadapter.Tool
 	Repository            func(id config.ProjectID) (*trace.Repository, error)
+	NotifyCreationRefusal func(context.Context, *trace.Repository, trace.TurnRequest) error
 	ProjectCreation       ProjectCreation
 	ResolveBase           func(ctx context.Context, cfg *config.Config, repo *trace.Repository, stream config.WorkstreamID, g workspace.Provider) (seal.Base, error)
 	ResumeGroupApproval   func(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, id config.WorkgroupID, asked shed.Pin, projectSpecRevision int) (RatifyResponse, bool, *APIError)

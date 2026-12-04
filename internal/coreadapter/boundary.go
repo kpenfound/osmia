@@ -123,6 +123,8 @@ func checkMode(settings ExecutionSettings) error {
 // and the turn is prepared once more without Web. The reduced session must match
 // the reduced grants exactly, the turn is told it has no web tools, and a turn
 // whose session has run is never retried.
+// The prepared turn's BeforeStart callback refreshes service authority after
+// preparation and capability fallback, immediately before session invocation.
 type CoreExecutor struct {
 	Required Isolation
 	Runner   Engine
@@ -365,6 +367,9 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	req.Grants = &full.grants
 	defer func() { err = errors.Join(err, session.Release(context.WithoutCancel(ctx))) }()
 	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err = refreshStart(ctx); err != nil {
 		return nil, err
 	}
 	result, err = session.Run(ctx, req)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/kpenfound/agentcore/agent/procs"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
@@ -47,7 +48,7 @@ func (s *Service) recoverSessions(ctx context.Context, cfg *config.Config, repos
 
 func (s *Service) recoverThread(ctx context.Context, cfg *config.Config, repository *trace.Repository, stream config.WorkstreamID, th trace.Thread) error {
 	for _, q := range th.Turns {
-		if !q.CompletedAt.IsZero() || q.Response != nil {
+		if !q.CompletedAt.IsZero() || q.Response != nil || q.Admission != nil {
 			continue
 		}
 		if s.holdsTurn(q.Request.TurnID) {
@@ -256,6 +257,10 @@ func (s *Service) recoverSession(ctx context.Context, cfg *config.Config, reposi
 		return err
 	}
 	next, err := s.recoverContinuation(ctx, repository, stream, agent, turn, profile)
+	var blocked *admission.Blocked
+	if errors.As(err, &blocked) {
+		return nil
+	}
 	if err != nil || next == "" {
 		return err
 	}
@@ -302,9 +307,10 @@ func (s *Service) recoverContinuation(ctx context.Context, repository *trace.Rep
 			}
 		}
 		req.At, req.Actor, req.Cause = s.now(), recoveryActor, q.Response.ID
+		req.ParentTurn = q.Request.TurnID
 		req.Prompt += "\n\nThe service stopped during your previous turn. Continue this work from the durable thread state."
 		req.Profile = profile
-		if _, err := repository.EnqueueTurn(ctx, req); err != nil {
+		if _, err := s.enqueueContinuation(ctx, repository, req); err != nil {
 			return "", err
 		}
 		return req.TurnID, nil
@@ -318,5 +324,9 @@ func (s *Service) recoverManager(ctx context.Context, repository *trace.Reposito
 		return err
 	}
 	_, err = s.recoverContinuation(ctx, repository, stream, agent, turn, profile)
+	var blocked *admission.Blocked
+	if errors.As(err, &blocked) {
+		return nil
+	}
 	return err
 }

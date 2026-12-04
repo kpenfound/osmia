@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/admission"
+	"github.com/kpenfound/osmia/internal/jev"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -470,7 +472,24 @@ func (s *Service) sessionCheck(ctx context.Context, raw string) (SessionCheckRun
 	startedAt := s.now()
 	scope := coreadapter.Scope{Project: string(project), Workstream: string(stream), Thread: sessionChecksThread, Turn: cause, Role: sessionChecksRole}
 	identity := checkrun.Identity{Candidate: head, Branch: SessionBranch(stream), Remote: "https://github.com/" + cfg.Project.Upstream, Repository: cfg.Project.Clone}
+	ctx = jev.WithAdmission(ctx, admission.Reference{}, func(ctx context.Context, _ admission.Reference) error {
+		ended, err := sessionEnded(repository, stream)
+		if err != nil {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+		}
+		tip, exists, err := g.Branch(ctx, SessionBranch(stream))
+		if err != nil {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+		}
+		if ended || !exists || tip != head {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "session check candidate moved on"}}
+		}
+		return nil
+	})
 	selection := checkrun.Select(ctx, s.jev, repository, scope, cause, nil, dir, diff, identity, checks)
+	if err := jev.CheckAdmission(ctx); err != nil {
+		return SessionCheckRun{}, &APIError{Code: Conflict, Message: err.Error()}
+	}
 	timeout := s.about(repository).Project.CheckTimeout()
 	var remembered checkrun.Remembered
 	if cloud != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/ghlog"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -26,23 +27,12 @@ func ResumeFallbackAllowed(ctx context.Context) bool {
 }
 
 func source(t trace.Thread, before uint64, resumableRoles func(string) bool) (profile coreadapter.Profile, session coreadapter.BackendSession, boundary uint64, stopped, clean bool) {
-	for _, q := range t.Turns {
-		if q.Sequence >= before {
-			break
-		}
-		if q.Sequence < t.Epoch {
-			continue
-		}
-		cancelledBeforeSession := !q.CompletedAt.IsZero() && q.Response != nil && q.Response.Result.Cancelled && !coreadapter.ValidSession(q.Response.Result.Session)
+	for _, q := range t.CompletedBefore(before) {
+		cancelledBeforeSession := q.Response.Result.Cancelled && !coreadapter.ValidSession(q.Response.Result.Session)
 		if cancelledBeforeSession && (q.Response.Stop != nil || resumableRoles != nil && resumableRoles(t.Identity.Role)) {
 			continue
 		}
 		boundary = q.Sequence
-		responded := q.Response != nil && !q.CompletedAt.IsZero()
-		if !responded {
-			stopped, clean = false, false
-			continue
-		}
 		res := q.Response
 		profile = q.Request.Profile
 		if len(q.Attempts) > 0 {
@@ -75,18 +65,8 @@ func failed(result coreadapter.SessionResult, runErr error) bool {
 }
 
 func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn, prepared coreadapter.PreparedTurn) (result coreadapter.SessionResult, runErr, persistErr error) {
-	cleanup, workspace, retain := prepared.Cleanup, prepared.WorkspaceLease, prepared.RetainWorkspace
+	workspace := prepared.WorkspaceLease
 	prepared.Cleanup, prepared.WorkspaceLease = nil, nil
-	defer func() {
-		for i := len(cleanup) - 1; i >= 0; i-- {
-			if cleanup[i] != nil {
-				persistErr = errors.Join(persistErr, cleanup[i].Release(context.WithoutCancel(ctx)))
-			}
-		}
-		if workspace != nil && !retain && workspace.Lease != nil {
-			persistErr = errors.Join(persistErr, workspace.Lease.Release(context.WithoutCancel(ctx)))
-		}
-	}()
 	run := execution(ctx)
 	if stop := stopped(run); stop != nil {
 		result = coreadapter.SessionResult{SessionDirectory: q.Claim.SessionDirectory, StartedAt: r.Now(), Cancelled: true, ErrorSubtype: "stopped"}
@@ -137,7 +117,49 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 	}
 	healthy := stoppedSource || cleanSource
 	fallbackAllowed := r.ResumableRoles != nil && r.ResumableRoles(t.Identity.Role)
+	if len(q.Attempts) > 0 {
+		last := q.Attempts[len(q.Attempts)-1]
+		prepared.Profile = last.Profile
+		if last.Admission == nil {
+			if last.Result == nil {
+				return result, nil, trace.ErrClaim
+			}
+			switch {
+			case last.ResumeRejected:
+				forceReplay, reason = true, trace.ResumeRejectedReason
+			case last.Retry != nil && last.Retry.Retry:
+				if last.Retry.FallbackProfile != "" {
+					next := r.fallback(last.Profile, last.Result.Limit != nil && last.Result.Limit.Blocking(), placed, skip)
+					if next.Name != last.Retry.FallbackProfile {
+						return result, nil, fmt.Errorf("recorded fallback is unavailable")
+					}
+					prepared.Profile, forceReplay = next, true
+				}
+			default:
+				var priorErr error
+				if last.Failure != "" {
+					priorErr = errors.New(last.Failure)
+				}
+				return *last.Result, priorErr, nil
+			}
+		}
+		for _, prior := range q.Attempts {
+			if prior.Admission != nil {
+				continue
+			}
+			tried[prior.Profile.Name] = true
+			if prior.Profile == prepared.Profile && !prior.ResumeRejected {
+				attempts++
+			}
+		}
+		if prepared.Profile != q.Request.Profile {
+			forceReplay = true
+		}
+	}
 	for {
+		if err := r.refresh(run, q.Request); err != nil {
+			return result, err, nil
+		}
 		prepared.Resume, prepared.History, prepared.SystemPrompt = nil, history, current
 		path := "replay"
 		if healthy && !forceReplay && coreadapter.ValidSession(session) && previous.Backend == prepared.Profile.Backend {
@@ -160,6 +182,9 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 			why = retry + "; " + reason
 		}
 		sent := prepared.SystemPrompt
+		if err := r.refresh(run, q.Request); err != nil {
+			return result, err, nil
+		}
 		a := trace.TurnAttempt{Number: len(q.Attempts) + 1, Profile: prepared.Profile, Path: path, Reason: why, SourceSession: session, SourceSequence: boundary, ReplayFrom: from, Omitted: omitted, SystemPrompt: &sent, At: r.Now()}
 		if path == "resume" {
 			a.ReplayFrom, a.Omitted = 0, 0
@@ -169,6 +194,15 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 		}
 		q.Attempts = append(q.Attempts, a)
 		result, runErr = r.Turns.Run(run, prepared)
+		var blocked *admission.Blocked
+		if errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 {
+			a.Admission = &admission.Settlement{Assessment: blocked.Assessment.Normalize(r.Now()), At: r.Now()}
+			q.Attempts[len(q.Attempts)-1] = a
+			return result, runErr, nil
+		}
+		if blocked != nil {
+			runErr = fmt.Errorf("admission returned with captured execution evidence: %s", runErr)
+		}
 		if result.StartedAt.IsZero() {
 			result.StartedAt = a.At
 		}
@@ -221,6 +255,9 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 				a.Failure = runErr.Error()
 			}
 		}
+		unstarted := result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 && !hadSession
+		a.ResumeRejected = unstarted && path == "resume" && errors.Is(runErr, coreadapter.ErrResumeUnavailable)
+		a.Retry = &decision
 		q.Attempts[len(q.Attempts)-1] = a
 		if err := r.Store.RecordAttempt(context.WithoutCancel(ctx), q.Request.Workstream, q.Request.AgentID, q.Request.TurnID, q.Claim.Token, a); err != nil {
 			return result, runErr, err
@@ -233,8 +270,7 @@ func (r Runner) execute(ctx context.Context, t trace.Thread, q *trace.QueuedTurn
 		if run.Err() != nil {
 			break
 		}
-		unstarted := result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 && !hadSession
-		if unstarted && path == "resume" && errors.Is(runErr, coreadapter.ErrResumeUnavailable) {
+		if a.ResumeRejected {
 			forceReplay, reason, retry = true, trace.ResumeRejectedReason, ""
 			continue
 		}

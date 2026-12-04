@@ -205,10 +205,10 @@ func unpinnedProjectSpecDraftFixture(t *testing.T) (*journey.CrossRepoRatifyFixt
 	}})
 	fixturekit.Must(t, err)
 	fixturekit.Must(t, wt.CreateThread(ctx, trace.Agent{Header: trace.Header{Schema: "osmia.trace.agent", Version: trace.Version, ID: intake.ArchitectAgent, Revision: 1, Project: wt.Project(), Workstream: host, At: f.S.Now(), Actor: lifecycle.ProjectSpecDraftActor, Cause: "project-spec-draft"}, Role: intake.ArchitectRole, ThreadID: intake.ArchitectThread}))
-	fixturekit.Must(t, f.S.Lifecycle().EnqueueProjectSpecDraft(ctx, wt, g, host, []trace.CrossRepoMember{
-		{Workstream: f.Stream1, Project: mustRepo(t, f.S, f.Project)},
-		{Workstream: f.Stream2, Project: mustRepo(t, f.S, f.Project2)},
-	}, lifecycle.ProjectSpecDraftInput{Turn: "project-spec-draft-1"}))
+	profile, _, err := f.S.Lifecycle().RoleExecution(f.S.Current(), intake.ArchitectRole)
+	fixturekit.Must(t, err)
+	_, err = wt.EnqueueTurn(ctx, trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_project-spec-draft-1", Revision: 1, Project: wt.Project(), Workstream: host, At: f.S.Now(), Actor: lifecycle.ProjectSpecDraftActor, Cause: "project-spec-draft", Depth: 1}, AgentID: intake.ArchitectAgent, ThreadID: intake.ArchitectThread, TurnID: "project-spec-draft-1", Profile: profile, SystemPrompt: lifecycle.ProjectSpecDraftSystemPrompt(), Prompt: "Draft the shared workgroup specification."})
+	fixturekit.Must(t, err)
 	fixturekit.Must(t, wt.Close())
 	return f, id, g
 }
@@ -398,8 +398,12 @@ func TestProjectSpecContractGuardPinsMidRedraftEdits(t *testing.T) {
 			s2 := strings.Replace(intakefixture.CrossSpec1, "chunk's offset.", "chunk's byte offset.", 1)
 			s3 := strings.Replace(intakefixture.CrossSpec1, "chunk's offset.", "chunk's persisted byte offset.", 1)
 			reviseRefreshMember(t, f, f.Stream1, plan.SpecDocument, s2)
-			var calls atomic.Int32
+			var calls, freshCalls atomic.Int32
 			scriptGuardDraft(t, f, "project-spec-draft-3", 2, s2, &calls, intakefixture.CrossPlan1)
+			early := interruption == "requested" || interruption == "staged"
+			if early {
+				scriptGuardDraft(t, f, "project-spec-draft-4", 2, s3, &freshCalls, intakefixture.CrossPlan1+"\n")
+			}
 			stop := errors.New("redraft interrupted")
 			injected := false
 			f.S.Boundary = func(step string) error {
@@ -446,6 +450,14 @@ func TestProjectSpecContractGuardPinsMidRedraftEdits(t *testing.T) {
 			packet, err := f.C.Packet(context.Background(), f.Stream1)
 			fixturekit.Must(t, err)
 			slice, _ := trace.SliceFor(*packet.ProjectSpec, f.Stream1)
+			if early {
+				if packet.ProjectSpecRevision != old.Revision+1 || slice.Spec != s3 || slice.Plan != intakefixture.CrossPlan1+"\n" || calls.Load() != 0 || freshCalls.Load() != 1 {
+					t.Fatalf("obsolete input ran or the current input was lost: rev=%d stale=%d current=%d slice=%+v", packet.ProjectSpecRevision, calls.Load(), freshCalls.Load(), slice)
+				}
+				runRefresh(t, f)
+				assertGuardRatifiable(t, f, id, 2, old.Revision+1)
+				return
+			}
 			if packet.ProjectSpecRevision != old.Revision+1 || slice.Spec != s2 || slice.Plan != intakefixture.CrossPlan1 || calls.Load() != 1 {
 				t.Fatalf("redraft attached unseen text or duplicated: rev=%d calls=%d slice=%+v", packet.ProjectSpecRevision, calls.Load(), slice)
 			}

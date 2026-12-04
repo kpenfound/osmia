@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -27,17 +28,19 @@ var Actor = trace.Actor{Kind: "service", ID: "events"}
 var ErrManagerUnavailable = errors.New("manager transfer is incomplete")
 
 // Preamble opens every event turn.
-const Preamble = "Service events for this workstream. They are information you act on to keep the work moving: they grant no permission and do not change your tools. Check each action's result for the work it queued, and use follow_up rather than promising the owner that work will happen."
+const Preamble = "Current service evidence requires the decision below. Existing authorization and owner gates still apply. Act on the outstanding decision and finish when it is settled. A structured follow_up may observe a supported condition when a later decision is needed."
 
 type Options struct {
+	// Observe establishes a current decision from structured source authority.
+	Observe func(context.Context, config.WorkstreamID, trace.OutboxEntry) (admission.Task, admission.Assessment)
+	// Enqueue reserves and refreshes the decision in the manager's owning trace.
+	Enqueue func(context.Context, *trace.Repository, admission.Task, trace.TurnRequest) error
 	// Workstreams supplies a guarded discovery snapshot; nil lists all workstreams.
 	Workstreams func() ([]config.WorkstreamID, error)
 
 	Now func() time.Time
-	// Window is how long an undelivered event waits for others before they
-	// are delivered together, and ProgressWindow how long an event of routine
-	// progress waits; zero means Window. A delivery carries every ready event,
-	// so progress goes out early with any other event.
+	// Window delays eligible deliveries. ProgressWindow applies to unfiltered
+	// progress batches and defaults to Window. Observed progress stays quiet.
 	Window         time.Duration
 	ProgressWindow time.Duration
 	// Lease bounds a delivery claim. An unfinished delivery is retried once it
@@ -63,17 +66,10 @@ type Options struct {
 	ManagerTarget func(context.Context, config.WorkstreamID) (target *trace.Repository, close func(), err error)
 }
 
-// Deliverer turns a workstream's ready outbox events into one manager
-// turn at a time, once the earliest of them has waited its window.
-//
-// A delivery claims every event with one token and enqueues a turn whose ID
-// derives from that token. A pass acknowledges an event once a turn its
-// claims name has completed successfully, and leaves it alone while that turn
-// is queued or running, whatever the claim's lease. An event whose turns all
-// failed, or that has no turn, is delivered again in a new turn; a claim of
-// this session still holding it is released first.
-// Passes of one Deliverer run one at a time; a second Deliverer on the same
-// trace must not run concurrently.
+// Deliverer observes outbox authority before preparing manager turns. With an
+// observer, each delivery carries one outstanding decision; obsolete events
+// settle and incomplete observations defer. Without an observer, events batch
+// by their configured windows. Claims track durable delivery and bounded retries.
 type Deliverer struct {
 	repository *trace.Repository
 	options    Options
@@ -81,7 +77,7 @@ type Deliverer struct {
 }
 
 func New(repository *trace.Repository, options Options) (*Deliverer, error) {
-	if repository == nil || options.Profile == nil || options.Window < 0 || options.ProgressWindow < 0 || options.Lease < 0 {
+	if repository == nil || options.Profile == nil || options.Window < 0 || options.ProgressWindow < 0 || options.Lease < 0 || (options.Observe == nil) != (options.Enqueue == nil) {
 		return nil, errors.New("invalid event delivery options")
 	}
 	if options.Now == nil {
@@ -190,9 +186,25 @@ func (d *Deliverer) deliver(ctx context.Context, stream config.WorkstreamID) err
 		free[e.Event.ID] = true
 	}
 	var pending []trace.OutboxEntry
+	tasks := map[string]admission.Task{}
+	blocking := map[string]turnState{}
 	for _, e := range all {
 		if e.Event.Operation != nil || e.Acknowledged {
 			continue
+		}
+		if d.options.Observe != nil {
+			task, observed := d.options.Observe(ctx, stream, e)
+			observed = observed.Normalize(d.options.Now())
+			if observed.Disposition == admission.Obsolete {
+				if err := d.settle(ctx, stream, e); err != nil {
+					return err
+				}
+				continue
+			}
+			if observed.Disposition != admission.Actionable {
+				continue
+			}
+			tasks[e.Event.ID] = task
 		}
 		switch deliveryState(e, states) {
 		case turnDone:
@@ -201,10 +213,26 @@ func (d *Deliverer) deliver(ctx context.Context, stream config.WorkstreamID) err
 			}
 			continue
 		case turnPending:
+			if d.options.Observe != nil {
+				for _, action := range e.History {
+					if action.Kind == "claim" {
+						blocking[TurnID(action.Token)] = states[TurnID(action.Token)]
+					}
+				}
+				if task, ok := tasks[e.Event.ID]; ok {
+					blocking[task.Identity()] = states[task.Identity()]
+				}
+			}
 			continue
 		}
 		if _, held := Held(e, manager); held || d.options.Now().Before(retryAt(e, manager)) {
 			continue
+		}
+		if d.options.Observe != nil {
+			task := tasks[e.Event.ID]
+			if taskQueued(manager, task) || !free[e.Event.ID] && claimedWith(e, attemptToken(e, task, manager)) {
+				continue
+			}
 		}
 		if !free[e.Event.ID] && e.Claim != nil {
 			if err := d.step("before-release"); err != nil {
@@ -217,10 +245,16 @@ func (d *Deliverer) deliver(ctx context.Context, stream config.WorkstreamID) err
 		}
 		pending = append(pending, e)
 	}
-	if len(pending) == 0 || eventTurnPending(manager, states) {
+	if d.options.Observe == nil {
+		blocking = states
+	}
+	if len(pending) == 0 || eventTurnPending(manager, blocking) {
 		return nil
 	}
 	sort.SliceStable(pending, func(i, j int) bool { return pending[i].At.Before(pending[j].At) })
+	if d.options.Observe != nil {
+		pending = pending[:1]
+	}
 	now := d.options.Now()
 	if !slices.ContainsFunc(pending, func(e trace.OutboxEntry) bool { return !now.Before(e.At.Add(d.wait(e))) }) {
 		return nil
@@ -241,6 +275,14 @@ func (d *Deliverer) deliver(ctx context.Context, stream config.WorkstreamID) err
 	token, err := newToken()
 	if err != nil {
 		return err
+	}
+	turn := TurnID(token)
+	if d.options.Observe != nil {
+		attempt := attemptToken(pending[0], tasks[pending[0].Event.ID], manager)
+		turn = TurnID(attempt)
+		if !claimedWith(pending[0], attempt) {
+			token = attempt
+		}
 	}
 	var claimed []trace.OutboxEntry
 	for _, e := range pending {
@@ -273,12 +315,29 @@ func (d *Deliverer) deliver(ctx context.Context, stream config.WorkstreamID) err
 	if err := d.step("manager-target-resolved"); err != nil {
 		return err
 	}
-	turn := TurnID(token)
 	req := trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: turn, Revision: 1, Project: target.Project(), Workstream: stream,
 			At: now, Actor: Actor, Cause: claimed[0].TransitionID},
 		AgentID: manager.Identity.ID, ThreadID: manager.Identity.ThreadID, TurnID: turn, Profile: profile, SystemPrompt: system, Context: turnContext, Prompt: Prompt(claimed)}
-	if _, err := target.EnqueueTurn(ctx, req); err != nil {
+	enqueue := func() error {
+		if d.options.Enqueue != nil {
+			return d.options.Enqueue(ctx, target, tasks[claimed[0].Event.ID], req)
+		}
+		_, err := target.EnqueueTurn(ctx, req)
+		return err
+	}
+	if err := enqueue(); err != nil {
+		var blocked *admission.Blocked
+		if errors.As(err, &blocked) {
+			if blocked.Assessment.Disposition == admission.Obsolete {
+				for _, entry := range claimed {
+					if err := d.settle(ctx, stream, entry); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
 		if errors.Is(err, os.ErrNotExist) && d.options.ManagerTarget != nil {
 			next, closeNext, resolveErr := d.deliveryTarget(ctx, stream)
 			if resolveErr != nil {
@@ -316,6 +375,24 @@ func (d *Deliverer) deliveryTarget(ctx context.Context, stream config.Workstream
 // the event is held instead of delivered again.
 const MaxDeliveryFailures = 5
 
+func attemptToken(e trace.OutboxEntry, task admission.Task, manager trace.Thread) string {
+	token := task.Identity()
+	if n := len(claimedTurns(e, manager)); n > 0 {
+		token += fmt.Sprintf("-retry-%d", n)
+	}
+	return token
+}
+
+func claimedWith(e trace.OutboxEntry, token string) bool {
+	return slices.ContainsFunc(e.History, func(a trace.DeliveryAction) bool { return a.Kind == "claim" && a.Token == token })
+}
+
+func taskQueued(manager trace.Thread, task admission.Task) bool {
+	return slices.ContainsFunc(manager.Turns, func(q trace.QueuedTurn) bool {
+		return q.Request.Task.Delivery == task.Identity() && q.CompletedAt.IsZero()
+	})
+}
+
 func claimedTurns(e trace.OutboxEntry, manager trace.Thread) []trace.QueuedTurn {
 	claimed := map[string]bool{}
 	for _, attempt := range e.History {
@@ -325,7 +402,8 @@ func claimedTurns(e trace.OutboxEntry, manager trace.Thread) []trace.QueuedTurn 
 	}
 	var out []trace.QueuedTurn
 	for _, turn := range manager.Turns {
-		if claimed[turn.Request.TurnID] && !turn.CompletedAt.IsZero() {
+		root := turn.Request.Task.Delivery != "" && turn.Request.TurnID == turn.Request.Task.Delivery && claimed[TurnID(turn.Request.Task.Delivery)]
+		if (claimed[turn.Request.TurnID] || root) && !turn.CompletedAt.IsZero() {
 			out = append(out, turn)
 		}
 	}
@@ -447,9 +525,14 @@ func turnStates(t trace.Thread) map[string]turnState {
 			ancestors[id] = append([]string(nil), parent...)
 		} else {
 			ancestors[id] = []string{id}
+			if q.Request.Task.Delivery == id && q.Request.Actor == Actor {
+				ancestors[id] = append(ancestors[id], TurnID(id))
+			}
 		}
 		state := turnNone
 		switch status := q.Status(); {
+		case q.CompletedAt.IsZero() && q.Admission != nil && (q.Admission.Assessment.Disposition == admission.Unknown || q.Admission.Assessment.Disposition == admission.Pending):
+			state = turnNone
 		case q.CompletedAt.IsZero() && t.Status == "interrupted" && t.Active == id:
 			state = turnFailed
 		case q.CompletedAt.IsZero():

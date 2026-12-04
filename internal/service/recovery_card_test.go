@@ -83,9 +83,18 @@ func TestAStallNeitherJevNorTheManagerClearedOpensOneRecoveryCard(t *testing.T) 
 	w := f.watch("45m")
 
 	f.clock.QuietFor(46 * time.Minute)
-	for _, x := range f.pass(t, w) {
-		if _, err := f.s.RouteExit(ctx, x); err != nil {
-			t.Fatal(err)
+	if raised := f.pass(t, w); len(raised) != 0 {
+		t.Fatalf("first unexplained scan raised %d exits", len(raised))
+	}
+	confirmed := f.pass(t, w)
+	if len(confirmed) != 2 {
+		t.Fatalf("second matching scan raised %d exits, want a unit and a workstream stall", len(confirmed))
+	}
+	for _, x := range confirmed {
+		result, err := f.s.RouteExit(ctx, x)
+		fixturekit.Must(t, err)
+		if !result.Committed {
+			t.Fatalf("the confirmed stall of %s was not committed: %+v", x.Subject, result)
 		}
 	}
 	if got := recoveryEntriesOf(t, f.s, f.repo, fixturekit.Stream); len(got) != 0 {
@@ -157,9 +166,18 @@ func TestARecoveryCardIsNotOpenedWithTheWatchdogOff(t *testing.T) {
 	f := newStallFixture(t, "", nil)
 	w := f.watch("45m")
 	f.clock.QuietFor(46 * time.Minute)
-	for _, x := range f.pass(t, w) {
-		if _, err := f.s.RouteExit(ctx, x); err != nil {
-			t.Fatal(err)
+	if raised := f.pass(t, w); len(raised) != 0 {
+		t.Fatalf("first unexplained scan raised %d exits", len(raised))
+	}
+	confirmed := f.pass(t, w)
+	if len(confirmed) != 2 {
+		t.Fatalf("second matching scan raised %d exits, want a unit and a workstream stall", len(confirmed))
+	}
+	for _, x := range confirmed {
+		result, err := f.s.RouteExit(ctx, x)
+		fixturekit.Must(t, err)
+		if !result.Committed {
+			t.Fatalf("the confirmed stall of %s was not committed: %+v", x.Subject, result)
 		}
 	}
 	f.clock.QuietFor(3 * time.Hour)

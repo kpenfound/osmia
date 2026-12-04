@@ -3,11 +3,13 @@ package executionjourney
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/service"
@@ -56,6 +58,46 @@ func prepareQuestionReview(t *testing.T, f *journey.ShedFixture, repo *trace.Rep
 	return func() { journey.CompleteClaimedTurn(t, f, repo, stream, agent, q, result.Outcome) }
 }
 
+func deferAnswer(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, stream config.WorkstreamID, agent string) {
+	t.Helper()
+	err := f.S.Answers(f.S.Current(), repo).Pass(context.Background())
+	var blocked *admission.Blocked
+	if !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Unknown {
+		t.Fatalf("an answer whose asking turn is still running was not deferred: %v", err)
+	}
+	th, err := repo.Thread(stream, agent)
+	fixturekit.Must(t, err)
+	if len(th.Turns) != 1 || len(th.Turns[0].Attempts) != 0 {
+		t.Fatalf("the deferred answer reached the thread: %+v", th.Turns)
+	}
+}
+
+func deliverAnswer(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, stream config.WorkstreamID, agent string) {
+	t.Helper()
+	for range 2 {
+		fixturekit.Must(t, f.S.Answers(f.S.Current(), repo).Pass(context.Background()))
+	}
+	th, err := repo.Thread(stream, agent)
+	fixturekit.Must(t, err)
+	if len(th.Turns) != 2 || th.Turns[1].Request.TurnID != questions.TurnID("1") || th.Turns[1].Request.Task != th.Turns[0].Request.Task {
+		t.Fatalf("the answer did not join its asking turn's delivery once: %+v", th.Turns)
+	}
+}
+
+func queueLaterReview(t *testing.T, f *journey.ShedFixture, repo *trace.Repository, after trace.QueuedTurn, turn string) trace.TurnRequest {
+	t.Helper()
+	req := after.Request
+	req.ID, req.TurnID, req.At = "request_"+turn, turn, f.Clock.Now()
+	req.Cause, req.ParentTurn = after.Response.ID, after.Request.TurnID
+	original, err := repo.TaskDelivery(req.Task)
+	fixturekit.Must(t, err)
+	_, err = repo.ReserveTaskDelivery(context.Background(), original.Task, original.Assessment, req)
+	fixturekit.Must(t, err)
+	_, err = repo.EnqueueTurn(context.Background(), req)
+	fixturekit.Must(t, err)
+	return req
+}
+
 func TestReviewerQuestionAnswerBeforeWaiting(t *testing.T) {
 	t.Parallel()
 	f, stream, repo := journey.NewReviewFixture(t, "answer-before-wait")
@@ -63,8 +105,10 @@ func TestReviewerQuestionAnswerBeforeWaiting(t *testing.T) {
 	ctx := context.Background()
 	fixturekit.Must(t, r.Pass(ctx))
 	complete := prepareQuestionReview(t, f, repo, stream, true, nil)
-	journey.ManagerAnswers(t, f, repo, stream, "1", "Use the recorded checks.", "spec#1")
+	journey.ManagerRecordsAnswer(t, f, repo, stream, "1", "Use the recorded checks.", "spec#1")
+	deferAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
 	complete()
+	deliverAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
 	verdict := service.UnitVerdict{Decision: "satisfactory", Summary: fixturekit.ReviewSummary}
 	prepareQuestionReview(t, f, repo, stream, false, &verdict)()
 	for range 4 {
@@ -112,16 +156,24 @@ func TestReviewerQuestionInterleavings(t *testing.T) {
 				fixturekit.Must(t, r.Pass(ctx))
 				complete := prepareQuestionReview(t, f, repo, stream, true, nil)
 				verdict := service.UnitVerdict{Decision: "satisfactory", Summary: fixturekit.ReviewSummary}
+				completed, answered := false, false
 				for _, event := range order {
 					switch event {
 					case 'C':
 						complete()
+						completed = true
 					case 'D':
-						journey.ManagerAnswers(t, f, repo, stream, "1", "Use recorded checks.", "spec#1")
+						journey.ManagerRecordsAnswer(t, f, repo, stream, "1", "Use recorded checks.", "spec#1")
+						if answered = true; !completed {
+							deferAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
+						}
 					case 'W':
 						fixturekit.Must(t, r.Pass(ctx))
 					case 'V':
 						prepareQuestionReview(t, f, repo, stream, false, &verdict)()
+					}
+					if completed && answered && (event == 'C' || event == 'D') {
+						deliverAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
 					}
 
 					if restart && strings.Contains(order[:strings.IndexRune(order, event)+1], "C") {
@@ -186,10 +238,9 @@ func TestReviewerQuestionLaterVerdictReconcilesAfterRestart(t *testing.T) {
 			prepareQuestionReview(t, f, repo, stream, false, nil)()
 			th, err := repo.Thread(stream, intake.ReviewerAgent("resume"))
 			fixturekit.Must(t, err)
-			req := th.Turns[0].Request
-			req.ID, req.TurnID, req.At = "request_review-following", "review-following", f.Clock.Now()
-			_, err = repo.EnqueueTurn(ctx, req)
-			fixturekit.Must(t, err)
+			following := th.Turns[1]
+			following.Request.Prompt = th.Turns[0].Request.Prompt
+			req := queueLaterReview(t, f, repo, following, "review-following")
 			v := service.UnitVerdict{Decision: "satisfactory", Summary: fixturekit.ReviewSummary}
 			if decision != "satisfactory" {
 				v.Decision = "material_findings"
@@ -300,7 +351,11 @@ func TestMasonQuestionDoneWhileWaiting(t *testing.T) {
 					t.Fatal("done accepted undelivered answer")
 				}
 			}
-			fixturekit.Must(t, f.S.Answers(f.S.Cfg, repo).Pass(ctx))
+			if tc.early {
+				deferAnswer(t, f, repo, stream, agent)
+			} else {
+				deliverAnswer(t, f, repo, stream, agent)
+			}
 			if !tc.early {
 				out, err = reports.Tool(repo, scope).Handle(ctx, json.RawMessage(`{"outcome":"Built and verified.","headline":"Work is complete","happened":"Built and verified the requested behavior."}`))
 				fixturekit.Must(t, err)
@@ -310,6 +365,7 @@ func TestMasonQuestionDoneWhileWaiting(t *testing.T) {
 			}
 			if tc.early {
 				journey.CompleteClaimedTurn(t, f, repo, stream, agent, q, &coreadapter.Outcome{Status: questions.Waiting})
+				deliverAnswer(t, f, repo, stream, agent)
 			}
 			if tc.late {
 				journey.CaptureTurn(t, f, repo, stream, agent, nil)
@@ -525,8 +581,10 @@ func TestReviewerEarlyAnswerWithoutVerdictQueuesFreshReview(t *testing.T) {
 	ctx := context.Background()
 	fixturekit.Must(t, r.Pass(ctx))
 	finish := prepareQuestionReview(t, f, repo, stream, true, nil)
-	journey.ManagerAnswers(t, f, repo, stream, "1", "Use recorded checks.", "spec#1")
+	journey.ManagerRecordsAnswer(t, f, repo, stream, "1", "Use recorded checks.", "spec#1")
+	deferAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
 	finish()
+	deliverAnswer(t, f, repo, stream, intake.ReviewerAgent("resume"))
 	prepareQuestionReview(t, f, repo, stream, false, nil)()
 	for range 4 {
 		fixturekit.Must(t, r.Pass(ctx))
@@ -566,10 +624,7 @@ func TestReviewerQuestionPendingAnswerHoldsLaterVerdict(t *testing.T) {
 	fixturekit.Must(t, r.Pass(ctx))
 	th, err := repo.Thread(stream, intake.ReviewerAgent("resume"))
 	fixturekit.Must(t, err)
-	req := th.Turns[0].Request
-	req.ID, req.TurnID, req.At = "request_later-verdict", "later-verdict", f.Clock.Now()
-	_, err = repo.EnqueueTurn(ctx, req)
-	fixturekit.Must(t, err)
+	queueLaterReview(t, f, repo, th.Turns[0], "later-verdict")
 	v := service.UnitVerdict{Decision: "satisfactory", Summary: fixturekit.ReviewSummary}
 	prepareQuestionReview(t, f, repo, stream, false, &v)()
 	for _, answered := range []bool{false, true} {

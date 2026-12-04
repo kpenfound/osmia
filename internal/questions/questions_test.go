@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/questions"
@@ -1019,12 +1020,54 @@ func TestOnlyADriftMasonGetsDriftTools(t *testing.T) {
 		agent string
 		scope coreadapter.Scope
 	}{
-		"a unit reviewer":    {"reviewer1", f.turn(t, "reviewer1", "reviewer", "review1")},
-		"a unit mason":       {"mason1", f.turn(t, "mason1", "mason", "build1")},
-		"the manager": {"manager", f.turn(t, "manager", trace.Manager, "manager1")},
+		"a unit reviewer": {"reviewer1", f.turn(t, "reviewer1", "reviewer", "review1")},
+		"a unit mason":    {"mason1", f.turn(t, "mason1", "mason", "build1")},
+		"the manager":     {"manager", f.turn(t, "manager", trace.Manager, "manager1")},
 	} {
 		if _, err := questions.DriftTools(f.repo, scope.agent, scope.scope, time.Now, driftMove); err == nil {
 			t.Fatalf("%s got drift tools", name)
 		}
+	}
+}
+
+func TestAnswerAdmissionDefersOnlyTheIneligibleQuestion(t *testing.T) {
+	a := askedQuestions(t)
+	ctx := context.Background()
+	call(t, a.manager["answer"], `{"question":"1","text":"Use files.","citations":["spec#1"]}`)
+	call(t, a.manager["answer"], `{"question":"2","text":"Use the existing format.","citations":["spec#1"]}`)
+	d := a.deliverer(map[string]int{})
+	d.Enqueue = func(ctx context.Context, req trace.TurnRequest) (trace.QueuedTurn, error) {
+		if req.TurnID == "answer_1" {
+			return trace.QueuedTurn{}, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: "original task authority is unavailable"}}
+		}
+		return a.repo.EnqueueTurn(ctx, req)
+	}
+	for range 2 {
+		var blocked *admission.Blocked
+		if err := d.Pass(ctx); !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Unknown {
+			t.Fatalf("missing recoverable diagnostic: %v", err)
+		}
+	}
+	first, err := a.repo.Thread(stream, "mason1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := a.repo.Thread(stream, "reviewer1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Turns) != 1 || len(later.Turns) != 2 || later.Turns[1].Request.TurnID != "answer_2" {
+		t.Fatalf("unknown question obstructed later valid delivery: first %+v later %+v", first, later)
+	}
+	d.Enqueue = nil
+	if err := d.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, err = a.repo.Thread(stream, "mason1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Turns) != 2 || first.Turns[1].Request.TurnID != "answer_1" {
+		t.Fatalf("eligible answer did not recover: %+v", first)
 	}
 }

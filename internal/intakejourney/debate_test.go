@@ -494,8 +494,7 @@ func TestReplyRecordedBeforeAStopIsNotRecordedAgain(t *testing.T) {
 			second := first.Request
 			second.TurnID = intake.ReplyTurnID(1, 2)
 			second.ID, second.At = "request_"+second.TurnID, f.Clock.Now()
-			_, err = repo.EnqueueTurn(ctx, second)
-			fixturekit.Must(t, err)
+			second = enqueueRetry(t, f, repo, first, second)
 			directory := filepath.Join(cfg.Root.String(), "architect", string(f.Project), string(stream), second.TurnID)
 			claimed, err := repo.ClaimTurn(ctx, stream, intake.ArchitectAgent, "earlier-session", filepath.Join(directory, "session"), f.Clock.Now())
 			fixturekit.Must(t, err)

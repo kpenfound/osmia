@@ -16,6 +16,9 @@ import (
 
 func (s *Service) lifecycle() *lifecycle.Controller {
 	return lifecycle.New(lifecycle.Dependencies{
+		EnqueueWorkgroup:          s.enqueueWorkflowTask,
+		RecoverWorkgroup:          s.recoverContinuation,
+		EnqueueDrift:              s.enqueueDrift,
 		PollTask:                  s.pollTask,
 		PollCursor:                pollCursor,
 		ObserveSharedConversation: s.observeSharedConversation,

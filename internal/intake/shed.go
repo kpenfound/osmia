@@ -842,7 +842,7 @@ func (d *Debate) Inspect(_ context.Context, op coreadapter.Operation) (coreadapt
 		if len(turns) == 0 {
 			continue
 		}
-		if last := turns[len(turns)-1]; last.Claim != nil && last.Response == nil && t.Status != "interrupted" {
+		if last := turns[len(turns)-1]; runningClaim(last) && t.Status != "interrupted" {
 			return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "committee turn " + last.Request.TurnID + " is running"}, nil
 		}
 	}
@@ -865,12 +865,14 @@ var ErrNoCommittee = errors.New("this service has no agent runner for the commit
 // waiting-<n>, the operation ends waiting, and the controller requests the
 // round again once the answers are queued. Abandoning the workstream cancels
 // the running turns and fails a round that has no record; a round whose files
-// are committed is heard all the same. Storage errors and a missing committee
+// are committed is heard all the same. A round whose planning task is obsolete,
+// such as one of a finished workstream, settles as failed without a further
+// model call. Storage errors and a missing committee
 // runner leave the operation pending for another attempt, which finds the
 // turns that already ended in the threads, as does a pause covering the
 // workstream: a member's turn a hard pause stopped is continued within its
 // attempt once the pause is lifted.
-func (d *Debate) Apply(ctx context.Context, op coreadapter.Operation) (coreadapter.OperationResult, error) {
+func (d *Debate) Apply(ctx context.Context, op coreadapter.Operation) (result coreadapter.OperationResult, err error) {
 	in, err := DecodeRound(op)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
@@ -889,6 +891,9 @@ func (d *Debate) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 	if !cfg.HasProject() || cfg.Project.ID != d.Repository.Project() {
 		return coreadapter.OperationResult{}, errors.New("the project is not active")
 	}
+	defer settleObsoletePlanning(d.Repository, stream, ShedSubject, fmt.Sprintf("round-%d", in.Round), func(reason string) (coreadapter.OperationResult, error) {
+		return d.Terminal(ctx, op.ID, stream, in, "failed", fmt.Sprintf("round %d failed: %s", in.Round, reason))
+	}, &result, &err)
 	members, err := d.Committee(stream)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
@@ -908,7 +913,7 @@ func (d *Debate) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 		}()
 	}
 	wg.Wait()
-	if err := errors.Join(failures...); err != nil {
+	if err := joinPlanningFailures(failures); err != nil {
 		return coreadapter.OperationResult{}, err
 	}
 	return d.Hear(ctx, op, stream, in, members, records, waiting)
@@ -984,7 +989,7 @@ func (d *Debate) Member(ctx, running context.Context, cfg *config.Config, stream
 			pending = &turns[i]
 		}
 		switch {
-		case pending != nil && pending.Claim != nil && pending.Response == nil:
+		case pending != nil && runningClaim(*pending):
 			if t.Status != "interrupted" {
 				return empty, "", errors.New("committee turn " + pending.Request.TurnID + " is still running")
 			}
@@ -1046,6 +1051,8 @@ func (d *Debate) Member(ctx, running context.Context, cfg *config.Config, stream
 			if err := d.Enqueue(ctx, cfg, stream, in, member, tries+1, operation, asked); err != nil {
 				return empty, "", err
 			}
+		case suppressedPlanning(last) != nil:
+			return empty, "", suppressedPlanning(last)
 		default:
 			record, err := d.Contributed(stream, in.MemberChain(t, asked)[last.Request.TurnID], empty)
 			if err != nil {
@@ -1133,7 +1140,7 @@ func (d *Debate) Enqueue(ctx context.Context, cfg *config.Config, stream config.
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: d.Repository.Project(), Workstream: stream, At: d.S.Now(), Actor: ShedActor, Cause: operation, Depth: 1},
 		AgentID: member, ThreadID: t.Identity.ThreadID, TurnID: turn, Profile: profile, SystemPrompt: systemPrompt + perspective, Prompt: prompt}
-	_, err = d.Repository.EnqueueTurn(ctx, req)
+	_, err = enqueuePlanning(ctx, d.S.EnqueuePlanning, d.Repository, req)
 	return err
 }
 

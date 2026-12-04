@@ -51,12 +51,19 @@ func (f *crossRepoStall) watch() stallWatch {
 func (f *crossRepoStall) pass(t *testing.T) []router.Exit {
 	t.Helper()
 	f.log.reset()
+	f.clock.Advance(time.Nanosecond)
 	fixturekit.Must(t, f.watch().Pass(context.Background()))
 	var out []router.Exit
 	for _, x := range f.log.occurrences() {
 		out = append(out, x)
 	}
 	return out
+}
+
+func (f *crossRepoStall) confirm(t *testing.T) []router.Exit {
+	t.Helper()
+	f.pass(t)
+	return f.pass(t)
 }
 
 func streamStalls(exits []router.Exit, ws config.WorkstreamID) []router.Exit {
@@ -104,7 +111,7 @@ func TestAnUnapprovedWorkgroupExplainsAMemberOnlyWhileTheOwnerIsAsked(t *testing
 		t.Fatalf("a member sketched for 44 minutes raised %+v", got)
 	}
 	f.clock.QuietFor(46 * time.Minute)
-	if got := streamStalls(f.pass(t), fixturekit.Stream); len(got) != 1 {
+	if got := streamStalls(f.confirm(t), fixturekit.Stream); len(got) != 1 {
 		t.Fatalf("a member sketched for 46 minutes with no card raised %d stalls, want 1", len(got))
 	}
 
@@ -112,7 +119,7 @@ func TestAnUnapprovedWorkgroupExplainsAMemberOnlyWhileTheOwnerIsAsked(t *testing
 	if asked() {
 		t.Fatal("the owner is asked for the approval while one member has no ratification card")
 	}
-	if got := streamStalls(f.pass(t), fixturekit.Stream); len(got) != 1 {
+	if got := streamStalls(f.confirm(t), fixturekit.Stream); len(got) != 1 {
 		t.Fatalf("a member without a card raised %d stalls while another member's card is open, want 1", len(got))
 	}
 
@@ -152,11 +159,11 @@ func TestACrossRepoWorkgroupChangeStallsOnItsLeader(t *testing.T) {
 	subject := lifecycle.WorkgroupChangeDocument("c1")
 
 	f.clock.QuietFor(44 * time.Minute)
-	if got := changeStalls(f.pass(t), subject); len(got) != 0 {
+	if got := changeStalls(f.confirm(t), subject); len(got) != 0 {
 		t.Fatalf("a change drafted for 44 minutes raised %+v", got)
 	}
 	f.clock.QuietFor(46 * time.Minute)
-	got := changeStalls(f.pass(t), subject)
+	got := changeStalls(f.confirm(t), subject)
 	if len(got) != 1 || got[0].Workstream != fixturekit.Stream || got[0].Repo != f.repo || got[0].Trigger != intake.TriggerStalled || len(got[0].Targets) != 1 {
 		t.Fatalf("a change drafted for 46 minutes raised %+v", got)
 	}
@@ -181,6 +188,7 @@ func TestACrossRepoWorkgroupChangeStallsOnItsLeader(t *testing.T) {
 	other := f.watch()
 	other.repository = f.other
 	f.log.reset()
+	f.clock.Advance(time.Nanosecond)
 	fixturekit.Must(t, other.Pass(ctx))
 	for _, x := range f.log.occurrences() {
 		if x.Subject == subject {
@@ -220,11 +228,11 @@ func TestACrossRepoAmendmentRequestStallsOnItsLeader(t *testing.T) {
 	fixturekit.Must(t, err)
 	subject := lifecycle.WorkgroupChangeDocument("contract-1")
 	f.clock.QuietFor(44 * time.Minute)
-	if got := changeStalls(f.pass(t), subject); len(got) != 0 {
+	if got := changeStalls(f.confirm(t), subject); len(got) != 0 {
 		t.Fatalf("a request filed 44 minutes ago raised %+v", got)
 	}
 	f.clock.QuietFor(46 * time.Minute)
-	got := changeStalls(f.pass(t), subject)
+	got := changeStalls(f.confirm(t), subject)
 	if len(got) != 1 || got[0].Workstream != fixturekit.Stream || got[0].Evidence.Facts["state"] != "requested" {
 		t.Fatalf("a request filed 46 minutes ago raised %+v", got)
 	}

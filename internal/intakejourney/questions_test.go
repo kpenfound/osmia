@@ -106,16 +106,10 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 			close(escalated)
 			return result(req, "session-manager", "Escalated"), nil
 		case strings.Contains(req.Prompt, "Question 1 is open, asked by the mason: Where does state live?"):
-			if !strings.Contains(req.Prompt, "Question 2 is open, asked by the reviewer: Is the log format fixed?") {
-				problem("questions were not delivered together:\n%s", req.Prompt)
-			}
 			firstDeliveries++
 			if firstDeliveries > 1 {
-
-				defer mu.Unlock()
-				if err := use(ctx, tools, "manager-redelivered", "answer", map[string]any{"question": "1", "text": "In files under the root.", "citations": []string{"charter#1"}}); err != nil {
-					return nil, err
-				}
+				problem("answered question was delivered again:\n%s", req.Prompt)
+				mu.Unlock()
 				return result(req, "session-manager", "Already answered"), nil
 			}
 			for _, call := range []struct {
@@ -139,6 +133,9 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 			close(answered)
 			<-ctx.Done()
 			return nil, ctx.Err()
+		case strings.Contains(req.Prompt, "Question 2 is open, asked by the reviewer: Is the log format fixed?"):
+			mu.Unlock()
+			return result(req, "session-manager", "The log-format decision awaits the related index clarification."), nil
 		}
 		mu.Unlock()
 		problem("unexpected manager turn:\n%s", req.Prompt)
@@ -190,7 +187,7 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 		defer engine.Mu.Unlock()
 		out := map[string]int{}
 		for _, name := range engine.Runs {
-			if strings.HasPrefix(name, "events_") {
+			if strings.HasPrefix(name, "events_") || strings.HasPrefix(name, "admission-") {
 				name = "events"
 			}
 			out[name]++
@@ -267,7 +264,7 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 	mu.Lock()
 	again := firstDeliveries
 	mu.Unlock()
-	if again != 2 {
+	if again != 1 {
 		t.Fatalf("events of the interrupted turn delivered %d times in all", again)
 	}
 	if got := states(repo); !reflect.DeepEqual(got, map[string]string{"1": trace.QuestionAnswered, "2": trace.QuestionOpen, "3": trace.QuestionOpen}) || !parked(repo, fixturekit.DemoAgent) {
@@ -331,7 +328,6 @@ func TestQuestionsAreAnsweredOrEscalatedAcrossRestarts(t *testing.T) {
 			`{"recorded":true,"question":"1","next":"The answer is delivered to the asker as its next turn."}`,
 			`{"recorded":false,"reason":"question 1 is already answered"}`,
 		},
-		"manager-redelivered": {`{"recorded":false,"reason":"question 1 is already answered"}`},
 		"manager-escalates": {
 			`{"recorded":true,"batch":"escalation_2","questions":["2","3"]}`,
 			`{"recorded":false,"reason":"question 2 is escalated to the owner; only the owner's ruling answers it"}`,

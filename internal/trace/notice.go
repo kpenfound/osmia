@@ -15,9 +15,8 @@ var ErrFeatureState = errors.New("feature state refuses the transition")
 // information.
 const NoticeKind = "notice"
 
-// ProgressKind is the kind of outbox events that report routine progress to
-// a workstream's manager. They ask for no judgment, so the manager
-// receives them in batches, or with the next notice.
+// ProgressKind identifies informational workflow progress. Service observation
+// acknowledges it without creating a manager turn.
 const ProgressKind = "progress"
 
 // Notice returns an outbox event for the manager, identified by the

@@ -447,7 +447,7 @@ the global pool still limits concurrent execution.
 manager turns run at once across every workstream and project. It replaces
 `capacity.chief`, which stays accepted as a deprecated alias with the same
 effect ([Deprecated manager keys](#deprecated-manager-keys)). Event,
-follow-up, check-back, contest, amendment and answer-delivery turns of a
+conditional-watch, contest, amendment and answer-delivery turns of a
 workstream's manager and of a shared workgroup manager each take a slot while they
 run; every exit releases it, including a turn that ends `waiting`. Turns you
 start take no slot and never wait for one: your messages and replies, and
@@ -533,11 +533,13 @@ does counts and neither does a drift rebase. The watchdog raises nothing while
 something legitimate explains the quiet: an open owner card about the subject,
 a pause that covers the subject, a running or queued turn younger than
 `stall_after`, an operation in flight, or a dependency wait on an upstream that
-has itself progressed within `stall_after` or is explained. A card of a
+has itself progressed within `stall_after` or is explained. The manager turn
+that delivers a stall's own decision does not explain that stall. A card of a
 workstream explains a unit's quiet only when it holds the whole workstream's
 work. Workgroup changes being drafted, debated, presented or applied are
 watched the same way. A unit that the current plan does not name is not
-watched; a plan that cannot be read is logged and hides no stall. An operation
+watched; a plan that cannot be read is logged, raises no stall and clears
+confirmation. An operation
 in flight explains it only while its latest claim, observation or retry is
 younger than `stall_after` and its consecutive failures are below the limit at
 which it is given up. A hold explains it only when its

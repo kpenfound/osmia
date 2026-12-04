@@ -23,6 +23,7 @@ import (
 	"github.com/kpenfound/osmia/internal/servicetest/journey"
 
 	agent "github.com/kpenfound/agentcore/agent"
+	jevtest "github.com/kpenfound/agentcore/jev/jevtest"
 	config "github.com/kpenfound/osmia/internal/config"
 	coreadapter "github.com/kpenfound/osmia/internal/coreadapter"
 	runtime "github.com/kpenfound/osmia/internal/runtime"
@@ -56,7 +57,13 @@ func checkCandidate(f *journey.ShedFixture, t *testing.T, stream config.Workstre
 
 func TestMasonDoneMovesTheUnitToReviewing(t *testing.T) {
 	t.Parallel()
-	f, masons := journey.NewMasonFixture(t, 4, intakefixture.IndependentPlan)
+	activity, prepare := newClassificationActivity()
+	provider := &jevtest.Provider{}
+	f, masons := journey.NewMasonFixturePrepared(t, 4, intakefixture.IndependentPlan, func(opts *journey.Options) {
+		prepare(opts)
+		opts.JevProvider = provider.Factory()
+	})
+	activity.attach(f)
 	defer func() { f.Stop(t) }()
 	refused := []struct {
 		args   map[string]any
@@ -173,7 +180,9 @@ func TestMasonDoneMovesTheUnitToReviewing(t *testing.T) {
 	if body := f.Notice(t, stream, execution.CheckingTransitionID("resume", 1)); body != reviewNotice {
 		t.Fatalf("the checking notice %q, want %q", body, reviewNotice)
 	}
-	f.AwaitEventTurns(t, stream, reviewNotice, "Unit dedupe is implementing: its mason works on it in its unit workspace on "+execution.UnitBranch(stream, "dedupe")+".")
+	activity.assert(t, f, stream, 0)
+	assertReportJudgments(t, f, activity, provider.Requests(), stream)
+	receipts := reportReviewReceipts(t, f.Repository(), stream)
 	awaitAcknowledgedNotices(f, t, stream)
 
 	th, err = f.Repository().Thread(stream, intake.MasonAgent("dedupe"))
@@ -195,9 +204,12 @@ func TestMasonDoneMovesTheUnitToReviewing(t *testing.T) {
 		t.Fatalf("late done %s", out)
 	}
 
+	awaitReportReviewers(t, f, activity.log, stream)
+	pending := parallelPendingWork(t, f, stream)
 	f.Stop(t)
 	repo, err := trace.Open(f.S.Cfg.Root, f.S.Cfg.Project)
 	fixturekit.Must(t, err)
+	assertReportReceipts(t, repo, stream, receipts)
 	controller := journey.NewMasonController(f.S, repo)
 	b, found, err := controller.Read(stream)
 	if err != nil || !found {
@@ -214,7 +226,15 @@ func TestMasonDoneMovesTheUnitToReviewing(t *testing.T) {
 	if n := len(slices.DeleteFunc(docs, func(d trace.Document) bool { return d.ID != execution.ReportDocument("resume") })); n != 1 {
 		t.Fatalf("a stale finish recorded a report: %d revisions", n)
 	}
-	f.Start(t)
+	activity.start(t, f)
+	assertParallelWorkRetained(t, f, pending)
+	activity.assert(t, f, stream, 0)
+	assertReportJudgments(t, f, activity, provider.Requests(), stream)
+	assertReportReceipts(t, f.Repository(), stream, receipts)
+	awaitReportReviewers(t, f, activity.log, stream)
+	assertReportWorkers(t, f, activity.log, stream)
+	f.CheckUnits(t, stream, status.Units)
+	masons.Check(t)
 }
 
 func TestUnitCandidateFailureKeepsItImplementing(t *testing.T) {

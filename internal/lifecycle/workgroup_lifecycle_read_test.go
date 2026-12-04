@@ -24,6 +24,40 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func assertSurvivorAnsweredOnce(t *testing.T, manager trace.Thread, qs []trace.QuestionState, question string, e trace.OutboxEntry) {
+	t.Helper()
+	acks, deliveries := 0, 0
+	claims := map[string]bool{}
+	for _, action := range e.History {
+		if action.Kind == "acknowledge" {
+			acks++
+		}
+		if action.Kind == "claim" {
+			claims[events.TurnID(action.Token)] = true
+		}
+	}
+	i := slices.IndexFunc(qs, func(q trace.QuestionState) bool { return q.Asked.Question == question && q.Ruling != nil })
+	if i < 0 {
+		t.Fatalf("question %q has no recorded answer", question)
+	}
+	answered := 0
+	for _, turn := range manager.Turns {
+		if turn.CompletedAt.IsZero() || turn.Status() != "idle" {
+			continue
+		}
+		delivered := claims[turn.Request.TurnID] || turn.Request.TurnID == turn.Request.Task.Delivery && claims[events.TurnID(turn.Request.Task.Delivery)]
+		if delivered {
+			deliveries++
+		}
+		if turn.Request.ID == qs[i].Ruling.Cause && (delivered || turn.Request.Actor.Kind == "owner") {
+			answered++
+		}
+	}
+	if acks != 1 || deliveries > 1 || answered != 1 {
+		t.Fatalf("survivor event duplicated or lost: acks=%d deliveries=%d answered=%d", acks, deliveries, answered)
+	}
+}
+
 func TestDesignProductionLifecycleReadAcrossArchiveCleanup(t *testing.T) {
 	t.Parallel()
 	for _, read := range []string{"inbox", "ruling"} {
@@ -278,24 +312,7 @@ func TestDesignProductionLifecycleReadAcrossArchiveCleanup(t *testing.T) {
 					if !e.Acknowledged {
 						return false
 					}
-					acks, deliveries := 0, 0
-					claims := map[string]bool{}
-					for _, action := range e.History {
-						if action.Kind == "acknowledge" {
-							acks++
-						}
-						if action.Kind == "claim" {
-							claims[events.TurnID(action.Token)] = true
-						}
-					}
-					for _, turn := range manager.Turns {
-						if claims[turn.Request.TurnID] && !turn.CompletedAt.IsZero() && turn.Status() == "idle" {
-							deliveries++
-						}
-					}
-					if acks != 1 || deliveries != 1 {
-						t.Fatalf("survivor event lost original once-only delivery: acks=%d deliveries=%d", acks, deliveries)
-					}
+					assertSurvivorAnsweredOnce(t, manager, qs, "survivor-after-read-cleanup", e)
 					return true
 				}
 				return false

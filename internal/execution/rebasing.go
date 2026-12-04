@@ -352,7 +352,7 @@ func (m *masons) enqueueResolve(ctx context.Context, stream config.WorkstreamID,
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: m.s.Now(), Actor: foremanActor, Cause: cause, Depth: 1},
 		AgentID: agent, ThreadID: agent, TurnID: turn, Profile: profile, SystemPrompt: masonSystemPrompt(m.cfg.Project), Prompt: ResolvePrompt(unit, paths, rebase, mason, backend)}
-	_, err = m.repository.EnqueueTurn(ctx, req)
+	_, err = m.s.enqueueTurn(ctx, m.repository, req)
 	return err
 }
 
@@ -417,8 +417,9 @@ func (m *masons) remind(ctx context.Context, stream config.WorkstreamID, unit st
 	req.ID = "request_" + req.TurnID
 	req.At = m.s.Now()
 	req.Cause = done.Response.ID
+	req.ParentTurn = done.Request.TurnID
 	req.Prompt = fmt.Sprintf("You reported unit %s done, and these files still carry conflict markers from rebasing its workspace onto the feature branch: %s. Resolve each conflict against the sealed spec, remove every marker, check the unit's acceptance, and call done again.", unit, strings.Join(marked, ", "))
-	_, err = m.repository.EnqueueTurn(ctx, req)
+	_, err = m.s.enqueueTurn(ctx, m.repository, req)
 	return false, err
 }
 

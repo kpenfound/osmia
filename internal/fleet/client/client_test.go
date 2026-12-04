@@ -615,8 +615,13 @@ func TestPastTheGraceWindowTheClientCancelsKeepsTheViewAndSendsItOnceTheServerAn
 	<-started
 	r.srv.setDown(true)
 	waitFor(t, "the client to cancel the session", cancelled.Load)
-	turnDir := filepath.Join(r.dir, "turns", "turn-a")
 	waitFor(t, "the cancelled turn to be kept", func() bool { return len(r.pendingTurns()) == 1 })
+	r.client.mu.Lock()
+	var turnDir string
+	for _, record := range r.client.pending {
+		turnDir = r.client.turnDir(record.key())
+	}
+	r.client.mu.Unlock()
 	time.Sleep(time.Second)
 	views, _ := filepath.Glob(filepath.Join(turnDir, "views", "turn-*", "src", "work.txt"))
 	if len(views) != 1 || len(r.pendingTurns()) != 1 {

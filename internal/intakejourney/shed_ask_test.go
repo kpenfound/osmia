@@ -13,6 +13,7 @@ import (
 	testing "testing"
 	time "time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/service"
@@ -407,6 +408,11 @@ func TestAnswerQueuedBehindAReservedTurnRuns(t *testing.T) {
 	reserved := intake.RoundTurnID(1, member, 2)
 	second := th.Turns[0].Request
 	second.ID, second.TurnID, second.At = "request_"+reserved, reserved, f.Clock.Now()
+	second.Cause, second.ParentTurn = th.Turns[0].Response.ID, th.Turns[0].Request.TurnID
+	original, err := repo.TaskDelivery(second.Task)
+	fixturekit.Must(t, err)
+	_, err = repo.ReserveTaskDelivery(ctx, original.Task, original.Assessment, second)
+	fixturekit.Must(t, err)
 	_, err = repo.EnqueueTurn(ctx, second)
 	fixturekit.Must(t, err)
 	home := filepath.Dir(f.Clone)
@@ -561,6 +567,24 @@ func TestMemberAsksAgainInItsAnswerTurn(t *testing.T) {
 	if th := f.Thread(t, stream, member); len(th.Turns) != 3 || th.Turns[0].Status() != "waiting" || th.Turns[1].Status() != "waiting" || th.Turns[2].Status() != "idle" {
 		t.Fatalf("asker's thread: %+v", th)
 	}
+	th := f.Thread(t, stream, member)
+	root := th.Turns[0].Request
+	if root.Task == (admission.Reference{}) {
+		t.Fatal("committee request has no durable task")
+	}
+	for _, turn := range th.Turns {
+		origin, _, err := f.Repository().TaskOrigin(turn.Request)
+		fixturekit.Must(t, err)
+		if turn.Request.Task != root.Task || origin.ID != root.ID || turn.Request.AgentID != member || turn.Request.ThreadID != root.ThreadID {
+			t.Fatalf("nested answer lost its original contribution: %+v", turn.Request)
+		}
+	}
+	delivery, err := f.Repository().TaskDelivery(root.Task)
+	fixturekit.Must(t, err)
+	if delivery.Task.Family != intake.PlanningTaskFamily || len(delivery.Continuations) != 2 {
+		t.Fatalf("nested answers reset delivery: %+v", delivery)
+	}
+
 }
 
 func TestRoundResumesOnlyWhenEveryAskerHasItsAnswer(t *testing.T) {

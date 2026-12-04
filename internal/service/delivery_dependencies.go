@@ -18,6 +18,7 @@ func (s *Service) delivery() *delivery.Controller {
 func (s *Service) deliveryFor(cfg *config.Config) *delivery.Controller {
 	return delivery.New(delivery.Dependencies{
 		AuthorityEvidence: s.intake().AuthorityEvidence,
+		EnqueueTask:       s.enqueueWorkflowTask,
 		Now:               s.now, About: s.about, Current: s.current, Effective: s.effective,
 		ConversationTrace: s.conversationTrace, Execution: s.execution, ResolveBase: s.resolveBase,
 		EnsureCommittee: func(ctx context.Context, repo *trace.Repository, stream config.WorkstreamID, n int) error {

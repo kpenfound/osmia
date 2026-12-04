@@ -88,6 +88,13 @@ func TestIntentAmendmentWorkerUsesCompleteEvidenceAndRefusesChangedProposals(t *
 			h.ID = "building"
 			_, err = f.repo.SetFeatureState(ctx, h, BuildingState, "Sealed workstream is building.")
 			fixturekit.Must(t, err)
+			f.current = func(context.Context) ([]intake.Gate, error) {
+				g, err := c.AmendmentGateOf(f.repo, fixturekit.Stream, "1", InboxEntry{})
+				if err != nil || g == nil {
+					return nil, err
+				}
+				return []intake.Gate{*g}, nil
+			}
 			g, err := c.AmendmentGateOf(f.repo, fixturekit.Stream, "1", InboxEntry{})
 			fixturekit.Must(t, err)
 			if scenario == "binding charter" {

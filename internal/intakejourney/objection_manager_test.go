@@ -230,6 +230,7 @@ func TestDecideRefusesObjectionsThatAreTheOwners(t *testing.T) {
 	fixturekit.Must(t, repo.RecordDocuments(context.Background(), []trace.Document{{Header: trace.Header{Schema: "osmia.trace.document", Version: trace.Version, ID: shed.DocumentID(1, intake.CommitteeAgent(3)), Revision: 1, Project: f.Project, Workstream: stream, At: f.Clock.Now(), Actor: trace.Actor{Kind: "agent", ID: intake.CommitteeAgent(3)}, Cause: "test"}, Path: shed.Path(1, intake.CommitteeAgent(3)), Content: string(data)}}))
 	objected, err := f.C.ShedObject(context.Background(), stream, "Name the upload limits.")
 	fixturekit.Must(t, err)
+	f.AwaitPacket(t, stream, shed.Recommend(f.Dissent(t, stream)))
 
 	provider := &jevtest.Provider{Results: []jevtest.Result{jevfixture.Pick("dismiss", 0.96, "escalate")}}
 	service.InspectForTest(f.S.Service).SetJudge(jevfixture.Answering(f.Clock.Now, provider))

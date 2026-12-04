@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/kinds"
@@ -176,6 +177,8 @@ func (Agent) traceRecord() {}
 
 type TurnRequest struct {
 	Header
+	ParentTurn   string                      `json:"parent_turn,omitempty"`
+	Task         admission.Reference         `json:"task,omitzero"`
 	AgentID      string                      `json:"agent_id"`
 	ThreadID     string                      `json:"thread_id"`
 	TurnID       string                      `json:"turn_id"`
@@ -587,5 +590,5 @@ func sealingPath(parts []string) bool {
 }
 
 func adaptiveDocumentPath(parts []string) bool {
-	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
+	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups" || parts[0] == "admissions") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
 }

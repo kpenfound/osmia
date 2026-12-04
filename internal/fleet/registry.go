@@ -75,6 +75,8 @@ type Claim struct {
 
 // Hooks connect the protocol to turn execution. Any may be nil.
 type Hooks struct {
+	// BeforeStart refreshes service authority for a held turn after client preparation.
+	BeforeStart func(context.Context, Client, string, api.ClaimRequest) (api.ClaimResponse, error)
 	// Progress receives the progress a heartbeat carries for a turn the client
 	// holds.
 	Progress func(Client, api.TurnProgress)
@@ -676,6 +678,26 @@ func (r *Registry) Claim(id string, caller Identity, turn string, c api.ClaimReq
 	return api.ClaimTaken, nil
 }
 
+// RefreshStart asks service authority whether this held invocation may start.
+// It uses the accepted turn's lease and token, independently of offer acceptance.
+func (r *Registry) RefreshStart(ctx context.Context, id string, caller Identity, turn string, req api.ClaimRequest) (api.ClaimResponse, error) {
+	l, err := r.touch(id, caller)
+	if err != nil {
+		return api.ClaimResponse{}, err
+	}
+	r.mu.Lock()
+	_, held := l.held[turn]
+	client, refresh := r.view(l), r.hooks.BeforeStart
+	r.mu.Unlock()
+	if !held || req.Start == nil {
+		return api.ClaimResponse{Answer: api.ClaimGone}, nil
+	}
+	if refresh == nil {
+		return api.ClaimResponse{}, refuse(api.Unavailable, "the server cannot refresh turn authority")
+	}
+	return refresh(ctx, client, turn, req)
+}
+
 // Cancel asks the client of a node to cancel a turn it holds or was offered.
 func (r *Registry) Cancel(node, turn, reason string) error {
 	r.Expire()
@@ -778,6 +800,8 @@ func (r *Registry) Result(ctx context.Context, id string, caller Identity, turn 
 	if err != nil {
 		return "", err
 	}
-	r.Release(caller.ID, turn)
+	if answer != api.ViewSuperseded {
+		r.Release(caller.ID, turn)
+	}
 	return answer, nil
 }

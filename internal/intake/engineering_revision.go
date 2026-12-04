@@ -91,7 +91,7 @@ func RevisionWorkersIdle(r *trace.Repository, stream config.WorkstreamID, units 
 				return false, fmt.Errorf("read %s: %w", agent, err)
 			}
 			for _, turn := range th.Turns {
-				if turn.Claim != nil && turn.Response == nil && th.Status != "interrupted" {
+				if runningClaim(turn) && th.Status != "interrupted" {
 					return false, nil
 				}
 			}

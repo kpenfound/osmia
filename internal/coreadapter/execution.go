@@ -11,6 +11,7 @@ import (
 
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/agentcore/vcs"
+	"github.com/kpenfound/osmia/internal/admission"
 )
 
 // ErrSessionCostCap is the error a turn's run carries when core stopped it,
@@ -109,6 +110,24 @@ type SessionExecutor interface {
 // TurnRunner performs one attempt; it never selects work or advances workflow.
 type TurnRunner struct{ Executor SessionExecutor }
 
+type startAdmissionKey struct{}
+
+type startAdmission struct {
+	task    admission.Reference
+	refresh admission.Refresh
+}
+
+func refreshStart(ctx context.Context) error {
+	a, _ := ctx.Value(startAdmissionKey{}).(startAdmission)
+	if a.refresh != nil {
+		return a.refresh(ctx, a.task)
+	}
+	if a.task != (admission.Reference{}) {
+		return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: "final-start observer is unavailable"}}
+	}
+	return nil
+}
+
 var _ Turns = (*TurnRunner)(nil)
 
 func (r *TurnRunner) Run(ctx context.Context, turn PreparedTurn) (result SessionResult, err error) {
@@ -147,6 +166,7 @@ func (r *TurnRunner) Run(ctx context.Context, turn PreparedTurn) (result Session
 	if err = r.Executor.Check(ctx, turn.Sandbox.Verified, turn.Execution); err != nil {
 		return result, err
 	}
+	ctx = context.WithValue(ctx, startAdmissionKey{}, startAdmission{turn.Task, turn.BeforeStart})
 	raw, runErr := r.Executor.Run(ctx, req, turn.Execution)
 	if raw != nil {
 		result.Session.ID = raw.ClaudeID

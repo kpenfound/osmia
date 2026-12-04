@@ -305,7 +305,7 @@ func (r Replier) Inspect(_ context.Context, op coreadapter.Operation) (coreadapt
 		return coreadapter.Observation{}, err
 	}
 	if turns := ChainTurns(t, in.Chain(t, asked)); len(turns) > 0 {
-		if last := turns[len(turns)-1]; last.Claim != nil && last.Response == nil && t.Status != "interrupted" {
+		if last := turns[len(turns)-1]; runningClaim(last) && t.Status != "interrupted" {
 			return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "architect turn " + last.Request.TurnID + " is running"}, nil
 		}
 	}
@@ -324,9 +324,11 @@ func (r Replier) Inspect(_ context.Context, op coreadapter.Operation) (coreadapt
 // attempt that asked. A failed turn and a redraft given up are recorded, so
 // the debate goes on without them. Abandoning the
 // workstream cancels the running turn and fails an answer that has no record;
-// one whose file is committed is recorded all the same. Storage errors and a
+// one whose file is committed is recorded all the same. An answer whose
+// planning task is obsolete, such as one of a finished workstream, settles as
+// failed without a further model call. Storage errors and a
 // missing architect runner leave the operation pending for another attempt.
-func (r Replier) Apply(ctx context.Context, op coreadapter.Operation) (coreadapter.OperationResult, error) {
+func (r Replier) Apply(ctx context.Context, op coreadapter.Operation) (result coreadapter.OperationResult, err error) {
 	d := r.Debate
 	none := coreadapter.OperationResult{}
 	in, stream, err := r.Decode(op)
@@ -344,6 +346,9 @@ func (r Replier) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 		return none, errors.New("the project is not active")
 	}
 	n := in.Round
+	defer settleObsoletePlanning(d.Repository, stream, ShedSubject, in.Running(), func(reason string) (coreadapter.OperationResult, error) {
+		return d.ReplyFailed(ctx, op.ID, stream, in, fmt.Sprintf("%s failed: %s", in.About(), reason))
+	}, &result, &err)
 	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer d.S.TrackTurn(stream, cancel)()
@@ -377,7 +382,7 @@ func (r Replier) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 		}
 		reply := shed.Reply{Version: shed.Version, Round: n, Revision: in.Pin()}
 		switch {
-		case pending != nil && pending.Claim != nil && pending.Response == nil:
+		case pending != nil && runningClaim(*pending):
 			if t.Status != "interrupted" {
 				return none, errors.New("architect turn " + pending.Request.TurnID + " is still running")
 			}
@@ -466,6 +471,8 @@ func (r Replier) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 			if err := d.EnqueueReply(ctx, cfg, stream, in, turns, op.ID, Received(t, origins, asked)); err != nil {
 				return none, err
 			}
+		case suppressedPlanning(last) != nil:
+			return none, suppressedPlanning(last)
 		default:
 			reply.Failure = "the turn ended with status " + last.Status()
 			if last.Response != nil && last.Response.Failure != "" {
@@ -776,7 +783,7 @@ func (d *Debate) EnqueueReply(ctx context.Context, cfg *config.Config, stream co
 	turn := in.TurnID(len(turns) + 1)
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: d.Repository.Project(), Workstream: stream, At: d.S.Now(), Actor: ShedActor, Cause: operation, Depth: 1},
 		AgentID: ArchitectAgent, ThreadID: ArchitectThread, TurnID: turn, Profile: profile, SystemPrompt: systemPrompt, Prompt: prompt}
-	_, err = d.Repository.EnqueueTurn(ctx, req)
+	_, err = enqueuePlanning(ctx, d.S.EnqueuePlanning, d.Repository, req)
 	return err
 }
 

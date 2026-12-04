@@ -68,6 +68,7 @@ func (r Runner) judgeClassification(ctx context.Context, req trace.TurnRequest, 
 	for class, question := range evidenceQuestions {
 		request.Questions[evidenceQuestion(class)] = systemone.Choice(question, options...)
 	}
+	ctx = jev.WithAdmission(ctx, req.Task, r.StartRefresh(req))
 	decision := r.Jev.Evaluate(ctx, r.Store, jev.Judgment{
 		Scope:   scope,
 		Cause:   req.ID,

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/intake"
@@ -100,10 +101,6 @@ func stoppedByService(q trace.QueuedTurn) bool {
 
 func pinnedLikeBefore(t *testing.T, before, after lifecycle.ProjectSpecDraftInput) {
 	t.Helper()
-	if after.Turn == before.Turn {
-		t.Fatalf("replacement reuses turn %s", before.Turn)
-	}
-	before.Turn, after.Turn = "", ""
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("replacement changed the pinned input:\nbefore %+v\nafter  %+v", before, after)
 	}
@@ -189,19 +186,41 @@ func TestProjectSpecDraftResumesAfterServiceStop(t *testing.T) {
 		t.Fatalf("service stop did not leave an interrupted drafting turn: %q %v", before.state.Value, before.turnIDs())
 	}
 	var calls atomic.Int32
-	deliverValidDraft(f, "project-spec-draft-2", &calls)
+	deliverValidDraft(f, "agent_architect-recover-1", &calls)
+	f.Stop(t)
+	f.Opts.Boundary = func(_ context.Context, step string) error {
+		if step == "project-spec-draft-requested" {
+			return errHoldDispatch
+		}
+		return nil
+	}
+	f.Start(t)
+	haltGuardControllers(t, f)
+	f.S.ClearBoundary()
 	requestOnlyPass(t, f)
 	held := readDraft(t, f, id)
-	if held.state.Value != "drafting" || held.input.Turn != "project-spec-draft-2" || held.revision != before.revision+1 || calls.Load() != 0 {
+	if held.state.Value != "drafting" || held.input.Turn != before.input.Turn || held.revision != before.revision || calls.Load() != 0 {
 		t.Fatalf("first pass did not request the replacement turn: %q %+v", held.state.Value, held.input)
 	}
 	pinnedLikeBefore(t, before.input, held.input)
 	draftPass(t, f)
 	after := readDraft(t, f, id)
-	if calls.Load() != 1 || after.state.Value != "drafted" || !projectSpecRecorded(t, f, id) || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "project-spec-draft-2"}) {
+	if calls.Load() != 1 || after.state.Value != "drafted" || !projectSpecRecorded(t, f, id) || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "agent_architect-recover-1"}) {
 		t.Fatalf("replacement draft not recorded: calls=%d state=%q turns=%v", calls.Load(), after.state.Value, after.turnIDs())
 	}
 	pinnedLikeBefore(t, before.input, after.input)
+	root, descendant := after.turns[0], after.turns[1]
+	if root.Request.Task == (admission.Reference{}) || descendant.Request.Task != root.Request.Task || descendant.Request.ParentTurn != root.Request.TurnID || descendant.Request.Cause != root.Response.ID || descendant.Request.ID == root.Request.ID || descendant.Request.TurnID == root.Request.TurnID {
+		t.Fatalf("restart lost the original task or distinct causal recovery: %+v", after.turns)
+	}
+	wt, err := trace.OpenWorkgroupAuthority(f.S.Current().Root, id)
+	fixturekit.Must(t, err)
+	defer wt.Close()
+	delivery, err := wt.TaskDelivery(root.Request.Task)
+	fixturekit.Must(t, err)
+	if !intakefixture.EqualJSONTest(delivery.Request, root.Request) || len(delivery.Continuations) != 1 || !intakefixture.EqualJSONTest(delivery.Continuations[0], descendant.Request) {
+		t.Fatalf("restart lost the reserved root or descendant: %+v", delivery)
+	}
 }
 
 func TestProjectSpecDraftRepeatsAfterEachServiceStop(t *testing.T) {
@@ -218,23 +237,23 @@ func TestProjectSpecDraftRepeatsAfterEachServiceStop(t *testing.T) {
 	if first.state.Value != "drafting" || !stoppedByService(first.turn(t, "project-spec-draft-1")) {
 		t.Fatalf("first stop left %q", first.state.Value)
 	}
-	stopPassDuring(t, f, "project-spec-draft-2")
+	stopPassDuring(t, f, "agent_architect-recover-1")
 	second := readDraft(t, f, id)
-	if second.state.Value != "drafting" || !reflect.DeepEqual(second.turnIDs(), []string{"project-spec-draft-1", "project-spec-draft-2"}) || !stoppedByService(second.turn(t, "project-spec-draft-2")) {
+	if second.state.Value != "drafting" || !reflect.DeepEqual(second.turnIDs(), []string{"project-spec-draft-1", "agent_architect-recover-1"}) || !stoppedByService(second.turn(t, "agent_architect-recover-1")) {
 		t.Fatalf("replacement was not interrupted: %q %v", second.state.Value, second.turnIDs())
 	}
 	var calls atomic.Int32
-	deliverValidDraft(f, "project-spec-draft-3", &calls)
+	deliverValidDraft(f, "agent_architect-recover-2", &calls)
 	requestOnlyPass(t, f)
 	held := readDraft(t, f, id)
-	if held.input.Turn != "project-spec-draft-3" || len(held.drafting()) != 3 {
+	if held.input.Turn != first.input.Turn || len(held.drafting()) != 1 {
 		t.Fatalf("one interruption did not lead to exactly one new turn: %+v, %d drafting transitions", held.input, len(held.drafting()))
 	}
 	pinnedLikeBefore(t, first.input, held.input)
 	draftPass(t, f)
 	draftPass(t, f)
 	after := readDraft(t, f, id)
-	if calls.Load() != 1 || after.state.Value != "drafted" || !projectSpecRecorded(t, f, id) || len(after.drafting()) != 3 || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "project-spec-draft-2", "project-spec-draft-3"}) {
+	if calls.Load() != 1 || after.state.Value != "drafted" || !projectSpecRecorded(t, f, id) || len(after.drafting()) != 1 || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "agent_architect-recover-1", "agent_architect-recover-2"}) {
 		t.Fatalf("draft not recorded after the second interruption: calls=%d state=%q turns=%v", calls.Load(), after.state.Value, after.turnIDs())
 	}
 }
@@ -254,10 +273,10 @@ func TestProjectSpecDraftResumeLeavesNoOwnerOrManagerAction(t *testing.T) {
 		t.Fatalf("deploy state not reached: %q revision=%d", stuck.state.Value, stuck.revision)
 	}
 	var calls atomic.Int32
-	deliverValidDraft(f, "project-spec-draft-2", &calls)
+	deliverValidDraft(f, "agent_architect-recover-1", &calls)
 	draftPass(t, f)
 	after := readDraft(t, f, id)
-	if calls.Load() != 1 || after.state.Value != "drafted" || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "project-spec-draft-2"}) {
+	if calls.Load() != 1 || after.state.Value != "drafted" || !reflect.DeepEqual(after.turnIDs(), []string{"project-spec-draft-1", "agent_architect-recover-1"}) {
 		t.Fatalf("first pass did not replace the stuck turn: calls=%d state=%q turns=%v", calls.Load(), after.state.Value, after.turnIDs())
 	}
 	for _, tr := range after.transitions {
@@ -283,10 +302,10 @@ func TestProjectSpecRedraftResumesAfterServiceStop(t *testing.T) {
 	}
 	assertGuardRefusal(t, f, id, 2, "")
 	var calls atomic.Int32
-	scriptGuardDraft(t, f, "project-spec-draft-4", 2, spec, &calls)
+	scriptGuardDraft(t, f, "agent_architect-recover-2", 2, spec, &calls)
 	requestOnlyPass(t, f)
 	held := readDraft(t, f, id)
-	if held.input.Turn != "project-spec-draft-4" || held.state.Value != "drafting" {
+	if held.input.Turn != before.input.Turn || held.state.Value != "drafting" {
 		t.Fatalf("replacement redraft not requested: %q %+v", held.state.Value, held.input)
 	}
 	pinnedLikeBefore(t, before.input, held.input)
@@ -337,7 +356,7 @@ func TestProjectSpecDraftServiceStopKeepsRefusalHistory(t *testing.T) {
 	}
 	requestOnlyPass(t, f)
 	held := readDraft(t, f, id)
-	if held.state.Value != "drafting" || held.input.Turn != "project-spec-draft-10" || len(held.drafting()) != len(interrupted.drafting())+1 {
+	if held.state.Value != "drafting" || held.input.Turn != interrupted.input.Turn || len(held.drafting()) != len(interrupted.drafting()) {
 		t.Fatalf("replacement not requested once: %q %+v", held.state.Value, held.input)
 	}
 	pinnedLikeBefore(t, interrupted.input, held.input)
@@ -356,7 +375,7 @@ func TestProjectSpecDraftServiceStopKeepsRefusalHistory(t *testing.T) {
 		t.Fatalf("interruption sent the manager a refusal notice: %d notices", len(got))
 	}
 
-	for _, turn := range []string{"project-spec-draft-10", "project-spec-draft-12", "project-spec-draft-14"} {
+	for _, turn := range []string{"agent_architect-recover-5", "project-spec-draft-11", "project-spec-draft-13"} {
 		scriptProjectSpecTurn(f, turn, refuse)
 	}
 	refused.Store(0)
@@ -367,7 +386,7 @@ func TestProjectSpecDraftServiceStopKeepsRefusalHistory(t *testing.T) {
 	if refused.Load() != lifecycle.ProjectSpecDraftAttempts-1 || final.failures != lifecycle.ProjectSpecDraftAttempts {
 		t.Fatalf("limit not reached after %d refusals past the request: refused after the interruption=%d failures=%d turns=%v", lifecycle.ProjectSpecDraftAttempts, refused.Load(), final.failures, final.turnIDs())
 	}
-	if last := final.turnIDs()[len(final.turnIDs())-1]; last != "project-spec-draft-12" || final.state.Value != "failed" || projectSpecRecorded(t, f, id) {
+	if last := final.turnIDs()[len(final.turnIDs())-1]; last != "project-spec-draft-11" || final.state.Value != "failed" || projectSpecRecorded(t, f, id) {
 		t.Fatalf("drafting continued past the limit: last turn %s, state %q", last, final.state.Value)
 	}
 	if got := leaderNotices(t, f, refusalNotice); len(got) != 2 || !strings.Contains(got[1], "last 3 drafts were refused") {

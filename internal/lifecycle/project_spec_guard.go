@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/shed"
@@ -195,8 +196,8 @@ func (s *Controller) SupersedeUnpinnedProjectSpecDraft(ctx context.Context, wt *
 		case q.Claim != nil:
 			return wt.AbandonTurn(ctx, host, architectAgent, turn, s.Now())
 		default:
-			_, err := wt.CancelQueuedTurn(ctx, host, architectAgent, turn, s.Now(), ProjectSpecDraftActor, "the project spec draft has no recorded member revisions; a pinned turn supersedes it")
-			return err
+			_, err := wt.SettleTurnAdmission(ctx, host, architectAgent, turn, "", workgroupObservation(admission.Obsolete, "the project spec draft has no current task authority; a pinned turn supersedes it"), s.Now())
+			return workgroupReadError(err)
 		}
 	}
 	return nil

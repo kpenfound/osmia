@@ -24,6 +24,7 @@ import (
 	"github.com/kpenfound/agentcore/agent"
 	corejev "github.com/kpenfound/agentcore/jev"
 	"github.com/kpenfound/osmia/internal/activity"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/clientturns"
 	"github.com/kpenfound/osmia/internal/config"
@@ -181,6 +182,7 @@ type activeProject struct {
 // Service is a running factory service. Start returns it once it is bound and
 // ready; Wait joins its shutdown.
 type Service struct {
+	taskObservers         taskObservers
 	conversationSignal    conversationSignal
 	memory                hearsay.Health
 	jev                   *jev.Judge
@@ -1247,7 +1249,7 @@ func (s *Service) stages(cfg *config.Config, repository *trace.Repository) (*sta
 		hooks = append(hooks, scheduleHook{"configured", options.Schedule})
 	}
 	if threads != nil {
-		bound, err := threads(repository, cfg)
+		bound, err := s.configuredThreads(repository, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -1257,6 +1259,9 @@ func (s *Service) stages(cfg *config.Config, repository *trace.Repository) (*sta
 			return nil, err
 		}
 		deliver, err := events.New(repository, events.Options{Workstreams: func() ([]config.WorkstreamID, error) { return intake.ObservedWorkstreams(repository) }, Now: options.Now, Window: cfg.EventWindow(), ProgressWindow: cfg.EventProgressWindow(), Profile: s.managerEventsProfile(cfg), System: s.intake().ManagerEventsPrompt(cfg.Project.ID, repository),
+			Observe: func(ctx context.Context, stream config.WorkstreamID, entry trace.OutboxEntry) (admission.Task, admission.Assessment) {
+				return s.notificationTask(ctx, repository, stream, entry)
+			}, Enqueue: s.enqueueNotification,
 			Skip: s.intake().ManagerEventsSkip(repository), ManagerTarget: func(ctx context.Context, stream config.WorkstreamID) (*trace.Repository, func(), error) {
 				target, _, _, close, err := s.managerRepository(ctx, repository, stream)
 				if errors.Is(err, errWorkgroupJoining) {

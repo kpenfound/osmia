@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/fleet"
@@ -60,12 +61,38 @@ func (p *pipeline) schedule(ctx context.Context) error {
 		if duration := time.Since(started); duration >= threshold {
 			ghlog.Logger(ctx).Warn("scheduling step exceeded threshold", "project", string(current.cfg.Project.ID), "step", hook.name, "duration", duration.String())
 		}
+		if admissionWait(err) {
+			ghlog.Logger(ctx).Warn("reconciliation pass hook deferred work", "project", string(current.cfg.Project.ID), "hook", hook.name, "error", err.Error())
+			continue
+		}
 		if err != nil {
 			ghlog.Logger(ctx).Error("reconciliation pass hook failed", "project", string(current.cfg.Project.ID), "hook", hook.name, "error", err.Error())
 			return fmt.Errorf("%s pass: %w", hook.name, err)
 		}
 	}
 	return nil
+}
+
+func admissionWait(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := err.(*admission.Blocked); ok {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		errs := wrapped.Unwrap()
+		for _, e := range errs {
+			if !admissionWait(e) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		return admissionWait(wrapped.Unwrap())
+	}
+	return false
 }
 
 type stagedAdapter struct {

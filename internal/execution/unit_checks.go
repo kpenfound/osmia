@@ -15,10 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	checkrun "github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -144,7 +146,10 @@ func (c *checkers) Scope(in checkInput) coreadapter.Scope {
 	return coreadapter.Scope{Project: string(c.repository.Project()), Workstream: string(in.Workstream), Unit: in.Unit, Thread: checksThread(in.Unit), Turn: CheckDocumentID(in.Unit, in.Run), Role: ChecksRole}
 }
 
-type checkers struct{ *masons }
+type checkers struct {
+	*masons
+	operationsRead func()
+}
 
 var _ coreadapter.Reconciler = (*checkers)(nil)
 
@@ -173,11 +178,14 @@ func (c *checkers) Pass(ctx context.Context) error {
 			}
 			continue
 		}
-		runs, err := CheckRuns(c.repository, stream)
+		ops, err := checkOperations(c.repository, stream)
 		if err != nil {
 			return err
 		}
-		ops, err := checkOperations(c.repository, stream)
+		if c.operationsRead != nil {
+			c.operationsRead()
+		}
+		runs, err := CheckRuns(c.repository, stream)
 		if err != nil {
 			return err
 		}
@@ -580,9 +588,22 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		run.Status, run.Error = ChecksSuperseded, reason
 		return c.record(ctx, in, run, captured)
 	}
+	ctx = jev.WithAdmission(ctx, admission.Reference{}, func(context.Context, admission.Reference) error {
+		reason, err := c.superseded(in)
+		if err != nil {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+		}
+		if reason != "" {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: reason}}
+		}
+		return nil
+	})
 	run.StartedAt = c.s.Now()
 	selection, resumed, err := c.selection(ctx, in, &run, dir, diff, checks)
 	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if err := jev.CheckAdmission(ctx); err != nil {
 		return coreadapter.OperationResult{}, err
 	}
 	run.Selection = &selection
@@ -646,11 +667,11 @@ func (c *checkers) superseded(in checkInput) (string, error) {
 	if state.Value != UnitChecking {
 		return fmt.Sprintf("unit %s is %s, not checking", in.Unit, state.Value), nil
 	}
-	report, _, err := unitReport(c.repository, in.Workstream, in.Unit)
+	report, revision, err := unitReport(c.repository, in.Workstream, in.Unit)
 	if err != nil {
 		return "", err
 	}
-	if report.Candidate != in.Candidate || report.Base != in.Base {
+	if revision != in.Report || report.Candidate != in.Candidate || report.Base != in.Base {
 		return fmt.Sprintf("unit %s's candidate is now %s from %s", in.Unit, report.Candidate, report.Base), nil
 	}
 	return "", nil

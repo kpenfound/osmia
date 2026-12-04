@@ -71,6 +71,9 @@ func TestServiceCloudEngineKeepsItsPrimaryRunnerUnderTheFallbackKey(t *testing.T
 	if run.Status != checks.ChecksIncomplete || run.Engines == nil || len(run.Engines.Runs) != 1 || run.Engines.Runs[0].Engine != api.CheckEngineCloud || run.Engines.Runs[0].Reason != "" || len(local.Runs()) != 1 || len(cloud.Runs()) != 0 {
 		t.Fatalf("run %+v engines %+v, local %q cloud %q", run, run.Engines, local.Runs(), cloud.Runs())
 	}
+	if !run.Engines.Runs[0].EveryCheck {
+		t.Fatalf("the cloud engine's own run is attributed as %+v", run.Engines.Runs)
+	}
 }
 
 func TestServiceSessionChecksFallBackToTheConfiguredCloudRunner(t *testing.T) {

@@ -410,10 +410,11 @@ func (f *ArchitectFixture) AwaitSubjectMove(t *testing.T, stream config.Workstre
 
 // NewDesignFixture starts a service with an active project whose charter
 // has rules and whose clone has one commit, the same shape NewHandInFixture
-// gives an ordinary hand-in.
-func NewDesignFixture(t *testing.T) (*Service, *Client, config.ProjectID) {
+// gives an ordinary hand-in. Each prepare adjusts the service's options before
+// it starts.
+func NewDesignFixture(t *testing.T, prepare ...func(*Options)) (*Service, *Client, config.ProjectID) {
 	t.Helper()
-	f := NewHandInFixture(t)
+	f := NewHandInFixture(t, prepare...)
 	return f.S, f.C, f.Project
 }
 
@@ -427,10 +428,13 @@ type HandInFixture struct {
 }
 
 // NewHandInFixture starts a service with an active project whose charter has
-// rules.
-func NewHandInFixture(t *testing.T) *HandInFixture {
+// rules. Each prepare adjusts the service's options before it starts.
+func NewHandInFixture(t *testing.T, prepare ...func(*Options)) *HandInFixture {
 	t.Helper()
 	opts, clone := ProjectFixture(t)
+	for _, p := range prepare {
+		p(&opts)
+	}
 	f := &HandInFixture{}
 	data := intakefixture.NewHandInSetup(t, clone, func(fake *fixturekit.FakeIssues) intakefixture.ArchitectProjectClient {
 		opts.Issues = fake

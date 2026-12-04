@@ -34,34 +34,51 @@ func latestOf(t *testing.T, repo *trace.Repository, stream config.WorkstreamID, 
 
 func TestAUnitExitThatFitsItsDefaultCommitsItAndRecordsIt(t *testing.T) {
 	t.Parallel()
-	flakyPass := fixturekit.CheckOutcome{Result: api.CheckResult{Output: fixturekit.PassedReport, Flaky: []string{"dag://go/packages/tests/test"}}}
-	f, stream, repo := newChecksFixture(t, "route-default", &fixturekit.FakeChecks{Outcomes: []fixturekit.CheckOutcome{flakyPass}})
-	p := &jevfixture.Transitions{}
-	log := journey.RouteThrough(f.S, p)
-	journey.RunChecks(t, f.S, repo, stream)
+	for name, c := range map[string]struct {
+		outcome fixturekit.CheckOutcome
+		offered []string
+		asked   int
+	}{
+		"clean pass": {outcome: fixturekit.Passing()[0], offered: []string{intake.UnitReviewing}},
+		"flaky pass": {
+			outcome: fixturekit.CheckOutcome{Result: api.CheckResult{Output: fixturekit.PassedReport, Flaky: []string{"dag://go/packages/tests/test"}}},
+			offered: []string{intake.UnitReviewing, execution.UnitChecking}, asked: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, stream, repo := newChecksFixture(t, "route-default-"+strings.Fields(name)[0], &fixturekit.FakeChecks{Outcomes: []fixturekit.CheckOutcome{c.outcome}})
+			p := &jevfixture.Transitions{}
+			log := journey.RouteThrough(f.S, p)
+			journey.RunChecks(t, f.S, repo, stream)
 
-	moved := latestOf(t, repo, stream, trace.UnitSubject("resume"))
-	if moved.To != intake.UnitReviewing || moved.DefaultTo != intake.UnitReviewing || moved.DecidedBy != trace.DecidedByCode || moved.Departed() || moved.Judgment == "" {
-		t.Fatalf("the unit's move to reviewing %+v", moved)
-	}
-	if !strings.HasPrefix(moved.ID, trace.UnitSubject("resume")+"-"+intake.UnitReviewing+"-checks-") || strings.Contains(moved.Reason, "decide-transition") {
-		t.Fatalf("a default that was followed reads as the controller wrote it: %+v", moved)
-	}
-	rec := journey.RouteOf(t, repo, stream, "unit.checks_passed")
-	if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Default != intake.UnitReviewing || rec.Target != intake.UnitReviewing || !slices.Equal(rec.Offered, []string{intake.UnitReviewing, execution.UnitChecking}) {
-		t.Fatalf("route %+v", rec)
-	}
-	if len(p.TransitionRequests()) != 1 {
-		t.Fatalf("Jev was asked %d times, want once for the one exit", len(p.TransitionRequests()))
-	}
-	var span *router.SpanRoute
-	for _, s := range log.All() {
-		if s.Trigger == "unit.checks_passed" {
-			span = &s
-		}
-	}
-	if span == nil || span.Outcome != router.OutcomeFollowed || span.Default != intake.UnitReviewing || span.Chosen != intake.UnitReviewing || span.Unit != "resume" {
-		t.Fatalf("route span %+v", span)
+			rec := journey.RouteOf(t, repo, stream, "unit.checks_passed")
+			if rec.State != router.StateCommitted || rec.Outcome != router.OutcomeFollowed || rec.Default != intake.UnitReviewing || rec.Target != intake.UnitReviewing || !slices.Equal(rec.Offered, c.offered) {
+				t.Fatalf("route %+v", rec)
+			}
+			if rec.JevRequested != (c.asked > 0) || (rec.Judgment != "") != (c.asked > 0) {
+				t.Fatalf("route asked Jev %t with judgment %q, want %d requests", rec.JevRequested, rec.Judgment, c.asked)
+			}
+			if got := len(p.TransitionRequests()); got != c.asked {
+				t.Fatalf("Jev was asked %d times about a %s, want %d", got, name, c.asked)
+			}
+			moved := latestOf(t, repo, stream, trace.UnitSubject("resume"))
+			if moved.To != intake.UnitReviewing || moved.DefaultTo != intake.UnitReviewing || moved.DecidedBy != trace.DecidedByCode || moved.Departed() || moved.Judgment != rec.Judgment {
+				t.Fatalf("the unit's move to reviewing %+v", moved)
+			}
+			if !strings.HasPrefix(moved.ID, trace.UnitSubject("resume")+"-"+intake.UnitReviewing+"-checks-") || strings.Contains(moved.Reason, "decide-transition") {
+				t.Fatalf("a default that was followed reads as the controller wrote it: %+v", moved)
+			}
+			var span *router.SpanRoute
+			for _, s := range log.All() {
+				if s.Trigger == "unit.checks_passed" {
+					span = &s
+				}
+			}
+			if span == nil || span.Outcome != router.OutcomeFollowed || span.Default != intake.UnitReviewing || span.Chosen != intake.UnitReviewing || span.Unit != "resume" {
+				t.Fatalf("route span %+v", span)
+			}
+		})
 	}
 }
 

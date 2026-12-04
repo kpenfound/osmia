@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/admission"
 	"os"
 	"path/filepath"
 	"slices"
@@ -202,7 +203,7 @@ func attemptTurns(th trace.Thread, n int) []trace.QueuedTurn {
 func cleanTurns(turns []trace.QueuedTurn) int {
 	n := 0
 	for _, q := range turns {
-		if !strings.Contains(q.Request.TurnID, "-recover-") {
+		if !strings.Contains(q.Request.TurnID, "-recover-") && !unstartedSuppressed(q) {
 			n++
 		}
 	}
@@ -212,6 +213,12 @@ func cleanTurns(turns []trace.QueuedTurn) int {
 // Mason reports how attempt n's mason turns stand. It queues the attempt's
 // first turn on the climb's one mason thread, a continuation when a turn ended
 // without a report, and a recovery when the service stopped during a turn.
+// When admission suppressed every turn of the attempt before any of them
+// started, it queues the first turn again under the current seal. When
+// admission suppressed a later turn after earlier work ran, it takes a report
+// an earlier turn recorded, or ends the attempt without a candidate, so that
+// the suppressed continuation or recovery is never reissued as a new first
+// turn with fresh limits.
 func (h *ClimbHost) Mason(ctx context.Context, req climb.MasonRequest) (climb.MasonResult, error) {
 	m := h.m
 	n := req.Journal.Number
@@ -231,7 +238,7 @@ func (h *ClimbHost) Mason(ctx context.Context, req climb.MasonRequest) (climb.Ma
 	}
 	turns := attemptTurns(th, n)
 	if len(turns) == 0 {
-		return climb.MasonResult{Pending: true}, h.enqueueFirst(ctx, req, unit)
+		return climb.MasonResult{Pending: true}, h.enqueueFirst(ctx, req, unit, false)
 	}
 	if th.Status == "interrupted" && th.Active != "" && slices.ContainsFunc(turns, func(q trace.QueuedTurn) bool { return q.Request.TurnID == th.Active }) {
 		if err := m.RecoverView(ctx, h.stream, ClimbMasonAgent, func() (string, error) {
@@ -251,21 +258,26 @@ func (h *ClimbHost) Mason(ctx context.Context, req climb.MasonRequest) (climb.Ma
 		}
 		turns = attemptTurns(th, n)
 	}
-	last := th.Turns[len(th.Turns)-1]
+	last := turns[len(turns)-1]
+	if last.Status() == admission.SuppressedOutcome {
+		if neverStarted(turns) {
+			return climb.MasonResult{Pending: true}, h.enqueueFirst(ctx, req, unit, true)
+		}
+		if q, ok := latestTurn(turns, masonReported); ok {
+			return attemptReport(q)
+		}
+		return climb.MasonResult{NoCandidate: fmt.Sprintf("the mason's turn %s of attempt %d lost its authority before it started, after earlier turns of the attempt ran; it is not queued again as a new first turn", last.Request.TurnID, n)}, nil
+	}
 	if last.Response == nil || last.CompletedAt.IsZero() || last.Status() == "waiting" {
 		return climb.MasonResult{Pending: true}, nil
 	}
-	if reportTaken(last) {
-		done, err := parseDoneReport(last)
-		if err != nil {
-			return climb.MasonResult{}, err
-		}
-		if done.Attempt == nil {
-			return climb.MasonResult{NoCandidate: fmt.Sprintf("the report of turn %s names no hypothesis, change or expected effect", last.Request.TurnID)}, nil
-		}
-		return climb.MasonResult{Report: &climb.AttemptReport{Hypothesis: done.Attempt.Hypothesis, Change: done.Attempt.Change, Expected: done.Attempt.Expected}}, nil
+	if masonReported(last) {
+		return attemptReport(last)
 	}
 	if last.Status() == "interrupted" {
+		if k := InterruptedInARow(trace.Thread{Turns: turns}); k >= MaxRecoveries {
+			return climb.MasonResult{NoCandidate: fmt.Sprintf("the latest %d mason turns of attempt %d were interrupted in a row, the latest %s; automatic recovery is exhausted", k, n, last.Request.TurnID)}, nil
+		}
 		return climb.MasonResult{Pending: true}, h.recoverTurn(ctx, last, unit)
 	}
 	if Exhausted(last) {
@@ -275,6 +287,34 @@ func (h *ClimbHost) Mason(ctx context.Context, req climb.MasonRequest) (climb.Ma
 		return climb.MasonResult{NoCandidate: fmt.Sprintf("the mason ended %d clean turns without a report, reaching mason.max_clean_turns (%d); the last ended %s", k, m.cfg.Mason.MaxCleanTurns, lastEnding(last))}, nil
 	}
 	return climb.MasonResult{Pending: true}, h.enqueueContinuation(ctx, last, unit, n, cleanTurns(turns)+1)
+}
+
+func masonReported(q trace.QueuedTurn) bool {
+	return !q.CompletedAt.IsZero() && (reportTaken(q) || q.Status() == "interrupted" && q.Response.Result.Outcome != nil && q.Response.Result.Outcome.Status == MasonDone)
+}
+
+func attemptReport(q trace.QueuedTurn) (climb.MasonResult, error) {
+	done, err := parseDoneReport(q)
+	if err != nil {
+		return climb.MasonResult{}, err
+	}
+	if done.Attempt == nil {
+		return climb.MasonResult{NoCandidate: fmt.Sprintf("the report of turn %s names no hypothesis, change or expected effect", q.Request.TurnID)}, nil
+	}
+	return climb.MasonResult{Report: &climb.AttemptReport{Hypothesis: done.Attempt.Hypothesis, Change: done.Attempt.Change, Expected: done.Attempt.Expected}}, nil
+}
+
+func latestTurn(turns []trace.QueuedTurn, match func(trace.QueuedTurn) bool) (trace.QueuedTurn, bool) {
+	for _, q := range slices.Backward(turns) {
+		if match(q) {
+			return q, true
+		}
+	}
+	return trace.QueuedTurn{}, false
+}
+
+func neverStarted(turns []trace.QueuedTurn) bool {
+	return len(turns) > 0 && !slices.ContainsFunc(turns, func(q trace.QueuedTurn) bool { return !unstartedSuppressed(q) })
 }
 
 func lastEnding(q trace.QueuedTurn) string {
@@ -294,7 +334,7 @@ func (h *ClimbHost) request(unit, turn, cause, system, prompt string, depth int)
 		AgentID: ClimbMasonAgent, ThreadID: ClimbMasonAgent, TurnID: turn, Profile: profile, SystemPrompt: system, Prompt: prompt}, nil
 }
 
-func (h *ClimbHost) enqueueFirst(ctx context.Context, req climb.MasonRequest, unit string) error {
+func (h *ClimbHost) enqueueFirst(ctx context.Context, req climb.MasonRequest, unit string, replaced bool) error {
 	m := h.m
 	files := bundle.Files{Provider: m.s.ContextFor(m.repository), Role: "mason", Repository: func(config.ProjectID) (*trace.Repository, error) { return m.repository, nil }, Unplanned: unplannedUnit}
 	mason, err := files.Mason(ctx, m.repository.Project(), h.stream, unit)
@@ -303,11 +343,14 @@ func (h *ClimbHost) enqueueFirst(ctx context.Context, req climb.MasonRequest, un
 	}
 	prompt := fmt.Sprintf("Make attempt %d of this climb.\n\nYour view holds the project's files as the climb's current best, commit %s, has them. Do the attempt's task below, then call done with your hypothesis, the change you made and the effect you expect, and end your turn.\n\n%s\n%s", req.Journal.Number, req.Journal.Parent, mason.Render(), req.Brief.Render())
 	turn := fmt.Sprintf("climb-mason-%d-1", req.Journal.Number)
+	if replaced {
+		turn = fmt.Sprintf("climb-mason-%d-seal-%d", req.Journal.Number, mason.Seal)
+	}
 	tr, err := h.request(unit, turn, trace.ClimbJournalID(req.Journal.Number), fmt.Sprintf(climbMasonSystemPrompt, m.cfg.Project.Name, m.cfg.Project.Upstream), prompt, 1)
 	if err != nil {
 		return err
 	}
-	return m.EnqueueTurn(ctx, tr)
+	return m.EnqueueTurn(ctx, tr, admission.Evidence{Ref: trace.ClimbJournalID(req.Journal.Number), Version: fmt.Sprintf("%s/%s/%s/%d/%d", climb.PhaseStarted, req.Journal.Parent, req.Journal.Candidate, req.Journal.SpecRevision, req.Journal.Epoch)})
 }
 
 func (h *ClimbHost) enqueueContinuation(ctx context.Context, last trace.QueuedTurn, unit string, n, k int) error {
@@ -316,6 +359,7 @@ func (h *ClimbHost) enqueueContinuation(ctx context.Context, last trace.QueuedTu
 	if err != nil {
 		return err
 	}
+	tr.ParentTurn = last.Request.TurnID
 	return h.m.EnqueueTurn(ctx, tr)
 }
 
@@ -327,6 +371,7 @@ func (h *ClimbHost) recoverTurn(ctx context.Context, last trace.QueuedTurn, unit
 	req.ID, req.TurnID, req.At = "request_"+turn, turn, m.s.Now()
 	if last.Response != nil {
 		req.Cause = last.Response.ID
+		req.ParentTurn = last.Request.TurnID
 	}
 	paths, recorded, err := h.units.Changed(ctx, h.stream, unit, last.Request.TurnID)
 	if err != nil {
@@ -339,7 +384,12 @@ func (h *ClimbHost) recoverTurn(ctx context.Context, last trace.QueuedTurn, unit
 // Review reports how the review of a kept candidate stands. It queues a review
 // turn on the attempt's own reviewer thread, and rejects the candidate when
 // the reviewer ends several turns without a verdict, so that a reviewer that
-// cannot judge never approves a candidate.
+// cannot judge never approves a candidate. When admission suppressed every
+// review turn before any of them started, the first review turn is queued
+// again under the current seal. When admission suppressed a later review turn
+// after earlier review turns ran, it takes a verdict an earlier turn recorded,
+// or rejects the candidate, without queueing the review again as a new first
+// turn.
 func (h *ClimbHost) Review(ctx context.Context, req climb.ReviewRequest) (climb.ReviewResult, error) {
 	m := h.m
 	j := req.Journal
@@ -365,7 +415,7 @@ func (h *ClimbHost) Review(ctx context.Context, req climb.ReviewRequest) (climb.
 		}
 	}
 	if len(turns) == 0 {
-		return climb.ReviewResult{Pending: true}, h.enqueueReview(ctx, req, agent, base+"-1")
+		return climb.ReviewResult{Pending: true}, h.enqueueReview(ctx, req, agent, base+"-1", false)
 	}
 	last := turns[len(turns)-1]
 	if th.Status == "interrupted" && th.Active == last.Request.TurnID && last.Response == nil {
@@ -375,25 +425,56 @@ func (h *ClimbHost) Review(ctx context.Context, req climb.ReviewRequest) (climb.
 		if th, err = m.repository.Thread(h.stream, agent); err != nil {
 			return climb.ReviewResult{}, err
 		}
-		last = th.Turns[len(th.Turns)-1]
+		turns = th.Turns
+		last = turns[len(turns)-1]
+	}
+	if last.Status() == admission.SuppressedOutcome {
+		if neverStarted(turns) {
+			return climb.ReviewResult{Pending: true}, h.enqueueReview(ctx, req, agent, base+"-seal", true)
+		}
+		if q, ok := latestTurn(turns, reviewDecided); ok {
+			return climbVerdict(q)
+		}
+		return climb.ReviewResult{Review: climb.Review{Approved: false, Notes: fmt.Sprintf("the reviewer's turn %s of attempt %d lost its authority before it started, after earlier review turns ran without a verdict, so the candidate was not approved", last.Request.TurnID, j.Number), Turn: last.Request.TurnID}}, nil
 	}
 	if last.Response == nil || last.CompletedAt.IsZero() {
 		return climb.ReviewResult{Pending: true}, nil
 	}
-	if last.Response.Result.Outcome != nil && last.Response.Result.Outcome.Status == VerdictOutcome && last.Status() == "idle" {
-		var verdict UnitVerdict
-		if err := json.Unmarshal([]byte(last.Response.Result.Outcome.Report), &verdict); err != nil {
-			return climb.ReviewResult{}, fmt.Errorf("the verdict of turn %s: %w", last.Request.TurnID, err)
-		}
-		return climb.ReviewResult{Review: climb.Review{Approved: verdict.Decision == "satisfactory", Summary: verdict.Summary, Notes: findingsText(verdict), Turn: last.Request.TurnID}}, nil
+	if reviewDecided(last) {
+		return climbVerdict(last)
 	}
 	if last.Status() == "interrupted" {
+		if k := InterruptedInARow(trace.Thread{Turns: turns}); k >= MaxRecoveries {
+			return climb.ReviewResult{Review: climb.Review{Approved: false, Notes: fmt.Sprintf("the latest %d reviewer turns of attempt %d were interrupted in a row, the latest %s; automatic recovery is exhausted without a verdict", k, j.Number, last.Request.TurnID), Turn: last.Request.TurnID}}, nil
+		}
 		return climb.ReviewResult{Pending: true}, (&reviewers{masons: m}).Recover(ctx, last)
 	}
-	if k := len(turns); k >= reviewTurnAttempts {
+	if k := len(turns) - unstartedTurns(turns); k >= reviewTurnAttempts {
 		return climb.ReviewResult{Review: climb.Review{Approved: false, Notes: fmt.Sprintf("the reviewer ended %d turns without a verdict, so the candidate was not approved; the last ended %s", k, lastEnding(last)), Turn: last.Request.TurnID}}, nil
 	}
-	return climb.ReviewResult{Pending: true}, h.enqueueReview(ctx, req, agent, fmt.Sprintf("%s-%d", base, len(turns)+1))
+	return climb.ReviewResult{Pending: true}, h.enqueueReview(ctx, req, agent, fmt.Sprintf("%s-%d", base, len(turns)+1), false)
+}
+
+func unstartedTurns(turns []trace.QueuedTurn) int {
+	n := 0
+	for _, q := range turns {
+		if unstartedSuppressed(q) {
+			n++
+		}
+	}
+	return n
+}
+
+func reviewDecided(q trace.QueuedTurn) bool {
+	return !q.CompletedAt.IsZero() && q.Response != nil && q.Response.Result.Outcome != nil && q.Response.Result.Outcome.Status == VerdictOutcome && (q.Status() == "idle" || q.Status() == "interrupted")
+}
+
+func climbVerdict(q trace.QueuedTurn) (climb.ReviewResult, error) {
+	var verdict UnitVerdict
+	if err := json.Unmarshal([]byte(q.Response.Result.Outcome.Report), &verdict); err != nil {
+		return climb.ReviewResult{}, fmt.Errorf("the verdict of turn %s: %w", q.Request.TurnID, err)
+	}
+	return climb.ReviewResult{Review: climb.Review{Approved: verdict.Decision == "satisfactory", Summary: verdict.Summary, Notes: findingsText(verdict), Turn: q.Request.TurnID}}, nil
 }
 
 func findingsText(v UnitVerdict) string {
@@ -410,7 +491,7 @@ func findingsText(v UnitVerdict) string {
 	return b.String()
 }
 
-func (h *ClimbHost) enqueueReview(ctx context.Context, req climb.ReviewRequest, agent, turn string) error {
+func (h *ClimbHost) enqueueReview(ctx context.Context, req climb.ReviewRequest, agent, turn string, replaced bool) error {
 	m := h.m
 	j := req.Journal
 	unit := climb.AttemptUnit(j.Number)
@@ -420,6 +501,9 @@ func (h *ClimbHost) enqueueReview(ctx context.Context, req climb.ReviewRequest, 
 	}
 	if !found {
 		return fmt.Errorf("workstream %s has no seal", h.stream)
+	}
+	if replaced {
+		turn = fmt.Sprintf("%s-%d", turn, latest.Seal)
 	}
 	sum := sha256.Sum256([]byte(req.Diff))
 	identity := UnitReviewIdentity{Subject: string(h.stream) + "/" + unit,
@@ -443,7 +527,17 @@ func (h *ClimbHost) enqueueReview(ctx context.Context, req climb.ReviewRequest, 
 	fmt.Fprintf(&prompt, "\n%s", climbSpecText(req.Brief))
 	tr := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: m.repository.Project(), Workstream: h.stream, Unit: unit, At: m.s.Now(), Actor: ReviewerActor, Cause: trace.ClimbJournalID(j.Number), Depth: 1},
 		AgentID: agent, ThreadID: agent, TurnID: turn, Profile: profile, SystemPrompt: climbReviewerSystemPrompt, Prompt: prompt.String()}
-	_, err = m.repository.EnqueueTurn(ctx, tr)
+	th, err := m.repository.Thread(h.stream, agent)
+	if err != nil {
+		return err
+	}
+	for _, previous := range th.Turns {
+		if !replaced && previous.Request.TurnID != turn && previous.Response != nil && !previous.CompletedAt.IsZero() {
+			tr.Task, tr.Cause, tr.Depth = previous.Request.Task, previous.Response.ID, previous.Request.Depth+1
+			tr.ParentTurn = previous.Request.TurnID
+		}
+	}
+	_, err = m.s.enqueueTurn(ctx, m.repository, tr, admission.Evidence{Ref: trace.ClimbJournalID(j.Number), Version: fmt.Sprintf("%s/%s/%s/%d/%d", climb.PhaseMeasured, j.Parent, j.Candidate, j.SpecRevision, j.Epoch)})
 	return err
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -111,6 +112,7 @@ type TransitionAnswers struct {
 // TransitionResult is what a transition request produced: Jev's answers, or
 // why there are none.
 type TransitionResult struct {
+	Blocked *admission.Blocked
 	// Answered says Jev's answers are in Answers. Otherwise the request failed
 	// and Reason and Detail say how.
 	Answered bool
@@ -287,6 +289,9 @@ func (j *Judge) DecideTransition(ctx context.Context, repo *trace.Repository, re
 		},
 	}
 	d := j.Evaluate(ctx, repo, judgment)
+	if d.Blocked != nil {
+		return TransitionResult{Blocked: d.Blocked}
+	}
 	if d.Outcome != Accepted {
 		return failed(d.Reason, d.Detail, d.ID)
 	}

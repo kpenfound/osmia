@@ -253,26 +253,6 @@ func AwaitMasonSettled(t *testing.T, repository *trace.Repository, stream config
 	})
 }
 
-func AwaitEventTurns(t *testing.T, repository *trace.Repository, stream config.WorkstreamID, want ...string) {
-	t.Helper()
-	wake, release := fixturekit.Ticks(50 * time.Millisecond)
-	defer release()
-	fixturekit.Until(t, fmt.Sprintf("the manager of %s to receive event turns with %q", stream, want), wake, func() bool {
-		th, err := repository.ManagerThread(stream)
-		fixturekit.Must(t, err)
-		found := 0
-		for _, w := range want {
-			for _, q := range th.Turns {
-				if strings.HasPrefix(q.Request.TurnID, "events_") && !q.CompletedAt.IsZero() && q.Status() == "idle" && strings.Contains(q.Request.Prompt, w) {
-					found++
-					break
-				}
-			}
-		}
-		return found == len(want)
-	})
-}
-
 func SettleOperation(t *testing.T, now time.Time, actor trace.Actor, repository *trace.Repository, stream config.WorkstreamID, op coreadapter.Operation, r coreadapter.Reconciler) coreadapter.OperationResult {
 	t.Helper()
 	ctx := context.Background()

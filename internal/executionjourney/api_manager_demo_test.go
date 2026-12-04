@@ -26,6 +26,7 @@ import (
 	config "github.com/kpenfound/osmia/internal/config"
 	coreadapter "github.com/kpenfound/osmia/internal/coreadapter"
 	envelope "github.com/kpenfound/osmia/internal/envelope"
+	"github.com/kpenfound/osmia/internal/events"
 	isolation "github.com/kpenfound/osmia/internal/isolation"
 	plan "github.com/kpenfound/osmia/internal/plan"
 	questions "github.com/kpenfound/osmia/internal/questions"
@@ -84,15 +85,21 @@ type managerFixture struct {
 	c    *journey.Client
 	repo *trace.Repository
 
-	mu         sync.Mutex
-	problems   []string
-	results    map[string][]string
-	prompts    map[string]agent.Request
-	sent       []api.ConversationEntry
-	events     map[string]int
-	current    *trace.Repository
-	masonAsked chan struct{}
-	asked      sync.Once
+	mu             sync.Mutex
+	problems       []string
+	results        map[string][]string
+	prompts        map[string]agent.Request
+	actors         map[string]trace.Actor
+	sent           []api.ConversationEntry
+	events         map[string]int
+	current        *trace.Repository
+	views          map[string]managerSnapshot
+	ownerReceipt   trace.TaskDelivery
+	classification trace.Document
+	beforeView     func(context.Context, *trace.Repository) error
+	expected       func(problem string) bool
+	masonAsked     chan struct{}
+	asked          sync.Once
 }
 
 func newManagerFixture(t *testing.T) *managerFixture {
@@ -110,7 +117,7 @@ func newManagerFixture(t *testing.T) *managerFixture {
 	clock := &fixturekit.FixedClock{At: fixturekit.DemoStart}
 	opts.Reconciliation.Now = clock.Now
 	f := &managerFixture{t: t, ctx: ctx, engine: engine, clock: clock, lives: make(chan *trace.Repository, 1),
-		results: map[string][]string{}, prompts: map[string]agent.Request{}, events: map[string]int{}, masonAsked: make(chan struct{})}
+		results: map[string][]string{}, prompts: map[string]agent.Request{}, actors: map[string]trace.Actor{}, events: map[string]int{}, views: map[string]managerSnapshot{}, masonAsked: make(chan struct{})}
 	t.Cleanup(f.releaseReviewer)
 	opts = journey.Enforce(opts, service.Enforcement{Engine: engine, Hosts: &coreadapter.MCPHost{Transport: &fixturekit.DemoTransport{Sessions: sessions}}})
 	production := opts.Threads
@@ -135,7 +142,7 @@ func newManagerFixture(t *testing.T) *managerFixture {
 		selectManager := turns.Select
 		turns.Select = func(ctx context.Context, scope coreadapter.Scope) (isolation.Selection, error) {
 			if scope.Role == trace.Manager {
-				return selectManager(ctx, scope)
+				return f.snapshotManagerView(ctx, r, scope, selectManager)
 			}
 			workspace := filepath.Join(cfg.Root.String(), "workers", scope.Thread)
 			role := cfg.Roles[config.ManagerRole]
@@ -256,13 +263,12 @@ func (f *managerFixture) managerTurn(ctx context.Context, req agent.Request, _ *
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prompts[req.Name] = req
+	actor := f.recordActor(req.Name)
 	f.checkTools(ctx, req.Name, session, "answer", "ask_owner_about_checks", "capacity", "decide", "decide_amendment", "decide_change", "decide_charter", "drop_dependency", "escalate", "factory_context", "file_read", "flake_fix", "follow_up", "hand_back_drift", "inspect_code", "log_assumption", "move_unit", "move_workstream", "notify", "pause", "preview", "prioritise", "project_context", "propose_charter", "pull_request_checks", "read_cloud_trace", "read_remote_file", "record_delivery_brief", "record_discovery", "relay_ruling", "request_change", "resolve_contested", "resolve_objection", "resume", "retry_change", "route_amendment", "set_status", "triage_finding")
 	switch {
 	case len(f.sent) > 0 && req.Name == f.sent[0].Turn:
 
-		if listed, err := intakefixture.ReadTool(ctx, session, "."); err != nil || listed != plan.SpecPath {
-			f.problem("manager view lists", listed, err)
-		}
+		f.checkOwnerView(ctx, req.Name, session)
 		if spec, err := intakefixture.ReadTool(ctx, session, plan.SpecPath); err != nil || spec != managerDemoSpec {
 			f.problem("manager reads spec", spec, err)
 		}
@@ -271,14 +277,15 @@ func (f *managerFixture) managerTurn(ctx context.Context, req agent.Request, _ *
 		f.use(ctx, session, "status", "set_status", refused)
 		f.use(ctx, session, "status", "set_status", map[string]any{"goal": managerDemoStatus.Goal, "attention": managerDemoStatus.Attention, "note": managerDemoStatus.Note, "agents": managerDemoStatus.Agents})
 		return intakefixture.QuestionResult(req, "session-manager", managerDemoReply), nil
-	case len(f.sent) > 1 && req.Name != f.sent[0].Turn && !strings.HasPrefix(req.Name, "events_"):
+	case len(f.sent) > 1 && actor == intake.OwnerActor:
 		return intakefixture.QuestionResult(req, "session-manager", "The upload API stays as it is."), nil
-	case !strings.HasPrefix(req.Name, "events_"):
+	case actor != events.Actor:
 
-	case strings.Contains(req.Prompt, "asked by the mason: Where does state live?"):
+	case strings.Contains(req.Prompt, "asked by the mason: Where does state live?") || strings.Contains(req.Prompt, "asked by the reviewer: "+managerDemoQuestion):
 		f.events["questions"]++
-		if !strings.Contains(req.Prompt, "asked by the reviewer: "+managerDemoQuestion) {
-			f.problem("the questions were not delivered together", req.Prompt)
+		pending, err := f.current.Questions(fixturekit.Stream)
+		if err != nil || len(pending) != 2 || pending[0].State != trace.QuestionOpen || pending[1].State != trace.QuestionOpen {
+			f.problem("the manager lacks two outstanding questions", pending, err)
 		}
 		for _, id := range []string{"1", "2"} {
 			f.use(ctx, session, "decide", "decide", map[string]any{"kind": "question-routing", "subject": id, "evidence": "The manager investigated the question."})
@@ -312,6 +319,9 @@ func (f *managerFixture) start() {
 		f.s, f.c, f.repo = s, c, r
 		f.mu.Lock()
 		f.current = r
+		if len(f.sent) > 0 {
+			f.checkOwnerReceipt(r)
+		}
 		f.mu.Unlock()
 	case <-s.Done:
 		f.t.Fatalf("service stopped before opening the trace: %v", s.Wait())
@@ -326,15 +336,36 @@ func (f *managerFixture) stop() {
 	fixturekit.Must(f.t, f.s.Close())
 }
 
+func (f *managerFixture) restartKeepsOwnerReceipt() {
+	f.t.Helper()
+	before := f.runs()
+	f.stop()
+	repo := f.reopenedRepository()
+	fixturekit.Must(f.t, repo.Close())
+	beforePass := f.passes.Load()
+	f.start()
+	f.await("owner receipt restart reconciliation", func() bool { return f.passes.Load() > beforePass && f.quiescent() })
+	f.mu.Lock()
+	f.checkOwnerReceipt(f.repo)
+	f.mu.Unlock()
+	if got := f.runs(); !reflect.DeepEqual(got, before) {
+		f.t.Fatalf("the restart ran %v, had run %v", got, before)
+	}
+	f.stop()
+}
+
 func (f *managerFixture) runs() map[string]int {
 	f.engine.Mu.Lock()
-	defer f.engine.Mu.Unlock()
+	runs := slices.Clone(f.engine.Runs)
+	f.engine.Mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := map[string]int{}
-	for _, name := range f.engine.Runs {
-		switch {
-		case strings.HasPrefix(name, "events_"):
+	for _, name := range runs {
+		switch f.actors[name] {
+		case events.Actor:
 			name = "events"
-		case strings.HasPrefix(name, "message_"):
+		case intake.OwnerActor:
 			name = "message"
 		}
 		out[name]++
@@ -475,6 +506,7 @@ func (f *managerFixture) await(phase string, ready func() bool) {
 			diagnose("service stopped")
 		default:
 		}
+		f.checkProblems()
 		if ready() {
 			return
 		}
@@ -508,9 +540,16 @@ func (f *managerFixture) checkProblems() {
 	f.t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.problems) != 0 {
-		f.t.Fatalf("fake agents saw:\n%s", strings.Join(f.problems, "\n"))
+	if unexpected := f.unexpectedProblems(); len(unexpected) != 0 {
+		f.t.Fatalf("fake agents saw:\n%s", strings.Join(unexpected, "\n"))
 	}
+}
+
+func (f *managerFixture) unexpectedProblems() []string {
+	if f.expected == nil {
+		return f.problems
+	}
+	return slices.DeleteFunc(slices.Clone(f.problems), f.expected)
 }
 
 func (f *managerFixture) askQuestions() api.ConversationEntry {
@@ -531,6 +570,12 @@ func (f *managerFixture) askQuestions() api.ConversationEntry {
 		return f.threadOf(fixturekit.DemoAgent).Parked() && f.threadOf("agent_reviewer").Parked() &&
 			f.question("1").State == trace.QuestionOpen && f.question("2").State == trace.QuestionOpen && f.quiescent()
 	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var err error
+	if f.classification, err = f.classificationReceipt(f.repo); err != nil {
+		f.problem("the second mason's classification", err)
+	}
 	return message
 }
 
@@ -558,6 +603,9 @@ func (f *managerFixture) reopenedRepository() *trace.Repository {
 	repo, err := trace.Open(f.cfg.Root, f.cfg.For(f.id).Project)
 	fixturekit.Must(f.t, err)
 	f.t.Cleanup(func() { repo.Close() })
+	f.mu.Lock()
+	f.checkOwnerReceipt(repo)
+	f.mu.Unlock()
 	return repo
 }
 
@@ -578,7 +626,7 @@ func checkEventTurns(t *testing.T, repo *trace.Repository, want int) {
 	eventTurns := 0
 	for _, th := range threads {
 		for _, q := range th.Turns {
-			if strings.HasPrefix(q.Request.TurnID, "events_") {
+			if q.Request.Actor == events.Actor {
 				if th.Identity.Role != trace.Manager {
 					t.Fatalf("%s received event turn %s", th.Identity.ID, q.Request.TurnID)
 				}
@@ -619,7 +667,7 @@ func TestManagerRepliesAndWritesTheStatusTheOwnerReads(t *testing.T) {
 			}
 		}
 	}
-	f.stop()
+	f.restartKeepsOwnerReceipt()
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -657,7 +705,7 @@ func TestAgentsThatAskParkTheirThreadsWhileTheOtherWorkContinues(t *testing.T) {
 	if got := f.runs(); !reflect.DeepEqual(got, map[string]int{"message": 1, "build": 1, "build2": 1, "review": 1}) {
 		t.Fatalf("runs after asking: %v", got)
 	}
-	f.stop()
+	f.restartKeepsOwnerReceipt()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	wantResults := map[string][]string{
@@ -689,7 +737,7 @@ func TestManagerAnswersOneQuestionAndEscalatesAnother(t *testing.T) {
 	if q := f.question("2"); q.State != trace.QuestionEscalated || !f.threadOf("agent_reviewer").Parked() {
 		t.Fatalf("escalated question: %+v", q)
 	}
-	f.stop()
+	f.restartKeepsOwnerReceipt()
 
 	repo := f.reopenedRepository()
 	checkEventTurns(t, repo, 1)
@@ -796,6 +844,7 @@ func TestOwnerConversationPromptCarriesTheStatusAndTheOpenEscalation(t *testing.
 			t.Fatalf("owner conversation system prompt lacks %q:\n%s", part, openPrompt)
 		}
 	}
+	f.restartKeepsOwnerReceipt()
 	f.checkProblems()
 }
 
@@ -922,6 +971,7 @@ func TestOwnerRulingReachesTheManagersNextConversationAsANotice(t *testing.T) {
 	section, err := envelope.Render(envelope.Section{Name: "owner_response", Text: managerDemoRuling}, envelope.Section{Name: "returned_answer", Text: managerDemoRelayed})
 	fixturekit.Must(t, err)
 	notice := "## Notices\n- workstreams/" + string(fixturekit.Stream) + "/questions/2/rulings.jsonl (record 2 revision 2, workstream " + string(fixturekit.Stream) + ")\n" + section
+	f.restartKeepsOwnerReceipt()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if first := f.prompts[f.sent[0].Turn].Prompt; strings.Contains(first, "questions/2/rulings.jsonl") || !strings.Contains(first, "The owner edited charter.md") {

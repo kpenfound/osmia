@@ -645,7 +645,7 @@ func (d *ExitDemo) Manager(ctx context.Context, req agent.Request, _ *agent.Turn
 	if strings.HasPrefix(req.Name, "mason-") {
 		return &agent.Result{ClaudeID: "session-" + req.Name, ResultText: "Nothing built", SessionDir: req.SessionDir, NumTurns: 1}, nil
 	}
-	if !strings.HasPrefix(req.Name, "events_") {
+	if !ServiceEventTurn(req) {
 		d.Problem("manager turn %s of %q", req.Name, title)
 	}
 	d.Mu.Lock()

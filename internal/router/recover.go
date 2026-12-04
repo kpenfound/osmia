@@ -88,6 +88,7 @@ func (r *Router) Recover(ctx context.Context, repo *trace.Repository, stream con
 			r.logger().Warn("a recorded transition pick cannot be rebuilt; its next pass routes it again", "workstream", string(stream), "subject", rec.Subject, "trigger", rec.Trigger, "error", err.Error())
 			continue
 		}
+		x.Task = rec.Task
 		x.Version, x.From, x.Trigger, x.Cause, x.Default = rec.Version, rec.From, rec.Trigger, rec.Cause, rec.Default
 		x.Actor, x.Note, x.Turn, x.HeaderCause, x.Proposed = rec.Actor, rec.Note, rec.Turn, rec.HeaderCause, rec.Proposed
 		if OccurrenceKey(x) != rec.Occurrence {

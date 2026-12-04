@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/agentcore/vcs"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
@@ -340,13 +341,24 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			}
 			m := newMasonController(f.s, repository)
 			fixturekit.Must(t, (drifter{&foreman{masons: m}}).ensureThread(ctx, stream, agent, masonRole))
-			th, err := repository.Thread(stream, masonAgent("resume"))
+			before, err := repository.Thread(stream, agent)
 			fixturekit.Must(t, err)
-			req := th.Turns[0].Request
-			req.ID, req.TurnID = "request-copy-recovery", "copy-recovery"
-			req.AgentID, req.ThreadID, req.At = agent, agent, f.s.now()
+			deliveries, err := repository.TaskDeliveries(stream)
+			fixturekit.Must(t, err)
+			profile, _, err := f.s.roleExecution(f.s.cfg, masonRole)
+			fixturekit.Must(t, err)
+			unit, disposition := "", admission.Unknown
+			if directory == unitsDirectory {
+				unit, disposition = "resume", admission.Obsolete
+			}
+			req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, Revision: 1, ID: "request-copy-recovery",
+				Project: repository.Project(), Workstream: stream, Unit: unit, At: f.s.now(), Actor: trace.Actor{Kind: "service", ID: "copy-history"}, Cause: "historical-copy"},
+				AgentID: agent, ThreadID: agent, TurnID: "copy-recovery", Profile: profile, Prompt: "Historical interrupted workspace copy"}
 			_, err = repository.EnqueueTurn(ctx, req)
 			fixturekit.Must(t, err)
+			if got := f.s.assessTurn(repository)(ctx, req); got.Disposition != disposition {
+				t.Fatalf("historical copy acquired execution authority: %+v", got)
+			}
 			root := execution.TurnViews(f.s.cfg, repository.Project(), stream, agent, req.TurnID)
 			fixturekit.Must(t, os.MkdirAll(root, 0700))
 			const stray = "out/Test:a\\b"
@@ -369,8 +381,11 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			defer view.Release(ctx)
 			fixturekit.Must(t, os.WriteFile(filepath.Join(root, "ready"), []byte(filepath.Base(view.Workspace().Directory)), 0600))
 			fixturekit.Must(t, os.WriteFile(filepath.Join(view.Workspace().Directory, "CAPTURED.md"), []byte("surviving turn output\n"), 0600))
-			_, err = repository.ClaimTurn(ctx, stream, agent, "copying", filepath.Join(f.s.cfg.Root.String(), "threads", string(stream), agent, req.TurnID), f.s.now())
+			claimed, err := repository.ClaimTurn(ctx, stream, agent, "copying", filepath.Join(f.s.cfg.Root.String(), "threads", string(stream), agent, req.TurnID), f.s.now())
 			fixturekit.Must(t, err)
+			if !reflect.DeepEqual(claimed.Request, req) {
+				t.Fatalf("copy claimed another request: %+v", claimed)
+			}
 			jj, err := exec.LookPath("jj")
 			fixturekit.Must(t, err)
 			wrapper := filepath.Join(t.TempDir(), "jj")
@@ -408,7 +423,7 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(w.Path, "out")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the workspace's ignored, untracked directory after the recovery: %v", err)
 			}
-			th, err = repository.Thread(stream, agent)
+			th, err := repository.Thread(stream, agent)
 			fixturekit.Must(t, err)
 			last := th.Turns[len(th.Turns)-1]
 			if th.Active != "" || last.Request.TurnID != req.TurnID || last.Status() != "interrupted" {
@@ -416,6 +431,43 @@ func TestJujutsuInterruptedCopyRecoversFromTurnView(t *testing.T) {
 			}
 			if left := f.jujutsu().Checkpoints(t, directory); len(left) != 0 {
 				t.Fatalf("recovery unlocked with checkpoints %v", left)
+			}
+			if !reflect.DeepEqual(last.Request, req) || !reflect.DeepEqual(last.Claim, claimed.Claim) || last.Response == nil ||
+				last.Response.ID != trace.EventID(req.ID, "response") || last.Response.RequestID != req.ID || last.Response.RequestRevision != req.Revision ||
+				last.Response.Cause != req.Cause || last.Response.ThreadID != req.ThreadID || last.Response.TurnID != req.TurnID ||
+				last.Response.Result.SessionDirectory != claimed.Claim.SessionDirectory || last.Response.Result.StartedAt != claimed.Claim.At ||
+				last.CompletedAt.IsZero() || last.Admission != nil || len(last.Attempts) != 0 ||
+				!slices.EqualFunc(th.Turns[:len(th.Turns)-1], before.Turns, func(a, b trace.QueuedTurn) bool { return reflect.DeepEqual(a, b) }) {
+				t.Fatalf("copy recovery changed request, claim or prior history: %+v", th)
+			}
+			fixturekit.Must(t, repository.Close())
+			repository, err = trace.Open(f.s.cfg.Root, f.s.cfg.Project)
+			fixturekit.Must(t, err)
+			defer repository.Close()
+			m.repository = repository
+			fixturekit.Must(t, m.driver().RecoverView(ctx, stream, agent, func() (string, error) { return w.Path, nil }))
+			runner := f.s.threadRunner(f.s.current(), repository, fixturekit.TurnsFunc(func(context.Context, coreadapter.PreparedTurn) (coreadapter.SessionResult, error) {
+				t.Error("recovered copy started a model")
+				return coreadapter.SessionResult{}, nil
+			}), f.s.now)
+			runner.Advise = func(context.Context, trace.TurnRequest, coreadapter.Scope) string {
+				t.Error("recovered copy requested advice")
+				return ""
+			}
+			for range 2 {
+				recovered, err := runner.RunNext(ctx, stream, agent, coreadapter.PreparedTurn{Scope: coreadapter.Scope{Turn: req.TurnID}})
+				fixturekit.Must(t, err)
+				if !reflect.DeepEqual(recovered, last) {
+					t.Fatalf("completed copy changed on reconciliation: %+v", recovered)
+				}
+			}
+			after, err := repository.TaskDeliveries(stream)
+			fixturekit.Must(t, err)
+			if !reflect.DeepEqual(after, deliveries) {
+				t.Fatalf("historical copy changed reserved deliveries: %+v", after)
+			}
+			if got := f.s.assessTurn(repository)(ctx, req); got.Disposition != disposition {
+				t.Fatalf("historical copy acquired execution authority: %+v", got)
 			}
 		})
 	}
