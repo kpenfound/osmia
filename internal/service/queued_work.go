@@ -14,7 +14,6 @@ import (
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/questions"
 	"github.com/kpenfound/osmia/internal/scheduler"
-	"github.com/kpenfound/osmia/internal/status"
 	"github.com/kpenfound/osmia/internal/thread"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -194,7 +193,7 @@ func queuedWork(s *Service, r *trace.Repository, stream config.WorkstreamID) (qu
 			}
 		}
 	}
-	until = append(until, "an event, an owner message or a follow_up gives you another turn")
+	until = append(until, "an actionable decision, an owner message or a satisfied watch requires another turn")
 	where := fmt.Sprintf("workstream %s is %s", stream, emptyAsNone(feature.Value))
 	if len(counts) > 0 {
 		var parts []string
@@ -218,37 +217,14 @@ func (c *runtimeControls) reportQueued(cfg *config.Config, r *trace.Repository, 
 				if err != nil {
 					return out, err
 				}
-				return c.withQueuedWork(ctx, cfg, r, scope, now, raw, out), nil
-			}
-		case tool.Name == status.ToolName:
-			tools[i].Handle = func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-				out, err := handle(ctx, raw)
-				if err != nil {
-					return out, err
-				}
-				var in struct {
-					Attention string `json:"attention"`
-				}
-				if json.Unmarshal(raw, &in) == nil && strings.TrimSpace(in.Attention) != "" && !refusedResult(out) {
-					if err := markFollowUpActed(ctx, r, config.WorkstreamID(scope.Workstream), scope.Turn, "attention", now()); err != nil {
-						return nil, err
-					}
-				}
-				return out, nil
+				return c.withQueuedWork(r, scope, raw, out), nil
 			}
 		}
 	}
 	return tools
 }
 
-func refusedResult(out json.RawMessage) bool {
-	var result struct {
-		Recorded *bool `json:"recorded"`
-	}
-	return json.Unmarshal(out, &result) == nil && result.Recorded != nil && !*result.Recorded
-}
-
-func (c *runtimeControls) withQueuedWork(ctx context.Context, cfg *config.Config, r *trace.Repository, scope coreadapter.Scope, now func() time.Time, raw, out json.RawMessage) json.RawMessage {
+func (c *runtimeControls) withQueuedWork(r *trace.Repository, scope coreadapter.Scope, raw, out json.RawMessage) json.RawMessage {
 	var result map[string]json.RawMessage
 	if json.Unmarshal(out, &result) != nil || result == nil {
 		return out
@@ -285,22 +261,8 @@ func (c *runtimeControls) withQueuedWork(ctx context.Context, cfg *config.Config
 	if len(items) == 0 {
 		set("nothing_will_run", work.Why)
 	}
-	if refusedResult(out) {
-		return done()
-	}
-	host := config.WorkstreamID(scope.Workstream)
-	if len(items) > 0 {
-		if err := markFollowUpActed(ctx, r, host, scope.Turn, "queued work", now()); err != nil {
-			set("check_back_unrecorded", err.Error())
-		}
-		return done()
-	}
-	scheduled, err := scheduleFollowUp(ctx, r, host, scope.Thread, scope.Turn, in.Workstream, autoFollowUpReason, followUpWindow(cfg), now())
-	switch {
-	case err != nil:
-		set("check_back_unrecorded", err.Error())
-	case !scheduled.IsZero():
-		set("check_back", "the service gives you a turn at "+scheduled.UTC().Format(time.RFC3339)+" to check on this; call follow_up to choose another time")
+	if len(items) == 0 {
+		set("reassessment", "The service reassesses deterministically. Another manager turn requires actionable evidence; you may finish this turn.")
 	}
 	return done()
 }

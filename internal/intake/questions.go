@@ -22,14 +22,13 @@ const ManagerEvents = "You are the manager for workstream %s. This turn delivers
 // host workstream, and that the manager must qualify that member's questions.
 const ManagerEventsOtherMember = " These events are about workstream %s, a member of your workgroup; answer or escalate one of its questions as \"%s:<number>\"."
 
-// FollowUpGuidance tells the manager how to keep work moving: read the
-// work each action queued, and check back with follow_up instead of promising
-// the owner that work will happen.
+// FollowUpGuidance describes conditional observation and deterministic reassessment.
 const FollowUpGuidance = "## Keeping work moving\n" +
-	"Events and messages are information you act on to keep the work moving. Every action tool's result lists under queued the work the service queued or is running because of it, or says under nothing_will_run why nothing will run and until when. " +
-	"Tell the owner work is under way only when a result shows it queued, because a promise the factory does not keep costs the owner's trust. " +
-	"When nothing is queued and you expect something to change later, call follow_up with after (5m to 24h), a reason and, for a shared manager, the workstream. You get a turn back then with what changed. A newer follow_up for the same workstream replaces an unfired one, and your pending follow-ups are listed in the project context. " +
-	"When an action of yours starts no work and you schedule no follow_up, the service schedules one at the stall window."
+	"Every action tool reports queued work or why nothing will run. Tell the owner work is under way only when the result shows it queued. " +
+	"You may finish without arranging another turn. Go reassesses work and waits deterministically. " +
+	"Use follow_up to observe task_result (agent and turn), blocker_removed (an identified unit or question), or outcome_missing (unit, expected merged and an explicit deadline within 24h). " +
+	"Name the required decision: resolve_contested with its unit id, or answer_question with its question id. outcome_missing requires resolve_contested for that same unit; healthy ongoing work and known waits stay quiet. " +
+	"A newer watch for the member replaces it; action cancel settles it. Pending watches appear in context. False or unknown conditions and automatically handled results create no manager turn. A deadline permits observation, and only live evidence of an outstanding decision authorizes another turn."
 
 func (s *Controller) ManagerEventsSkip(repository *trace.Repository) func(config.WorkstreamID) (bool, error) {
 	skip := ManagerSkip(repository)

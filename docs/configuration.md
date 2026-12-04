@@ -447,7 +447,7 @@ the global pool still limits concurrent execution.
 manager turns run at once across every workstream and project. It replaces
 `capacity.chief`, which stays accepted as a deprecated alias with the same
 effect ([Deprecated manager keys](#deprecated-manager-keys)). Event,
-follow-up, check-back, contest, amendment and answer-delivery turns of a
+conditional-watch, contest, amendment and answer-delivery turns of a
 workstream's manager and of a shared workgroup manager each take a slot while they
 run; every exit releases it, including a turn that ends `waiting`. Turns you
 start take no slot and never wait for one: your messages and replies, and

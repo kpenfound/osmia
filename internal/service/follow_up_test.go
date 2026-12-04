@@ -5,16 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/runtime"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
-	"github.com/kpenfound/osmia/internal/runtime"
+	"github.com/kpenfound/osmia/internal/coreadapter/adaptertest"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
+	"github.com/kpenfound/osmia/internal/thread"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -52,7 +55,7 @@ func (k *followUpKit) unit(t *testing.T, unit, state string) {
 	t.Helper()
 	st, err := k.repo.Workflow(k.stream, trace.UnitSubject(unit))
 	fixturekit.Must(t, err)
-	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "unit-" + unit + "-" + state, Revision: 1, Project: k.project.ID, Workstream: k.stream, Unit: unit, At: k.at, Actor: ownerActor, Cause: "test"}
+	h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: fmt.Sprintf("unit-%s-%s-%d", unit, state, st.Version), Revision: 1, Project: k.project.ID, Workstream: k.stream, Unit: unit, At: k.at, Actor: ownerActor, Cause: "test"}
 	_, err = k.repo.Transact(context.Background(), trace.Transaction{ExpectedVersion: st.Version, Transition: trace.Transition{Header: h, Subject: trace.UnitSubject(unit), From: st.Value, To: state, Reason: "test"}})
 	fixturekit.Must(t, err)
 }
@@ -67,7 +70,19 @@ func (k *followUpKit) turn(t *testing.T, id, prompt string) coreadapter.Scope {
 
 func (k *followUpKit) finish(t *testing.T, id string) {
 	t.Helper()
-	fixturekit.AnswerManager(t, k.repo, k.stream, id, "Done.")
+	th, err := k.repo.Thread(k.stream, trace.Manager)
+	fixturekit.Must(t, err)
+	for _, q := range th.Turns {
+		if q.Request.TurnID != id || q.Claim == nil {
+			continue
+		}
+		h := q.Request.Header
+		h.Schema, h.ID, h.At = "osmia.trace.turn-response", trace.EventID(q.Request.ID, "response"), k.at
+		fixturekit.Must(t, k.repo.CaptureTurn(context.Background(), q.Claim.Token, trace.TurnResponse{Header: h, AgentID: trace.Manager, ThreadID: q.Request.ThreadID, TurnID: id, RequestID: q.Request.ID, RequestRevision: q.Request.Revision, Result: coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: q.Request.Profile.Backend, ID: q.Claim.Token}, SessionDirectory: q.Claim.SessionDirectory, StartedAt: q.Claim.At, FinalResponse: "Done."}}))
+		fixturekit.Must(t, k.repo.CompleteTurn(context.Background(), k.stream, trace.Manager, id, q.Claim.Token, k.at))
+		return
+	}
+	t.Fatalf("no claimed manager turn %s", id)
 }
 
 func (k *followUpKit) tools(scope coreadapter.Scope) (schedule, action coreadapter.Tool) {
@@ -80,7 +95,7 @@ func (k *followUpKit) tools(scope coreadapter.Scope) (schedule, action coreadapt
 
 func (k *followUpKit) pass(t *testing.T) {
 	t.Helper()
-	f := followUps{now: k.now, window: config.DefaultStallAfter, profile: func() (coreadapter.Profile, error) {
+	f := followUps{now: k.now, profile: func() (coreadapter.Profile, error) {
 		return coreadapter.Profile{Name: "default", Backend: "claude", Model: "test"}, nil
 	}}
 	fixturekit.Must(t, f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}))
@@ -99,7 +114,7 @@ func (k *followUpKit) followUpTurns(t *testing.T) []trace.QueuedTurn {
 	fixturekit.Must(t, err)
 	var out []trace.QueuedTurn
 	for _, q := range th.Turns {
-		if strings.HasPrefix(q.Request.TurnID, followUpTurnPrefix) {
+		if q.Request.Actor == followUpActor {
 			out = append(out, q)
 		}
 	}
@@ -110,7 +125,7 @@ type queuedResult struct {
 	Recorded       bool         `json:"recorded"`
 	Queued         []queuedItem `json:"queued"`
 	NothingWillRun string       `json:"nothing_will_run"`
-	CheckBack      string       `json:"check_back"`
+	Reassessment   string       `json:"reassessment"`
 }
 
 func decodeQueued(t *testing.T, raw string) queuedResult {
@@ -120,283 +135,303 @@ func decodeQueued(t *testing.T, raw string) queuedResult {
 	return out
 }
 
-func TestAFollowUpSurvivesARestartAndFiresOnce(t *testing.T) {
-	t.Parallel()
-	k := newFollowUpKit(t)
-	scope := k.turn(t, "message_1", "Is the upload unit moving?")
-	tool, _ := k.tools(scope)
-	if got := intakefixture.Handle(t, tool, `{"after":"2m","reason":"too soon"}`); !strings.Contains(got, `"recorded":false`) {
-		t.Fatalf("a follow-up under five minutes was recorded: %s", got)
-	}
-	got := intakefixture.Handle(t, tool, `{"after":"30m","reason":"Check that the upload unit landed."}`)
-	if !strings.Contains(got, `"recorded":true`) {
-		t.Fatalf("follow_up: %s", got)
-	}
-	k.finish(t, "message_1")
-
-	fixturekit.Must(t, k.repo.Close())
-	reopened, err := trace.Open(k.root, k.project)
-	fixturekit.Must(t, err)
-	k.repo = reopened
-	t.Cleanup(func() { _ = reopened.Close() })
-	pending := k.pending(t)
-	if len(pending) != 1 || pending[0].Reason != "Check that the upload unit landed." || pending[0].By != trace.ManagerKey || pending[0].Turn != "message_1" {
-		t.Fatalf("pending follow-ups after reopening: %+v", pending)
-	}
-	context, err := renderFollowUps(k.repo, k.stream)
-	fixturekit.Must(t, err)
-	if !strings.Contains(context, "## Pending follow-ups") || !strings.Contains(context, "Check that the upload unit landed.") {
-		t.Fatalf("project context: %s", context)
-	}
-
-	k.at = k.at.Add(29 * time.Minute)
-	k.pass(t)
-	if turns := k.followUpTurns(t); len(turns) != 0 {
-		t.Fatalf("a follow-up fired before it was due: %+v", turns)
-	}
-	k.unit(t, "upload", UnitMerged)
-	k.at = k.at.Add(2 * time.Minute)
-	k.pass(t)
-	turns := k.followUpTurns(t)
-	if len(turns) != 1 {
-		t.Fatalf("follow-up turns: %d", len(turns))
-	}
-	prompt := turns[0].Request.Prompt
-	for _, part := range []string{"You scheduled this check-back", "Check that the upload unit landed.", "unit-upload", "-> merged", stallTurnRule} {
-		if !strings.Contains(prompt, part) {
-			t.Fatalf("follow-up prompt lacks %q:\n%s", part, prompt)
-		}
-	}
-	if turns[0].Request.Actor != followUpActor || turns[0].Request.Workstream != k.stream {
-		t.Fatalf("follow-up request %+v", turns[0].Request.Header)
-	}
-	if pending := k.pending(t); len(pending) != 0 {
-		t.Fatalf("a fired follow-up is still pending: %+v", pending)
-	}
-	k.at = k.at.Add(time.Hour)
-	k.pass(t)
-	if turns := k.followUpTurns(t); len(turns) != 1 {
-		t.Fatalf("a follow-up fired again: %d turns", len(turns))
-	}
-}
-
-// A newer follow-up of the same workstream replaces an unfired one, so only
-// the newer fires; one naming another workstream is kept beside it.
-func TestANewerFollowUpReplacesAnUnfiredOne(t *testing.T) {
-	t.Parallel()
-	k := newFollowUpKit(t)
-	scope := k.turn(t, "message_1", "Check back on the upload work.")
-	tool, _ := k.tools(scope)
-	intakefixture.Handle(t, tool, `{"after":"10m","reason":"first"}`)
-	got := intakefixture.Handle(t, tool, `{"after":"1h","reason":"second"}`)
-	if !strings.Contains(got, `"replaced":"first"`) {
-		t.Fatalf("the replacing follow_up did not say what it replaced: %s", got)
-	}
-	intakefixture.Handle(t, tool, `{"after":"2h","reason":"named","workstream":"`+string(k.stream)+`"}`)
-	pending := k.pending(t)
-	if len(pending) != 2 || pending[0].Reason != "second" || pending[1].Reason != "named" {
-		t.Fatalf("pending follow-ups: %+v", pending)
-	}
-	k.finish(t, "message_1")
-	k.at = k.at.Add(15 * time.Minute)
-	k.pass(t)
-	if turns := k.followUpTurns(t); len(turns) != 0 {
-		t.Fatalf("the replaced follow-up fired: %+v", turns)
-	}
-	k.at = k.at.Add(50 * time.Minute)
-	k.pass(t)
-	turns := k.followUpTurns(t)
-	if len(turns) != 1 || !strings.Contains(turns[0].Request.Prompt, "Reason: second") {
-		t.Fatalf("follow-up turns: %+v", turns)
-	}
-}
-
-func TestAnActionResultReportsQueuedWorkAndAnInertOneSchedulesACheckBack(t *testing.T) {
-	t.Parallel()
-	k := newFollowUpKit(t)
-	k.unit(t, "upload", UnitMerged)
-	scope := k.turn(t, "events_1", "Every unit merged.")
-	_, action := k.tools(scope)
-	inert := decodeQueued(t, intakefixture.Handle(t, action, `{"unit":"upload","to":"ready"}`))
-	if !inert.Recorded || len(inert.Queued) != 0 || !strings.Contains(inert.NothingWillRun, "Nothing will run until") || !strings.Contains(inert.NothingWillRun, "1 merged") || inert.CheckBack == "" {
-		t.Fatalf("inert action result: %+v", inert)
-	}
-	intakefixture.Handle(t, action, `{"unit":"upload","to":"ready"}`)
-	pending := k.pending(t)
-	if len(pending) != 1 || pending[0].By != "service" || pending[0].Reason != autoFollowUpReason || pending[0].Turn != "events_1" || !pending[0].Due.Equal(k.at.Add(config.DefaultStallAfter)) {
-		t.Fatalf("check-backs after two inert actions: %+v", pending)
-	}
-	k.finish(t, "events_1")
-
-	k.unit(t, "resume", UnitReady)
-	scope = k.turn(t, "events_2", "Unit resume is ready.")
-	_, action = k.tools(scope)
-	queued := decodeQueued(t, intakefixture.Handle(t, action, `{"unit":"resume","to":"ready"}`))
-	if len(queued.Queued) != 1 || queued.Queued[0].Role != masonRole || queued.Queued[0].Unit != "resume" || queued.NothingWillRun != "" || queued.CheckBack != "" {
-		t.Fatalf("queued action result: %+v", queued)
-	}
-	k.finish(t, "events_2")
-	recs, err := readFollowUps(k.repo, k.stream)
-	fixturekit.Must(t, err)
-	if recs.turns["events_2"] {
-		t.Fatal("an action that queued work scheduled a check-back")
-	}
-
-	other := newFollowUpKit(t)
-	other.unit(t, "upload", UnitMerged)
-	scope = other.turn(t, "events_1", "Every unit merged.")
-	schedule, action := other.tools(scope)
-	intakefixture.Handle(t, action, `{"unit":"upload","to":"ready"}`)
-	intakefixture.Handle(t, schedule, `{"after":"2h","reason":"Check the final review started.","workstream":"`+string(other.stream)+`"}`)
-	pending = other.pending(t)
-	if len(pending) != 1 || pending[0].By != trace.ManagerKey {
-		t.Fatalf("pending after the manager's own follow_up: %+v", pending)
-	}
-}
-
-// A completed turn on a stall notice that ended without queuing work, a
-// follow-up or an attention item gets the service's check-back once; one
-// whose action queued work gets none.
-func TestAStallNoticeTurnThatEndsWithoutActionGetsACheckBack(t *testing.T) {
-	t.Parallel()
-	k := newFollowUpKit(t)
-	k.unit(t, "upload", UnitContested)
-	k.turn(t, "events_1", "Unit upload has made no progress for 50 minutes. "+stallTurnRule)
-	k.finish(t, "events_1")
-	k.pass(t)
-	k.pass(t)
-	pending := k.pending(t)
-	if len(pending) != 1 || pending[0].Reason != stallFollowUpReason || pending[0].Turn != "events_1" || pending[0].By != "service" {
-		t.Fatalf("check-backs after a silent stall turn: %+v", pending)
-	}
-	recs, err := readFollowUps(k.repo, k.stream)
-	fixturekit.Must(t, err)
-	if recs.revision[pending[0].ID] != 1 {
-		t.Fatalf("the check-back was recorded %d times", recs.revision[pending[0].ID])
-	}
-
-	acted := newFollowUpKit(t)
-	acted.unit(t, "upload", UnitReady)
-	scope := acted.turn(t, "events_1", "Unit upload has made no progress for 50 minutes. "+stallTurnRule)
-	_, action := acted.tools(scope)
-	if got := decodeQueued(t, intakefixture.Handle(t, action, `{"unit":"upload","to":"ready"}`)); len(got.Queued) == 0 {
-		t.Fatalf("the stall turn's action queued nothing: %+v", got)
-	}
-	acted.finish(t, "events_1")
-	acted.pass(t)
-	if pending := acted.pending(t); len(pending) != 0 {
-		t.Fatalf("a stall turn that queued work got a check-back: %+v", pending)
-	}
-}
-
 func followUpProfile() (coreadapter.Profile, error) {
 	return coreadapter.Profile{Name: "default", Backend: "claude", Model: "test"}, nil
 }
 
-func (k *followUpKit) endFollowUpTurn(t *testing.T, turn string, cancelled bool) {
+func (k *followUpKit) watch(t *testing.T, tool coreadapter.Tool, c watchCondition, d watchDecision) {
 	t.Helper()
-	ctx := context.Background()
-	q, err := k.repo.ClaimTurn(ctx, k.stream, trace.Manager, "token-"+turn, filepath.Join(t.TempDir(), "session"), k.at)
+	data, err := json.Marshal(map[string]any{"condition": c, "decision": d})
 	fixturekit.Must(t, err)
-	if q.Request.TurnID != turn {
-		t.Fatalf("claimed turn %s, want %s", q.Request.TurnID, turn)
+	out := intakefixture.Handle(t, tool, string(data))
+	if !strings.Contains(out, `"recorded":true`) {
+		t.Fatalf("watch refused: %s", out)
 	}
-	h := q.Request.Header
-	h.Schema, h.ID, h.At = "osmia.trace.turn-response", trace.EventID(q.Request.ID, "response"), k.at
-	result := coreadapter.SessionResult{SessionDirectory: q.Claim.SessionDirectory, StartedAt: q.Claim.At, IsError: true, Cancelled: cancelled}
-	fixturekit.Must(t, k.repo.CaptureTurn(ctx, q.Claim.Token, trace.TurnResponse{Header: h, AgentID: trace.Manager, ThreadID: q.Request.ThreadID, TurnID: turn, RequestID: q.Request.ID, RequestRevision: q.Request.Revision, Result: result, Failure: "the backend failed"}))
-	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, trace.Manager, turn, q.Claim.Token, k.at))
 }
 
-func TestAWholeWorkgroupFollowUpFiresPastAnArchivedMember(t *testing.T) {
+func (k *followUpKit) blocker(t *testing.T, tool coreadapter.Tool) {
+	t.Helper()
+	k.watch(t, tool, watchCondition{Kind: "blocker_removed", Blocker: &watchBlocker{Kind: "unit", ID: "dependency"}}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+}
+
+func (k *followUpKit) worker(t *testing.T) trace.TurnRequest {
+	t.Helper()
+	ctx := context.Background()
+	h := trace.Header{Schema: "osmia.trace.agent", Version: trace.Version, Revision: 1, ID: "worker", Project: k.project.ID, Workstream: k.stream, Unit: "upload", At: k.at, Actor: serviceActor, Cause: "test"}
+	fixturekit.Must(t, k.repo.CreateThread(ctx, trace.Agent{Header: h, Role: "mason", ThreadID: "worker"}))
+	h.Schema, h.ID = "osmia.trace.turn-request", "worker-request"
+	profile, _ := followUpProfile()
+	req := trace.TurnRequest{Header: h, AgentID: "worker", ThreadID: "worker", TurnID: "implement", Profile: profile, Prompt: "Implement upload"}
+	_, err := k.repo.EnqueueTurn(ctx, req)
+	fixturekit.Must(t, err)
+	return req
+}
+
+func (k *followUpKit) workerResult(t *testing.T, failed bool) {
+	t.Helper()
+	ctx := context.Background()
+	q, err := k.repo.ClaimTurn(ctx, k.stream, "worker", "worker-token", filepath.Join(t.TempDir(), "session"), k.at)
+	fixturekit.Must(t, err)
+	h := q.Request.Header
+	h.Schema, h.ID, h.At = "osmia.trace.turn-response", "worker-response", k.at
+	failure := ""
+	if failed {
+		failure = "backend failed"
+	}
+	fixturekit.Must(t, k.repo.CaptureTurn(ctx, q.Claim.Token, trace.TurnResponse{Header: h, AgentID: "worker", ThreadID: "worker", TurnID: q.Request.TurnID, RequestID: q.Request.ID, RequestRevision: 1, Failure: failure, Result: coreadapter.SessionResult{StartedAt: k.at, SessionDirectory: q.Claim.SessionDirectory, Session: coreadapter.BackendSession{Backend: "claude", ID: "worker-session"}, IsError: failed}}))
+	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, "worker", q.Request.TurnID, q.Claim.Token, k.at))
+}
+
+func (k *followUpKit) runner(model *adaptertest.Turns) thread.Runner {
+	f := followUps{now: k.now}
+	return thread.Runner{Store: k.repo, Now: k.now, MaxRetries: TurnRetries, Turns: model, Assess: func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+		if req.Task != (admission.Reference{}) {
+			return f.port(k.repo, k.stream).Assess(ctx, req.Task)
+		}
+		return acceptedTurnAssessment(req)
+	}}
+}
+
+func watchModel() *adaptertest.Turns {
+	return &adaptertest.Turns{Script: *adaptertest.NewScript[coreadapter.PreparedTurn, coreadapter.SessionResult](adaptertest.Reply[coreadapter.SessionResult]{Value: coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: "claude", ID: "manager-watch-session"}, FinalResponse: "Investigated the decision."}})}
+}
+
+func TestStructuredWatchPersistsAndDeliversOneDecision(t *testing.T) {
 	t.Parallel()
-	for _, cross := range []bool{false, true} {
-		t.Run(fmt.Sprint("cross=", cross), func(t *testing.T) {
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitImplementing)
+	scope := k.turn(t, "message_1", "Observe this decision")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "message_1")
+	for i := 0; i < 5; i++ {
+		k.at = k.at.Add(time.Hour)
+		k.pass(t)
+	}
+	if len(k.followUpTurns(t)) != 0 || len(k.pending(t)) != 1 {
+		t.Fatal("false condition queued a turn or lost its watch")
+	}
+	k.unit(t, "unrelated", UnitMerged)
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 0 {
+		t.Fatal("unrelated progress queued a turn")
+	}
+	fixturekit.Must(t, k.repo.Close())
+	repo, err := trace.Open(k.root, k.project)
+	fixturekit.Must(t, err)
+	k.repo = repo
+	t.Cleanup(func() { repo.Close() })
+	text, err := renderFollowUps(repo, k.stream)
+	fixturekit.Must(t, err)
+	if !strings.Contains(text, "blocker_removed") || !strings.Contains(text, "resolve_contested") || !strings.Contains(text, "Next observation") {
+		t.Fatalf("pending context: %s", text)
+	}
+	k.unit(t, "dependency", UnitMerged)
+	k.at = k.at.Add(time.Minute)
+	k.pass(t)
+	k.pass(t)
+	turns := k.followUpTurns(t)
+	if len(turns) != 1 {
+		t.Fatalf("got %d deliveries", len(turns))
+	}
+	q := turns[0]
+	if q.Request.Task == (admission.Reference{}) || q.Request.Cause != "message_1" || !strings.Contains(q.Request.Prompt, "Required decision: resolve_contested upload") || !strings.Contains(q.Request.Prompt, "Live evidence") {
+		t.Fatalf("missing live reason: %+v", q.Request)
+	}
+	model := watchModel()
+	runner := k.runner(model)
+	_, err = runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: q.Request.TurnID}})
+	fixturekit.Must(t, err)
+	for i := 0; i < 5; i++ {
+		k.at = k.at.Add(time.Hour)
+		k.pass(t)
+	}
+	if len(k.followUpTurns(t)) != 1 || len(model.Calls()) != 1 {
+		t.Fatalf("turns=%d models=%d", len(k.followUpTurns(t)), len(model.Calls()))
+	}
+}
+
+func TestStructuredWatchValidatesTargetsAndParameters(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitImplementing)
+	scope := k.turn(t, "input", "Validate watches")
+	tool, _ := k.tools(scope)
+	for _, raw := range []string{
+		`{"after":"5m","reason":"run a script"}`,
+		`{"condition":{"kind":"script","source":"exit 0"},"decision":{"kind":"resolve_contested","id":"upload"}}`,
+		`{"condition":{"kind":"blocker_removed","blocker":{"kind":"unit","id":"missing"}},"decision":{"kind":"resolve_contested","id":"upload"}}`,
+		`{"condition":{"kind":"task_result","agent":"absent","turn":"absent"},"decision":{"kind":"resolve_contested","id":"upload"}}`,
+		`{"condition":{"kind":"blocker_removed","blocker":{"kind":"unit","id":"dependency"}},"decision":{"kind":"arbitrary","id":"upload"}}`,
+		`{"condition":{"kind":"outcome_missing","unit":"upload","expected":"merged","deadline":"tomorrow"},"decision":{"kind":"resolve_contested","id":"upload"}}`,
+		`{"workstream":"w_00000000000000000000000000000099","action":"cancel"}`,
+		`{"condition":{"kind":"task_result","agent":"worker","turn":"x","blocker":{"kind":"unit","id":"dependency"}},"decision":{"kind":"resolve_contested","id":"upload"}}`,
+	} {
+		got := intakefixture.Handle(t, tool, raw)
+		if !strings.Contains(got, `"recorded":false`) || !strings.Contains(got, "Supported conditions") {
+			t.Fatalf("invalid condition accepted or alternatives missing: %s", got)
+		}
+	}
+	if len(k.pending(t)) != 0 {
+		t.Fatal("refusals wrote watches")
+	}
+	k.blocker(t, tool)
+	if len(k.pending(t)) != 1 {
+		t.Fatal("valid condition refused")
+	}
+}
+
+func TestWatchTaskResultLeavesAutomaticProgressQuiet(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprint("failed=", failed), func(t *testing.T) {
 			t.Parallel()
-			wholeWorkgroupFollowUpPastArchivedMember(t, cross)
+			k := newFollowUpKit(t)
+			k.unit(t, "upload", UnitImplementing)
+			k.worker(t)
+			scope := k.turn(t, "input", "Watch the named task")
+			tool, _ := k.tools(scope)
+			k.watch(t, tool, watchCondition{Kind: "task_result", Agent: "worker", Turn: "implement"}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+			k.finish(t, "input")
+			k.at = k.at.Add(time.Hour)
+			k.pass(t)
+			if len(k.followUpTurns(t)) != 0 {
+				t.Fatal("running task woke manager")
+			}
+			k.workerResult(t, failed)
+			k.at = k.at.Add(time.Minute)
+			k.pass(t)
+			if len(k.followUpTurns(t)) != 0 {
+				t.Fatal("result with no outstanding manager decision woke manager")
+			}
+			if failed {
+				k.unit(t, "upload", UnitContested)
+				k.at = k.at.Add(time.Minute)
+				k.pass(t)
+				if len(k.followUpTurns(t)) != 1 {
+					t.Fatal("relevant failure and outstanding contest did not wake manager")
+				}
+			} else if len(k.pending(t)) != 0 {
+				t.Fatal("automatic result retained an irrelevant watch")
+			}
 		})
 	}
 }
 
-func wholeWorkgroupFollowUpPastArchivedMember(t *testing.T, cross bool) {
-	s, manager, g := workgroupFeedFixture(t, cross, 2)
-	ctx := context.Background()
-	host, gone := g.Members[0], fixturekit.Quiet
-	if host == gone {
-		t.Fatalf("the archived member %s hosts the manager", gone)
-	}
-	member := s.projects[len(s.projects)-1].repository
-	f := followUp{ID: followUpID(trace.Manager, ""), Reason: stallFollowUpReason, ScheduledAt: fixturekit.DemoStart, Due: fixturekit.DemoStart.Add(time.Minute), By: "service", Turn: "events_1", State: followUpPending}
-	fixturekit.Must(t, recordFollowUp(ctx, manager, host, 1, f, followUpActor, "test", fixturekit.DemoStart))
-	fixturekit.Must(t, s.store.SetArchived(runtime.Archive{Workgroup: g.ID, Project: member.Project(), Workstream: gone, State: AbandonedState, Title: "Archived member", Resolved: true, ResolutionEvidence: "cancelled", ArchivedAt: fixturekit.DemoStart, CleanupStartedAt: fixturekit.DemoStart, CleanedAt: fixturekit.DemoStart}))
-	_, err := member.MarkWorkstreamTraceForDeletion(gone)
-	fixturekit.Must(t, err)
-	fixturekit.Must(t, trace.FinishWorkstreamTraceDeletion(s.cfg.Root, member.Project(), gone))
-
-	now := fixturekit.DemoStart.Add(time.Hour)
-	pass := func(archived func(string) (runtime.Archive, bool)) {
-		t.Helper()
-		fu := followUps{now: func() time.Time { return now }, window: config.DefaultStallAfter, profile: followUpProfile, archived: archived}
-		fixturekit.Must(t, fu.pass(ctx, manager, []config.WorkstreamID{host}))
-	}
-	prompts := func() []string {
-		t.Helper()
-		th, err := manager.Thread(host, trace.Manager)
-		fixturekit.Must(t, err)
-		var out []string
-		for _, q := range th.Turns {
-			if strings.HasPrefix(q.Request.TurnID, followUpTurnPrefix) {
-				out = append(out, q.Request.Prompt)
+func TestWatchDeadlineRequiresAnOutstandingDecision(t *testing.T) {
+	for _, state := range []string{UnitImplementing, UnitWaiting, UnitReady, UnitChecking, UnitMerged, UnitContested} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			k := newFollowUpKit(t)
+			k.unit(t, "upload", UnitImplementing)
+			scope := k.turn(t, "input", "Observe missing outcome")
+			tool, _ := k.tools(scope)
+			k.watch(t, tool, watchCondition{Kind: "outcome_missing", Unit: "upload", Expected: UnitMerged, Deadline: k.at.Add(time.Hour)}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+			k.finish(t, "input")
+			k.at = k.at.Add(30 * time.Minute)
+			k.pass(t)
+			if len(k.followUpTurns(t)) != 0 {
+				t.Fatal("watch delivered before deadline")
 			}
-		}
-		return out
-	}
-	pass(s.archivedWorkstream)
-	got := prompts()
-	if len(got) != 1 || !strings.Contains(got[0], "Workstream "+string(gone)+": archived ("+AbandonedState+", cancelled).") || !strings.Contains(got[0], "Workstream "+string(host)+" is ") {
-		t.Fatalf("whole-workgroup follow-up prompts: %q", got)
-	}
-	recs, err := readFollowUps(manager, host)
-	fixturekit.Must(t, err)
-	if len(recs.pending()) != 0 {
-		t.Fatalf("the follow-up is still pending: %+v", recs.pending())
-	}
-	if !cross {
-		return
-	}
-
-	named := followUp{ID: followUpID(trace.Manager, gone), Workstream: gone, Reason: "Check the archived member.", ScheduledAt: now, Due: now.Add(time.Minute), By: trace.ManagerKey, Turn: "message_1", State: followUpPending}
-	fixturekit.Must(t, recordFollowUp(ctx, manager, host, 1, named, followUpActor, "test", now))
-	now = now.Add(time.Hour)
-	pass(nil)
-	got = prompts()
-	if len(got) != 2 || !strings.Contains(got[1], "Workstream "+string(gone)+": archived (retired from the workgroup).") {
-		t.Fatalf("named follow-up prompts: %q", got)
-	}
-
-	fixturekit.Must(t, s.store.ClearArchived(gone))
-	named.ScheduledAt, named.Due = now, now.Add(time.Minute)
-	fixturekit.Must(t, recordFollowUp(ctx, manager, host, 3, named, followUpActor, "test", now))
-	now = now.Add(time.Hour)
-	pass(nil)
-	got = prompts()
-	if len(got) != 3 || !strings.Contains(got[2], "Workstream "+string(gone)+": archived (its trace was removed).") {
-		t.Fatalf("follow-up prompts without an archive record: %q", got)
+			if state != UnitImplementing {
+				k.unit(t, "upload", state)
+			}
+			k.at = k.at.Add(time.Hour)
+			k.pass(t)
+			k.pass(t)
+			want := 0
+			if state == UnitContested {
+				want = 1
+			}
+			if len(k.followUpTurns(t)) != want {
+				t.Fatalf("expired deadline with %s: got %d turns, want %d", state, len(k.followUpTurns(t)), want)
+			}
+		})
 	}
 }
 
-// A follow-up that cannot fire does not hold back a later one of the same
-// thread, and fires on a later pass.
-func TestFollowUpWithoutLiveContextSettlesAcrossRestart(t *testing.T) {
+func TestWatchReplacementCancellationAndResolvedQueueStayQuiet(t *testing.T) {
+	for _, settlement := range []string{"replace", "cancel", "resolve"} {
+		t.Run(settlement, func(t *testing.T) {
+			t.Parallel()
+			k := newFollowUpKit(t)
+			k.unit(t, "upload", UnitContested)
+			k.unit(t, "dependency", UnitMerged)
+			scope := k.turn(t, "input", "Watch the decision")
+			tool, _ := k.tools(scope)
+			k.blocker(t, tool)
+			k.at = k.at.Add(time.Minute)
+			k.pass(t)
+			turns := k.followUpTurns(t)
+			if len(turns) != 1 {
+				t.Fatalf("got %d turns", len(turns))
+			}
+			if settlement == "resolve" {
+				k.unit(t, "upload", UnitImplementing)
+			} else {
+				if settlement == "cancel" {
+					out := intakefixture.Handle(t, tool, `{"action":"cancel"}`)
+					if !strings.Contains(out, `"recorded":true`) {
+						t.Fatal(out)
+					}
+				} else {
+					k.watch(t, tool, watchCondition{Kind: "outcome_missing", Unit: "upload", Expected: UnitMerged, Deadline: k.at.Add(time.Hour)}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+				}
+			}
+			k.finish(t, "input")
+			model := watchModel()
+			runner := k.runner(model)
+			advice := 0
+			runner.Advise = func(context.Context, trace.TurnRequest, coreadapter.Scope) string { advice++; return "" }
+			q, err := runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: turns[0].Request.TurnID}})
+			var blocked *admission.Blocked
+			if !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Obsolete || q.Response != nil || len(q.Attempts) != 0 || len(model.Calls()) != 0 || advice != 0 {
+				t.Fatalf("stale queue executed: %+v %v, models=%d advice=%d", q, err, len(model.Calls()), advice)
+			}
+		})
+	}
+}
+
+func TestUnknownWatchObservationRetriesWithoutExecution(t *testing.T) {
+	t.Parallel()
 	k := newFollowUpKit(t)
-	scope := k.turn(t, "message_1", "Check back twice.")
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitImplementing)
+	scope := k.turn(t, "input", "Observe")
 	tool, _ := k.tools(scope)
-	intakefixture.Handle(t, tool, `{"after":"10m","reason":"whole thread"}`)
-	intakefixture.Handle(t, tool, `{"after":"20m","reason":"named","workstream":"`+string(k.stream)+`"}`)
-	k.finish(t, "message_1")
-	k.at = k.at.Add(time.Hour)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	f := followUps{now: k.now, profile: followUpProfile, archived: func(string) (runtime.Archive, bool) { return runtime.Archive{}, false }}
+	recs, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	x := recs.pending()[0]
+	x.Condition.Blocker.ID = "unavailable"
+	fixturekit.Must(t, recordFollowUp(context.Background(), k.repo, k.stream, recs.revision[x.ID]+1, x, followUpActor, "test", k.at))
+	fixturekit.Must(t, f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}))
+	pending := k.pending(t)
+	if len(pending) != 1 || pending[0].Assessment.Disposition != admission.Unknown || !pending[0].Due.After(k.at) || len(k.followUpTurns(t)) != 0 {
+		t.Fatalf("unknown condition: %+v", pending)
+	}
+	k.unit(t, "unavailable", UnitMerged)
+	k.at = k.at.Add(time.Minute)
+	fixturekit.Must(t, f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}))
+	if len(k.followUpTurns(t)) != 1 {
+		t.Fatal("recovered authority did not deliver decision")
+	}
+}
+
+func TestWatchWithoutLiveContextSettlesAcrossRestart(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "input")
 	calls := 0
-	f := followUps{now: k.now, window: config.DefaultStallAfter, profile: followUpProfile,
+	f := followUps{now: k.now, profile: followUpProfile,
 		system: func(context.Context, *trace.Repository, config.WorkstreamID) (string, string, error) {
 			calls++
 			if calls == 1 {
@@ -404,97 +439,432 @@ func TestFollowUpWithoutLiveContextSettlesAcrossRestart(t *testing.T) {
 			}
 			return "system", "context", nil
 		}}
+	recs, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	other := recs.pending()[0]
+	other.ID = followUpID("other", k.stream)
+	fixturekit.Must(t, recordFollowUp(t.Context(), k.repo, k.stream, 1, other, followUpActor, "test", k.at))
 	fixturekit.Must(t, f.pass(t.Context(), k.repo, []config.WorkstreamID{k.stream}))
 	if len(k.followUpTurns(t)) != 1 || len(k.pending(t)) != 0 {
-		t.Fatal("settled follow-up blocked another")
+		t.Fatal("settled watch blocked another")
 	}
 	fixturekit.Must(t, k.repo.Close())
-	var err error
-	k.repo, err = trace.Open(k.root, k.project)
+	repo, err := trace.Open(k.root, k.project)
 	fixturekit.Must(t, err)
+	k.repo = repo
+	t.Cleanup(func() { repo.Close() })
+	k.at = k.at.Add(time.Hour)
 	fixturekit.Must(t, f.pass(t.Context(), k.repo, []config.WorkstreamID{k.stream}))
-	records, err := readFollowUps(k.repo, k.stream)
+	recs, err = readFollowUps(k.repo, k.stream)
 	fixturekit.Must(t, err)
 	settled := 0
-	for _, record := range records.latest {
-		if record.State == followUpCancelled && strings.Contains(record.Reason, "no live repo context") {
+	for _, x := range recs.latest {
+		if x.State == followUpObsolete && strings.Contains(x.Explanation, "no live repo context") {
 			settled++
 		}
 	}
-	if calls != 2 || settled != 1 {
-		t.Fatalf("calls %d settled %d", calls, settled)
+	if calls != 2 || settled != 1 || len(k.followUpTurns(t)) != 1 {
+		t.Fatalf("calls %d settled %d turns %d", calls, settled, len(k.followUpTurns(t)))
 	}
 }
 
-func TestAFailingFollowUpDoesNotBlockALaterOne(t *testing.T) {
+func TestLegacyAndNoWorkReassessmentStartsNoTurns(t *testing.T) {
 	t.Parallel()
 	k := newFollowUpKit(t)
-	scope := k.turn(t, "message_1", "Check back twice.")
-	tool, _ := k.tools(scope)
-	intakefixture.Handle(t, tool, `{"after":"10m","reason":"whole thread"}`)
-	intakefixture.Handle(t, tool, `{"after":"20m","reason":"named","workstream":"`+string(k.stream)+`"}`)
-	k.finish(t, "message_1")
-	k.at = k.at.Add(time.Hour)
-	calls := 0
-	f := followUps{now: k.now, window: config.DefaultStallAfter, profile: func() (coreadapter.Profile, error) {
-		calls++
-		if calls == 1 {
-			return coreadapter.Profile{}, errors.New("no profile")
-		}
-		return followUpProfile()
-	}}
-	if err := f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}); err == nil || !strings.Contains(err.Error(), "no profile") {
-		t.Fatalf("pass error: %v", err)
+	k.unit(t, "upload", UnitMerged)
+	scope := k.turn(t, "stall", "Stall notice. "+stallTurnRule)
+	_, action := k.tools(scope)
+	result := decodeQueued(t, intakefixture.Handle(t, action, `{"unit":"upload","to":"ready"}`))
+	if len(result.Queued) != 0 || result.Reassessment == "" || result.NothingWillRun == "" {
+		t.Fatalf("no-work result: %+v", result)
 	}
-	if turns, pending := k.followUpTurns(t), k.pending(t); len(turns) != 1 || len(pending) != 1 {
-		t.Fatalf("after one failing follow-up: %d turns, pending %+v", len(turns), pending)
+	k.finish(t, "stall")
+	legacy := followUp{ID: followUpID(scope.Thread, ""), Reason: "Check back in an hour", ScheduledAt: k.at, Due: k.at.Add(time.Hour), Turn: "stall", State: followUpPending, By: "service"}
+	fixturekit.Must(t, recordFollowUp(context.Background(), k.repo, k.stream, 1, legacy, followUpActor, "stall", k.at))
+	for i := 0; i < 5; i++ {
+		k.at = k.at.Add(time.Hour)
+		k.pass(t)
 	}
-	fixturekit.Must(t, f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}))
-	if turns, pending := k.followUpTurns(t), k.pending(t); len(turns) != 2 || len(pending) != 0 {
-		t.Fatalf("after the retry: %d turns, pending %+v", len(turns), pending)
+	recs, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	if got := recs.latest[legacy.ID]; got.State != followUpObsolete || !strings.Contains(got.Explanation, "legacy prose") {
+		t.Fatalf("unsafe legacy record: %+v", got)
+	}
+	if len(k.pending(t)) != 0 || len(k.followUpTurns(t)) != 0 {
+		t.Fatal("deterministic reassessment started a timer chain")
 	}
 }
 
-// A follow-up whose turn ended failed or interrupted fires again after a
-// growing delay, at most maxFollowUpRefires times; a pass that finds it
-// already put back records nothing more.
-func TestAFollowUpWhoseTurnFailedFiresAgainBounded(t *testing.T) {
+func TestWatchConcurrentScanAndReservationRecovery(t *testing.T) {
 	t.Parallel()
 	k := newFollowUpKit(t)
-	scope := k.turn(t, "message_1", "Check back.")
+	k.unit(t, "upload", UnitImplementing)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
 	tool, _ := k.tools(scope)
-	intakefixture.Handle(t, tool, `{"after":"10m","reason":"Check the upload unit."}`)
-	k.finish(t, "message_1")
-	k.at = k.at.Add(11 * time.Minute)
-	k.pass(t)
-	for n := 1; n <= maxFollowUpRefires; n++ {
-		turns := k.followUpTurns(t)
-		if len(turns) != n {
-			t.Fatalf("fire %d: %d follow-up turns", n, len(turns))
-		}
-		k.endFollowUpTurn(t, turns[n-1].Request.TurnID, n == 2)
-		k.pass(t)
-		k.pass(t)
-		pending := k.pending(t)
-		if len(pending) != 1 || pending[0].Refires != n || !pending[0].Due.Equal(k.at.Add(followUpRefireDelay(n))) || pending[0].Reason != "Check the upload unit." {
-			t.Fatalf("after failed fire %d: pending %+v", n, pending)
-		}
-		k.at = k.at.Add(followUpRefireDelay(n) - time.Second)
-		k.pass(t)
-		if got := len(k.followUpTurns(t)); got != n {
-			t.Fatalf("refire %d came early: %d turns", n, got)
-		}
-		k.at = k.at.Add(time.Second)
-		k.pass(t)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	k.unit(t, "upload", UnitContested)
+	f := followUps{now: k.now, profile: followUpProfile}
+	recs, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	x := recs.pending()[0]
+	a := f.assess(context.Background(), k.repo, k.stream, &x)
+	if a.Disposition != admission.Actionable {
+		t.Fatalf("assessment %+v", a)
+	}
+	th, err := k.repo.Thread(k.stream, trace.Manager)
+	fixturekit.Must(t, err)
+	profile, _ := followUpProfile()
+	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "reserved", Revision: 1, Project: k.repo.Project(), Workstream: k.stream, At: k.at, Actor: followUpActor, Cause: scope.Turn}, AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, TurnID: "reserved", Profile: profile, Prompt: "A condition requires a decision"}
+	delivery, err := f.port(k.repo, k.stream).Reserve(context.Background(), watchTask(k.repo, k.stream, x, a), req)
+	fixturekit.Must(t, err)
+	fixturekit.Must(t, k.repo.Close())
+	reopened, err := trace.Open(k.root, k.project)
+	fixturekit.Must(t, err)
+	k.repo = reopened
+	t.Cleanup(func() { reopened.Close() })
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() { errs <- f.pass(context.Background(), k.repo, []config.WorkstreamID{k.stream}) }()
+	}
+	for i := 0; i < 4; i++ {
+		fixturekit.Must(t, <-errs)
 	}
 	turns := k.followUpTurns(t)
-	if len(turns) != maxFollowUpRefires+1 || !strings.Contains(turns[len(turns)-1].Request.Prompt, "Reason: Check the upload unit.") {
-		t.Fatalf("follow-up turns after the refires: %d", len(turns))
+	if len(turns) != 1 || turns[0].Request.Task != delivery.Reference {
+		t.Fatalf("reservation recovery duplicated delivery: %+v", turns)
 	}
-	k.endFollowUpTurn(t, turns[len(turns)-1].Request.TurnID, false)
+	model := watchModel()
+	runner := k.runner(model)
+	_, err = runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager")})
+	fixturekit.Must(t, err)
+	k.at = k.at.Add(24 * time.Hour)
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 1 || len(model.Calls()) != 1 {
+		t.Fatal("completed delivery refired")
+	}
+}
+
+func TestNamedWatchRetirementUsesSharedManagerAuthority(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		t.Run(fmt.Sprint("cross=", cross), func(t *testing.T) {
+			t.Parallel()
+			s, manager, g := workgroupFeedFixture(t, cross, 2)
+			host, member := g.Members[0], g.Members[1]
+			target, stream, why, err := manager.ManagerMember(host, member)
+			fixturekit.Must(t, err)
+			if why != "" {
+				t.Fatal(why)
+			}
+			at := time.Now().UTC()
+			k := &followUpKit{repo: target, project: config.Project{ID: target.Project()}, stream: stream, at: at}
+			k.unit(t, "upload", UnitContested)
+			k.unit(t, "dependency", UnitMerged)
+			feature, err := target.Workflow(stream, trace.FeatureSubject)
+			fixturekit.Must(t, err)
+			if feature.Value == "" {
+				h := trace.Header{Schema: "osmia.trace.transition", Version: trace.Version, ID: "watch-building", Revision: 1, Project: target.Project(), Workstream: stream, At: at, Actor: serviceActor, Cause: "test"}
+				_, err := target.Transact(context.Background(), trace.Transaction{Transition: trace.Transition{Header: h, Subject: trace.FeatureSubject, To: BuildingState, Reason: "test"}})
+				fixturekit.Must(t, err)
+			}
+			scope := intakefixture.ClaimManagerTurn(t, manager, manager.Project(), host, func() time.Time { return at }, intakefixture.ManagerTurnInput{Turn: "watch-input", Prompt: "Observe the member", Actor: ownerActor, Cause: "owner-message", Token: "watch-owner", Directory: "manager"})
+			tool := newFollowUpTool(manager, scope, func() time.Time { return at })
+			raw := fmt.Sprintf(`{"workstream":%q,"condition":{"kind":"blocker_removed","blocker":{"kind":"unit","id":"dependency"}},"decision":{"kind":"resolve_contested","id":"upload"}}`, member)
+			out := intakefixture.Handle(t, tool, raw)
+			if !strings.Contains(out, `"recorded":true`) {
+				t.Fatal(out)
+			}
+			fixturekit.AnswerManager(t, manager, host, "watch-input", "Watching the decision")
+			records, err := readFollowUps(manager, host)
+			fixturekit.Must(t, err)
+			if len(records.pending()) != 1 || records.pending()[0].Workstream != member {
+				t.Fatalf("watch has no shared trace owner: %+v", records)
+			}
+			fixturekit.Must(t, s.store.SetArchived(runtime.Archive{Workgroup: g.ID, Project: target.Project(), Workstream: member, State: AbandonedState, Resolved: true, ArchivedAt: at, ResolutionEvidence: "cancelled"}))
+			f := followUps{now: func() time.Time { return at }, profile: followUpProfile, archived: s.archivedWorkstream}
+			fixturekit.Must(t, f.pass(context.Background(), manager, []config.WorkstreamID{host}))
+			records, err = readFollowUps(manager, host)
+			fixturekit.Must(t, err)
+			if len(records.pending()) != 0 {
+				t.Fatal("archived member retained pending watch")
+			}
+			th, err := manager.Thread(host, trace.Manager)
+			fixturekit.Must(t, err)
+			if len(th.Turns) != 1 {
+				t.Fatalf("archived member started a conversion turn: %+v", th.Turns)
+			}
+		})
+	}
+}
+
+func TestWatchDeliveryInfrastructureRetriesKeepOneIdentity(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	k.pass(t)
+	model := &adaptertest.Turns{Script: *adaptertest.NewScript[coreadapter.PreparedTurn, coreadapter.SessionResult](
+		adaptertest.Reply[coreadapter.SessionResult]{Value: coreadapter.SessionResult{ExitCode: 1, Session: coreadapter.BackendSession{Backend: "claude", ID: "failed-session"}}},
+		adaptertest.Reply[coreadapter.SessionResult]{Value: coreadapter.SessionResult{ExitCode: 1, Session: coreadapter.BackendSession{Backend: "claude", ID: "failed-session"}}},
+		adaptertest.Reply[coreadapter.SessionResult]{Value: coreadapter.SessionResult{ExitCode: 1, Session: coreadapter.BackendSession{Backend: "claude", ID: "failed-session"}}},
+	)}
+	runner := k.runner(model)
+	q, err := runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager")})
+	fixturekit.Must(t, err)
+	if len(model.Calls()) != 3 || len(q.Attempts) != 3 || q.Status() != "failed" {
+		t.Fatalf("unbounded watch retry: calls=%d %+v", len(model.Calls()), q)
+	}
+	for i := 0; i < 5; i++ {
+		k.at = k.at.Add(time.Hour)
+		k.pass(t)
+	}
+	if len(k.followUpTurns(t)) != 1 || len(model.Calls()) != 3 {
+		t.Fatal("failed delivery acquired a new timer identity")
+	}
+}
+
+func TestQuestionResultWatchSettlesAfterAnswer(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitImplementing)
+	k.worker(t)
+	ctx := context.Background()
+	worker, err := k.repo.ClaimTurn(ctx, k.stream, "worker", "worker-token", filepath.Join(t.TempDir(), "worker"), k.at)
+	fixturekit.Must(t, err)
+	question, err := k.repo.Ask(ctx, "worker", coreadapter.Scope{Project: string(k.project.ID), Workstream: string(k.stream), Unit: "upload", Role: "mason", Thread: "worker", Turn: "implement"}, "Which format?", k.at)
+	fixturekit.Must(t, err)
+	scope := k.turn(t, "input", "Observe the question result")
+	tool, _ := k.tools(scope)
+	k.watch(t, tool, watchCondition{Kind: "task_result", Agent: "worker", Turn: "implement"}, watchDecision{Kind: "answer_question", ID: question.ID})
+	h := worker.Request.Header
+	h.ID, h.Schema = "worker-question-result", "osmia.trace.turn-response"
+	fixturekit.Must(t, k.repo.CaptureTurn(ctx, worker.Claim.Token, trace.TurnResponse{Header: h, AgentID: "worker", ThreadID: "worker", TurnID: "implement", RequestID: worker.Request.ID, RequestRevision: 1, Result: coreadapter.SessionResult{StartedAt: k.at, SessionDirectory: worker.Claim.SessionDirectory, Session: coreadapter.BackendSession{Backend: "claude", ID: "worker-session"}}}))
+	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, "worker", "implement", worker.Claim.Token, k.at))
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 1 {
+		t.Fatal("open question result did not deliver")
+	}
+	_, err = k.repo.AnswerQuestion(ctx, trace.Manager, scope, question.ID, "Use JSON", []string{"spec.md#1"}, k.at)
+	fixturekit.Must(t, err)
+	k.finish(t, "input")
+	k.pass(t)
+	model := watchModel()
+	runner := k.runner(model)
+	q, err := runner.RunNext(ctx, k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: k.followUpTurns(t)[0].Request.TurnID}})
+	var blocked *admission.Blocked
+	if !errors.As(err, &blocked) || q.Response != nil || len(model.Calls()) != 0 {
+		t.Fatalf("answered question started a model: %+v %v", q, err)
+	}
+}
+
+func TestInterruptedWatchRecoveryRetainsDeliveryAndBound(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	k.at = k.at.Add(time.Minute)
+	k.pass(t)
+	delivery := k.followUpTurns(t)[0].Request.Task
+	replies := make([]adaptertest.Reply[coreadapter.SessionResult], 3)
+	for i := range replies {
+		replies[i].Value = coreadapter.SessionResult{Cancelled: true, Session: coreadapter.BackendSession{Backend: "claude", ID: "interrupted-session"}}
+	}
+	model := &adaptertest.Turns{Script: *adaptertest.NewScript[coreadapter.PreparedTurn, coreadapter.SessionResult](replies...)}
+	s := &Service{}
+	s.options.Reconciliation.Now = k.now
+	runner := k.runner(model)
+	for i := 0; i < 3; i++ {
+		q, err := runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), fmt.Sprint(i))})
+		fixturekit.Must(t, err)
+		if q.Status() != "interrupted" || q.Request.Task != delivery {
+			t.Fatalf("interrupted delivery: %+v", q)
+		}
+		k.at = k.at.Add(time.Minute)
+		turn, err := s.recoverContinuation(context.Background(), k.repo, k.stream, trace.Manager, q.Request.TurnID, q.Request.Profile)
+		fixturekit.Must(t, err)
+		if i < 2 && turn == "" || i == 2 && turn != "" {
+			t.Fatalf("recovery bound at %d: %q", i, turn)
+		}
+	}
+	k.at = k.at.Add(24 * time.Hour)
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 1 || len(model.Calls()) != 3 {
+		t.Fatalf("watch refired beyond recovery bound: watch turns=%d models=%d", len(k.followUpTurns(t)), len(model.Calls()))
+	}
+	th, err := k.repo.Thread(k.stream, trace.Manager)
+	fixturekit.Must(t, err)
+	if len(th.Turns) != 4 {
+		t.Fatalf("unexpected recovery turns: %+v", th.Turns)
+	}
+}
+
+func TestWatchRelevantEvidenceSupersedesAQueuedDelivery(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	k.at = k.at.Add(time.Minute)
+	k.pass(t)
+	first := k.followUpTurns(t)[0]
+	k.unit(t, "dependency", UnitImplementing)
+	k.pass(t)
+	k.unit(t, "dependency", UnitMerged)
+	k.pass(t)
+	k.pass(t)
+	turns := k.followUpTurns(t)
+	if len(turns) != 2 || turns[0].Request.Task == turns[1].Request.Task {
+		t.Fatalf("changed evidence has no distinct delivery: %+v", turns)
+	}
+	model := watchModel()
+	runner := k.runner(model)
+	q, err := runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: turns[1].Request.TurnID}})
+	fixturekit.Must(t, err)
+	th, err := k.repo.Thread(k.stream, trace.Manager)
+	fixturekit.Must(t, err)
+	if q.Request.TurnID == first.Request.TurnID || len(model.Calls()) != 1 || th.Turns[1].Response != nil || th.Turns[1].Status() != admission.SuppressedOutcome {
+		t.Fatalf("superseded delivery ran: %+v calls=%d", th, len(model.Calls()))
+	}
+}
+
+func TestQuestionBlockerRemovalWakesForOutstandingContest(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitImplementing)
+	k.unit(t, "review", UnitContested)
+	k.worker(t)
+	ctx := context.Background()
+	worker, err := k.repo.ClaimTurn(ctx, k.stream, "worker", "worker-token", filepath.Join(t.TempDir(), "worker"), k.at)
+	fixturekit.Must(t, err)
+	question, err := k.repo.Ask(ctx, "worker", coreadapter.Scope{Project: string(k.project.ID), Workstream: string(k.stream), Unit: "upload", Role: "mason", Thread: "worker", Turn: "implement"}, "Which format?", k.at)
+	fixturekit.Must(t, err)
+	h := worker.Request.Header
+	h.ID, h.Schema = "worker-question-result", "osmia.trace.turn-response"
+	fixturekit.Must(t, k.repo.CaptureTurn(ctx, worker.Claim.Token, trace.TurnResponse{Header: h, AgentID: "worker", ThreadID: "worker", TurnID: "implement", RequestID: worker.Request.ID, RequestRevision: 1, Result: coreadapter.SessionResult{StartedAt: k.at, SessionDirectory: worker.Claim.SessionDirectory, Session: coreadapter.BackendSession{Backend: "claude", ID: "worker-session"}}}))
+	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, "worker", "implement", worker.Claim.Token, k.at))
+	scope := k.turn(t, "input", "Observe the blocker")
+	tool, _ := k.tools(scope)
+	k.watch(t, tool, watchCondition{Kind: "blocker_removed", Blocker: &watchBlocker{Kind: "question", ID: question.ID}}, watchDecision{Kind: "resolve_contested", ID: "review"})
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 0 {
+		t.Fatal("unanswered blocker woke manager")
+	}
+	_, err = k.repo.AnswerQuestion(ctx, trace.Manager, scope, question.ID, "Use JSON", []string{"spec.md#1"}, k.at)
+	fixturekit.Must(t, err)
+	k.finish(t, "input")
+	k.pass(t)
+	if len(k.followUpTurns(t)) != 1 {
+		t.Fatal("removed blocker with an outstanding contest did not deliver")
+	}
+	model := watchModel()
+	runner := k.runner(model)
+	_, err = runner.RunNext(ctx, k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager")})
+	fixturekit.Must(t, err)
+	if len(model.Calls()) != 1 {
+		t.Fatalf("blocker removal invoked %d models", len(model.Calls()))
+	}
+}
+
+func TestWatchReplacementCanDeliverButCannotResetExecutedDecision(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitMerged)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.pass(t)
+	deadline := k.at.Add(time.Hour)
+	k.watch(t, tool, watchCondition{Kind: "outcome_missing", Unit: "upload", Expected: UnitMerged, Deadline: deadline}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+	k.finish(t, "input")
+	k.at = deadline
+	k.pass(t)
+	turns := k.followUpTurns(t)
+	if len(turns) != 2 {
+		t.Fatalf("replacement did not get its own unexecuted delivery: %+v", turns)
+	}
+	model := watchModel()
+	runner := k.runner(model)
+	_, err := runner.RunNext(context.Background(), k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: turns[1].Request.TurnID}})
+	fixturekit.Must(t, err)
+	scope = k.turn(t, "owner-input", "Observe same decision again")
+	tool, _ = k.tools(scope)
+	k.watch(t, tool, watchCondition{Kind: "outcome_missing", Unit: "upload", Expected: UnitMerged, Deadline: k.at.Add(time.Hour)}, watchDecision{Kind: "resolve_contested", ID: "upload"})
+	k.finish(t, "owner-input")
 	k.at = k.at.Add(time.Hour)
 	k.pass(t)
-	if got, pending := len(k.followUpTurns(t)), k.pending(t); got != maxFollowUpRefires+1 || len(pending) != 0 {
-		t.Fatalf("the follow-up fired past its bound: %d turns, pending %+v", got, pending)
+	if len(k.followUpTurns(t)) != 2 || len(model.Calls()) != 1 {
+		t.Fatal("registration reset an executed decision")
+	}
+}
+
+func TestResolvedWatchDoesNotNeedItsBlockerObserver(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.unit(t, "upload", UnitContested)
+	k.unit(t, "dependency", UnitImplementing)
+	scope := k.turn(t, "input", "Observe")
+	tool, _ := k.tools(scope)
+	k.blocker(t, tool)
+	k.finish(t, "input")
+	recs, err := readFollowUps(k.repo, k.stream)
+	fixturekit.Must(t, err)
+	x := recs.pending()[0]
+	x.Condition.Blocker.ID = "unavailable"
+	fixturekit.Must(t, recordFollowUp(context.Background(), k.repo, k.stream, recs.revision[x.ID]+1, x, followUpActor, "test", k.at))
+	k.unit(t, "upload", UnitMerged)
+	k.pass(t)
+	if len(k.pending(t)) != 0 || len(k.followUpTurns(t)) != 0 {
+		t.Fatal("resolved decision waited for an irrelevant blocker observer")
+	}
+}
+
+func TestLegacyWatchRecoveryCannotStartAnotherModel(t *testing.T) {
+	t.Parallel()
+	k := newFollowUpKit(t)
+	k.turn(t, "input", "Historical manager context")
+	k.finish(t, "input")
+	ctx := context.Background()
+	profile, _ := followUpProfile()
+	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "legacy-request", Revision: 1, Project: k.repo.Project(), Workstream: k.stream, At: k.at, Actor: followUpActor, Cause: "legacy-record"}, AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: "legacy-turn", Profile: profile, Prompt: "Check back on progress"}
+	_, err := k.repo.EnqueueTurn(ctx, req)
+	fixturekit.Must(t, err)
+	q, err := k.repo.ClaimTurn(ctx, k.stream, trace.Manager, "legacy-claim", filepath.Join(t.TempDir(), "legacy"), k.at)
+	fixturekit.Must(t, err)
+	h := req.Header
+	h.Schema, h.ID = "osmia.trace.turn-response", "legacy-response"
+	fixturekit.Must(t, k.repo.CaptureTurn(ctx, q.Claim.Token, trace.TurnResponse{Header: h, AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: req.TurnID, RequestID: req.ID, RequestRevision: 1, Result: coreadapter.SessionResult{StartedAt: k.at, SessionDirectory: q.Claim.SessionDirectory, Session: coreadapter.BackendSession{Backend: "claude", ID: "legacy-session"}, Cancelled: true}}))
+	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, trace.Manager, req.TurnID, q.Claim.Token, k.at))
+	s := &Service{}
+	s.options.Reconciliation.Now = k.now
+	turn, err := s.recoverContinuation(ctx, k.repo, k.stream, trace.Manager, req.TurnID, profile)
+	fixturekit.Must(t, err)
+	if turn == "" {
+		t.Fatal("historical continuation was not established")
+	}
+	model := watchModel()
+	runner := k.runner(model)
+	runner.Assess = s.assessTurn(k.repo)
+	settled, err := runner.RunNext(ctx, k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: turn}})
+	var blocked *admission.Blocked
+	if !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Obsolete || settled.Response != nil || len(model.Calls()) != 0 {
+		t.Fatalf("legacy recovery started a model: %+v %v models=%d", settled, err, len(model.Calls()))
+	}
+	th, err := k.repo.Thread(k.stream, trace.Manager)
+	fixturekit.Must(t, err)
+	if th.Turns[1].Response == nil || th.Turns[1].Response.ID != "legacy-response" {
+		t.Fatal("legacy captured effects were discarded")
 	}
 }

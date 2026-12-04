@@ -117,7 +117,16 @@ func (s *Service) RegisterTaskObserver(family string, resolver admission.Resolve
 }
 
 func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
-	return TaskAdmission{Store: store, Resolve: s.taskObservers.resolve, Now: s.now}
+	return TaskAdmission{Store: store, Now: s.now, Resolve: func(ctx context.Context, task admission.Task) admission.Assessment {
+		if task.Family == followUpFamily {
+			if task.Target.Project != string(store.Project()) {
+				return admission.Assessment{Disposition: admission.Unknown, Explanation: "watch authority belongs to another trace"}
+			}
+			f := followUps{now: s.now, archived: s.archivedWorkstream}
+			return f.resolve(ctx, store, config.WorkstreamID(task.Target.Workstream), task)
+		}
+		return s.taskObservers.resolve(ctx, task)
+	}}
 }
 
 func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
@@ -125,6 +134,13 @@ func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trac
 	return func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
 		if req.Task != (admission.Reference{}) {
 			return port.Assess(ctx, req.Task)
+		}
+		legacy, err := legacyWatchRequest(store, req)
+		if err != nil {
+			return admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}
+		}
+		if legacy {
+			return admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "legacy follow-up has no structured decision evidence"}
 		}
 		return acceptedTurnAssessment(req)
 	}
@@ -135,4 +151,37 @@ func acceptedTurnAssessment(req trace.TurnRequest) admission.Assessment {
 		return admission.Assessment{Disposition: admission.Unknown, Explanation: "accepted request has no task evidence"}
 	}
 	return admission.Assessment{Disposition: admission.Actionable, Complete: true, Explanation: "accepted workflow or owner request", Evidence: []admission.Evidence{{Ref: req.ID, Version: fmt.Sprint(req.Revision)}}}
+}
+
+func legacyWatchRequest(store *trace.Repository, req trace.TurnRequest) (bool, error) {
+	if req.Actor == followUpActor {
+		return true, nil
+	}
+	if req.Actor != recoveryActor {
+		return false, nil
+	}
+	th, err := store.Thread(req.Workstream, req.AgentID)
+	if err != nil {
+		return false, err
+	}
+	for range len(th.Turns) {
+		if req.Actor == followUpActor {
+			return true, nil
+		}
+		if req.Actor != recoveryActor {
+			return false, nil
+		}
+		found := false
+		for _, q := range th.Turns {
+			if q.Response != nil && q.Response.ID == req.Cause {
+				req = q.Request
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+	}
+	return req.Actor == followUpActor, nil
 }
