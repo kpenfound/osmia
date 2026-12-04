@@ -9,6 +9,7 @@ import (
 	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/reconcile"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -166,6 +167,9 @@ func (w stallWatch) observedOperation(record trace.OperationRecord, held schedul
 }
 
 func (s *Service) resolveTask(ctx context.Context, task admission.Task) admission.Assessment {
+	if task.Family == lifecycle.WorkgroupTaskFamily {
+		return s.resolveWorkgroupTask(ctx, task)
+	}
 	if task.Family == stallFamily {
 		return s.resolveStall(ctx, task)
 	}

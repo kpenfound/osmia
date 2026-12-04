@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/charter"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -370,12 +371,42 @@ func (s *Controller) PrepareProjectSpecDraft(ctx context.Context, wt *trace.Repo
 			}
 		} else if input.Turn == "" {
 			return ProjectSpecDraftInput{}, false, fmt.Errorf("project spec drafting has no recorded member revisions")
-		} else if stopped, err := projectSpecDraftStopped(wt, host, input.Turn); err != nil {
-			return ProjectSpecDraftInput{}, false, err
-		} else if stopped {
-			input.Turn = fmt.Sprintf("project-spec-draft-%d", state.Version+1)
-			if err := s.recordProjectSpecDraftRequest(ctx, wt, host, state, input, revision+1, ProjectSpecDraftActor, "project-spec-draft", "the service stopped during the architect's draft; the architect is asked again with the same pinned input"); err != nil {
+		} else {
+			next, err := s.SnapshotProjectSpecDraft(members, spec)
+			if err != nil {
 				return ProjectSpecDraftInput{}, false, err
+			}
+			th, err := wt.Thread(host, architectAgent)
+			if err != nil {
+				return ProjectSpecDraftInput{}, false, err
+			}
+			unstartedLegacy := slices.ContainsFunc(th.Turns, func(q trace.QueuedTurn) bool {
+				return q.Request.TurnID == input.Turn && q.Request.Task == (admission.Reference{}) && q.Request.ParentTurn == "" && q.Claim == nil && q.Response == nil && len(q.Attempts) == 0
+			})
+			if unstartedLegacy || !maps.Equal(input.Members, next.Members) || !maps.Equal(input.Guarded, next.Guarded) {
+				for _, q := range th.Turns {
+					if q.Request.TurnID == input.Turn {
+						active := sharedTurn(th, q.Request)
+						if _, err := os.Stat(filepath.Join(s.ProjectSpecTurnDirectoryFor(host), input.Turn, "output", "project-spec.json")); err == nil && q.Request.Task != (admission.Reference{}) {
+							return input, true, nil
+						} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+							return ProjectSpecDraftInput{}, false, err
+						}
+						for _, effect := range th.Turns {
+							if effect.Request.TurnID == active.TurnID && (effect.Claim != nil && effect.CompletedAt.IsZero() || effect.Response != nil && effect.Status() != "interrupted") {
+								return input, true, nil
+							}
+						}
+					}
+				}
+				if err := s.SupersedeUnpinnedProjectSpecDraft(ctx, wt, host, input.Turn); err != nil {
+					return ProjectSpecDraftInput{}, false, err
+				}
+				next.Turn, next.Problems, next.Note = fmt.Sprintf("project-spec-draft-%d", state.Version+1), input.Problems, input.Note
+				input = next
+				if err := s.RequestProjectSpecDraft(ctx, wt, host, state, input, revision+1, ProjectSpecDraftActor); err != nil {
+					return ProjectSpecDraftInput{}, false, err
+				}
 			}
 		}
 	} else {
@@ -416,22 +447,6 @@ func (s *Controller) PrepareProjectSpecDraft(ctx context.Context, wt *trace.Repo
 		}
 	}
 	return input, true, nil
-}
-
-func projectSpecDraftStopped(wt *trace.Repository, host config.WorkstreamID, turn string) (bool, error) {
-	t, err := wt.Thread(host, architectAgent)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, q := range t.Turns {
-		if q.Request.TurnID == turn {
-			return q.Response != nil && q.Status() == "interrupted" && q.Response.Result.Cancelled && q.Response.Stop == nil, nil
-		}
-	}
-	return false, nil
 }
 
 // ReportProjectSpecDraftFailure tells the manager, through the
@@ -709,10 +724,26 @@ func (s *Controller) DispatchProjectSpecDraft(ctx context.Context, wt *trace.Rep
 			return err
 		}
 	}
+	t, err = wt.Thread(host, architectAgent)
+	if err != nil {
+		return err
+	}
+	if reconciled, err := s.reconcileProjectSpecEffect(ctx, wt, g, host, members, input, t); reconciled || err != nil {
+		return err
+	}
+	for _, q := range t.Turns {
+		if q.Request.TurnID == turn {
+			turn, err = s.workgroupTurn(ctx, wt, q.Request)
+			if err != nil {
+				return err
+			}
+			break
+		}
+	}
 	ctx, release := s.Stoppable(ctx, wt.Project(), host)
 	defer release()
 	dispatcher := thread.Dispatcher{Runner: s.ThreadRunner(s.Current(), wt, s.ProjectSpecDraftTurns(wt, g, host, members, input), s.Now), Prepare: func(_ context.Context, in thread.TurnInput) (coreadapter.PreparedTurn, error) {
-		workspace := filepath.Join(s.ProjectSpecTurnDirectoryFor(in.Workstream), turn, "workspace")
+		workspace := filepath.Join(s.ProjectSpecTurnDirectoryFor(in.Workstream), input.Turn, "workspace")
 		if err := StageProjectSpecView(members, workspace, input); err != nil {
 			return coreadapter.PreparedTurn{}, err
 		}
@@ -730,10 +761,13 @@ func (s *Controller) DispatchProjectSpecDraft(ctx context.Context, wt *trace.Rep
 	if err != nil {
 		return err
 	}
+	if result.Outcome == admission.SuppressedOutcome {
+		return nil
+	}
 	if result.Outcome != "idle" && result.Outcome != "failed" {
 		return nil
 	}
-	if err := s.RecordProjectSpecDraft(ctx, wt, g, host, turn, result); err != nil {
+	if err := s.RecordProjectSpecDraft(ctx, wt, g, host, input.Turn, result); err != nil {
 		return err
 	}
 	state, err := wt.Workflow(host, ProjectSpecDraftSubject)
@@ -742,6 +776,62 @@ func (s *Controller) DispatchProjectSpecDraft(ctx context.Context, wt *trace.Rep
 	}
 	return s.ReportProjectSpecDraftRecorded(ctx, wt, host, members)
 }
+func (s *Controller) reconcileProjectSpecEffect(ctx context.Context, wt *trace.Repository, g trace.Workgroup, host config.WorkstreamID, members []trace.CrossRepoMember, input ProjectSpecDraftInput, th trace.Thread) (bool, error) {
+	if _, err := os.Stat(filepath.Join(s.ProjectSpecTurnDirectoryFor(host), input.Turn, "output", "project-spec.json")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	for _, root := range th.Turns {
+		if root.Request.TurnID != input.Turn || root.Request.Task == (admission.Reference{}) {
+			continue
+		}
+		current := sharedTurn(th, root.Request)
+		for _, q := range th.Turns {
+			if q.Request.TurnID != current.TurnID {
+				continue
+			}
+			result := coreadapter.OperationResult{Outcome: admission.DeferredOutcome, Evidence: "captured shared draft output"}
+			if q.Response != nil {
+				op, err := thread.TurnOperation(wt.Project(), current.TurnID, thread.TurnInput{Workstream: host, Agent: architectAgent, Turn: current.TurnID})
+				if err != nil {
+					return false, err
+				}
+				d := thread.Dispatcher{Runner: s.ThreadRunner(s.Current(), wt, nil, s.Now)}
+				result, err = d.Apply(ctx, op)
+				if err != nil {
+					return false, err
+				}
+			} else if q.Claim != nil && q.Admission == nil {
+				live, err := wt.CurrentTurnClaim(host, q.Claim)
+				if err != nil || live {
+					return false, err
+				}
+				if err := s.RecoverThread(ctx, s.Current(), wt, host, th); err != nil {
+					return false, err
+				}
+				refreshed, err := wt.Thread(host, architectAgent)
+				if err != nil {
+					return false, err
+				}
+				return s.reconcileProjectSpecEffect(ctx, wt, g, host, members, input, refreshed)
+			} else if len(q.Attempts) == 0 || q.Attempts[len(q.Attempts)-1].Result == nil {
+				return false, nil
+			}
+			if err := s.RecordProjectSpecDraft(ctx, wt, g, host, input.Turn, result); err != nil {
+				return false, err
+			}
+			if q.Response == nil && q.CompletedAt.IsZero() {
+				if _, err := wt.SettleTurnAdmission(ctx, host, architectAgent, current.TurnID, "", workgroupObservation(admission.Obsolete, "captured shared draft output is reconciled"), s.Now()); err != nil {
+					return false, err
+				}
+			}
+			return true, s.ReportProjectSpecDraftRecorded(ctx, wt, host, members)
+		}
+	}
+	return false, nil
+}
+
 func (s *Controller) EnqueueProjectSpecDraft(ctx context.Context, wt *trace.Repository, g trace.Workgroup, host config.WorkstreamID, members []trace.CrossRepoMember, input ProjectSpecDraftInput) error {
 	turn := input.Turn
 	profile, _, err := s.RoleExecution(s.Current(), architectRole)
@@ -753,7 +843,11 @@ func (s *Controller) EnqueueProjectSpecDraft(ctx context.Context, wt *trace.Repo
 		return err
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: wt.Project(), Workstream: host, At: s.Now(), Actor: ProjectSpecDraftActor, Cause: "project-spec-draft", Depth: 1}, AgentID: architectAgent, ThreadID: architectThread, TurnID: turn, Profile: profile, SystemPrompt: ProjectSpecDraftSystemPrompt(), Prompt: prompt}
-	_, err = wt.EnqueueTurn(ctx, req)
+	task, err := ProjectSpecTask(wt, g, input)
+	if err != nil {
+		return err
+	}
+	_, err = s.EnqueueWorkgroup(ctx, wt, req, task)
 	return err
 }
 
@@ -931,11 +1025,14 @@ Deliver with %s: {"behavior": "...", "contracts": [{"name": "...", "text": "..."
 // plan.json content as its slice, validates and records it, or records why
 // the draft failed.
 func (s *Controller) RecordProjectSpecDraft(ctx context.Context, wt *trace.Repository, g trace.Workgroup, host config.WorkstreamID, turn string, result coreadapter.OperationResult) error {
-	if result.Outcome != "idle" {
-		return s.FailProjectSpecDraft(ctx, wt, host, "the architect's turn did not deliver a project spec: "+result.Evidence)
+	if result.Outcome == admission.SuppressedOutcome {
+		return nil
 	}
 	data, err := os.ReadFile(filepath.Join(s.ProjectSpecTurnDirectoryFor(host), turn, "output", "project-spec.json"))
 	if errors.Is(err, os.ErrNotExist) {
+		if result.Outcome != "idle" {
+			return s.FailProjectSpecDraft(ctx, wt, host, "the architect's turn did not deliver a project spec: "+result.Evidence)
+		}
 		return s.FailProjectSpecDraft(ctx, wt, host, "the architect's turn ended without delivering project-spec.json")
 	}
 	if err != nil {

@@ -307,6 +307,7 @@ func (s *Service) recoverContinuation(ctx context.Context, repository *trace.Rep
 			}
 		}
 		req.At, req.Actor, req.Cause = s.now(), recoveryActor, q.Response.ID
+		req.ParentTurn = q.Request.TurnID
 		req.Prompt += "\n\nThe service stopped during your previous turn. Continue this work from the durable thread state."
 		req.Profile = profile
 		if _, err := s.enqueueContinuation(ctx, repository, req); err != nil {

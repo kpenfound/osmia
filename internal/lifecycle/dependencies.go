@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
@@ -25,6 +26,8 @@ import (
 )
 
 type Dependencies struct {
+	EnqueueWorkgroup          func(context.Context, *trace.Repository, trace.TurnRequest, admission.Task) (trace.QueuedTurn, error)
+	RecoverWorkgroup          func(context.Context, *trace.Repository, config.WorkstreamID, string, string, coreadapter.Profile) (string, error)
 	EnqueueDrift              func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	MaintenanceBoundary       func(context.Context, *trace.Repository, config.WorkstreamID) (string, error)
 	PollTask                  func(context.Context, *trace.Repository, string, config.WorkstreamID, func(context.Context) error) error

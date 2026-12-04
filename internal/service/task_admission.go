@@ -137,6 +137,9 @@ func (s *Service) RegisterTaskObserver(family string, resolver admission.Resolve
 
 func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
 	return TaskAdmission{Store: store, Resolve: func(ctx context.Context, task admission.Task) admission.Assessment {
+		if task.Family == lifecycle.WorkgroupTaskFamily {
+			return s.lifecycle().AssessWorkgroupTask(ctx, store, task)
+		}
 		if task.Family == followUpFamily {
 			if task.Target.Project != string(store.Project()) {
 				return admission.Assessment{Disposition: admission.Unknown, Explanation: "watch authority belongs to another trace"}
@@ -188,6 +191,9 @@ func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trac
 func (s *Service) assessTaskTurn(store *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
 	port := s.taskAdmission(store)
 	return func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+		if observed, handled := s.assessWorkgroupOrigin(ctx, store, req); handled {
+			return observed
+		}
 		if observed, handled := s.assessExecutionOrigin(ctx, store, req); handled {
 			return observed
 		}
