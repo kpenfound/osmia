@@ -91,10 +91,17 @@ func newStallFixtureWithIntent(t *testing.T, loop string, p *jevfixture.Transiti
 	opts.JevProvider = p.Factory()
 	s, err := Start(ctx, opts)
 	fixturekit.Must(t, err)
+	projects := s.projects
 	fixturekit.Must(t, s.Close())
+	s.projects = projects
 	repo, err = trace.Open(cfg.Root, cfg.Project)
 	fixturekit.Must(t, err)
 	t.Cleanup(func() { repo.Close() })
+	for _, active := range s.projects {
+		if active.id == repo.Project() {
+			active.repository = repo
+		}
+	}
 	f := &stallFixture{s: s, repo: repo, clock: clock, jev: p, log: &exitLog{}}
 	f.transition(t, "stall-seed-feature", trace.FeatureSubject, "", BuildingState, "", stallSeeder, fixturekit.DemoStart)
 	f.transition(t, "stall-seed-unit", trace.UnitSubject(stallUnit), "", UnitImplementing, stallUnit, stallSeeder, fixturekit.DemoStart)
@@ -126,12 +133,19 @@ func (f *stallFixture) firstPassed(w stallWatch) {
 func (f *stallFixture) pass(t *testing.T, w stallWatch) map[string]router.Exit {
 	t.Helper()
 	f.log.reset()
+	f.clock.Advance(time.Nanosecond)
 	fixturekit.Must(t, w.Pass(context.Background()))
 	out := map[string]router.Exit{}
 	for _, x := range f.log.occurrences() {
 		out[x.Trigger] = x
 	}
 	return out
+}
+
+func (f *stallFixture) confirm(t *testing.T, w stallWatch) map[string]router.Exit {
+	t.Helper()
+	f.pass(t, w)
+	return f.pass(t, w)
 }
 
 // A configured [loop] stall_after is the window a failing landing, rebase or
@@ -184,6 +198,9 @@ func TestStallWatchdogRaisesOneStalledExitPerStall(t *testing.T) {
 	}
 
 	f.clock.QuietFor(46 * time.Minute)
+	if got := f.pass(t, w); len(got) != 0 {
+		t.Fatalf("first unexplained scan raised %+v", got)
+	}
 	got := f.pass(t, w)
 	unit, ws := got[execution.TriggerStalled], got["ws.stalled"]
 	if len(got) != 2 || unit.Subject != trace.UnitSubject(stallUnit) || unit.Unit != stallUnit || unit.Default != execution.TargetWait || ws.Subject != trace.FeatureSubject {
@@ -238,9 +255,7 @@ func TestStallWatchdogIsOffWithAWindowOfZero(t *testing.T) {
 	}
 }
 
-// A pause explains the quiet. Lifting it starts the window over from when the
-// pause was last seen, not from the progress before it.
-func TestStallWatchdogIsExplainedByAPauseAndStartsOverWhenItLifts(t *testing.T) {
+func TestStallWatchdogIsExplainedByAPause(t *testing.T) {
 	t.Parallel()
 	f := newStallFixture(t, "", nil)
 	cfg := f.s.current()
@@ -275,14 +290,14 @@ func TestStallWatchdogCountsNoProgressOfTheManager(t *testing.T) {
 	f.clock.QuietFor(40 * time.Minute)
 	f.transition(t, "stall-manager-move", trace.UnitSubject(stallUnit), UnitImplementing, UnitChecking, stallUnit, managerActor, f.clock.Now())
 	f.clock.QuietFor(46 * time.Minute)
-	got := f.pass(t, f.watch("45m"))
+	got := f.confirm(t, f.watch("45m"))
 	unit := got[execution.TriggerStalled]
 	if len(got) != 2 || unit.From != UnitChecking || unit.Evidence.Facts["last_progress"] != fixturekit.DemoStart.UTC().Format(time.RFC3339) {
 		t.Fatalf("the manager's move reset the clock: %+v", got)
 	}
 
 	f.transition(t, "stall-owner-move", trace.UnitSubject(stallUnit), UnitChecking, UnitReviewing, stallUnit, ownerActor, f.clock.Now())
-	if got := f.pass(t, f.watch("45m")); len(got) != 0 {
+	if got := f.confirm(t, f.watch("45m")); len(got) != 0 {
 		t.Fatalf("a unit the owner moved a moment ago raised %d exits", len(got))
 	}
 }
@@ -320,75 +335,37 @@ func (f *stallFixture) fail(t *testing.T, record trace.OperationRecord, reason s
 	fixturekit.Must(t, a.Record(context.Background(), retry))
 }
 
-func TestStallWatchdogCitesTheLastFailureOfAnOperationThatCannotEnd(t *testing.T) {
+func TestStallWatchdogKeepsOperationRecoveryAndBackoffQuiet(t *testing.T) {
 	t.Parallel()
 	f := newStallFixture(t, "", nil)
 	w := f.watch("45m")
-
 	f.clock.QuietFor(2 * time.Hour)
-	f.queueOperation(t, LandAction, f.clock.Now())
-	if got := f.pass(t, w); len(got) != 0 {
-		t.Fatalf("an operation in flight did not explain the quiet: %d exits", len(got))
+	operation := f.queueOperation(t, RebaseAction, f.clock.Now())
+	f.clock.QuietFor(4 * time.Hour)
+	if got := f.confirm(t, w); len(got) != 0 {
+		t.Fatalf("queued operation aged into a stall: %+v", got)
 	}
-
-	f.clock.QuietFor(2*time.Hour + 50*time.Minute)
-	got := f.pass(t, w)
-	if len(got) != 2 || len(got[execution.TriggerStalled].Evidence.Records) != 1 {
-		t.Fatalf("an operation with no attempt in the window explained the quiet: %+v", got)
-	}
-
-	reason := "Clone recovery failure: restoring the checkout timed out after 5m"
-	limit := f.s.GiveUpLimit().Failures
-	young := newStallFixture(t, "", nil)
-	young.clock.QuietFor(2 * time.Hour)
-	failing := young.queueOperation(t, "rebase-unit", young.clock.Now())
-	for range limit - 1 {
-		young.fail(t, failing, reason)
-		young.clock.Advance(2 * time.Minute)
-	}
-	if got := young.pass(t, young.watch("45m")); len(got) != 0 {
-		t.Fatalf("an operation below the give-up limit and attempted a moment ago did not explain the quiet: %d exits", len(got))
-	}
-
-	rebase := f.queueOperation(t, "rebase-unit", f.clock.Now())
-	for range limit {
-		f.fail(t, rebase, reason)
+	for range f.s.GiveUpLimit().Failures {
+		f.fail(t, operation, "Clone recovery failure: restore timed out")
 		f.clock.Advance(2 * time.Minute)
 	}
-	unit := f.pass(t, w)[execution.TriggerStalled]
-	if unit.Subject == "" {
-		t.Fatal("an operation past the give-up limit explained the quiet")
+	if got := f.confirm(t, w); len(got) != 0 {
+		t.Fatalf("young failure streak became a stall: %+v", got)
 	}
-	var cited bool
-	for _, r := range unit.Evidence.Records {
-		cited = cited || strings.Contains(r.Text, reason) && strings.Contains(r.Text, fmt.Sprintf("%d consecutive failures", limit))
+	f.clock.Advance(time.Hour)
+	if got := f.confirm(t, w); len(got) != 0 {
+		t.Fatalf("terminal failure handling became a stall: %+v", got)
 	}
-	if !cited {
-		t.Fatalf("the exit does not cite the operation's last failure: %+v", unit.Evidence.Records)
-	}
-	effect, err := unit.Enter(context.Background(), router.Plan{Exit: unit})
+	records, err := f.repo.Operations(fixturekit.Stream)
 	fixturekit.Must(t, err)
-	if len(effect.Events) != 1 || !strings.Contains(effect.Events[0].Body, reason) {
-		t.Fatalf("the notice does not carry the last failure: %+v", effect.Events)
-	}
-}
-
-// The facts of an operation: failures, the latest attempt and the last failure.
-func TestOperationFactsReadAttemptsAndTheLastRecoveryFailure(t *testing.T) {
-	t.Parallel()
-	queued := fixturekit.DemoStart
-	claim := trace.OperationAction{Kind: "claim", At: queued.Add(time.Minute)}
-	retry := func(at time.Duration, failure string) trace.OperationAction {
-		return trace.OperationAction{Kind: "retry", At: queued.Add(at), Failure: failure}
-	}
-	rec := trace.OperationRecord{Operation: coreadapter.Operation{Action: LandAction}, Transition: trace.Header{At: queued}}
-	if got := operationFacts(rec, scheduler.NotHeld); got.Failures != 0 || !got.LastAttempt.Equal(queued) || got.LastFailure != "" {
-		t.Fatalf("a queued operation = %+v", got)
-	}
-	rec.History = []trace.OperationAction{claim, retry(2*time.Minute, "git: remote hung up"), retry(10*time.Minute, "Clone recovery failure: restore timed out"), {Kind: "claim", At: queued.Add(20 * time.Minute)}}
-	got := operationFacts(rec, scheduler.HeldByOther)
-	if got.Failures != 2 || !got.LastAttempt.Equal(queued.Add(20*time.Minute)) || got.LastFailure != "Clone recovery failure: restore timed out" || got.Held != scheduler.HeldByOther || got.Action != LandAction {
-		t.Fatalf("an operation retried twice = %+v", got)
+	for _, rec := range records {
+		if rec.Operation.ID != operation.Operation.ID {
+			continue
+		}
+		observed := w.observedOperation(rec, scheduler.NotHeld)
+		if !observed.Bounded || reconcile.AssessOperation(rec, f.clock.Now(), observed.Bounded, observed.Limit).State != "terminal_handling" {
+			t.Fatalf("operation classification: %+v", observed)
+		}
 	}
 }
 
@@ -424,7 +401,7 @@ func TestHoldCauseNamesWhyAnOperationIsHeld(t *testing.T) {
 
 // A router hold is no progress: it stands for the window, and then the subject
 // stalls again.
-func TestAnUnresolvedHoldBecomesAStallAfterTheWindow(t *testing.T) {
+func TestAHeldStallKeepsItsDecisionIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := &jevfixture.Transitions{Script: func(a jevfixture.Ask) jevfixture.Reply {
@@ -436,24 +413,25 @@ func TestAnUnresolvedHoldBecomesAStallAfterTheWindow(t *testing.T) {
 	f.sealWorkstream(t, "# Spec\n", "")
 	w := f.watch("45m")
 	f.clock.QuietFor(46 * time.Minute)
-	first := f.pass(t, w)[execution.TriggerStalled]
+	first := f.confirm(t, w)[execution.TriggerStalled]
 	res, err := f.s.RouteExit(ctx, first)
 	fixturekit.Must(t, err)
-	if res.Committed || res.Outcome != router.OutcomeHeld || res.Hold != router.HoldOrdersDisagree {
-		t.Fatalf("the stalled exit = %+v, want a hold", res)
+	if res.Committed || res.Outcome != router.OutcomeHeld {
+		t.Fatalf("stall route: %+v", res)
 	}
-	if got := f.pass(t, w); len(got) != 1 {
-		t.Fatalf("a hold of the unit raised %d exits at once, want only the workstream's: %+v", len(got), got)
+	asked := len(f.jev.TransitionRequests())
+	for _, age := range []time.Duration{96 * time.Minute, 146 * time.Minute, 5 * time.Hour} {
+		f.clock.QuietFor(age)
+		if got := f.pass(t, w); got[execution.TriggerStalled].Subject != "" {
+			t.Fatalf("held decision was repeated: %+v", got)
+		}
 	}
-
-	f.clock.QuietFor(46*time.Minute + 30*time.Minute)
-	if got := f.pass(t, w); got[execution.TriggerStalled].Subject != "" {
-		t.Fatalf("a held unit stalled inside the window of its hold: %+v", got)
+	if len(f.jev.TransitionRequests()) != asked {
+		t.Fatal("unchanged stall asked for another judgment")
 	}
-	f.clock.QuietFor(46*time.Minute + 50*time.Minute)
-	second := f.pass(t, w)[execution.TriggerStalled]
-	if second.Subject == "" || router.OccurrenceKey(second) == router.OccurrenceKey(first) {
-		t.Fatalf("a hold that stood for the window did not stall the unit again: %+v", second)
+	cards := recoveryEntriesOf(t, f.s, f.repo, fixturekit.Stream)
+	if len(cards) != 1 || cards[0].Recovery.Target != UnitImplementing {
+		t.Fatalf("owner recovery: %+v", cards)
 	}
 }
 
@@ -466,7 +444,9 @@ func TestStallWatchdogNeverAsksJevOnTheSchedulingPath(t *testing.T) {
 	w := f.watch("45m")
 	f.firstPassed(w)
 	ctx := router.OnSchedulingPath(context.Background())
-	fixturekit.Must(t, w.Run(ctx))
+	fixturekit.Must(t, w.Pass(ctx))
+	f.clock.Advance(time.Minute)
+	fixturekit.Must(t, w.Pass(ctx))
 	if got := f.log.occurrences(); len(got) != 2 {
 		t.Fatalf("the watchdog raised %d exits", len(got))
 	}
@@ -511,72 +491,6 @@ func TestStalledExitsOfferTheDefaultAndTheWaysToStartTheStageAgain(t *testing.T)
 		}
 		if tc.state == AssembledState && x.Targets[1].Bar != router.BarModest {
 			t.Fatalf("a fresh final review is a departure at %q", x.Targets[1].Bar)
-		}
-	}
-}
-
-func TestAStallHeldAgainAndAgainEndsOnTheRecoveryCard(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	p := &jevfixture.Transitions{Script: func(a jevfixture.Ask) jevfixture.Reply {
-		r := jevfixture.DefaultFits(a)
-		r.PickA, r.PickB = execution.UnitImplementing, execution.TargetWait
-		return r
-	}}
-	f := newStallFixture(t, "", p)
-	f.sealWorkstream(t, "# Spec\n", "")
-	w := f.watch("45m")
-	round := func(at time.Duration) map[string]router.Exit {
-		t.Helper()
-		f.clock.QuietFor(at)
-		got := f.pass(t, w)
-		for _, x := range got {
-			if _, err := f.s.RouteExit(ctx, x); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return got
-	}
-	held := func() int {
-		t.Helper()
-		n := 0
-		for _, rec := range routeRecordsOf(t, f.repo, fixturekit.Stream) {
-			if rec.Trigger == execution.TriggerStalled && rec.State == router.StateHeld {
-				n++
-			}
-		}
-		return n
-	}
-
-	if round(46 * time.Minute)[execution.TriggerStalled].Subject == "" || held() != 1 {
-		t.Fatalf("the first stall was not held: %d held", held())
-	}
-	if round(96 * time.Minute)[execution.TriggerStalled].Subject == "" || held() != 2 {
-		t.Fatalf("the stall after the first hold was not held: %d held", held())
-	}
-	if cards := recoveryEntriesOf(t, f.s, f.repo, fixturekit.Stream); len(cards) != 0 {
-		t.Fatalf("a stall held once has %d cards", len(cards))
-	}
-
-	asked := len(f.jev.TransitionRequests())
-	if got := round(146 * time.Minute); got[execution.TriggerStalled].Subject != "" {
-		t.Fatalf("a stall held twice was raised a third time: %+v", got)
-	}
-	if n := len(f.jev.TransitionRequests()); n != asked || held() != 2 {
-		t.Fatalf("Jev was asked %d more times and %d stalls are held", n-asked, held())
-	}
-	cards := recoveryEntriesOf(t, f.s, f.repo, fixturekit.Stream)
-	if len(cards) != 1 {
-		t.Fatalf("the stalled unit has %d recovery cards, want 1: %+v", len(cards), cards)
-	}
-	m := cards[0].Recovery
-	if m == nil || m.Origin != api.RecoveryStall || m.Subject != trace.UnitSubject(stallUnit) || m.From != UnitImplementing || m.Target != UnitImplementing || m.Machine != execution.UnitMachine {
-		t.Fatalf("the card pins %+v", m)
-	}
-	for _, at := range []time.Duration{150 * time.Minute, 4 * time.Hour} {
-		round(at)
-		if got := recoveryEntriesOf(t, f.s, f.repo, fixturekit.Stream); len(got) != 1 || recoveryDocuments(t, f.repo, fixturekit.Stream) != 1 || held() != 2 {
-			t.Fatalf("later passes made %d cards and %d records and hold %d stalls", len(got), recoveryDocuments(t, f.repo, fixturekit.Stream), held())
 		}
 	}
 }
@@ -626,7 +540,7 @@ func TestABuildingWorkstreamWithEveryUnitMergedHasAWayOutOfItsStall(t *testing.T
 
 	w := f.watch("45m")
 	f.clock.QuietFor(46 * time.Minute)
-	got := f.pass(t, w)
+	got := f.confirm(t, w)
 	ws := got[intake.TriggerStalled]
 	if len(got) != 1 || ws.Subject != trace.FeatureSubject || ws.From != BuildingState {
 		t.Fatalf("the quiet workstream raised %+v", got)
@@ -661,9 +575,7 @@ func TestABuildingWorkstreamWithEveryUnitMergedHasAWayOutOfItsStall(t *testing.T
 	}
 }
 
-// A queued turn explains the quiet only while it is younger than the window: a
-// turn that sits in its queue for the window is a stall.
-func TestAQueuedTurnOlderThanTheWindowDoesNotExplainTheQuiet(t *testing.T) {
+func TestAQueuedTurnExplainsTheQuietRegardlessOfAge(t *testing.T) {
 	t.Parallel()
 	f := newStallFixture(t, "", nil)
 	w := f.watch("45m")
@@ -673,9 +585,9 @@ func TestAQueuedTurnOlderThanTheWindowDoesNotExplainTheQuiet(t *testing.T) {
 		t.Fatalf("a turn queued a moment ago did not explain the quiet: %+v", got)
 	}
 	f.clock.QuietFor(2*time.Hour + 50*time.Minute)
-	got := f.pass(t, w)
-	if len(got) != 2 || got[execution.TriggerStalled].Subject != trace.UnitSubject(stallUnit) {
-		t.Fatalf("a turn queued 50 minutes ago explained the quiet: %+v", got)
+	got := f.confirm(t, w)
+	if len(got) != 0 {
+		t.Fatalf("a queued turn aged into a stall: %+v", got)
 	}
 }
 
@@ -694,7 +606,7 @@ func TestAWorkstreamCardDoesNotExplainTheQuietOfItsUnits(t *testing.T) {
 		t.Fatalf("the workstream has %d open cards, want 1", len(cards))
 	}
 	f.clock.QuietFor(46 * time.Minute)
-	got := f.pass(t, f.watch("45m"))
+	got := f.confirm(t, f.watch("45m"))
 	if len(got) != 1 || got[execution.TriggerStalled].Subject != trace.UnitSubject(stallUnit) {
 		t.Fatalf("with a card of the workstream open, the pass raised %+v, want the unit's stall alone", got)
 	}
@@ -708,51 +620,32 @@ func TestADriftRebaseIsNoProgressForTheStallWatchdog(t *testing.T) {
 	f.clock.QuietFor(30 * time.Minute)
 	f.transition(t, "stall-drift-rebased", driftSubject, "", driftRebased+"-1", "", stallSeeder, f.clock.Now())
 	f.clock.QuietFor(46 * time.Minute)
-	got := f.pass(t, f.watch("45m"))
+	got := f.confirm(t, f.watch("45m"))
 	ws := got[intake.TriggerStalled]
 	if len(got) != 2 || ws.Evidence.Facts["last_progress"] != fixturekit.DemoStart.UTC().Format(time.RFC3339) {
 		t.Fatalf("a drift rebase reset the window: %+v", got)
 	}
 }
 
-// An upstream explains the quiet of a workstream waiting on it only while it
-// progresses within the window or is explained itself; an upstream that is
-// alive but stalled explains nothing.
-func TestAnUpstreamExplainsItsDependentsOnlyWhileItIsNotStalled(t *testing.T) {
+func TestDependencyWaitExplainsAWorkstreamEvenWhenItsUpstreamIsStalled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newStallFixture(t, "", nil)
 	upstream := config.WorkstreamID("w_00000000000000000000000000000b01")
 	fixturekit.Must(t, f.repo.CreateWorkstream(ctx, upstream, fixturekit.DemoStart, ownerActor))
-	f.transitionOn(t, upstream, "stall-upstream-building", trace.FeatureSubject, "", BuildingState, "", fixturekit.DemoStart)
-	f.transitionOn(t, upstream, "stall-upstream-unit", trace.UnitSubject("u9"), "", UnitImplementing, "u9", fixturekit.DemoStart.Add(40*time.Minute))
-	judge := func() bool {
-		t.Helper()
-		statuses, err := f.repo.Statuses()
-		fixturekit.Must(t, err)
-		w := f.watch("45m")
-		p := &stallPass{statuses: statuses, after: w.cfg.StallWindow(), now: f.clock.Now(), limit: f.s.GiveUpLimit().Failures, upstreams: map[config.WorkstreamID]*bool{}}
-		explains, err := w.upstreamExplains(ctx, p, upstream)
-		fixturekit.Must(t, err)
-		return explains
-	}
-
-	f.clock.QuietFor(46 * time.Minute)
-	if !judge() {
-		t.Fatal("an upstream that progressed 6 minutes ago did not explain its dependents")
-	}
-	f.clock.QuietFor(90 * time.Minute)
-	if judge() {
-		t.Fatal("an upstream quiet for 50 minutes with nothing to explain it explained its dependents")
-	}
-	cfg := f.s.current()
-	store, _, err := runtime.Open(runtime.Inputs{Config: cfg, Workstreams: map[config.ProjectID][]config.WorkstreamID{cfg.Project.ID: {fixturekit.Stream, upstream}}})
+	f.transitionOn(t, upstream, "upstream", trace.FeatureSubject, "", BuildingState, "", fixturekit.DemoStart)
+	f.transition(t, "base-edit", trace.FeatureSubject, BuildingState, SketchedState, "", stallSeeder, fixturekit.DemoStart)
+	_, err := f.repo.SetWorkstreamBase(ctx, fixturekit.Stream, upstream, 0, fixturekit.DemoStart)
 	fixturekit.Must(t, err)
-	t.Cleanup(func() { store.Close() })
-	f.s.store = store
-	fixturekit.Must(t, store.SetPause(runtime.Pause{Target: runtime.Target{Scope: "workstream", Project: cfg.Project.ID, Workstream: upstream}, Mode: "soft", Reason: "owner away", Source: runtime.PauseOwner, SetAt: fixturekit.DemoStart}))
-	if !judge() {
-		t.Fatal("a paused upstream did not explain its dependents")
+	f.transition(t, "base-set", trace.FeatureSubject, SketchedState, BuildingState, "", stallSeeder, fixturekit.DemoStart)
+	f.transition(t, "base-wait", lifecycle.BaseWaitSubject, "", "waiting", "", stallSeeder, fixturekit.DemoStart)
+	f.clock.QuietFor(3 * time.Hour)
+	f.confirm(t, f.watch("45m"))
+	if got := f.exitsOf(fixturekit.Stream, trace.FeatureSubject); len(got) != 0 {
+		t.Fatalf("dependency wait became a stall: %+v", got)
+	}
+	if got := f.exitsOf(fixturekit.Stream, trace.UnitSubject(stallUnit)); len(got) != 0 {
+		t.Fatalf("unit dependency wait became a stall: %+v", got)
 	}
 }
 
@@ -779,7 +672,7 @@ func TestAWorkgroupChangeSittingInItsDraftStallsAndEndsOnARecoveryCard(t *testin
 		t.Fatalf("a change drafted for 44 minutes raised %+v", got)
 	}
 	f.clock.QuietFor(46 * time.Minute)
-	f.pass(t, w)
+	f.confirm(t, w)
 	got := f.exitsOf(fixturekit.Stream, subject)
 	if len(got) != 1 || got[0].Trigger != intake.TriggerStalled || got[0].Default != intake.TargetWait || len(got[0].Targets) != 1 {
 		t.Fatalf("a change drafted for 46 minutes raised %+v", got)

@@ -66,12 +66,7 @@ func (f *stallFixture) stalledWorkstream(t *testing.T) router.Exit {
 	t.Helper()
 	f.transition(t, "stall-seed-assembled", trace.FeatureSubject, BuildingState, AssembledState, "", stallSeeder, fixturekit.DemoStart)
 	f.clock.QuietFor(3 * time.Hour)
-	rebase := f.queueOperation(t, "rebase-unit", f.clock.Now())
-	for range f.s.GiveUpLimit().Failures {
-		f.fail(t, rebase, "WATCHDOG-FAILURE the checkout is dirty")
-		f.clock.Advance(2 * time.Minute)
-	}
-	exit, ok := f.pass(t, f.watch("45m"))[intake.TriggerStalled]
+	exit, ok := f.confirm(t, f.watch("45m"))[intake.TriggerStalled]
 	if !ok {
 		t.Fatal("the watchdog raised no stalled exit for the workstream")
 	}
@@ -80,12 +75,9 @@ func (f *stallFixture) stalledWorkstream(t *testing.T) router.Exit {
 			t.Fatalf("the watchdog lacks %q: %+v", key, exit.Evidence.Facts)
 		}
 	}
-	if exit.Evidence.Facts["operations_without_result"] != 1 {
+	if exit.Evidence.Facts["operations_without_result"] != 0 {
 		t.Fatalf("watchdog operations: %+v", exit.Evidence.Facts)
 	}
-	data, err := json.Marshal(exit.Evidence.Records)
-	fixturekit.Must(t, err)
-	requireStalledIn(t, string(data), "operation rebase-unit has no result", "WATCHDOG-FAILURE the checkout is dirty")
 	return exit
 }
 
@@ -204,7 +196,7 @@ func TestAStalledWorkstreamExitCarriesTheApprovedIntentForJev(t *testing.T) {
 		"STALLED-INTENT", "OUTCOME-ONE", "OUTCOME-TWO", `"acceptance_outcomes":2`,
 		"BLOCKING-FINDING", "ADVISORY-FINDING", "Close the gap.", `"findings":2`, `"blocking_findings":1`, "findings of final review 7",
 		"EARLIER-MOVE-NOTE", `"earlier_moves":1`,
-		`"minutes_quiet":`, `"last_progress":`, `"last_progress_was":`, `"operations_without_result":1`, "operation rebase-unit has no result", "WATCHDOG-FAILURE the checkout is dirty",
+		`"minutes_quiet":`, `"last_progress":`, `"last_progress_was":`, `"operations_without_result":0`,
 	)
 	requireStalledNotIn(t, text, "sealed spec and plan are what the owner approved")
 	requireStalledIn(t, text, "NOT-THE-INTENT", "codeInIntent")
@@ -225,10 +217,16 @@ func TestAStalledWorkstreamExitWithMissingRecordsKeepsTheDefault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newStallFixture(t, "", nil)
+			var exit router.Exit
 			if tc.unreadable {
 				f.sealWorkstream(t, "# Spec\n\n## Intent\n\nSTALLED-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n", "this is not a plan")
+				f.transition(t, "stall-seed-assembled", trace.FeatureSubject, BuildingState, AssembledState, "", stallSeeder, fixturekit.DemoStart)
+				feature, err := f.repo.Workflow(fixturekit.Stream, trace.FeatureSubject)
+				fixturekit.Must(t, err)
+				exit = f.s.lifecycle().StalledExit(f.repo, fixturekit.Stream, feature, lifecycle.StalledInput{Cause: "stalled-test", Actor: stallActor, Notice: "quiet", Reason: "stalled"})
+			} else {
+				exit = f.stalledWorkstream(t)
 			}
-			exit := f.stalledWorkstream(t)
 			var missing, empty bool
 			for _, e := range exit.Evidence.Records {
 				if e.Kind == "final review findings" {
@@ -258,6 +256,23 @@ func TestAStalledWorkstreamExitWithMissingRecordsKeepsTheDefault(t *testing.T) {
 				f.requireStalledFallback(t, exit, "Collect the record at the applicable revision", "Governing seal", "Governing routing spec", "Governing routing plan", "missing")
 			}
 		})
+	}
+}
+
+func TestAnUnreadableRequiredPlanLeavesTheStallScanIncomplete(t *testing.T) {
+	t.Parallel()
+	f := newStallFixture(t, "", nil)
+	f.sealWorkstream(t, "# Spec\n", "this is not a plan")
+	f.clock.QuietFor(3 * time.Hour)
+	w := f.watch("45m")
+	for range 2 {
+		f.clock.Advance(time.Minute)
+		if err := w.Pass(context.Background()); err == nil {
+			t.Fatal("invalid plan was treated as a complete scan")
+		}
+	}
+	if len(f.log.occurrences()) != 0 {
+		t.Fatal("incomplete plan read raised an exit")
 	}
 }
 
@@ -351,7 +366,7 @@ func TestAStalledUnitExitDoesNotCarryTheWorkstreamSummary(t *testing.T) {
 	f := newStallFixture(t, "", nil)
 	f.sealWorkstream(t, "# Spec\n\n## Intent\n\nSTALLED-INTENT.\n\n## Acceptance criteria\n\n1. OUTCOME-ONE.\n", "")
 	f.clock.QuietFor(3 * time.Hour)
-	exit, ok := f.pass(t, f.watch("45m"))[execution.TriggerStalled]
+	exit, ok := f.confirm(t, f.watch("45m"))[execution.TriggerStalled]
 	if !ok {
 		t.Fatal("the watchdog raised no stalled exit for the unit")
 	}

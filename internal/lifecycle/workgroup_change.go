@@ -88,6 +88,14 @@ type WorkgroupChange struct {
 	Attempt int `json:"attempt,omitempty"`
 }
 
+// MemberPending reports whether application still owes this affected member an effect.
+func (c WorkgroupChange) MemberPending(stream config.WorkstreamID) bool {
+	return !slices.Contains(c.Applied, stream) && !slices.Contains(c.Retired, stream) &&
+		slices.ContainsFunc(c.Impact.Streams, func(row amendment.StreamImpact) bool {
+			return row.Workstream == stream && row.Action != amendment.Leave
+		})
+}
+
 func WorkgroupChangePath(id string) string {
 	return "tools/workgroup-change-" + id + ".json"
 }

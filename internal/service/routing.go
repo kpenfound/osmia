@@ -24,6 +24,7 @@ func (s *Service) newRouter() *router.Router {
 	return &router.Router{
 		Collect: s.transitionEvidence,
 		Judge:   s.jev,
+		Assess:  s.resolveTask,
 		Stops:   s.routeStops,
 		Paused:  s.routePaused,
 		Effects: effects,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -39,17 +40,19 @@ var routeActor = trace.Actor{Kind: "service", ID: "router"}
 
 // Record is the content of an occurrence's route journal document.
 type Record struct {
-	Occurrence string `json:"occurrence"`
-	Project    string `json:"project"`
-	Workstream string `json:"workstream"`
-	Unit       string `json:"unit,omitempty"`
-	Machine    string `json:"machine"`
-	Subject    string `json:"subject"`
-	Trigger    string `json:"trigger"`
-	Cause      string `json:"cause,omitempty"`
-	From       string `json:"from"`
-	Version    uint64 `json:"version"`
-	Default    string `json:"default"`
+	// Task retains the decision and evidence that authorized observation routing.
+	Task       *admission.Task `json:"task,omitempty"`
+	Occurrence string          `json:"occurrence"`
+	Project    string          `json:"project"`
+	Workstream string          `json:"workstream"`
+	Unit       string          `json:"unit,omitempty"`
+	Machine    string          `json:"machine"`
+	Subject    string          `json:"subject"`
+	Trigger    string          `json:"trigger"`
+	Cause      string          `json:"cause,omitempty"`
+	From       string          `json:"from"`
+	Version    uint64          `json:"version"`
+	Default    string          `json:"default"`
 	// Actor, Note, Turn and HeaderCause are what the exit's move is attributed
 	// to, so a pick recovered after a restart is entered as the exit would
 	// have entered it.

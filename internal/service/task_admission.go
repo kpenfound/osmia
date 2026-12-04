@@ -125,7 +125,7 @@ func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
 			f := followUps{now: s.now, archived: s.archivedWorkstream}
 			return f.resolve(ctx, store, config.WorkstreamID(task.Target.Workstream), task)
 		}
-		return s.taskObservers.resolve(ctx, task)
+		return s.resolveTask(ctx, task)
 	}}
 }
 

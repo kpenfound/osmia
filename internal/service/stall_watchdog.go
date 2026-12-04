@@ -10,15 +10,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
+	"github.com/kpenfound/osmia/internal/kb"
 	"github.com/kpenfound/osmia/internal/lifecycle"
-	"github.com/kpenfound/osmia/internal/reconcile"
+	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/scheduler"
-	"github.com/kpenfound/osmia/internal/thread"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -26,9 +27,12 @@ var stallActor = trace.Actor{Kind: "service", ID: "stall-watchdog"}
 
 type stallClocks struct {
 	mu        sync.Mutex
-	explained map[string]time.Time
 	ran       map[config.ProjectID]time.Time
+	scans     map[config.ProjectID]stallScan
+	confirmed map[string]stallConfirmation
 }
+
+const stallCheckEvery = time.Minute
 
 func (c *stallClocks) due(project config.ProjectID, now time.Time, every time.Duration) bool {
 	c.mu.Lock()
@@ -48,25 +52,6 @@ func (c *stallClocks) due(project config.ProjectID, now time.Time, every time.Du
 	return true
 }
 
-const stallCheckEvery = time.Minute
-
-func (c *stallClocks) note(key string, at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.explained == nil {
-		c.explained = map[string]time.Time{}
-	}
-	if at.After(c.explained[key]) {
-		c.explained[key] = at
-	}
-}
-
-func (c *stallClocks) last(key string) time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.explained[key]
-}
-
 type stallWatch struct {
 	s          *Service
 	cfg        *config.Config
@@ -75,7 +60,11 @@ type stallWatch struct {
 }
 
 func (w stallWatch) Run(ctx context.Context) error {
-	if w.cfg.StallWindow() <= 0 || !w.s.stalls.due(w.repository.Project(), time.Now(), stallCheckEvery) {
+	if w.cfg.StallWindow() <= 0 {
+		w.s.stalls.reset(w.repository.Project())
+		return nil
+	}
+	if !w.s.stalls.due(w.repository.Project(), time.Now(), stallCheckEvery) {
 		return nil
 	}
 	if err := w.Pass(ctx); err != nil && ctx.Err() == nil {
@@ -85,30 +74,58 @@ func (w stallWatch) Run(ctx context.Context) error {
 }
 
 func (w stallWatch) Pass(ctx context.Context) error {
+	project, now := w.repository.Project(), w.s.now()
+	if w.cfg.StallWindow() <= 0 {
+		w.s.stalls.reset(project)
+		return nil
+	}
+	if !w.s.stalls.begin(project, now) {
+		return nil
+	}
+	p, err := w.snapshot(ctx)
+	if err != nil || p == nil {
+		w.s.stalls.finish(project, now, nil)
+		return err
+	}
+	confirmed := w.s.stalls.finish(project, now, p.observations)
+	for _, observation := range confirmed {
+		if !w.s.stalls.contains(observation.task) {
+			continue
+		}
+		if err := observation.deliver(ctx); err != nil {
+			w.s.stalls.reset(project)
+			return err
+		}
+	}
+	return nil
+}
+
+func (w stallWatch) snapshot(ctx context.Context) (*stallPass, error) {
 	after := w.cfg.StallWindow()
 	if after <= 0 {
-		return nil
+		return nil, nil
 	}
 	streams, err := intake.NonSessionWorkstreams(w.repository)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	statuses, err := w.repository.Statuses()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	escalations, err := w.repository.Inbox()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	p := &stallPass{statuses: statuses, escalations: escalations, after: after, now: w.s.now(), limit: w.s.GiveUpLimit().Failures, upstreams: map[config.WorkstreamID]*bool{}}
+	p := &stallPass{observations: map[string]stallObservation{}, statuses: statuses, escalations: escalations, after: after, now: w.s.now()}
 	var failed []error
 	for _, stream := range streams {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		i := slices.IndexFunc(statuses, func(s trace.WorkstreamStatus) bool { return s.Workstream == stream })
 		if i < 0 {
+			failed = append(failed, fmt.Errorf("missing status for %s", stream))
 			continue
 		}
 		if err := w.workstream(ctx, p, statuses[i]); err != nil {
@@ -121,16 +138,15 @@ func (w stallWatch) Pass(ctx context.Context) error {
 	if err := w.crossRepoChanges(ctx, p, streams); err != nil {
 		failed = append(failed, err)
 	}
-	return errors.Join(failed...)
+	return p, errors.Join(failed...)
 }
 
 type stallPass struct {
-	statuses    []trace.WorkstreamStatus
-	escalations []trace.InboxEntry
-	after       time.Duration
-	now         time.Time
-	limit       int
-	upstreams   map[config.WorkstreamID]*bool
+	observations map[string]stallObservation
+	statuses     []trace.WorkstreamStatus
+	escalations  []trace.InboxEntry
+	after        time.Duration
+	now          time.Time
 }
 
 func stallKey(project config.ProjectID, stream config.WorkstreamID, unit string) string {
@@ -141,31 +157,27 @@ type stallReading struct {
 	feature    trace.WorkflowState
 	created    time.Time
 	progress   stallProgress
-	holds      map[string]time.Time
+	routeWait  map[string]bool
 	live       map[string]time.Time
 	done       map[string]time.Time
+	completed  map[string][]admission.Evidence
+	threads    map[string][]trace.Thread
+	ownerWork  bool
 	card       bool
 	unitsHeld  bool
 	unitCards  map[string]bool
 	groupCard  bool
 	paused     bool
 	waiting    bool
-	operations map[string][]scheduler.Operation
-}
-
-func (r stallReading) workstreamHold() time.Time {
-	var out time.Time
-	for subject, at := range r.holds {
-		if !strings.HasPrefix(subject, "unit-") && !strings.HasPrefix(subject, "unit_") && !isChangeSubject(subject) && at.After(out) {
-			out = at
-		}
-	}
-	return out
+	capacity   bool
+	reserved   bool
+	amendments map[string]bool
+	work       map[string]scheduler.WorkObservation
 }
 
 func (r stallReading) streamQuiet() scheduler.Quiet {
-	since := latest(r.created, r.progress.stream, r.workstreamHold(), latestOf(r.done))
-	return scheduler.Quiet{Since: since, Card: r.card, Paused: r.paused, Turn: r.live[""], Waiting: r.waiting, Operations: r.operations[""]}
+	since := latest(r.created, r.progress.stream, latestOf(r.done))
+	return scheduler.Quiet{Since: since, Card: r.card || len(r.unitCards) > 0, Paused: r.paused, Turn: r.live[""], Waiting: r.waiting}
 }
 
 func (w stallWatch) read(ctx context.Context, p *stallPass, status trace.WorkstreamStatus, feature trace.WorkflowState) (stallReading, error) {
@@ -178,13 +190,13 @@ func (w stallWatch) read(ctx context.Context, p *stallPass, status trace.Workstr
 	if err := w.readHolds(&r, stream); err != nil {
 		return r, err
 	}
-	if err := w.readTurns(&r, stream); err != nil {
+	if err := w.readTurns(ctx, &r, stream); err != nil {
 		return r, err
 	}
 	if err := w.readCards(ctx, &r, status, p.escalations); err != nil {
 		return r, err
 	}
-	if err := w.readWaits(ctx, &r, p, stream); err != nil {
+	if err := w.readWaits(&r, stream); err != nil {
 		return r, err
 	}
 	if err := w.readOperations(&r, stream); err != nil {
@@ -210,29 +222,31 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 	if err != nil {
 		return err
 	}
-	now, after, limit := p.now, p.after, p.limit
+	now, after := p.now, p.after
 
 	q := r.streamQuiet()
 	raw, err := w.repository.RawWorkflow(stream, trace.FeatureSubject)
 	if err != nil {
 		return err
 	}
-	if err := w.assess(ctx, stream, "", raw, q, q.Since, r, now, after, limit); err != nil {
-		return err
-	}
-
 	if feature.Value != BuildingState && feature.Value != AssembledState {
-		return nil
+		return w.assess(ctx, p, stream, "", raw, q, q.Since, r, now, after)
 	}
 	states, err := w.repository.WorkflowStates(stream)
 	if err != nil {
 		return err
 	}
 	deps := map[string][]string{}
-	current := w.s.currentPlan(w.repository, stream)
+	current, err := execution.ReadCurrentPlan(w.repository, stream)
+	if err != nil {
+		return err
+	}
+	var graph plan.Plan
+	sealed := false
 	if b, ok, err := (&masons{s: w.s, cfg: w.cfg, repository: w.repository}).read(stream); err != nil {
-		w.s.log().Warn("the stall watchdog could not read the dependencies of the units", "project", string(w.repository.Project()), "workstream", string(stream), "error", err.Error())
+		return err
 	} else if ok {
+		graph, sealed = b.Plan(), true
 		for _, u := range b.Plan().Units {
 			deps[u.ID] = u.DependsOn
 		}
@@ -240,18 +254,63 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 	merged := func(id string) bool { return states[trace.UnitSubject(id)].Value == UnitMerged }
 	units := make([]string, 0, len(states))
 	for subject := range states {
-		if unit, ok := r.progress.unitOf(subject); ok {
+		if unit, ok := r.progress.unitOf(subject); ok && states[subject].Value != UnitRemoved && current.Membership(unit) != execution.PlanAbsent {
 			units = append(units, unit)
 		}
 	}
+	readyWait := map[string]bool{}
+	var inFlight []string
+	implementing := 0
+	var entities kb.Map
+	mapped := false
+	for _, unit := range units {
+		state := states[trace.UnitSubject(unit)]
+		if state.Value == UnitImplementing {
+			implementing++
+		}
+		if state.Value == UnitImplementing || state.Value == UnitWaiting {
+			inFlight = append(inFlight, unit)
+		}
+	}
+	for _, unit := range units {
+		state := states[trace.UnitSubject(unit)]
+		if state.Value != UnitReady && state.Value != UnitPlanned {
+			continue
+		}
+		if !sealed {
+			return fmt.Errorf("unit %s has no sealed dispatch authority", unit)
+		}
+		if !mapped {
+			var err error
+			entities, err = kb.Load(w.repository)
+			if err != nil {
+				return err
+			}
+			mapped = true
+		}
+		decision, err := plan.DecideStart(graph, entities, unit, inFlight)
+		if err != nil {
+			return err
+		}
+		readyWait[unit] = !decision.CanStart
+		r.capacity, r.reserved = w.s.pool.WorkWait(w.repository.Project(), stream, "mason", &w.cfg.Capacity)
+		r.capacity = r.capacity || implementing >= w.cfg.Project.Capacity.PerWorkstream
+		work := r.work[unit]
+		work.Capacity = r.capacity
+		r.work[unit] = work
+	}
+	if err := w.assess(ctx, p, stream, "", raw, q, q.Since, r, now, after); err != nil {
+		return err
+	}
+
 	slices.Sort(units)
 	for _, unit := range units {
 		state := states[trace.UnitSubject(unit)]
-		if state.Value == "" || state.Value == UnitMerged || state.Value == UnitRemoved || current.Membership(unit) == execution.PlanAbsent {
+		if state.Value == "" || state.Value == UnitMerged {
 			continue
 		}
-		since := latest(r.created, r.progress.units[unit], r.progress.owner, r.holds[trace.UnitSubject(unit)], r.done[unit])
-		waiting := r.waiting
+		since := latest(r.created, r.progress.units[unit], r.progress.owner, r.done[unit])
+		waiting := r.waiting || r.amendments[unit] || readyWait[unit]
 		if state.Value == UnitPlanned {
 			waiting = waiting || slices.ContainsFunc(deps[unit], func(id string) bool { return !merged(id) })
 		}
@@ -259,65 +318,67 @@ func (w stallWatch) workstream(ctx context.Context, p *stallPass, status trace.W
 		if state.Value == UnitReady {
 			turn = latest(turn, r.live[""])
 		}
-		q := scheduler.Quiet{Since: since, Card: r.unitsHeld || r.unitCards[unit], Paused: r.paused, Turn: turn, Waiting: waiting, Operations: r.operations[unit]}
-		if err := w.assess(ctx, stream, unit, state, q, since, r, now, after, limit); err != nil {
+		q := scheduler.Quiet{Since: since, Card: r.unitsHeld || r.unitCards[unit], Paused: r.paused, Turn: turn, Waiting: waiting}
+		if err := w.assess(ctx, p, stream, unit, state, q, since, r, now, after); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (w stallWatch) assess(ctx context.Context, stream config.WorkstreamID, unit string, state trace.WorkflowState, q scheduler.Quiet, identity time.Time, r stallReading, now time.Time, after time.Duration, limit int) error {
-	key := stallKey(w.repository.Project(), stream, unit)
-	if scheduler.Explain(q, now, after, limit) != scheduler.NotExplained {
-		w.s.stalls.note(key, now)
+func (w stallWatch) assess(ctx context.Context, p *stallPass, stream config.WorkstreamID, unit string, state trace.WorkflowState, q scheduler.Quiet, identity time.Time, r stallReading, now time.Time, after time.Duration) error {
+	work := r.work[unit]
+	if unit == "" {
+		work.Capacity, work.Reserved = r.capacity, r.reserved
 	}
-	q.Since = latest(q.Since, w.s.stalls.last(key))
-	verdict := scheduler.Assess(q, now, after, limit)
-	if !verdict.Stalled {
-		return nil
+	work.Complete, work.Owner, work.Paused, work.Dependency, work.External = true, q.Card || r.ownerWork, q.Paused, q.Waiting, r.routeWait[unit] || r.routeWait["*"]
+	work.Threads = r.threads[unit]
+	if unit != "" && state.Value == UnitReady {
+		work.Threads = r.threads[""]
 	}
-	cause := "stalled-" + identity.UTC().Format("20060102T150405Z")
-	x, err := w.exit(stream, unit, state, verdict, identity, cause, r, now)
-	if err != nil || x == nil {
-		return err
+	if unit != "" && (state.Value == UnitReady || state.Value == UnitPlanned) {
+		capacity, reserved := w.s.pool.WorkWait(w.repository.Project(), stream, "mason", &w.cfg.Capacity)
+		work.Capacity, work.Reserved = work.Capacity || capacity, work.Reserved || reserved
 	}
-	if rec, err := router.Lookup(w.repository, stream, *x); err != nil {
-		return err
-	} else if rec != nil && rec.Finished() {
-		return w.openRecovery(ctx, stream, unit, state, *rec, now, after)
+	task := stallTask(w.repository, stream, unit, state.Value, state.Version, identity)
+	task.Evidence = append(task.Evidence, r.completed[unit]...)
+	if unit == "" && r.progress.streamRef != "" {
+		task.Evidence = append(task.Evidence, admission.Evidence{Ref: "workflow-progress", Version: r.progress.streamRef})
 	}
-	held, err := w.heldStalls(stream, *x)
-	if err != nil {
-		return err
+	if r.progress.ownerRef != "" {
+		task.Evidence = append(task.Evidence, admission.Evidence{Ref: "owner-progress", Version: r.progress.ownerRef})
 	}
-	if len(held) >= maxStallHolds {
-		return w.openRecovery(ctx, stream, unit, state, held[len(held)-1], now, after)
-	}
-	submit := w.submit
-	if submit == nil {
-		submit = func(x router.Exit) bool { return w.s.SubmitExit(x, nil) }
-	}
-	submit(*x)
-	return nil
-}
-
-const maxStallHolds = 2
-
-func (w stallWatch) heldStalls(stream config.WorkstreamID, x router.Exit) ([]router.Record, error) {
-	records, err := router.Records(w.repository, stream)
-	if err != nil {
-		return nil, err
-	}
-	key := router.OccurrenceKey(x)
-	var out []router.Record
-	for _, rec := range records {
-		if rec.Subject == x.Subject && rec.Trigger == x.Trigger && rec.Version == x.Version && rec.State == router.StateHeld && rec.Occurrence != key {
-			out = append(out, rec)
+	observed := stallAssessment(work, q.Since, now, after, task.Evidence)
+	var exit *router.Exit
+	if observed.Disposition == admission.Actionable {
+		var err error
+		exit, err = w.exit(stream, unit, state, scheduler.Stall{Stalled: true, Quiet: now.Sub(q.Since)}, identity, task.Identity(), r, now)
+		if err != nil {
+			return err
 		}
+		if exit == nil {
+			return fmt.Errorf("stall exit unavailable for %s", task.Key)
+		}
+		exit.Task = &task
+		exit.Evidence.Facts["stall_identity"] = task.Identity()
+		exit.Evidence.Facts["complete_scans"] = 2
 	}
-	slices.SortStableFunc(out, func(a, b router.Record) int { return a.Decided.Compare(b.Decided) })
-	return out, nil
+	key := stallKey(w.repository.Project(), stream, unit)
+	p.observations[key] = stallObservation{task: task, assessment: observed, deliver: func(ctx context.Context) error {
+		x := exit
+		if rec, err := router.Lookup(w.repository, stream, *x); err != nil {
+			return err
+		} else if rec != nil && rec.Finished() {
+			return w.openRecovery(ctx, stream, unit, state, *rec, now, after)
+		}
+		submit := w.submit
+		if submit == nil {
+			submit = func(x router.Exit) bool { return w.s.SubmitExit(x, nil) }
+		}
+		submit(*x)
+		return nil
+	}}
+	return nil
 }
 
 func (w stallWatch) exit(stream config.WorkstreamID, unit string, state trace.WorkflowState, v scheduler.Stall, since time.Time, cause string, r stallReading, now time.Time) (*router.Exit, error) {
@@ -348,7 +409,7 @@ func (w stallWatch) exit(stream config.WorkstreamID, unit string, state trace.Wo
 		}
 		records = append(records, router.Entry{Kind: "operation", Text: text})
 	}
-	body := fmt.Sprintf("%s has made no progress for %d minutes (since %s, %s) and nothing explains the quiet: no owner card about it, pause, running or queued turn younger than the window, operation in flight or wait on an upstream that is progressing.", strings.ToUpper(name[:1])+name[1:], minutes, last.UTC().Format(time.RFC3339), what)
+	body := fmt.Sprintf("%s has made no progress for %d minutes (since %s, %s) and nothing explains the quiet: no owner card about it, pause, running or queued turn, operation awaiting reconciliation, dependency or external wait, backoff or existing failure handling.", strings.ToUpper(name[:1])+name[1:], minutes, last.UTC().Format(time.RFC3339), what)
 	if len(failures) > 0 {
 		body += " Last failure: " + strings.Join(failures, "; ") + "."
 	}
@@ -359,7 +420,7 @@ func (w stallWatch) exit(stream config.WorkstreamID, unit string, state trace.Wo
 		x := w.s.lifecycle().StalledExit(w.repository, stream, state, lifecycle.StalledInput{Cause: cause, Actor: stallActor, Notice: body, Reason: reason, Evidence: evidence, At: now})
 		return &x, nil
 	}
-	id := fmt.Sprintf("%s-stalled-%d-%s", trace.UnitSubject(unit), state.Version, since.UTC().Format("20060102T150405Z"))
+	id := cause
 	if len(id) > 120 {
 		id = fmt.Sprintf("unit-stalled-%d-%s", state.Version, since.UTC().Format("20060102T150405Z"))
 	}
@@ -399,6 +460,8 @@ type stallProgress struct {
 	stream     time.Time
 	streamAt   time.Time
 	streamWhat string
+	streamRef  string
+	ownerRef   string
 	units      map[string]time.Time
 	unitWhat   map[string]string
 	names      map[string]string
@@ -421,9 +484,11 @@ func readStallProgress(repository *trace.Repository, stream config.WorkstreamID)
 		return stallProgress{}, err
 	}
 	out := stallProgress{units: map[string]time.Time{}, unitWhat: map[string]string{}, names: map[string]string{}}
-	mark := func(at time.Time, why string) {
+	mark := func(h trace.Header, why string) {
+		at := h.At
 		if !at.Before(out.stream) {
 			out.stream, out.streamAt, out.streamWhat = at, at, why
+			out.streamRef = fmt.Sprintf("%s/%d", h.ID, h.Revision)
 		}
 	}
 	for _, record := range records {
@@ -437,40 +502,43 @@ func readStallProgress(repository *trace.Repository, stream config.WorkstreamID)
 			}
 			switch {
 			case r.Actor.Kind == ownerActor.Kind:
-				mark(r.At, "an owner action")
-				if r.At.After(out.owner) {
+				mark(r.Header, "an owner action")
+				if !r.At.Before(out.owner) {
 					out.owner = r.At
+					out.ownerRef = fmt.Sprintf("%s/%d", r.ID, r.Revision)
 				}
 			case r.From == r.To:
 			case r.Subject == trace.FeatureSubject:
-				mark(r.At, "the workstream moving to "+featureState(r.To))
+				mark(r.Header, "the workstream moving to "+featureState(r.To))
 			case strings.HasPrefix(r.Subject, "unit-") || strings.HasPrefix(r.Subject, "unit_"):
 				if !slices.Contains(unitProgress, r.To) {
 					continue
 				}
 				unit, _ := out.unitOf(r.Subject)
 				why := fmt.Sprintf("unit %s moving to %s", unit, r.To)
-				mark(r.At, why)
+				mark(r.Header, why)
 				if !r.At.Before(out.units[unit]) {
 					out.units[unit], out.unitWhat[unit] = r.At, why
 				}
 			case r.Subject == shedSubject, strings.HasPrefix(r.Subject, amendmentSubject("")), r.Subject == finalReviewSubject, r.Subject == publicationSubject:
-				mark(r.At, fmt.Sprintf("%s moving to %s", r.Subject, r.To))
+				mark(r.Header, fmt.Sprintf("%s moving to %s", r.Subject, r.To))
 			case r.Subject == loopGuardSubject && strings.HasPrefix(r.To, "released-"):
-				mark(r.At, "the owner resuming it")
+				mark(r.Header, "the owner resuming it")
 			}
 		case trace.Document:
-			if r.Actor.Kind == ownerActor.Kind {
-				mark(r.At, "an owner action")
-				if r.At.After(out.owner) {
+			if r.Actor.Kind == ownerActor.Kind && (r.ID == "spec" || r.ID == "plan" || r.ID == "seal") {
+				mark(r.Header, "an owner action")
+				if !r.At.Before(out.owner) {
 					out.owner = r.At
+					out.ownerRef = fmt.Sprintf("%s/%d", r.ID, r.Revision)
 				}
 			}
 		case trace.TurnRequest:
 			if r.Actor.Kind == ownerActor.Kind {
-				mark(r.At, "an owner message")
-				if r.At.After(out.owner) {
+				mark(r.Header, "an owner message")
+				if !r.At.Before(out.owner) {
 					out.owner = r.At
+					out.ownerRef = fmt.Sprintf("%s/%d", r.ID, r.Revision)
 				}
 			}
 		}
@@ -482,34 +550,79 @@ func readStallProgress(repository *trace.Repository, stream config.WorkstreamID)
 }
 
 func (w stallWatch) readHolds(r *stallReading, stream config.WorkstreamID) error {
-	records, err := router.Unfinished(w.repository, stream)
+	records, err := router.Records(w.repository, stream)
 	if err != nil {
 		return err
 	}
-	r.holds = map[string]time.Time{}
+	r.routeWait = map[string]bool{}
 	for _, rec := range records {
-		at := rec.Decided
-		if at.IsZero() {
-			at = rec.Raised
+		switch rec.State {
+		case router.StateHeld, router.StateOwner, router.StateRefused, router.StateDecided:
+		default:
+			continue
 		}
-		if at.After(r.holds[rec.Subject]) {
-			r.holds[rec.Subject] = at
+		if rec.Trigger == intake.TriggerStalled || rec.Trigger == execution.TriggerStalled {
+			continue
+		}
+		current, err := w.repository.RawWorkflow(stream, rec.Subject)
+		if err != nil {
+			return err
+		}
+		if current.Value != rec.From || current.Version != rec.Version {
+			continue
+		}
+		r.routeWait[""] = true
+		if rec.Unit != "" {
+			r.routeWait[rec.Unit] = true
+		} else {
+			r.routeWait["*"] = true
 		}
 	}
+
 	return nil
 }
 
-func (w stallWatch) readTurns(r *stallReading, stream config.WorkstreamID) error {
+func (w stallWatch) readTurns(ctx context.Context, r *stallReading, stream config.WorkstreamID) error {
 	threads, err := w.repository.Threads(stream)
 	if err != nil {
 		return err
 	}
+	shared, host, _, close, err := w.s.lifecycle().ManagerRepositoryForRead(ctx, w.repository, stream)
+	if err != nil {
+		return err
+	}
+	if shared != w.repository || host != stream {
+		additional, err := shared.Threads(host)
+		close()
+		if err != nil {
+			return err
+		}
+		for _, t := range additional {
+			if !ratifiedOrLater(r.feature.Value) || trace.ManagerLike(t.Identity.Role) {
+				threads = append(threads, t)
+			}
+		}
+	} else {
+		close()
+	}
+
 	r.live, r.done = map[string]time.Time{}, map[string]time.Time{}
+	r.completed = map[string][]admission.Evidence{}
+	r.threads = map[string][]trace.Thread{}
 	for _, t := range threads {
 		if trace.ManagerLike(t.Identity.Role) {
+			for _, q := range t.Turns {
+				if q.CompletedAt.IsZero() && q.Request.Actor.Kind == ownerActor.Kind {
+					r.ownerWork = true
+				}
+			}
 			continue
 		}
+		r.threads[""] = append(r.threads[""], t)
 		for _, q := range t.Turns {
+			if q.Request.Unit != "" {
+				r.threads[q.Request.Unit] = append(r.threads[q.Request.Unit], trace.Thread{Identity: t.Identity, Turns: []trace.QueuedTurn{q}})
+			}
 			if q.CompletedAt.IsZero() {
 				at := turnActivity(q)
 				for _, unit := range []string{q.Request.Unit, ""} {
@@ -517,9 +630,17 @@ func (w stallWatch) readTurns(r *stallReading, stream config.WorkstreamID) error
 						r.live[unit] = at
 					}
 				}
-			} else if q.CompletedAt.After(r.done[q.Request.Unit]) {
+			} else if q.Response != nil && (!q.Response.Result.Cancelled || len(q.Attempts) > 0) && q.CompletedAt.After(r.done[q.Request.Unit]) {
 				r.done[q.Request.Unit] = q.CompletedAt
 			}
+			if !q.CompletedAt.IsZero() && q.Response != nil && (!q.Response.Result.Cancelled || len(q.Attempts) > 0) {
+				evidence := admission.Evidence{Ref: "turn/" + q.Request.ID, Version: fmt.Sprintf("%s/%d", q.Response.ID, q.Response.Revision)}
+				r.completed[""] = append(r.completed[""], evidence)
+				if q.Request.Unit != "" {
+					r.completed[q.Request.Unit] = append(r.completed[q.Request.Unit], evidence)
+				}
+			}
+
 		}
 	}
 	for unit, at := range r.done {
@@ -588,6 +709,35 @@ func (w stallWatch) readCards(ctx context.Context, r *stallReading, status trace
 			r.card = true
 		}
 	}
+	questions, amendments, err := w.repository.QuestionActions(status.Workstream)
+	if err != nil {
+		return err
+	}
+	for _, question := range questions {
+		if question.State == trace.QuestionAnswered {
+			continue
+		}
+		if question.Asked.Unit == "" {
+			r.card = true
+		} else {
+			r.unitCards[question.Asked.Unit] = true
+		}
+	}
+	r.amendments = map[string]bool{}
+	for _, amendment := range amendments {
+		if amendment.Unit == "" {
+			continue
+		}
+		state, err := w.repository.Workflow(status.Workstream, amendmentSubject(amendment.ID))
+		if err != nil {
+			return err
+		}
+		switch state.Value {
+		case "filed", "drafting", intake.AmendmentWaiting, "proposed", "debating", "heard", "answering", "answered", intake.AmendmentPresented, "approved", "resealed", "unapplied":
+			r.amendments[amendment.Unit] = true
+		}
+	}
+
 	if !ratifiedOrLater(r.feature.Value) {
 		asked, err := w.s.intake().GroupApprovalAsked(ctx, w.repository, status.Workstream)
 		if err != nil {
@@ -600,60 +750,21 @@ func (w stallWatch) readCards(ctx context.Context, r *stallReading, status trace
 	return nil
 }
 
-func (w stallWatch) readWaits(ctx context.Context, r *stallReading, p *stallPass, stream config.WorkstreamID) error {
-	upstreams, err := liveDependencyUpstreams(w.repository, stream)
+func (w stallWatch) readWaits(r *stallReading, stream config.WorkstreamID) error {
+	base, err := baseWaiting(w.repository, stream)
 	if err != nil {
 		return err
 	}
-	for _, upstream := range upstreams {
-		explains, err := w.upstreamExplains(ctx, p, upstream)
-		if err != nil {
-			return err
-		}
-		if explains {
-			r.waiting = true
-			return nil
-		}
+	edge, err := edgeWaiting(w.repository, stream)
+	if err != nil {
+		return err
 	}
+	approved, err := w.repository.GroupApproved(stream)
+	if err != nil {
+		return err
+	}
+	r.waiting = base || (edge && approved)
 	return nil
-}
-
-func (w stallWatch) upstreamExplains(ctx context.Context, p *stallPass, upstream config.WorkstreamID) (bool, error) {
-	if v, ok := p.upstreams[upstream]; ok {
-		return v != nil && *v, nil
-	}
-	p.upstreams[upstream] = nil
-	explains, err := w.judgeUpstream(ctx, p, upstream)
-	if err != nil {
-		delete(p.upstreams, upstream)
-		return false, err
-	}
-	p.upstreams[upstream] = &explains
-	return explains, nil
-}
-
-func (w stallWatch) judgeUpstream(ctx context.Context, p *stallPass, upstream config.WorkstreamID) (bool, error) {
-	i := slices.IndexFunc(p.statuses, func(s trace.WorkstreamStatus) bool { return s.Workstream == upstream })
-	if i < 0 {
-		return true, nil
-	}
-	feature, err := w.repository.Workflow(upstream, trace.FeatureSubject)
-	if err != nil {
-		return false, err
-	}
-	switch feature.Value {
-	case "", DeliveredState:
-		return true, nil
-	case AbandonedState:
-		return false, nil
-	}
-	r, err := w.read(ctx, p, p.statuses[i], feature)
-	if err != nil {
-		return false, err
-	}
-	q := r.streamQuiet()
-	q.Since = latest(q.Since, w.s.stalls.last(stallKey(w.repository.Project(), upstream, "")))
-	return !scheduler.Assess(q, p.now, p.after, p.limit).Stalled, nil
 }
 
 func liveDependencyWait(repository *trace.Repository, stream config.WorkstreamID) (bool, error) {
@@ -711,35 +822,29 @@ func (w stallWatch) readOperations(r *stallReading, stream config.WorkstreamID) 
 	if err != nil {
 		return err
 	}
-	r.operations = map[string][]scheduler.Operation{}
+	r.work = map[string]scheduler.WorkObservation{}
 	cause := w.s.holdingCause(w.repository)
 	for _, rec := range records {
-		if rec.Result != nil || rec.Acknowledged {
+		if rec.Acknowledged {
 			continue
 		}
-		if _, err := thread.DecodeTurn(rec.Operation); err == nil {
-			continue
-		}
+
 		held := cause(stream, rec.Operation)
 		switch {
 		case held == scheduler.HeldByDependency && !r.waiting, held == scheduler.HeldByCard && !r.groupCard:
 			held = scheduler.HeldByOther
 		}
-		op := operationFacts(rec, held)
-		r.operations[""] = append(r.operations[""], op)
+		observed := w.observedOperation(rec, held)
+		work := r.work[""]
+		work.Operations = append(work.Operations, observed)
+		r.work[""] = work
 		if unit := operationUnitOf(rec.Operation); unit != "" {
-			r.operations[unit] = append(r.operations[unit], op)
+			work := r.work[unit]
+			work.Operations = append(work.Operations, observed)
+			r.work[unit] = work
 		}
 	}
 	return nil
-}
-
-func operationFacts(rec trace.OperationRecord, held scheduler.HoldCause) scheduler.Operation {
-	status := reconcile.StatusOf(rec)
-	return scheduler.Operation{
-		Action: rec.Operation.Action, Failures: status.Failures, LastFailure: status.LastFailure,
-		LastAttempt: latest(status.LastAttempt, rec.Transition.At), Held: held,
-	}
 }
 
 func operationUnitOf(op coreadapter.Operation) string {

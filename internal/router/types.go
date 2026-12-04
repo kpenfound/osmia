@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
@@ -205,6 +206,8 @@ type Prerequisites struct {
 
 // Exit is one exit from a state of a routed machine.
 type Exit struct {
+	// Task pins the service-owned observation authorizing an observation-derived exit.
+	Task       *admission.Task
 	Repo       *trace.Repository
 	Project    config.ProjectID
 	Workstream config.WorkstreamID

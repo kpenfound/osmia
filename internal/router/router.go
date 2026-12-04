@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/jev"
@@ -24,6 +25,8 @@ type Router struct {
 	// Collect supplies authoritative evidence for the actual caller, only after
 	// legality and occurrence reuse have been checked and beside scheduling.
 	Collect func(context.Context, Exit) ([]decisioncontext.Section, error)
+	// Assess refreshes an observation task after routing queue waits and before judgment.
+	Assess admission.Resolver
 	// Judge asks Jev the narrow questions.
 	Judge *jev.Judge
 	// Effects defines the side effects of entering each target.
@@ -223,12 +226,21 @@ func (r *Router) Route(ctx context.Context, x Exit) (Result, error) {
 		return resultOf(*rec, true), nil
 	}
 	now := r.now()
+	if x.Task != nil && (rec == nil || rec.State != StateDecided) {
+		observed := admission.Assessment{Disposition: admission.Unknown, Explanation: "route observer unavailable"}
+		if r.Assess != nil {
+			observed = r.Assess(ctx, *x.Task).ForTask(*x.Task, now)
+		}
+		if err := observed.Check(now); err != nil {
+			return Result{}, err
+		}
+	}
 	if rec == nil {
 		raised := x.At
 		if raised.IsZero() {
 			raised = now
 		}
-		rec = &Record{Occurrence: key, Project: string(x.Project), Workstream: string(x.Workstream), Unit: x.Unit, Machine: x.Machine, Subject: x.Subject,
+		rec = &Record{Task: x.Task, Occurrence: key, Project: string(x.Project), Workstream: string(x.Workstream), Unit: x.Unit, Machine: x.Machine, Subject: x.Subject,
 			Trigger: x.Trigger, Cause: x.Cause, From: x.From, Version: x.Version, Default: x.Default, Raised: raised,
 			Actor: x.Actor, Note: x.Note, Turn: x.Turn, HeaderCause: x.HeaderCause, Proposed: x.Proposed, OwnerCard: x.OwnerCard}
 		if x.Authority != nil {

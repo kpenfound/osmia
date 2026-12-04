@@ -58,12 +58,8 @@ func (s *Controller) ApplyChange(ctx context.Context, wt *trace.Repository, g tr
 	retire := func(stream config.WorkstreamID) error {
 		return s.RetireChangeMember(ctx, wt, c, stream)
 	}
-	pending := func(row amendment.StreamImpact) bool {
-		return row.Action != amendment.Leave && !slices.Contains(c.Applied, row.Workstream) && !slices.Contains(c.Retired, row.Workstream)
-	}
-
 	for _, row := range c.Impact.Streams {
-		if c.State == "releasing" || !pending(row) || row.Action == amendment.FollowUp {
+		if c.State == "releasing" || !c.MemberPending(row.Workstream) || row.Action == amendment.FollowUp {
 			continue
 		}
 		repo, err := s.ChangeMemberRepository(wt, row.Workstream)
@@ -87,7 +83,7 @@ func (s *Controller) ApplyChange(ctx context.Context, wt *trace.Repository, g tr
 		}
 	}
 	for _, row := range c.Impact.Streams {
-		if !pending(row) {
+		if !c.MemberPending(row.Workstream) {
 			continue
 		}
 		repo, err := s.ChangeMemberRepository(wt, row.Workstream)
@@ -122,7 +118,7 @@ func (s *Controller) ApplyChange(ctx context.Context, wt *trace.Repository, g tr
 		}
 	}
 	for n, row := range c.Impact.Streams {
-		if !pending(row) {
+		if !c.MemberPending(row.Workstream) {
 			continue
 		}
 		repo, err := s.ChangeMemberRepository(wt, row.Workstream)

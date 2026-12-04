@@ -366,8 +366,8 @@ behaviour; this section locates it.
   and unit moves share one answer to whether a unit is in the current plan
   ([current_plan.go](../internal/execution/current_plan.go)): present, absent or
   unknown. An absent unit is not watched, its cards are stale when they are read
-  and its moves are refused; unknown, which includes a failed read, changes
-  nothing.
+  and its moves are refused. Unknown leaves the cards and moves as they are; a
+  failed read also leaves the watchdog's scan incomplete, so it raises no stall.
 - **Dependency exits and waivers.** An upstream that ended, or whose changes
   are already in the base branch, raises an exit from the dependent's wait
   ([dependency_exits.go](../internal/lifecycle/dependency_exits.go)). Dropping a

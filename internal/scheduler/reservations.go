@@ -145,3 +145,26 @@ type reservationKey struct {
 	role       string
 	agent      string
 }
+
+// WorkWait reads live role capacity and reservations without reserving a slot.
+func (p *Shared) WorkWait(project config.ProjectID, stream config.WorkstreamID, role string, limits *config.Capacity) (capacity, reserved bool) {
+	used := newUsage()
+	if p != nil {
+		p.usageMu.Lock()
+		for _, published := range p.usage {
+			for kind, n := range published.roles {
+				used.roles[kind] += n
+			}
+		}
+		for key, n := range p.reservations {
+			used.roles[key.role] += n
+			if key.project == project && key.workstream == stream {
+				reserved = true
+			}
+		}
+		p.usageMu.Unlock()
+	}
+	s := Scheduler{options: Options{Capacity: limits}}
+	capacity = s.roleRefusal(used, Candidate{Project: project, Workstream: stream, Thread: trace.Thread{Identity: trace.Agent{Role: role}}}) != ""
+	return capacity, reserved
+}

@@ -90,3 +90,29 @@ func TestWorkObservationDoesNotAgeOutQueuedWorkOrReservations(t *testing.T) {
 		t.Fatalf("complete unexplained observation: %+v", got)
 	}
 }
+
+func TestWorkWaitReadsLiveCapacityAndReservations(t *testing.T) {
+	_, repo := setup(t, "worker")
+	defer repo.Close()
+	pool := &Shared{}
+	limits := &config.Capacity{Masons: 1, PerWorkstream: 1}
+	if capacity, reserved := pool.WorkWait(project, stream, "mason", limits); capacity || reserved {
+		t.Fatalf("idle pool: capacity %v reserved %v", capacity, reserved)
+	}
+	release, ok, err := pool.TryReserve(repo, stream, "mason", "worker", limits)
+	must(t, err)
+	if !ok {
+		t.Fatal("idle slot was refused")
+	}
+	if capacity, reserved := pool.WorkWait(project, stream, "mason", limits); !capacity || !reserved {
+		t.Fatalf("held slot: capacity %v reserved %v", capacity, reserved)
+	}
+	release()
+	if capacity, reserved := pool.WorkWait(project, stream, "mason", limits); capacity || reserved {
+		t.Fatalf("released slot: capacity %v reserved %v", capacity, reserved)
+	}
+	limits.Masons = 0
+	if capacity, _ := pool.WorkWait(project, stream, "mason", limits); !capacity {
+		t.Fatal("disabled role has capacity")
+	}
+}
