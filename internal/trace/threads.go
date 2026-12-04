@@ -644,8 +644,19 @@ func (r *Repository) EnqueueTurn(ctx context.Context, req TurnRequest) (QueuedTu
 		if err != nil {
 			return QueuedTurn{}, err
 		}
-		if delivery.Request.AgentID != req.AgentID || delivery.Request.ThreadID != req.ThreadID ||
-			req.TurnID == delivery.Request.TurnID && !equalJSON(delivery.Request, req) {
+		if delivery.Request.AgentID != req.AgentID || delivery.Request.ThreadID != req.ThreadID {
+			return QueuedTurn{}, ErrConflict
+		}
+		reserved := false
+		for _, accepted := range delivery.Requests() {
+			if accepted.TurnID == req.TurnID {
+				if !equalJSON(accepted, req) {
+					return QueuedTurn{}, ErrConflict
+				}
+				reserved = true
+			}
+		}
+		if !reserved {
 			return QueuedTurn{}, ErrConflict
 		}
 	}

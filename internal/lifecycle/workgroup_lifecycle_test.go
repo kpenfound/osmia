@@ -34,6 +34,7 @@ func newLifecycleDesignFixture(t *testing.T) (*journey.ProductionDesignFixture, 
 	f := journey.NewConfiguredProductionDesignFixture(t, journey.ProductionDesignConfiguration{
 		Wait: journey.LifecycleAwait, Checkpoint: gate.Checkpoint,
 	})
+	gate.Diagnose = sync.OnceFunc(func() { diagnoseLifecycleCleanup(t, f) })
 	return f, gate
 }
 

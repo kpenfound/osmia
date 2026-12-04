@@ -409,12 +409,6 @@ func (s *Controller) SettleChangeRequester(ctx context.Context, c WorkgroupChang
 			}
 		}
 	}
-	if req.Unit != "" {
-		state, err := repo.Workflow(pa.Origin, trace.UnitSubject(req.Unit))
-		if err != nil || state.Value != UnitWaiting {
-			return err
-		}
-	}
 	transitions, err := trace.Read[trace.Transition](repo, pa.Origin)
 	if err != nil {
 		return err
@@ -428,17 +422,17 @@ func (s *Controller) SettleChangeRequester(ctx context.Context, c WorkgroupChang
 	cause := WorkgroupChangeDocument(c.ID)
 	if failed {
 		decision := AmendmentDecision{Decision: "reject", Actor: amendmentActor.ID, Note: "Workgroup change " + c.ID + " failed before it was applied: " + strings.TrimRight(c.Failure, ". ") + ". The recorded project spec is unchanged; continue against it."}
-		if err := a.DeliverRuling(ctx, pa.Origin, req, decision, cause, "The workgroup change failed, so the recorded project spec stays as it is."); err != nil {
+		if err := a.ResumeUnit(ctx, pa.Origin, req, cause, "closed", amendmentActor.ID, transitions); err != nil {
 			return err
 		}
-		return a.ResumeUnit(ctx, pa.Origin, req, cause, "closed", amendmentActor.ID, transitions)
+		return a.DeliverRuling(ctx, pa.Origin, req, decision, cause, "The workgroup change failed, so the recorded project spec stays as it is.")
 	}
 	verb := map[string]string{"approve": "approved", "reject": "rejected"}[c.Decision.Decision]
 	decision := AmendmentDecision{Decision: c.Decision.Decision, Actor: "owner", Note: "The owner " + verb + " the workgroup impact summary. " + c.Reply}
-	if err := a.DeliverRuling(ctx, pa.Origin, req, decision, cause, "The impact summary decision preserves the recorded project spec until an approved delta is applied."); err != nil {
+	if err := a.ResumeUnit(ctx, pa.Origin, req, cause, verb, "owner", transitions); err != nil {
 		return err
 	}
-	return a.ResumeUnit(ctx, pa.Origin, req, cause, verb, "owner", transitions)
+	return a.DeliverRuling(ctx, pa.Origin, req, decision, cause, "The impact summary decision preserves the recorded project spec until an approved delta is applied.")
 }
 
 func (s *Controller) ReworkChangeMember(ctx context.Context, repo *trace.Repository, row amendment.StreamImpact, c *WorkgroupChange) error {

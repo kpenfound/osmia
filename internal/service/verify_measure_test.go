@@ -71,18 +71,48 @@ func latestMeasure(t *testing.T, repo *trace.Repository, stream config.Workstrea
 	return m, true
 }
 
+func sweepFixture(t *testing.T) (*shedFixture, config.WorkstreamID, *trace.Repository, FinalReport) {
+	t.Helper()
+	f, stream, repo, finals := newFinalFixtureWith(t, "sweep", "")
+	mergeDirectly(t, f, repo, stream, "resume", map[string]string{"resume.go": "package demo\n"})
+	mergeDirectly(t, f, repo, stream, "dedupe", map[string]string{"dedupe.go": "package demo\n"})
+	fixturekit.Must(t, finals.Pass(context.Background()))
+	in, sealed, err := finals.Governing(context.Background(), stream)
+	fixturekit.Must(t, err)
+	return f, stream, repo, FinalReport{Commit: in.Commit, Seal: in.Seal, SpecHash: sealed.SpecHash,
+		Spec: in.Spec, Plan: in.Plan, Charter: in.Charter, BaseCheck: in.BaseCheck,
+		Maintenance: in.Maintenance, EdgeResolved: in.EdgeResolved, EdgeWaived: in.EdgeWaived,
+		Move: in.Move, Branch: featureBranch(stream), Upstream: &sealed.Base}
+}
+
+func requestSweep(t *testing.T, f *shedFixture, repo *trace.Repository, stream config.WorkstreamID, report FinalReport) (*delivery.FinalReviewer, delivery.FinalReviewInput, FinalReport) {
+	t.Helper()
+	ctx := context.Background()
+	finals := &delivery.FinalReviewer{S: f.s.delivery(), Repository: repo}
+	fixturekit.Must(t, finals.Request(ctx, stream))
+	ops := finalOperations(t, repo, stream)
+	if len(ops) != 1 || ops[0].Result != nil {
+		t.Fatalf("expected one outstanding final read: %+v", ops)
+	}
+	in, err := delivery.DecodeFinalReview(ops[0].Operation)
+	fixturekit.Must(t, err)
+	if !delivery.ReportInput(report).Reads(in) {
+		t.Fatalf("report does not read the requested governing inputs: report=%+v input=%+v", report, in)
+	}
+	report.Review, report.Operation = in.Review, ops[0].Operation.ID
+	fixturekit.Must(t, f.s.delivery().EnsureCommittee(ctx, repo, stream, 1))
+	return finals, in, report
+}
+
 func sweepPrompt(t *testing.T, f *shedFixture, repo *trace.Repository, stream config.WorkstreamID, report FinalReport) string {
 	t.Helper()
 	ctx := context.Background()
-	fixturekit.Must(t, f.s.delivery().EnsureCommittee(ctx, repo, stream, 1))
-	finals := &delivery.FinalReviewer{S: f.s.delivery(), Repository: repo}
-	report.Review = 3
-	in := delivery.FinalReviewInput{Review: 3, Commit: report.Commit}
+	finals, in, report := requestSweep(t, f, repo, stream, report)
 	fixturekit.Must(t, finals.Enqueue(ctx, f.s.about(repo), stream, in, report, delivery.FinalCheckRun{}, committeeAgent(1), 1))
 	th, err := repo.Thread(stream, committeeAgent(1))
 	fixturekit.Must(t, err)
 	for _, q := range th.Turns {
-		if q.Request.TurnID == delivery.FinalTurnID(3, committeeAgent(1), 1) {
+		if q.Request.TurnID == delivery.FinalTurnID(in.Review, committeeAgent(1), 1) {
 			return q.Request.Prompt
 		}
 	}
@@ -91,7 +121,7 @@ func sweepPrompt(t *testing.T, f *shedFixture, repo *trace.Repository, stream co
 }
 
 func TestTheFinalReviewersPromptListsTheUnionOfTheMapsFlowsOnceEachInReadmeOrderAndTellsItToRunThemWithVerify(t *testing.T) {
-	f, stream, repo, report := deliveryFixture(t)
+	f, stream, repo, report := sweepFixture(t)
 	enableVerification(t, f, repo)
 	installListingLever(t, verifyReport, `["home-page"]`)
 	report.Commit = moveFeature(t, f, stream, map[string]string{
@@ -116,7 +146,7 @@ func TestTheFinalReviewersPromptListsTheUnionOfTheMapsFlowsOnceEachInReadmeOrder
 }
 
 func TestTheFinalReviewersPromptOfAProjectWithoutTheSettingHasNoSweep(t *testing.T) {
-	f, stream, repo, report := deliveryFixture(t)
+	f, stream, repo, report := sweepFixture(t)
 	report.Commit = moveFeature(t, f, stream, map[string]string{"docs/verification/home.md": sweepHome})
 	prompt := sweepPrompt(t, f, repo, stream, report)
 	if strings.Contains(prompt, "regression sweep") || strings.Contains(prompt, "Verification:") {
@@ -125,7 +155,7 @@ func TestTheFinalReviewersPromptOfAProjectWithoutTheSettingHasNoSweep(t *testing
 }
 
 func TestASweepWhoseLeverListCannotBeReadIsStillGivenWithANote(t *testing.T) {
-	f, stream, repo, report := deliveryFixture(t)
+	f, stream, repo, report := sweepFixture(t)
 	enableVerification(t, f, repo)
 	installListingLever(t, verifyReport, `not json`)
 	report.Commit = moveFeature(t, f, stream, map[string]string{"docs/verification/home.md": sweepHome})

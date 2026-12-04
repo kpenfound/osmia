@@ -229,7 +229,8 @@ func TestRejectedContractDeltaResumesOnlyItsParkedRequester(t *testing.T) {
 	fixturekit.Must(t, err)
 	th, err := repo.Thread(stream, intake.MasonAgent("resume"))
 	fixturekit.Must(t, err)
-	c := lifecycle.WorkgroupChange{ID: "contract-1", State: "rejected", Decision: &lifecycle.ChangeDecision{Decision: "reject"}, Requester: &trace.ProjectAmendment{ID: "1", Workgroup: g.ID, Origin: stream, Requester: trace.Actor{Kind: "agent", ID: intake.MasonAgent("resume")}, Citations: []string{"spec#1"}, Change: "Change the offset type", Reason: "The consumer requested another type"}}
+	c := lifecycle.WorkgroupChange{ID: "contract-1", Workgroup: g.ID, Host: stream, State: "rejected", Decision: &lifecycle.ChangeDecision{Decision: "reject"}, Requester: &trace.ProjectAmendment{ID: "1", Workgroup: g.ID, Origin: stream, Requester: trace.Actor{Kind: "agent", ID: intake.MasonAgent("resume")}, Citations: []string{"spec#1"}, Change: "Change the offset type", Reason: "The consumer requested another type"}}
+	fixturekit.Must(t, f.S.Lifecycle().SaveChange(ctx, repo, &c))
 	fixturekit.Must(t, f.S.Lifecycle().SettleChangeRequester(ctx, c))
 	fixturekit.Must(t, f.S.Lifecycle().SettleChangeRequester(ctx, c))
 	resumed, err := repo.Workflow(stream, trace.UnitSubject("resume"))

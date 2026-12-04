@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"github.com/kpenfound/osmia/internal/admission"
 	"log/slog"
 	"sync"
 	"time"
@@ -26,9 +27,12 @@ import (
 )
 
 type Dependencies struct {
-	BuildState  func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
-	MasonBundle func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
-	BlockMason  func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
+	EnqueueExecution func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
+	EnqueueRuling    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueOwner     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	BuildState       func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
+	MasonBundle      func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
+	BlockMason       func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
 
 	About                func(repository *trace.Repository) *config.Config
 	ApprovalTrace        func(ctx context.Context, repo *trace.Repository, id config.WorkgroupID) (*trace.Repository, trace.Workgroup, error)

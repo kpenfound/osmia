@@ -177,6 +177,7 @@ func (Agent) traceRecord() {}
 
 type TurnRequest struct {
 	Header
+	ParentTurn   string                      `json:"parent_turn,omitempty"`
 	Task         admission.Reference         `json:"task,omitzero"`
 	AgentID      string                      `json:"agent_id"`
 	ThreadID     string                      `json:"thread_id"`

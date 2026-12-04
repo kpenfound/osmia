@@ -260,6 +260,6 @@ func (s *Service) continueStopped(ctx context.Context, repository *trace.Reposit
 	if !intake.IsContinuation(q.Request.TurnID) {
 		req.Prompt += "\n\nA hard pause stopped your last turn. Continue the same work from where it stopped: what you recorded before the pause is kept."
 	}
-	_, err = repository.EnqueueTurn(ctx, req)
+	_, err = s.enqueueContinuation(ctx, repository, req)
 	return turn, err
 }

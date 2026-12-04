@@ -362,7 +362,7 @@ func (f followUps) observe(ctx context.Context, r *trace.Repository, host config
 	condition, _ := json.Marshal(x.Condition)
 	evidence, _ := json.Marshal(observed.Evidence)
 	prompt := fmt.Sprintf("Satisfied watch: %s. Member: %s. Originating turn: %s.\nLive evidence: %s\n%s\nRequired decision: %s %s.\n%s", condition, x.Workstream, x.Turn, evidence, observed.Explanation, x.Decision.Kind, x.Decision.ID, stallTurnRule)
-	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_watch", Revision: 1, Project: r.Project(), Workstream: host, At: now, Actor: followUpActor, Cause: x.Turn}, AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, TurnID: "watch", Profile: profile, SystemPrompt: system, Context: turnContext, Prompt: prompt}
+	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, Revision: 1, Project: r.Project(), Workstream: host, At: now, Actor: followUpActor, Cause: x.Turn}, AgentID: trace.Manager, ThreadID: th.Identity.ThreadID, Profile: profile, SystemPrompt: system, Context: turnContext, Prompt: prompt}
 	port := f.port(r, host)
 	delivery, err := port.Reserve(ctx, task, req)
 	if err != nil {

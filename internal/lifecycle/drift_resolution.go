@@ -584,7 +584,7 @@ func (d Drifter) MasonDone(ctx context.Context, stream config.WorkstreamID, w wo
 			return false, err
 		}
 		req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: d.repository.Project(), Workstream: stream, At: d.s.Now(), Actor: foremanActor, Cause: DriftDocument, Depth: 1}, AgentID: driftMasonAgent, ThreadID: driftMasonAgent, TurnID: turn, Profile: profile, SystemPrompt: DriftMasonSystemPrompt(d.cfg.Project), Prompt: prompt}
-		_, err = d.repository.EnqueueTurn(ctx, req)
+		_, err = d.s.enqueueDrift(ctx, d.repository, req)
 		return false, err
 	}
 	last := th.Turns[len(th.Turns)-1]
@@ -629,6 +629,7 @@ func (d Drifter) Follow(ctx context.Context, stream config.WorkstreamID, last tr
 	req.At = d.s.Now()
 	if last.Response != nil {
 		req.Cause = last.Response.ID
+		req.ParentTurn = last.Request.TurnID
 	}
 	req.Prompt = prompt
 	profile, _, err := d.s.RoleExecution(d.cfg, masonRole)
@@ -645,7 +646,7 @@ func (d Drifter) Follow(ctx context.Context, stream config.WorkstreamID, last tr
 	}) {
 		return nil
 	}
-	_, err = d.repository.EnqueueTurn(ctx, req)
+	_, err = d.s.enqueueDrift(ctx, d.repository, req)
 	return err
 }
 
@@ -676,7 +677,7 @@ func (d Drifter) Reviewed(ctx context.Context, stream config.WorkstreamID, rebas
 			return UnitVerdict{}, false, err
 		}
 		req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: d.repository.Project(), Workstream: stream, At: d.s.Now(), Actor: foremanActor, Cause: DriftDocument, Depth: 1}, AgentID: driftReviewerAgent, ThreadID: driftReviewerAgent, TurnID: turn, Profile: profile, SystemPrompt: DriftReviewerSystemPrompt(), Prompt: prompt}
-		_, err = d.repository.EnqueueTurn(ctx, req)
+		_, err = d.s.enqueueDrift(ctx, d.repository, req)
 		return UnitVerdict{}, false, err
 	}
 	if th.Status == "interrupted" && th.Active != "" {
@@ -698,6 +699,7 @@ func (d Drifter) Reviewed(ctx context.Context, stream config.WorkstreamID, rebas
 		req.ID, req.At = "request_"+req.TurnID, d.s.Now()
 		if last.Response != nil {
 			req.Cause = last.Response.ID
+			req.ParentTurn = last.Request.TurnID
 		}
 		req.Prompt += "\n\nThe previous turn was interrupted. Review the same candidate and record a verdict."
 		if slices.ContainsFunc(th.Turns, func(q trace.QueuedTurn) bool {
@@ -705,7 +707,7 @@ func (d Drifter) Reviewed(ctx context.Context, stream config.WorkstreamID, rebas
 		}) {
 			return UnitVerdict{}, false, nil
 		}
-		_, err := d.repository.EnqueueTurn(ctx, req)
+		_, err := d.s.enqueueDrift(ctx, d.repository, req)
 		return UnitVerdict{}, false, err
 	case "failed":
 		return UnitVerdict{}, false, DriftHeldError{TurnFailure("reviewer", last), TriggerDriftTurnFailed, false}

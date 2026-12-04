@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"github.com/kpenfound/osmia/internal/admission"
 	"log/slog"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // Dependencies supplies the service capabilities used by unit execution.
 // Repository handles are the same handles owned by the running service.
 type Dependencies struct {
+	EnqueueExecution    func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
 	MaintenanceFinished func(*trace.Repository, config.WorkstreamID) (bool, error)
 	MaintenanceBoundary func(context.Context, *trace.Repository, config.WorkstreamID) (string, error)
 	RefreshBudget       func(context.Context, *trace.Repository) error

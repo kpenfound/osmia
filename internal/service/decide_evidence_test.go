@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -144,6 +148,55 @@ func TestManagerEvidenceFailuresRecordFallbackAndPermitManagerHandling(t *testin
 			}
 			if got := k.call(t, k.tools["answer"], answerUploads); got["recorded"] != true {
 				t.Fatalf("manager fallback blocked: %v", got)
+			}
+		})
+	}
+}
+
+func TestManagerEvidenceChangedDuringAJudgmentPreventsItsProviderRetry(t *testing.T) {
+	t.Parallel()
+	for _, incomplete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("incomplete=%t", incomplete), func(t *testing.T) {
+			t.Parallel()
+			p := &gateJev{confidence: .97}
+			k := newDecideKit(t, p, masonRole)
+			p.wait = func(context.Context, string) error {
+				if !incomplete {
+					fixturekit.RecordCharter(t, k.f.repo, "1. Uploads never leave the device.\n")
+				} else {
+					current, doc, _, err := seal.Latest(k.f.repo, fixturekit.Stream)
+					fixturekit.Must(t, err)
+					current.Revision.Spec = 2
+					body, err := seal.Encode(current)
+					fixturekit.Must(t, err)
+					putManagerEvidence(t, k.f.repo, fixturekit.Stream, k.f.now(), seal.DocumentID, seal.Path, string(body), doc.Revision+1)
+				}
+				return &systemone.Error{Kind: systemone.KindUnavailable, Message: "temporary provider failure"}
+			}
+			want := admission.Obsolete
+			if incomplete {
+				want = admission.Unknown
+			}
+			_, err := k.decide.Handle(context.Background(), json.RawMessage(decideQuestion))
+			var blocked *admission.Blocked
+			if !errors.As(err, &blocked) || blocked.Assessment.Disposition != want || len(p.Requests()) != 1 {
+				t.Fatalf("decide on changed evidence: %v, requests %d", err, len(p.Requests()))
+			}
+			res, err := k.f.s.jev.Lookup(k.f.repo, fixturekit.Stream, jev.KindQuestionRouting, jev.QuestionKey("1"))
+			fixturekit.Must(t, err)
+			if res.Status != jev.None {
+				t.Fatalf("suppressed judgment became a durable outcome: %+v", res)
+			}
+			p.wait = nil
+			got := k.call(t, k.decide, decideQuestion)
+			if incomplete {
+				if got["decision"] != "manager" || len(p.Requests()) != 1 {
+					t.Fatalf("incomplete evidence: %v, requests %d", got, len(p.Requests()))
+				}
+				return
+			}
+			if got["decision"] != "binding" || len(p.Requests()) != 2 || !strings.Contains(p.Requests()[1].State.(string), "Uploads never leave the device.") {
+				t.Fatalf("decide on current evidence: %v, requests %d", got, len(p.Requests()))
 			}
 		})
 	}

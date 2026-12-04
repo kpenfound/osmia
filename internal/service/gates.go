@@ -7,12 +7,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/decisioncontext"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/passgate"
 	"github.com/kpenfound/osmia/internal/trace"
+	"slices"
 )
 
 var (
@@ -23,19 +25,22 @@ var (
 const maxGateJudgments = 32
 
 type gateWorker struct {
-	s      *Service
-	active *activeProject
-	wake   chan struct{}
-	sem    chan struct{}
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	busy   map[string]bool
-	missed map[string]bool
-	gate   *passgate.Gate
+	readGates func(context.Context) ([]intake.Gate, error)
+	s         *Service
+	active    *activeProject
+	wake      chan struct{}
+	sem       chan struct{}
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	busy      map[string]bool
+	missed    map[string]bool
+	gate      *passgate.Gate
 }
 
 func newGateWorker(s *Service, active *activeProject) *gateWorker {
-	return &gateWorker{s: s, active: active, wake: make(chan struct{}, 1), sem: make(chan struct{}, maxGateJudgments), busy: map[string]bool{}, missed: map[string]bool{}, gate: s.scanGate(nil)}
+	return &gateWorker{s: s, active: active, readGates: func(ctx context.Context) ([]intake.Gate, error) {
+		return s.intake().ReachedGates(ctx, &intake.Project{ID: active.id, Repository: active.repository})
+	}, wake: make(chan struct{}, 1), sem: make(chan struct{}, maxGateJudgments), busy: map[string]bool{}, missed: map[string]bool{}, gate: s.scanGate(nil)}
 }
 
 func (w *gateWorker) kick() {
@@ -78,7 +83,7 @@ func (w *gateWorker) scan(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	gates, err := w.s.intake().ReachedGates(ctx, &intake.Project{ID: w.active.id, Repository: w.active.repository})
+	gates, err := w.readGates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.s.log().Warn("cannot read the owner gates", "project", string(w.active.id), "error", err.Error())
@@ -181,9 +186,42 @@ func (w *gateWorker) handle(ctx context.Context, g intake.Gate) {
 		log.Warn("cannot build the owner gate's state", "reason", reason, "error", err.Error())
 		return
 	}
+	ctx = jev.WithAdmission(ctx, admission.Reference{}, func(ctx context.Context, _ admission.Reference) error {
+		gates, err := w.readGates(ctx)
+		if err != nil {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+		}
+		for _, current := range gates {
+			if current.ID() != g.ID() {
+				continue
+			}
+			if current.Kind.OwnerOnly() {
+				break
+			}
+			decision, err := current.Decision()
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if decision.Recorded {
+				break
+			}
+			text, pins, err := current.State(ctx)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if text == state && slices.Equal(pins, sources) {
+				return nil
+			}
+			break
+		}
+		return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "gate or governing evidence moved on"}}
+	})
 	res = w.s.jev.Decide(ctx, repository, jev.DecisionRequest{
 		Scope: coreadapter.Scope{Project: string(g.Project), Workstream: string(g.Stream)}, Cause: g.Cause,
 		Kind: g.Kind, Occurrence: g.Key, State: state, Options: g.Options, Sources: sources})
+	if res.Blocked != nil {
+		return
+	}
 	if res.Status != jev.Binding {
 		if ctx.Err() == nil {
 			log.Info("owner gate goes to the owner", "judgment", res.Judgment, "status", string(res.Status), "reason", string(res.Reason))

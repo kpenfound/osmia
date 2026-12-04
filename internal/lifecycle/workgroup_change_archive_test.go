@@ -68,7 +68,13 @@ func TestArchivedWorkstreamKeepsLiveChangesAndStatusAcrossRestart(t *testing.T) 
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("unrelated work stopped after archive: %+v", conversation)
+				repo, err := s.Repository(fixturekit.OtherProject)
+				fixturekit.Must(t, err)
+				th, err := repo.Thread(fixturekit.OtherStream, trace.Manager)
+				fixturekit.Must(t, err)
+				operations, err := repo.Operations(fixturekit.OtherStream)
+				fixturekit.Must(t, err)
+				t.Fatalf("unrelated work stopped after archive: conversation=%+v thread=%+v operations=%+v", conversation, th, operations)
 			}
 			wait()
 		}

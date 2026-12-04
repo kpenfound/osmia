@@ -378,7 +378,56 @@ func (r *Router) decide(ctx context.Context, x Exit, name string, rec *Record, r
 				req.Sources = append(req.Sources, jev.Source{Kind: "transition", ID: t.ID, Revision: t.Revision})
 			}
 		}
+		ctx = jev.WithAdmission(ctx, admission.Reference{}, func(ctx context.Context, _ admission.Reference) error {
+			state, err := x.Repo.RawWorkflow(x.Workstream, x.Subject)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if state.Version != x.Version || state.Value != x.From {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "routing subject moved on"}}
+			}
+			current, _, err := r.legalTargets(ctx, x)
+			if err != nil {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+			}
+			if len(current) != len(legal) {
+				return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Pending, Complete: true, Explanation: "routing prerequisites changed"}}
+			}
+			for i, t := range current {
+				if t.Name != legal[i].Name {
+					return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Pending, Complete: true, Explanation: "routing prerequisites changed"}}
+				}
+			}
+			return nil
+		})
 		res = r.Judge.DecideTransition(ctx, x.Repo, req)
+	}
+	if res.Blocked != nil {
+		if res.Blocked.Assessment.Disposition == admission.Unknown {
+			return decision{}, nil, res.Blocked
+		}
+		state, err := x.Repo.RawWorkflow(x.Workstream, x.Subject)
+		if err != nil {
+			return decision{}, nil, err
+		}
+		if state.Version != x.Version || state.Value != x.From {
+			result, err := r.stale(ctx, x, name, rec, rev, journal, state)
+			return decision{}, &result, err
+		}
+		if why, err := r.paused(ctx, x, *def); err != nil {
+			return decision{}, nil, err
+		} else if why != "" {
+			result := deferred(x, def.Name, why)
+			return decision{}, &result, nil
+		}
+		if why, err := r.legality(ctx, x, *def); err != nil {
+			return decision{}, nil, err
+		} else if why != "" {
+			rec.Target = def.Name
+			result, err := r.refuse(ctx, x, name, rec, rev, journal, fmt.Sprintf("%s is no longer legal: %s", def.Name, why))
+			return decision{}, &result, err
+		}
+		return decision{}, nil, res.Blocked
 	}
 	if ctx.Err() != nil && !res.Answered {
 		return decision{}, nil, ctx.Err()

@@ -510,7 +510,7 @@ func TestEveryWayOfChoosingATargetIsCheckedWhenApplied(t *testing.T) {
 			return "", nil
 		}
 		res := route(t, f, x)
-		if res.Committed || res.Journal != router.StateRefused || f.ran("implementing") != 0 || len(f.notices()) != 1 {
+		if res.Committed || res.Journal != router.StateRefused || f.ran("implementing") != 0 || len(f.notices()) != 1 || len(provider.TransitionRequests()) != 1 {
 			t.Fatalf("result = %+v", res)
 		}
 	})

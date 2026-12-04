@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/bundle"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
@@ -52,6 +53,19 @@ func (m *masons) Pass(ctx context.Context) error {
 	slots := map[config.WorkstreamID]int{}
 	var read, candidates []building
 	held := map[config.WorkstreamID]string{}
+	var admissionWait error
+	deferUnit := func(b *building, unit string, err error) bool {
+		var deferred *admission.Blocked
+		if !errors.As(err, &deferred) {
+			return false
+		}
+		admissionWait = errors.Join(admissionWait, fmt.Errorf("workstream %s unit %s: %w", b.stream, unit, err))
+		if !slices.Contains(b.inFlight, unit) {
+			b.inFlight = append(b.inFlight, unit)
+			b.implementing++
+		}
+		return true
+	}
 	for _, stream := range streams {
 		if session, err := isSession(m.repository, stream); err != nil {
 			return fmt.Errorf("workstream %s masons: %w", stream, err)
@@ -118,6 +132,9 @@ func (m *masons) Pass(ctx context.Context) error {
 			}
 			b.states[trace.UnitSubject(u.ID)] = state
 			if queued, err := m.resumeMasonRuling(ctx, stream, u.ID); err != nil {
+				if deferUnit(&b, u.ID, err) {
+					continue
+				}
 				return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 			} else if queued {
 				b.inFlight = append(b.inFlight, u.ID)
@@ -126,10 +143,16 @@ func (m *masons) Pass(ctx context.Context) error {
 				continue
 			}
 			if err := m.ResumeBounceRevision(ctx, stream, u.ID, b.reviewTransitions[trace.UnitSubject(u.ID)]); err != nil {
+				if deferUnit(&b, u.ID, err) {
+					continue
+				}
 				return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 			}
 			moved, stuck, uncollected, err := m.finishReport(ctx, b, u.ID)
 			if err != nil {
+				if deferUnit(&b, u.ID, err) {
+					continue
+				}
 				return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 			}
 			if moved {
@@ -140,6 +163,9 @@ func (m *masons) Pass(ctx context.Context) error {
 			}
 			classified, contested, err := m.Classify(ctx, stream, u.ID, state)
 			if err != nil {
+				if deferUnit(&b, u.ID, err) {
+					continue
+				}
 				return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 			}
 			if contested {
@@ -158,6 +184,9 @@ func (m *masons) Pass(ctx context.Context) error {
 			}
 			continued, contested, err := m.continueEnding(ctx, stream, u.ID, state, uncollected)
 			if err != nil {
+				if deferUnit(&b, u.ID, err) {
+					continue
+				}
 				return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 			}
 			if contested {
@@ -171,12 +200,18 @@ func (m *masons) Pass(ctx context.Context) error {
 			queued := classified || continued
 			if !stuck && !queued {
 				if queued, err = m.recoverTurn(ctx, stream, u.ID); err != nil {
+					if deferUnit(&b, u.ID, err) {
+						continue
+					}
 					return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 				}
 				if !queued {
 					queued, err = m.Resume(ctx, stream, u.ID)
 				}
 				if err != nil {
+					if deferUnit(&b, u.ID, err) {
+						continue
+					}
 					return fmt.Errorf("workstream %s unit %s: %w", stream, u.ID, err)
 				}
 			}
@@ -247,7 +282,10 @@ func (m *masons) Pass(ctx context.Context) error {
 		candidates[i] = b
 	}
 	decisions := dispatchPass{cfg: m.cfg, pauses: state.Pauses, rank: scheduler.Rank(state.Priorities, m.cfg.Project.ID), entities: entities, candidates: candidates, held: held}
-	return m.recordDeferrals(ctx, decisions, append(read, candidates...))
+	if err := m.recordDeferrals(ctx, decisions, append(read, candidates...)); err != nil {
+		return err
+	}
+	return admissionWait
 }
 
 func (m *masons) holdsItsSlot(b *building, slots map[config.WorkstreamID]int, unit string) error {
@@ -336,7 +374,7 @@ func (m *masons) Classify(ctx context.Context, stream config.WorkstreamID, unit 
 	default:
 		prompt += " Call ask if you need a decision, or done with the report when the unit's acceptance holds."
 	}
-	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turnID, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: m.s.Now(), Actor: masonActor, Cause: last.Response.ID, Depth: last.Request.Depth + 1}, AgentID: masonAgent(unit), ThreadID: masonAgent(unit), TurnID: turnID, Profile: profile, SystemPrompt: masonSystemPrompt(m.cfg.Project), Prompt: prompt}
+	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turnID, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: m.s.Now(), Actor: masonActor, Cause: last.Response.ID, Depth: last.Request.Depth + 1}, ParentTurn: last.Request.TurnID, AgentID: masonAgent(unit), ThreadID: masonAgent(unit), TurnID: turnID, Profile: profile, SystemPrompt: masonSystemPrompt(m.cfg.Project), Prompt: prompt}
 	err = m.EnqueueTurn(ctx, req)
 	return err == nil, false, err
 }
@@ -516,6 +554,7 @@ func (m *masons) recoverTurn(ctx context.Context, stream config.WorkstreamID, un
 	req.TurnID = masonAgent(unit) + "-recover-" + fmt.Sprint(last.Sequence)
 	req.At = m.s.Now()
 	req.Cause = last.Response.ID
+	req.ParentTurn = last.Request.TurnID
 	paths, recorded, err := NewUnitWorkspaces(m.cfg, m.repository).Changed(ctx, stream, unit, last.Request.TurnID)
 	if err != nil {
 		return false, err
@@ -849,12 +888,12 @@ func (m *masons) Enqueue(ctx context.Context, stream config.WorkstreamID, unit s
 	turn := MasonTurnID(unit)
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: m.repository.Project(), Workstream: stream, Unit: unit, At: moved.At, Actor: masonActor, Cause: moved.ID, Depth: 1},
 		AgentID: agent, ThreadID: agent, TurnID: turn, Profile: profile, SystemPrompt: masonSystemPrompt(m.cfg.Project), Prompt: masonPrompt(mason)}
-	err = m.EnqueueTurn(ctx, req)
+	err = m.EnqueueTurn(ctx, req, admission.Evidence{Ref: "seal", Version: fmt.Sprint(mason.Seal)}, admission.Evidence{Ref: "spec", Version: fmt.Sprint(mason.Spec.Revision)}, admission.Evidence{Ref: "plan", Version: fmt.Sprint(mason.Plan.Revision)})
 	return err
 }
 
-func (m *masons) EnqueueTurn(ctx context.Context, req trace.TurnRequest) error {
-	if _, err := m.repository.EnqueueTurn(ctx, req); err != nil {
+func (m *masons) EnqueueTurn(ctx context.Context, req trace.TurnRequest, pins ...admission.Evidence) error {
+	if _, err := m.s.enqueueTurn(ctx, m.repository, req, pins...); err != nil {
 		return err
 	}
 	if err := m.s.Step("mason-turn-queued:" + string(req.Workstream) + ":" + req.Unit); err != nil {

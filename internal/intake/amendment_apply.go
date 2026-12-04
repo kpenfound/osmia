@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/admission"
 	"os"
 	"slices"
 	"strings"
@@ -444,6 +445,10 @@ func (a AmendmentDebate) EnqueueAmended(ctx context.Context, stream config.Works
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, Unit: unit, At: a.S.Now(), Actor: AmendmentActor, Cause: moved.ID, Depth: 1},
 		AgentID: agent, ThreadID: agent, TurnID: turn, Profile: profile, SystemPrompt: MasonSystemPrompt(cfg.Project), Prompt: AmendedMasonPrompt(app, mason, slices.Contains(app.Rework, unit))}
+	if a.S.EnqueueExecution != nil {
+		_, err = a.S.EnqueueExecution(ctx, a.Repository, req, admission.Evidence{Ref: "seal", Version: fmt.Sprint(mason.Seal)}, admission.Evidence{Ref: "spec", Version: fmt.Sprint(mason.Spec.Revision)}, admission.Evidence{Ref: "plan", Version: fmt.Sprint(mason.Plan.Revision)})
+		return err
+	}
 	_, err = a.Repository.EnqueueTurn(ctx, req)
 	return err
 }

@@ -1248,7 +1248,7 @@ func (s *Service) stages(cfg *config.Config, repository *trace.Repository) (*sta
 		hooks = append(hooks, scheduleHook{"configured", options.Schedule})
 	}
 	if threads != nil {
-		bound, err := threads(repository, cfg)
+		bound, err := s.configuredThreads(repository, cfg)
 		if err != nil {
 			return nil, err
 		}

@@ -169,7 +169,7 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 	}
 	var advice string
 	if run := execution(ctx); r.Advise != nil && stopped(run) == nil {
-		if advice = r.Advise(run, req, prepared.Scope); stopped(run) != nil {
+		if advice = r.Advise(jev.WithAdmission(run, req.Task, r.StartRefresh(req)), req, prepared.Scope); stopped(run) != nil {
 			advice = ""
 		}
 		if advice != "" {

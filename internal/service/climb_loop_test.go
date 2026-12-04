@@ -18,6 +18,7 @@ import (
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/jev/jevfixture"
+	"github.com/kpenfound/osmia/internal/seal"
 	"github.com/kpenfound/osmia/internal/servicetest/fixturekit"
 	"github.com/kpenfound/osmia/internal/servicetest/intakefixture"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -60,11 +61,25 @@ func (c *climbFixture) playAttempt(n int, files map[string]string, hypothesis st
 }
 
 func (c *climbFixture) diagnose(t *testing.T, stream config.WorkstreamID) {
+	cfg := c.s.about(c.repository())
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
 		}
-		repo := c.repository()
+		repo, err := trace.Open(cfg.Root, cfg.Project)
+		if err != nil {
+			t.Logf("diagnostic trace: %v", err)
+			return
+		}
+		defer repo.Close()
+		sealed, _, found, err := seal.Latest(repo, stream)
+		t.Logf("seal found=%v seal=%d revision=%+v error=%v", found, sealed.Seal, sealed.Revision, err)
+		cal, _, found, err := climb.ReadCalibration(repo, stream)
+		t.Logf("calibration found=%v spec=%d commit=%s primary=%s baseline=%v protected=%v recalibrated=%+v error=%v", found, cal.SpecRevision, cal.Commit, cal.Primary, cal.Calibration.Baseline, cal.Protected, cal.Recalibrated, err)
+		approval, found, err := climb.ReadApproval(repo, stream)
+		t.Logf("approval found=%v spec=%d epoch=%d commit=%s baseline=%v approved-spec=%d error=%v", found, approval.SpecRevision, approval.EpochNumber(), approval.Commit, approval.Baseline, approval.Approved.SpecRevision, err)
+		inner, err := climb.ReadInner(repo, stream)
+		t.Logf("inner=%+v error=%v", inner, err)
 		if open, found, err := climb.OpenAttempt(repo, stream); err == nil && found {
 			t.Logf("open attempt %d is %s: %+v", open.Number, open.Phase, open)
 		}
@@ -85,7 +100,11 @@ func (c *climbFixture) diagnose(t *testing.T, stream config.WorkstreamID) {
 				t.Logf("thread %s turn %s: %s outcome=%q failure=%q attempts=%d", th.Identity.ID, q.Request.TurnID, q.Status(), out, failure, len(q.Attempts))
 			}
 		}
-		for _, a := range c.attemptsRecorded(t, stream) {
+		attempts, err := climb.ReadAttempts(repo, stream)
+		if err != nil {
+			t.Logf("attempts: %v", err)
+		}
+		for _, a := range attempts {
 			t.Logf("attempt %d: %s %s %s", a.Number, a.Outcome, a.Cause, a.Reason)
 		}
 	})

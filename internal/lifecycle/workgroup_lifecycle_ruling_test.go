@@ -27,7 +27,12 @@ func TestDesignProductionLifecycleInterruptedRulingAndRelay(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			ctx := context.Background()
 			f, cleanupGate := newLifecycleDesignFixture(t)
-			defer func() { f.Stop(t) }()
+			defer func() {
+				if t.Failed() {
+					cleanupGate.Diagnose()
+				}
+				f.Stop(t)
+			}()
 			f.StartOwner(t)
 			packet := f.AwaitPacket(t)
 			_, err := f.C.Ratify(ctx, f.Origin, packet.Packet.Revision.Spec, packet.Packet.Revision.Plan, packet.ProjectSpecRevision)

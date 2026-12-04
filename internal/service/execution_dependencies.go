@@ -19,6 +19,7 @@ func (s *Service) execution() *execution.Controller {
 
 func (s *Service) executionWithChecks(checks, cloud ReviewChecks) *execution.Controller {
 	return execution.New(execution.Dependencies{
+		EnqueueExecution: s.enqueueExecution,
 		RefreshBudget: func(ctx context.Context, r *trace.Repository) error {
 			return (dailyBudget{s: s, repository: r}).Pass(ctx)
 		},

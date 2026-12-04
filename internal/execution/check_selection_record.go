@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/jev"
 	"sync"
 	"time"
 
@@ -98,6 +99,9 @@ func (c *checkers) selection(ctx context.Context, in checkInput, run *UnitCheckR
 		return *run.Selection, true, nil
 	}
 	selection = c.selectChecks(ctx, in, dir, diff, checks)
+	if err := jev.CheckAdmission(ctx); err != nil {
+		return CheckSelection{}, false, err
+	}
 	evidence := UnitCheckSelection{Unit: in.Unit, Run: in.Run, Operation: run.Operation, Candidate: in.Candidate, Base: in.Base, Report: in.Report, DiffSHA256: run.DiffSHA256, Selection: selection, StartedAt: run.StartedAt}
 	data, err := json.MarshalIndent(evidence, "", "  ")
 	if err != nil {

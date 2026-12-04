@@ -148,7 +148,7 @@ func TestTaskDeliveryConcurrentReservationAndRestart(t *testing.T) {
 	repeated := task
 	repeated.Cause = "missed-event-recovery"
 	repeated.Evidence = []admission.Evidence{task.Evidence[1], task.Evidence[0]}
-	reused, err := reopened.ReserveTaskDelivery(ctx, repeated, observed, threadRequest("two"))
+	reused, err := reopened.ReserveTaskDelivery(ctx, repeated, observed, threadRequest("one"))
 	if err != nil || reused.Reference != first.Reference {
 		t.Fatalf("observation bookkeeping minted a delivery: %+v %v", reused, err)
 	}

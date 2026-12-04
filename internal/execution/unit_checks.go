@@ -15,10 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/api"
 	checkrun "github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -580,9 +582,22 @@ func (c *checkers) Apply(ctx context.Context, op coreadapter.Operation) (coreada
 		run.Status, run.Error = ChecksSuperseded, reason
 		return c.record(ctx, in, run, captured)
 	}
+	ctx = jev.WithAdmission(ctx, admission.Reference{}, func(context.Context, admission.Reference) error {
+		reason, err := c.superseded(in)
+		if err != nil {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}}
+		}
+		if reason != "" {
+			return &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: reason}}
+		}
+		return nil
+	})
 	run.StartedAt = c.s.Now()
 	selection, resumed, err := c.selection(ctx, in, &run, dir, diff, checks)
 	if err != nil {
+		return coreadapter.OperationResult{}, err
+	}
+	if err := jev.CheckAdmission(ctx); err != nil {
 		return coreadapter.OperationResult{}, err
 	}
 	run.Selection = &selection
@@ -646,11 +661,11 @@ func (c *checkers) superseded(in checkInput) (string, error) {
 	if state.Value != UnitChecking {
 		return fmt.Sprintf("unit %s is %s, not checking", in.Unit, state.Value), nil
 	}
-	report, _, err := unitReport(c.repository, in.Workstream, in.Unit)
+	report, revision, err := unitReport(c.repository, in.Workstream, in.Unit)
 	if err != nil {
 		return "", err
 	}
-	if report.Candidate != in.Candidate || report.Base != in.Base {
+	if revision != in.Report || report.Candidate != in.Candidate || report.Base != in.Base {
 		return fmt.Sprintf("unit %s's candidate is now %s from %s", in.Unit, report.Candidate, report.Base), nil
 	}
 	return "", nil

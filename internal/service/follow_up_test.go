@@ -532,8 +532,8 @@ func TestWatchConcurrentScanAndReservationRecovery(t *testing.T) {
 		fixturekit.Must(t, <-errs)
 	}
 	turns := k.followUpTurns(t)
-	if len(turns) != 1 || turns[0].Request.Task != delivery.Reference {
-		t.Fatalf("reservation recovery duplicated delivery: %+v", turns)
+	if len(turns) != 1 || turns[0].Request.Task != delivery.Reference || turns[0].Request.ID != delivery.Request.ID || turns[0].Request.TurnID != delivery.Request.TurnID || turns[0].Request.Cause != delivery.Request.Cause {
+		t.Fatalf("reservation recovery changed or duplicated delivery: %+v", turns)
 	}
 	model := watchModel()
 	runner := k.runner(model)
@@ -828,43 +828,5 @@ func TestResolvedWatchDoesNotNeedItsBlockerObserver(t *testing.T) {
 	k.pass(t)
 	if len(k.pending(t)) != 0 || len(k.followUpTurns(t)) != 0 {
 		t.Fatal("resolved decision waited for an irrelevant blocker observer")
-	}
-}
-
-func TestLegacyWatchRecoveryCannotStartAnotherModel(t *testing.T) {
-	t.Parallel()
-	k := newFollowUpKit(t)
-	k.turn(t, "input", "Historical manager context")
-	k.finish(t, "input")
-	ctx := context.Background()
-	profile, _ := followUpProfile()
-	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "legacy-request", Revision: 1, Project: k.repo.Project(), Workstream: k.stream, At: k.at, Actor: followUpActor, Cause: "legacy-record"}, AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: "legacy-turn", Profile: profile, Prompt: "Check back on progress"}
-	_, err := k.repo.EnqueueTurn(ctx, req)
-	fixturekit.Must(t, err)
-	q, err := k.repo.ClaimTurn(ctx, k.stream, trace.Manager, "legacy-claim", filepath.Join(t.TempDir(), "legacy"), k.at)
-	fixturekit.Must(t, err)
-	h := req.Header
-	h.Schema, h.ID = "osmia.trace.turn-response", "legacy-response"
-	fixturekit.Must(t, k.repo.CaptureTurn(ctx, q.Claim.Token, trace.TurnResponse{Header: h, AgentID: trace.Manager, ThreadID: trace.Manager, TurnID: req.TurnID, RequestID: req.ID, RequestRevision: 1, Result: coreadapter.SessionResult{StartedAt: k.at, SessionDirectory: q.Claim.SessionDirectory, Session: coreadapter.BackendSession{Backend: "claude", ID: "legacy-session"}, Cancelled: true}}))
-	fixturekit.Must(t, k.repo.CompleteTurn(ctx, k.stream, trace.Manager, req.TurnID, q.Claim.Token, k.at))
-	s := &Service{}
-	s.options.Reconciliation.Now = k.now
-	turn, err := s.recoverContinuation(ctx, k.repo, k.stream, trace.Manager, req.TurnID, profile)
-	fixturekit.Must(t, err)
-	if turn == "" {
-		t.Fatal("historical continuation was not established")
-	}
-	model := watchModel()
-	runner := k.runner(model)
-	runner.Assess = s.assessTurn(k.repo)
-	settled, err := runner.RunNext(ctx, k.stream, trace.Manager, coreadapter.PreparedTurn{SessionDirectory: filepath.Join(t.TempDir(), "manager"), Scope: coreadapter.Scope{Turn: turn}})
-	var blocked *admission.Blocked
-	if !errors.As(err, &blocked) || blocked.Assessment.Disposition != admission.Obsolete || settled.Response != nil || len(model.Calls()) != 0 {
-		t.Fatalf("legacy recovery started a model: %+v %v models=%d", settled, err, len(model.Calls()))
-	}
-	th, err := k.repo.Thread(k.stream, trace.Manager)
-	fixturekit.Must(t, err)
-	if th.Turns[1].Response == nil || th.Turns[1].Response.ID != "legacy-response" {
-		t.Fatal("legacy captured effects were discarded")
 	}
 }

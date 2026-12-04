@@ -15,16 +15,20 @@ import (
 // TaskDelivery retains the reason and exact accepted request for crash recovery.
 // Attempts belong to the turn and never alter the delivery identity.
 type TaskDelivery struct {
-	Reference  admission.Reference  `json:"reference"`
-	Task       admission.Task       `json:"task"`
-	Request    TurnRequest          `json:"request"`
-	Assessment admission.Assessment `json:"assessment"`
-	ObservedAt time.Time            `json:"observed_at"`
+	Reference     admission.Reference  `json:"reference"`
+	Task          admission.Task       `json:"task"`
+	Request       TurnRequest          `json:"request"`
+	Assessment    admission.Assessment `json:"assessment"`
+	ObservedAt    time.Time            `json:"observed_at"`
+	PinnedIDs     bool                 `json:"pinned_ids,omitempty"`
+	Continuations []TurnRequest        `json:"continuations,omitempty"`
 }
 
 // ReserveTaskDelivery atomically reserves one logical delivery in its owning trace.
-// Concurrent observers return the first reservation, including its fixed request.
-// The caller must obtain a fresh service assessment before enqueueing that request.
+// Producer IDs are retained; absent IDs are generated from the task identity.
+// A request carrying Task reserves a continuation of that delivery. Request is
+// always the original request; Continuations retain distinct causal requests.
+// The caller must refresh family authority before enqueue and every new start.
 func (r *Repository) ReserveTaskDelivery(ctx context.Context, task admission.Task, observed admission.Assessment, req TurnRequest) (TaskDelivery, error) {
 	if err := task.Validate(); err != nil {
 		return TaskDelivery{}, err
@@ -46,36 +50,139 @@ func (r *Repository) ReserveTaskDelivery(ctx context.Context, task admission.Tas
 	scoped.mu.Lock()
 	defer scoped.mu.Unlock()
 	ref := admission.Reference{Project: string(scoped.project), Workstream: string(req.Workstream), Delivery: task.Identity()}
+	if req.Task != (admission.Reference{}) && req.Task != ref {
+		return TaskDelivery{}, ErrConflict
+	}
 	old, err := scoped.TaskDelivery(ref)
 	if err == nil {
-		return old, nil
+		return scoped.reserveTaskRequest(ctx, old, req)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return TaskDelivery{}, err
 	}
+	if req.Task != (admission.Reference{}) {
+		return TaskDelivery{}, ErrConflict
+	}
+	pinned := req.ID != "" || req.TurnID != ""
 	req.Task = ref
-	req.TurnID = ref.Delivery
-	req.ID = EventID(ref.Delivery, "request")
+	if req.TurnID == "" {
+		req.TurnID = ref.Delivery
+	}
+	if req.ID == "" {
+		req.ID = EventID(req.TurnID, "request")
+	}
 	if err := validate(req); err != nil {
 		return TaskDelivery{}, err
 	}
-	delivery := TaskDelivery{Reference: ref, Task: task, Request: req, Assessment: observed.ForTask(task, req.At), ObservedAt: req.At}
-	data, err := json.Marshal(delivery)
+	if err := scoped.checkTaskBinding(req); err != nil {
+		return TaskDelivery{}, err
+	}
+	delivery := TaskDelivery{Reference: ref, Task: task, Request: req, PinnedIDs: pinned, Assessment: observed.ForTask(task, req.At), ObservedAt: req.At}
+	return delivery, scoped.writeTaskDelivery(ctx, delivery, req.At)
+}
+
+func (r *Repository) reserveTaskRequest(ctx context.Context, delivery TaskDelivery, req TurnRequest) (TaskDelivery, error) {
+	if delivery.Request.AgentID != req.AgentID || delivery.Request.ThreadID != req.ThreadID || delivery.Request.Unit != req.Unit {
+		return TaskDelivery{}, ErrConflict
+	}
+	if req.Task == (admission.Reference{}) {
+		if delivery.PinnedIDs && (req.ID != "" && req.ID != delivery.Request.ID || req.TurnID != "" && req.TurnID != delivery.Request.TurnID || req.Cause != delivery.Request.Cause || req.Depth != delivery.Request.Depth || req.ParentTurn != "" && delivery.Request.ParentTurn != "" && req.ParentTurn != delivery.Request.ParentTurn) {
+			return TaskDelivery{}, ErrConflict
+		}
+		return delivery, nil
+	}
+	for _, accepted := range delivery.Requests() {
+		if accepted.TurnID == req.TurnID || accepted.ID == req.ID {
+			if accepted.ID != req.ID || accepted.TurnID != req.TurnID || accepted.Cause != req.Cause || accepted.Depth != req.Depth || accepted.ParentTurn != "" && req.ParentTurn != "" && accepted.ParentTurn != req.ParentTurn {
+				return TaskDelivery{}, ErrConflict
+			}
+			return delivery, nil
+		}
+	}
+	if err := validate(req); err != nil {
+		return TaskDelivery{}, err
+	}
+	log, view, err := r.loadWorkflow(req.Workstream)
 	if err != nil {
 		return TaskDelivery{}, err
 	}
-	h := req.Header
-	h.Project = scoped.project
-	h.Schema, h.ID, h.Actor = "osmia.trace.document", ref.Delivery, Actor{Kind: "service", ID: "admission"}
-	doc := Document{Header: h, Path: "admissions/" + ref.Delivery + ".json", Content: string(data)}
-	change, err := scoped.documentFiles(ctx, []Document{doc})
+	th := log.Threads[req.AgentID]
+	records, _, err := r.scan()
 	if err != nil {
 		return TaskDelivery{}, err
 	}
-	if err := scoped.publish(ctx, change); err != nil {
+	origin, continued, err := taskOrigin(th, questions(records, view, req.Workstream), req)
+	if err != nil || !continued || origin.Task != delivery.Reference {
+		return TaskDelivery{}, ErrConflict
+	}
+	for _, accepted := range delivery.Continuations {
+		if accepted.Cause == req.Cause {
+			return TaskDelivery{}, ErrConflict
+		}
+	}
+	if err := r.checkTaskBinding(req); err != nil {
+		return TaskDelivery{}, err
+	}
+	delivery.Continuations = append(delivery.Continuations, req)
+	if err := r.writeTaskDelivery(ctx, delivery, req.At); err != nil {
 		return TaskDelivery{}, err
 	}
 	return delivery, nil
+}
+
+// Requests returns the original request followed by its reserved continuations.
+func (d TaskDelivery) Requests() []TurnRequest {
+	return append([]TurnRequest{d.Request}, d.Continuations...)
+}
+
+func (r *Repository) checkTaskBinding(req TurnRequest) error {
+	deliveries, err := r.TaskDeliveries(req.Workstream)
+	if err != nil {
+		return err
+	}
+	for _, delivery := range deliveries {
+		for _, accepted := range delivery.Requests() {
+			if accepted.ID == req.ID || accepted.AgentID == req.AgentID && accepted.TurnID == req.TurnID {
+				return ErrConflict
+			}
+		}
+	}
+	log, _, err := r.loadWorkflow(req.Workstream)
+	if err != nil {
+		return err
+	}
+	for _, q := range log.Threads[req.AgentID].Turns {
+		if q.Request.ID == req.ID || q.Request.TurnID == req.TurnID {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
+func (r *Repository) writeTaskDelivery(ctx context.Context, delivery TaskDelivery, at time.Time) error {
+	data, err := json.Marshal(delivery)
+	if err != nil {
+		return err
+	}
+	h := delivery.Request.Header
+	h.Project = r.project
+	h.Schema, h.ID, h.Actor = "osmia.trace.document", delivery.Reference.Delivery, Actor{Kind: "service", ID: "admission"}
+	h.At, h.Revision = at, 1
+	path := "admissions/" + h.ID + ".json"
+	old, err := r.latestDocumentByID(h.Workstream, h.ID, path)
+	if err == nil {
+		if at.Before(old.At) {
+			return ErrConflict
+		}
+		h.Revision = old.Revision + 1
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	change, err := r.documentFiles(ctx, []Document{{Header: h, Path: path, Content: string(data)}})
+	if err != nil {
+		return err
+	}
+	return r.publish(ctx, change)
 }
 
 // TaskDelivery reads a logical delivery without deriving authority from its prompt.
@@ -93,6 +200,14 @@ func (r *Repository) TaskDelivery(ref admission.Reference) (TaskDelivery, error)
 	}
 	if delivery.Reference != ref || delivery.Task.Identity() != ref.Delivery || delivery.Request.Task != ref || string(delivery.Request.Workstream) != ref.Workstream {
 		return TaskDelivery{}, fmt.Errorf("invalid task delivery identity")
+	}
+	for _, req := range delivery.Requests() {
+		if req.Task != ref || req.AgentID != delivery.Request.AgentID || req.ThreadID != delivery.Request.ThreadID || req.Unit != delivery.Request.Unit || req.Workstream != delivery.Request.Workstream {
+			return TaskDelivery{}, fmt.Errorf("invalid delivery request binding")
+		}
+		if err := validate(req); err != nil {
+			return TaskDelivery{}, err
+		}
 	}
 	return delivery, delivery.Task.Validate()
 }

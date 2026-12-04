@@ -3,6 +3,7 @@ package intake
 
 import (
 	context "context"
+	"github.com/kpenfound/osmia/internal/admission"
 	sync "sync"
 	time "time"
 
@@ -20,6 +21,8 @@ import (
 
 // DebateDependencies contains the boundaries used by the debate controller.
 type DebateDependencies struct {
+	EnqueueRuling     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueExecution  func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
 	RetireAmendment   func(context.Context, *trace.Repository, config.WorkstreamID, string) (bool, error)
 	About             func(repository *trace.Repository) *config.Config
 	AgentProfile      func(cfg *config.Config, role string, agent string) (coreadapter.Profile, error)
@@ -48,6 +51,8 @@ type DebateDependencies struct {
 
 func (c *Controller) DebateDependencies() *DebateDependencies {
 	return &DebateDependencies{
+		EnqueueExecution:  c.EnqueueExecution,
+		EnqueueRuling:     c.EnqueueRuling,
 		RetireAmendment:   c.RetireStaleAmendment,
 		About:             c.About,
 		AgentProfile:      c.AgentProfile,

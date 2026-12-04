@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/bundle"
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/climb"
@@ -620,6 +621,13 @@ func (a *FinalReviewer) Inspect(ctx context.Context, op coreadapter.Operation) (
 	}
 	if err == nil {
 		for _, q := range t.Turns {
+			if strings.HasPrefix(q.Request.TurnID, FinalTurnPrefix(in.Review, committeeAgent(1))) && q.Admission != nil {
+				if q.Admission.Assessment.Disposition == admission.Obsolete {
+					result := coreadapter.OperationResult{Outcome: admission.SuppressedOutcome, Evidence: q.Admission.Assessment.Explanation}
+					return coreadapter.Observation{State: coreadapter.EffectCompleted, Result: &result, Evidence: result.Evidence}, nil
+				}
+				return coreadapter.Observation{}, &admission.Blocked{Assessment: q.Admission.Assessment}
+			}
 			if strings.HasPrefix(q.Request.TurnID, FinalTurnPrefix(in.Review, committeeAgent(1))) && q.Claim != nil && q.Response == nil && t.Status != "interrupted" {
 				return coreadapter.Observation{State: coreadapter.EffectUnknown, Evidence: "final review turn " + q.Request.TurnID + " is running"}, nil
 			}
@@ -913,6 +921,11 @@ func (a *FinalReviewer) Read(ctx context.Context, cfg *config.Config, stream con
 			if err := os.RemoveAll(filepath.Join(a.TurnDirectory(stream, pending.Request.TurnID), "workspace")); err != nil {
 				return coreadapter.OperationResult{}, err
 			}
+		case last != nil && last.Admission != nil:
+			if last.Admission.Assessment.Disposition == admission.Obsolete {
+				return coreadapter.OperationResult{Outcome: admission.SuppressedOutcome, Evidence: last.Admission.Assessment.Explanation}, nil
+			}
+			return coreadapter.OperationResult{}, &admission.Blocked{Assessment: last.Admission.Assessment}
 		case last == nil || last.Status() == "interrupted":
 			if gone, err := abandoned(a.Repository, stream); err != nil || gone {
 				if err != nil {
@@ -1042,6 +1055,15 @@ func (a *FinalReviewer) Enqueue(ctx context.Context, cfg *config.Config, stream 
 	}
 	req := trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + turn, Revision: 1, Project: a.Repository.Project(), Workstream: stream, At: a.S.Now(), Actor: FinalReviewActor, Cause: transition, Depth: 1},
 		AgentID: member, ThreadID: t.Identity.ThreadID, TurnID: turn, Profile: profile, SystemPrompt: systemPrompt, Prompt: prompt}
+	for _, previous := range t.Turns {
+		if strings.HasPrefix(previous.Request.TurnID, FinalTurnPrefix(in.Review, member)) && previous.Request.TurnID != turn && previous.Response != nil && !previous.CompletedAt.IsZero() {
+			req.Task, req.Cause, req.Depth = previous.Request.Task, previous.Response.ID, previous.Request.Depth+1
+		}
+	}
+	if a.S.EnqueueTask != nil {
+		_, err = a.S.EnqueueTask(ctx, a.Repository, req, finalTask(a.Repository, req, in, report))
+		return err
+	}
 	_, err = a.Repository.EnqueueTurn(ctx, req)
 	return err
 }

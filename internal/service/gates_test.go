@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -86,30 +85,25 @@ func gateJudge(now func() time.Time, p *gateJev) *jev.Judge {
 }
 
 type fakeGate struct {
-	gate       intake.Gate
-	applied    atomic.Int32
-	mu         sync.Mutex
-	state      intake.GateDecision
-	refuse     *intake.APIError
-	ownerFirst bool
-	reads      int
+	gate    intake.Gate
+	applied atomic.Int32
+	mu      sync.Mutex
+	state   intake.GateDecision
+	refuse  *intake.APIError
 }
 
 func (f *fakeGate) decision() intake.GateDecision {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reads++
-	if f.ownerFirst && f.reads >= 2 {
-		return intake.GateDecision{Recorded: true}
-	}
 	return f.state
 }
 
 type gateFixture struct {
-	s    *Service
-	w    *gateWorker
-	repo *trace.Repository
-	now  func() time.Time
+	authorityGates []intake.Gate
+	s              *Service
+	w              *gateWorker
+	repo           *trace.Repository
+	now            func() time.Time
 }
 
 func newGateFixture(t *testing.T, p *gateJev) *gateFixture {
@@ -124,12 +118,14 @@ func newGateFixture(t *testing.T, p *gateJev) *gateFixture {
 	s.projects = []*activeProject{active}
 	f := &gateFixture{s: s, repo: repo, now: clock.Now}
 	f.w = newGateWorker(s, active)
+	f.bindGates()
 	return f
 }
 
 func (f *gateFixture) restart(p *gateJev) {
 	f.s.jev = gateJudge(f.now, p)
 	f.w = newGateWorker(f.s, f.w.active)
+	f.bindGates()
 }
 
 func (f *gateFixture) gate(kind jev.DecisionKind, key string, options ...string) *fakeGate {
@@ -151,7 +147,18 @@ func (f *gateFixture) gate(kind jev.DecisionKind, key string, options ...string)
 			return nil
 		},
 		Decision: func() (intake.GateDecision, error) { return g.decision(), nil }}
+	f.authorityGates = append(f.authorityGates, g.gate)
 	return g
+}
+
+func (f *gateFixture) bindGates() {
+	read := f.w.readGates
+	f.w.readGates = func(ctx context.Context) ([]intake.Gate, error) {
+		if len(f.authorityGates) > 0 {
+			return f.authorityGates, nil
+		}
+		return read(ctx)
+	}
 }
 
 func (f *gateFixture) result(t *testing.T, g *fakeGate) jev.Result {
@@ -285,7 +292,12 @@ func TestGateWorkerLeavesAGateTheOwnerDecidedFirst(t *testing.T) {
 		p := &gateJev{confidence: 0.97}
 		f := newGateFixture(t, p)
 		g := f.gate(jev.KindRatification, jev.RatificationKey(1, 1, 1), "ratify")
-		g.ownerFirst = true
+		p.wait = func(context.Context, string) error {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.state = intake.GateDecision{Recorded: true}
+			return nil
+		}
 		f.w.handle(context.Background(), g.gate)
 		if g.applied.Load() != 0 || len(p.Requests()) != 1 {
 			t.Fatalf("applied %d times after %d requests", g.applied.Load(), len(p.Requests()))
@@ -379,10 +391,11 @@ func TestGateWorkerHandsARefusedPickToTheOwnerOnce(t *testing.T) {
 // judged and applied, and waking the worker never waits for either.
 func TestGateWorkerOneHangingGateDoesNotHoldUpAnother(t *testing.T) {
 	t.Parallel()
+	slowKey := jev.RatificationKey(1, 1, 1)
 	entered := make(chan struct{})
 	var once sync.Once
 	p := &gateJev{confidence: 0.97, wait: func(ctx context.Context, state string) error {
-		if strings.Contains(state, "slow") {
+		if state == "state of "+slowKey {
 			once.Do(func() { close(entered) })
 			<-ctx.Done()
 			return ctx.Err()
@@ -390,8 +403,7 @@ func TestGateWorkerOneHangingGateDoesNotHoldUpAnother(t *testing.T) {
 		return nil
 	}}
 	f := newGateFixture(t, p)
-	slow := f.gate(jev.KindRatification, jev.RatificationKey(1, 1, 1), "ratify")
-	slow.gate.State = func(context.Context) (string, []jev.Source, error) { return "slow", nil, nil }
+	slow := f.gate(jev.KindRatification, slowKey, "ratify")
 	fast := f.gate(jev.KindRatification, jev.RatificationKey(2, 1, 1), "ratify")
 	slowDone := make(chan struct{})
 	go func() {
@@ -405,11 +417,25 @@ func TestGateWorkerOneHangingGateDoesNotHoldUpAnother(t *testing.T) {
 	}
 
 	woken := make(chan struct{})
-	go func() { f.w.kick(); close(woken) }()
+	go func() {
+		f.w.kick()
+		f.w.kick()
+		close(woken)
+	}()
 	select {
 	case <-woken:
 	case <-time.After(time.Second):
 		t.Fatal("waking the worker waited for a gate")
+	}
+	select {
+	case <-f.w.wake:
+	default:
+		t.Fatal("the worker was not woken")
+	}
+	select {
+	case <-f.w.wake:
+		t.Fatal("wakes did not coalesce")
+	default:
 	}
 	f.w.handle(context.Background(), fast.gate)
 	if fast.applied.Load() != 1 {
@@ -452,4 +478,28 @@ func TestSchedulingHookWakesTheGateWorkerWithoutWaiting(t *testing.T) {
 	}
 	f.s.gateWorkers.Delete(f.repo)
 	f.s.kickGates(f.repo)
+}
+
+func TestGateRetiredDuringJudgmentPreventsItsProviderRetry(t *testing.T) {
+	t.Parallel()
+	p := &gateJev{confidence: 0.97}
+	f := newGateFixture(t, p)
+	g := f.gate(jev.KindRatification, jev.RatificationKey(1, 1, 1), "ratify")
+	p.wait = func(context.Context, string) error {
+		g.mu.Lock()
+		g.state = intake.GateDecision{Recorded: true}
+		g.mu.Unlock()
+		return &systemone.Error{Kind: systemone.KindUnavailable, Message: "temporary provider failure"}
+	}
+	f.w.handle(context.Background(), g.gate)
+	if len(p.Requests()) != 1 || g.applied.Load() != 0 {
+		t.Fatalf("retired gate was retried or applied: calls=%d applied=%d", len(p.Requests()), g.applied.Load())
+	}
+	for range 2 {
+		f.restart(p)
+		f.w.handle(context.Background(), g.gate)
+	}
+	if len(p.Requests()) != 1 || g.applied.Load() != 0 {
+		t.Fatal("restart resurrected retired gate")
+	}
 }

@@ -9,6 +9,9 @@ import (
 
 	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/delivery"
+	"github.com/kpenfound/osmia/internal/execution"
+	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -65,7 +68,8 @@ func (a TaskAdmission) Reserve(ctx context.Context, task admission.Task, request
 }
 
 // Enqueue refreshes a reservation and reuses its fixed request across crash recovery.
-func (a TaskAdmission) Enqueue(ctx context.Context, ref admission.Reference) (trace.QueuedTurn, error) {
+// An optional turn selects a reserved continuation; omission selects the original.
+func (a TaskAdmission) Enqueue(ctx context.Context, ref admission.Reference, turn ...string) (trace.QueuedTurn, error) {
 	delivery, err := a.Store.TaskDelivery(ref)
 	if err != nil {
 		return trace.QueuedTurn{}, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}.Normalize(a.Now())}
@@ -73,7 +77,20 @@ func (a TaskAdmission) Enqueue(ctx context.Context, ref admission.Reference) (tr
 	if err := a.Refresh(ctx, ref); err != nil {
 		return trace.QueuedTurn{}, err
 	}
-	return a.Store.EnqueueTurn(ctx, delivery.Request)
+	request := delivery.Request
+	if len(turn) > 0 {
+		found := false
+		for _, req := range delivery.Requests() {
+			if req.TurnID == turn[0] {
+				request, found = req, true
+				break
+			}
+		}
+		if !found {
+			return trace.QueuedTurn{}, trace.ErrConflict
+		}
+	}
+	return a.Store.EnqueueTurn(ctx, request)
 }
 
 // Recover reobserves reserved deliveries after restart or missed enqueue.
@@ -84,10 +101,12 @@ func (a TaskAdmission) Recover(ctx context.Context, stream config.WorkstreamID) 
 		return err
 	}
 	for _, delivery := range deliveries {
-		if _, err := a.Enqueue(ctx, delivery.Reference); err != nil {
-			var blocked *admission.Blocked
-			if !errors.As(err, &blocked) {
-				return err
+		for _, request := range delivery.Requests() {
+			if _, err := a.Enqueue(ctx, delivery.Reference, request.TurnID); err != nil {
+				var blocked *admission.Blocked
+				if !errors.As(err, &blocked) {
+					return err
+				}
 			}
 		}
 	}
@@ -117,7 +136,7 @@ func (s *Service) RegisterTaskObserver(family string, resolver admission.Resolve
 }
 
 func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
-	return TaskAdmission{Store: store, Now: s.now, Resolve: func(ctx context.Context, task admission.Task) admission.Assessment {
+	return TaskAdmission{Store: store, Resolve: func(ctx context.Context, task admission.Task) admission.Assessment {
 		if task.Family == followUpFamily {
 			if task.Target.Project != string(store.Project()) {
 				return admission.Assessment{Disposition: admission.Unknown, Explanation: "watch authority belongs to another trace"}
@@ -125,13 +144,53 @@ func (s *Service) taskAdmission(store *trace.Repository) TaskAdmission {
 			f := followUps{now: s.now, archived: s.archivedWorkstream}
 			return f.resolve(ctx, store, config.WorkstreamID(task.Target.Workstream), task)
 		}
+		if task.Family == rulingTaskFamily {
+			return s.observeRulingTask(ctx, store, task)
+		}
+		if task.Family == ownerTaskFamily {
+			return s.observeOwnerTask(ctx, store, task)
+		}
+		if task.Family == execution.TaskFamily {
+			return s.execution().ObserveTask(ctx, store, task)
+		}
+		if task.Family == lifecycle.DriftTaskFamily {
+			return s.lifecycle().ObserveDriftTask(ctx, store, task)
+		}
+		if task.Family == delivery.FinalTaskFamily {
+			return s.delivery().ObserveFinalTask(ctx, store, task)
+		}
 		return s.resolveTask(ctx, task)
-	}}
+	}, Now: s.now}
 }
 
 func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
+	assess := s.assessTaskTurn(store)
+	return func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+		observed := assess(ctx, req)
+		if observed.Disposition != admission.Actionable || req.Unit == "" {
+			return observed
+		}
+		th, err := store.Thread(req.Workstream, req.AgentID)
+		if err != nil {
+			return admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}
+		}
+		if th.Identity.Role == masonRole || th.Identity.Role == reviewerRole {
+			if held, err := assignmentHeld(store, req.Workstream, req.Unit, th.Identity.Role); err != nil {
+				return admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}
+			} else if held {
+				return admission.Assessment{Disposition: admission.Pending, Complete: true, Explanation: "current assignment holds execution"}
+			}
+		}
+		return observed
+	}
+}
+
+func (s *Service) assessTaskTurn(store *trace.Repository) func(context.Context, trace.TurnRequest) admission.Assessment {
 	port := s.taskAdmission(store)
 	return func(ctx context.Context, req trace.TurnRequest) admission.Assessment {
+		if observed, handled := s.assessExecutionOrigin(ctx, store, req); handled {
+			return observed
+		}
 		if req.Task != (admission.Reference{}) {
 			return port.Assess(ctx, req.Task)
 		}
@@ -141,6 +200,33 @@ func (s *Service) assessTurn(store *trace.Repository) func(context.Context, trac
 		}
 		if legacy {
 			return admission.Assessment{Disposition: admission.Obsolete, Complete: true, Explanation: "legacy follow-up has no structured decision evidence"}
+		}
+		if observed, handled := s.assessLegacySpecialized(ctx, store, req); handled {
+			return observed
+		}
+		if observed, handled := s.assessLegacyConversation(ctx, store, req); handled {
+			return observed
+		}
+		if req.Unit != "" {
+			th, err := store.Thread(req.Workstream, req.AgentID)
+			if err != nil {
+				return admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}
+			}
+			kind := ""
+			switch th.Identity.Role {
+			case masonRole:
+				kind = UnitImplementing
+			case reviewerRole:
+				kind = UnitReviewing
+			}
+			if kind != "" {
+				task := admission.Task{Family: execution.TaskFamily, Key: req.TurnID, Target: admission.Target{Project: string(store.Project()), Workstream: string(req.Workstream), Unit: req.Unit, ID: req.AgentID, Kind: kind}, Cause: req.Cause, Decision: kind}
+				observed := s.execution().ObserveTask(ctx, store, task)
+				if observed.Disposition == admission.Actionable {
+					return admission.Assessment{Disposition: admission.Unknown, Explanation: "legacy execution request has no pinned assignment evidence"}
+				}
+				return observed
+			}
 		}
 		return acceptedTurnAssessment(req)
 	}
@@ -184,4 +270,37 @@ func legacyWatchRequest(store *trace.Repository, req trace.TurnRequest) (bool, e
 		}
 	}
 	return req.Actor == followUpActor, nil
+}
+
+func (s *Service) enqueueContinuation(ctx context.Context, store *trace.Repository, req trace.TurnRequest) (trace.QueuedTurn, error) {
+	if req.Task == (admission.Reference{}) {
+		th, err := store.Thread(req.Workstream, req.AgentID)
+		if err != nil {
+			return trace.QueuedTurn{}, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}.Normalize(s.now())}
+		}
+		for _, q := range th.Turns {
+			if q.Request.TurnID == req.TurnID {
+				return store.EnqueueTurn(ctx, req)
+			}
+		}
+		for _, q := range th.Turns {
+			if q.Response == nil || q.Response.ID != req.Cause || q.CompletedAt.IsZero() || q.Request.ThreadID != req.ThreadID || q.Request.Unit != req.Unit {
+				continue
+			}
+			if err := s.assessTurn(store)(ctx, q.Request).Check(s.now()); err != nil {
+				return trace.QueuedTurn{}, err
+			}
+			return store.EnqueueTurn(ctx, req)
+		}
+		return trace.QueuedTurn{}, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: "continuation has no reconciled parent response"}.Normalize(s.now())}
+	}
+	port := s.taskAdmission(store)
+	delivery, err := store.TaskDelivery(req.Task)
+	if err != nil {
+		return trace.QueuedTurn{}, &admission.Blocked{Assessment: admission.Assessment{Disposition: admission.Unknown, Explanation: err.Error()}.Normalize(s.now())}
+	}
+	if _, err := port.Reserve(ctx, delivery.Task, req); err != nil {
+		return trace.QueuedTurn{}, err
+	}
+	return port.Enqueue(ctx, req.Task, req.TurnID)
 }

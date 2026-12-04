@@ -589,7 +589,7 @@ func (s *Controller) DesignMessage(ctx context.Context, raw string, req DesignMe
 		return ConversationEntry{}, &APIError{Code: Internal, Message: "cannot generate a message ID"}
 	}
 	id := hex.EncodeToString(nonce[:])
-	q, err := repository.EnqueueTurn(ctx, trace.TurnRequest{
+	q, err := s.enqueueOwner(ctx, repository, trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1,
 			Project: project, Workstream: stream, At: at, Actor: OwnerActor, Cause: "owner-message"},
 		AgentID: trace.Designer, ThreadID: trace.Designer, TurnID: "message_" + id,

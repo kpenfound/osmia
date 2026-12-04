@@ -490,7 +490,7 @@ type sharedConversationAdapter struct {
 }
 
 func (a sharedConversationAdapter) Inspect(ctx context.Context, op coreadapter.Operation) (coreadapter.Observation, error) {
-	bound, err := a.s.options.Threads(a.repository, a.s.current())
+	bound, err := a.s.configuredThreads(a.repository, a.s.current())
 	if err != nil {
 		return coreadapter.Observation{}, err
 	}
@@ -498,7 +498,7 @@ func (a sharedConversationAdapter) Inspect(ctx context.Context, op coreadapter.O
 }
 func (a sharedConversationAdapter) Apply(ctx context.Context, op coreadapter.Operation) (coreadapter.OperationResult, error) {
 	cfg := a.s.current()
-	bound, err := a.s.options.Threads(a.repository, cfg)
+	bound, err := a.s.configuredThreads(a.repository, cfg)
 	if err != nil {
 		return coreadapter.OperationResult{}, err
 	}

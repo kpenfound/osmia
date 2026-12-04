@@ -34,6 +34,27 @@ func (s *Service) threadRunner(cfg *config.Config, store *trace.Repository, turn
 	return r
 }
 
+func (s *Service) configuredThreads(store *trace.Repository, cfg *config.Config) (coreadapter.Reconciler, error) {
+	bound, err := s.options.Threads(store, cfg)
+	if err != nil {
+		return nil, err
+	}
+	switch dispatcher := bound.(type) {
+	case thread.Dispatcher:
+		if dispatcher.Runner.Assess == nil {
+			dispatcher.Runner.Assess = s.assessTurn(store)
+		}
+		bound = dispatcher
+	case *thread.Dispatcher:
+		copy := *dispatcher
+		if copy.Runner.Assess == nil {
+			copy.Runner.Assess = s.assessTurn(store)
+		}
+		bound = &copy
+	}
+	return bound, nil
+}
+
 func (s *Service) admitRole(role string) bool {
 	st, _ := s.effective()
 	for _, p := range st.Pauses {

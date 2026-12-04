@@ -254,7 +254,7 @@ func (s *Service) sessionMessage(ctx context.Context, raw string, req SessionMes
 		AgentID: SessionAgentID, ThreadID: SessionAgentID, TurnID: "message_" + id,
 		Profile: profile, SystemPrompt: SessionRolePrompt, Prompt: sessionPrompt(entries, text),
 	}
-	q, err := repository.EnqueueTurn(ctx, treq)
+	q, err := s.enqueueOwnerTask(ctx, repository, treq)
 	if err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot record the message for session %s; check the trace repository", stream)}
 	}

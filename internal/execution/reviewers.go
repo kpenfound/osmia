@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kpenfound/osmia/internal/admission"
 	"os"
 	"slices"
 	"strings"
@@ -456,7 +457,7 @@ func (r *reviewers) one(ctx context.Context, stream config.WorkstreamID, unit st
 			return err
 		}
 	}
-	_, err = r.repository.EnqueueTurn(ctx, request)
+	_, err = r.s.enqueueTurn(ctx, r.repository, request, admission.Evidence{Ref: "candidate", Version: fmt.Sprintf("%s/%s/%s/%d", identity.Candidate.Revision, identity.Candidate.BaseRevision, identity.DiffSHA256, identity.Seal)})
 	if err == nil && r.s.Step != nil {
 		err = r.s.Step("unit-role-queued:" + string(stream) + ":" + unit)
 	}
@@ -559,9 +560,10 @@ func (r *reviewers) Recover(ctx context.Context, last trace.QueuedTurn) error {
 	req.ID = "request_" + req.TurnID + "-recover-" + fmt.Sprint(last.Sequence)
 	req.TurnID += "-recover-" + fmt.Sprint(last.Sequence)
 	req.Cause = last.Response.ID
+	req.ParentTurn = last.Request.TurnID
 	req.At = r.s.Now()
 	req.Prompt += "\n\nThe previous turn was interrupted. Review the same exact candidate and record a verdict."
-	_, err := r.repository.EnqueueTurn(ctx, req)
+	_, err := r.s.enqueueTurn(ctx, r.repository, req)
 	return err
 }
 
@@ -1003,7 +1005,7 @@ func (r *reviewers) enqueueFindings(ctx context.Context, stream config.Workstrea
 			return err
 		}
 	}
-	_, err = r.repository.EnqueueTurn(ctx, request)
+	_, err = r.s.enqueueTurn(ctx, r.repository, request)
 	if err == nil && r.s.Step != nil {
 		err = r.s.Step("unit-role-queued:" + string(stream) + ":" + unit)
 	}

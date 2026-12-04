@@ -170,7 +170,7 @@ func (s *Service) sendManager(ctx context.Context, stream config.WorkstreamID, r
 		}
 		return ConversationEntry{}, failed
 	}
-	q, err := target.EnqueueTurn(ctx, trace.TurnRequest{
+	q, err := s.enqueueOwnerTask(ctx, target, trace.TurnRequest{
 		Header:       trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1, Project: target.Project(), Workstream: stream, At: at, Actor: ownerActor, Cause: "owner-message"},
 		AgentID:      trace.Manager,
 		ThreadID:     trace.Manager,

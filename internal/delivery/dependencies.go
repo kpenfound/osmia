@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"github.com/kpenfound/osmia/internal/admission"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/api"
@@ -28,6 +29,7 @@ import (
 // The service owns the repository handles, execution settings and credentials.
 type Dependencies struct {
 	AuthorityEvidence func(context.Context, *trace.Repository, config.WorkstreamID) ([]decisioncontext.Section, error)
+	EnqueueTask       func(context.Context, *trace.Repository, trace.TurnRequest, admission.Task) (trace.QueuedTurn, error)
 	Now               func() time.Time
 	About             func(*trace.Repository) *config.Config
 	Current           func() *config.Config
