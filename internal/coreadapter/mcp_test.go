@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kpenfound/agentcore/agent"
@@ -203,6 +204,57 @@ func TestCoreTransportServesUntilReleased(t *testing.T) {
 	if conn, err := net.Dial("tcp", parsed.Host); err == nil {
 		conn.Close()
 		t.Fatal("server still listens after release")
+	}
+}
+
+func TestReviewerMCPGrantsReadAndVerdictWithoutWorkspaceWrites(t *testing.T) {
+	ctx := t.Context()
+	var writes, verdicts atomic.Int32
+	schema := json.RawMessage(`{"type":"object"}`)
+	hosted, err := (&MCPHost{Transport: CoreTransport{}}).Host(ctx, HostRequest{
+		Scope:        Scope{Role: "reviewer"},
+		Capabilities: Capabilities{Tools: []string{"file_read", "verdict"}},
+		Tools: []Tool{
+			{Name: "file_read", Effect: ToolRead, InputSchema: schema,
+				Handle: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+					return json.RawMessage(`"review evidence"`), nil
+				}},
+			{Name: "file_write", Effect: ToolWrite, InputSchema: schema,
+				Handle: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+					writes.Add(1)
+					return json.RawMessage(`{}`), nil
+				}},
+			{Name: "verdict", Effect: ToolMemory, InputSchema: schema,
+				Handle: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+					verdicts.Add(1)
+					return json.RawMessage(`"approved"`), nil
+				}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hosted.Lease.Release(context.WithoutCancel(ctx))
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "reviewer", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: hosted.Endpoint.URL, HTTPClient: &http.Client{Transport: mcphost.BearerTransport(hosted.Endpoint.Token, nil)}, MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	listed, err := client.ListTools(ctx, nil)
+	if err != nil || len(listed.Tools) != 2 || listed.Tools[0].Name != "file_read" || listed.Tools[1].Name != "verdict" {
+		t.Fatalf("reviewer tools: %+v, %v", listed, err)
+	}
+	for name, want := range map[string]string{"file_read": `"review evidence"`, "verdict": `"approved"`} {
+		result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+		if err != nil || result.IsError || len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != want {
+			t.Fatalf("%s: %+v, %v", name, result, err)
+		}
+	}
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "file_write", Arguments: map[string]any{}})
+	if (err == nil && !result.IsError) || writes.Load() != 0 || verdicts.Load() != 1 {
+		t.Fatalf("write result=%+v, err=%v, workspace writes=%d, verdicts=%d", result, err, writes.Load(), verdicts.Load())
 	}
 }
 

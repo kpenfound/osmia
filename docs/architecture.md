@@ -210,8 +210,23 @@ replaced by it and the entry removed.
 | Deterministic Jujutsu replay. The pinned `vcs/jj` replayer duplicates commits with random change IDs and wall-clock times, so replaying one range twice does not reproduce the same commit | `ReplayIn`, `ReplayInFrom`, `ContinueReplay` and `Replaying` on `Jujutsu` in [internal/workspace/jujutsu.go](../internal/workspace/jujutsu.go) |
 | Checking, from the service, that a saved model session can still be resumed on a client. The pinned `agent.Runner` can only look at a session directory on the machine it runs on, and the session directory of a remote turn stays on its client | The service asks nothing of a remote client before a resumed turn. The client resumes with its own runner, and a session it cannot resume fails the attempt before any work, which the thread's existing replay fallback answers ([internal/clientturns](../internal/clientturns)) |
 | Listing, from the service, what a session left in its directory after a turn. The pinned runner reports the session ID, usage and outcome of a run, and nothing about the files beside them | A remote client returns the session files the service reads after a turn in its turn result (`api.TurnResult.SessionFiles`), and the service keeps them in the turn's own session directory ([internal/clientturns](../internal/clientturns)) |
-| Native Dagger turns held to Osmia's exact tool grants. Stock Dagger v1.0.0-beta.31 exposes built-ins, including `DangEval`, even with workspace modules disabled. Its external MCP API adds tools but does not disable the built-ins | None. `agent = "dagger"` is not an Osmia profile. A Claude, Codex or OpenCode mason can run Dagger checks in its configured `sbx` sandbox |
+| Native Dagger turns. Stock Dagger v1.0.0-beta.31 exposes built-ins, including `DangEval`, even with workspace modules disabled. Its external MCP API adds tools but does not disable the built-ins | `agent = "dagger"` is not an Osmia profile. A Claude, Codex or OpenCode mason can run Dagger checks in its configured `sbx` sandbox |
 | Holding a resumed session to the system prompt it began with. The pinned `agent.Request` takes `SystemPrompt` and `ResumeID` as two independent fields, and a run returns only the session's ID: agentcore records no system prompt with a session, and neither refuses nor replaces one that differs from the session's own. A backend that treats a changed system prompt as a different conversation (Claude Fable 5.2 rejects it) is therefore protected only by what Osmia sends | The thread runner records the exact system prompt on each turn attempt (`TurnAttempt.SystemPrompt`) and sends it again whenever that attempt's session is resumed; a session with no recorded prompt is replayed ([internal/thread](../internal/thread)) |
+
+### Native Dagger review boundary
+
+A brokered Dagger reviewer uses an empty workspace. Its checkout stays in
+Osmia's read-only file view; `file_read` and `verdict` go through the same
+role-scoped MCP host as other reviewers. The server requires the turn's
+bearer and owns the authorization. A verdict records a service decision; it
+does not grant writes to the checkout.
+
+Factory configuration requires a pinned agentcore with broker support, a
+restricted Dagger host policy, and a dedicated engine whose network cannot
+reach unrelated factory services. Profile verification must cover OpenAI
+Codex OAuth under that policy and a reviewer journey through Osmia's verdict
+handler. A recorded model can exercise the tool boundary without verifying
+provider authentication.
 
 ## Clients
 
