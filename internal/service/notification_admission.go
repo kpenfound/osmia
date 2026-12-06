@@ -109,7 +109,15 @@ func (s *Service) notificationSource(ctx context.Context, repo *trace.Repository
 			current = tr
 		}
 	}
-	if current.ID != source.ID {
+	occurrence := source.ID
+	if openDiscovery(source) {
+		if occurrence, err = discoveryOccurrence(repo, stream, transitions, source); err != nil {
+			return unknown(err)
+		}
+	} else if current.ID != source.ID {
+		occurrence = ""
+	}
+	if occurrence == "" {
 		return admission.Task{}, notificationObservation(admission.Obsolete, "notification occurrence has been superseded")
 	}
 	if decision, observed, handled := s.notificationDecision(ctx, repo, stream, source, feature.Value); handled {
@@ -192,8 +200,8 @@ func (s *Service) notificationSource(ctx context.Context, repo *trace.Repository
 			return admission.Task{}, notificationObservation(admission.Obsolete, "contest is already ruled on or reserved for the owner")
 		}
 		return notificationReason(repo, stream, entry, source, "resolve contested unit "+source.Unit, decisionEvidence(repo, stream, contest.ID, contest.Revision))
-	case strings.HasPrefix(source.Subject, "discovery-") && source.To == "open":
-		return notificationReason(repo, stream, entry, source, "assign necessary discovered work")
+	case openDiscovery(source):
+		return notificationOccurrence(repo, stream, entry, source, occurrence, discoveryDecision)
 	case source.Subject == "memory-watch" || source.Subject == intake.FactoryPolicySubject || source.Subject == trace.FeatureSubject ||
 		strings.HasPrefix(source.Subject, "unit-") || strings.HasPrefix(source.Subject, "amendment_") ||
 		source.Subject == "base-wait" || source.Subject == "edge-wait" || source.Subject == trace.OperationNoticeSubject:
@@ -204,7 +212,11 @@ func (s *Service) notificationSource(ctx context.Context, repo *trace.Repository
 }
 
 func notificationReason(repo *trace.Repository, stream config.WorkstreamID, entry trace.OutboxEntry, source trace.Transition, decision string, proof ...admission.Evidence) (admission.Task, admission.Assessment) {
-	evidence := append([]admission.Evidence{{Ref: source.Subject, Version: source.ID}}, proof...)
+	return notificationOccurrence(repo, stream, entry, source, source.ID, decision, proof...)
+}
+
+func notificationOccurrence(repo *trace.Repository, stream config.WorkstreamID, entry trace.OutboxEntry, source trace.Transition, occurrence, decision string, proof ...admission.Evidence) (admission.Task, admission.Assessment) {
+	evidence := append([]admission.Evidence{{Ref: source.Subject, Version: occurrence}}, proof...)
 	task := admission.Task{Family: notificationFamily, Key: source.Subject, Target: admission.Target{Project: string(repo.Project()), Workstream: string(stream), Kind: "notification", ID: source.Subject}, Cause: source.ID + "/" + entry.Event.ID, Decision: decision, Evidence: evidence}
 	return task, admission.Assessment{Disposition: admission.Actionable, Complete: true, Explanation: decision, Evidence: evidence}
 }
