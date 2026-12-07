@@ -302,7 +302,8 @@ func TestDesignSessionProductionEnforcementGrantsOnlyReadOnlyTools(t *testing.T)
 	fixturekit.Must(t, os.WriteFile(filepath.Join(clone, "README.md"), []byte("second repo source\n"), 0600))
 	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "add", "README.md")
 	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "-qm", "base")
-	added, err := c.AddProject(context.Background(), api.ProjectAddRequest{Name: "client", Upstream: "owner/second", Clone: clone})
+	intakefixture.Upstream(t, clone)
+	added, err := c.AddProject(context.Background(), api.ProjectAddRequest{Name: "client", Upstream: "dagger/dagger", Clone: clone})
 	fixturekit.Must(t, err)
 	var second config.ProjectID
 	for _, repo := range added.Project.Repos {

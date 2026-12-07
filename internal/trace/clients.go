@@ -78,6 +78,47 @@ func (r *Repository) ReclaimTurn(ctx context.Context, stream config.WorkstreamID
 	return QueuedTurn{}, ErrClaim
 }
 
+// RelinquishTurn leaves an uncaptured active turn available for interruption
+// recovery after the remote client holding its reclaimed claim is lost. It
+// preserves the claim token, attempts and session directory.
+func (r *Repository) RelinquishTurn(ctx context.Context, stream config.WorkstreamID, agent, turn string) error {
+	r, err := r.scoped(stream)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	log, _, err := r.loadWorkflow(stream)
+	if err != nil {
+		return err
+	}
+	t, ok := log.Threads[agent]
+	if !ok {
+		return os.ErrNotExist
+	}
+	for i, q := range t.Turns {
+		if q.Request.TurnID != turn {
+			continue
+		}
+		if q.Claim == nil || q.Response != nil || t.Active != turn {
+			return ErrClaim
+		}
+		if q.Claim.ServiceSession != r.session {
+			return nil
+		}
+		claim := *q.Claim
+		claim.ServiceSession = EventID(r.session, "relinquished")
+		q.Claim = &claim
+		t.Turns[i] = q
+		log.Threads[agent] = t
+		return r.saveThread(ctx, stream, log)
+	}
+	return ErrClaim
+}
+
 // SessionClient returns the client that holds the thread's saved session: the
 // one that ran the latest turn that ended with a session to resume. A turn
 // recorded without a client ran on the local client. It reports false when the

@@ -322,6 +322,13 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 		}
 	}
 	s := &Service{transfers: filetransport.NewRegistry(transfers), fleet: fleet.NewRegistry(opts.Fleet), options: opts, lock: lock, failures: make(chan error, 1), done: make(chan struct{}), hub: eventstream.New(), logger: logger}
+	s.designSnapshots.directory = filepath.Join(root.String(), "design-snapshots")
+	s.designSnapshots.report = func(err error) {
+		select {
+		case s.failures <- err:
+		default:
+		}
+	}
 	s.telemetry = s.startTelemetry(cfg.Telemetry)
 	s.slots = s.startSlotSpans(cfg)
 	s.spans = newFactorySpans(s.telemetry, ledgerPath(root), s.now, logger)
@@ -600,7 +607,7 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 		s.mu.Lock()
 		s.projects = nil
 		s.mu.Unlock()
-		s.designSnapshots.releaseAll()
+		s.designSnapshots.closeAll()
 		s.slots.Close()
 		s.spans.end()
 		if e := s.telemetry.Close(); e != nil {

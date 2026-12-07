@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -340,10 +341,11 @@ func TestDesignTurnLifecycleReleasesSetupAndExecutionFailures(t *testing.T) {
 	}
 }
 
-func TestDesignQueuedTurnRebuildsContextAfterServiceRestart(t *testing.T) {
+func TestDesignQueuedTurnRetainsSnapshotsAfterServiceRestart(t *testing.T) {
 	t.Parallel()
 	s, c, f, repo := designPreparationFixture(t)
 	q, scope := prepareDesignMessage(t, c, repo)
+	commit := gitIn(t, f.home, f.source, "rev-parse", "HEAD")
 	oldOwner, err := s.designSnapshots.lookup(scope)
 	fixturekit.Must(t, err)
 	c.Close()
@@ -351,7 +353,7 @@ func TestDesignQueuedTurnRebuildsContextAfterServiceRestart(t *testing.T) {
 	if _, err := oldOwner.Resolve(context.Background(), f.project); err == nil {
 		t.Fatal("stopped service retained turn handle")
 	}
-	commit := f.advance(t, "after restart")
+	f.advance(t, "after restart")
 	s, c = start(t, s.options)
 	_ = c
 	repo, err = s.repository(f.project.ID)
@@ -387,7 +389,7 @@ func TestLegacyDesignTurnUsesItsManagerScopeAndReleasesSnapshots(t *testing.T) {
 			fixturekit.Must(t, err)
 			profile, err := s.current().NamedProfile("default")
 			fixturekit.Must(t, err)
-			q, err := repo.EnqueueTurn(ctx, trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "legacy-request", Revision: 1, Project: repo.Project(), Workstream: opened.Design.Workstream, At: s.now(), Actor: intake.OwnerActor, Cause: "owner-message"}, AgentID: trace.Manager, ThreadID: manager.Identity.ThreadID, TurnID: "legacy-turn", Profile: profile, Context: "stale context", Prompt: "inspect"})
+			q, err := repo.EnqueueTurn(ctx, trace.TurnRequest{Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "legacy-request", Revision: 1, Project: repo.Project(), Workstream: opened.Design.Workstream, At: s.now(), Actor: intake.OwnerActor, Cause: "owner-message"}, AgentID: trace.Manager, ThreadID: manager.Identity.ThreadID, TurnID: "legacy-turn", Profile: profile, Context: "stale context", SystemPrompt: "retained legacy system prompt", Prompt: "inspect"})
 			fixturekit.Must(t, err)
 			scope := coreadapter.Scope{Project: string(repo.Project()), Workstream: string(opened.Design.Workstream), Thread: manager.Identity.ThreadID, Turn: q.Request.TurnID, Role: trace.Manager}
 			commit := f.advance(t, "legacy upstream")
@@ -406,6 +408,13 @@ func TestLegacyDesignTurnUsesItsManagerScopeAndReleasesSnapshots(t *testing.T) {
 				fixturekit.Must(t, err)
 				if pin.Commit != commit {
 					t.Errorf("legacy pin %+v", pin)
+				}
+				if p.SystemPrompt != "retained legacy system prompt" || !strings.Contains(p.Context[0], "one commit for this turn") {
+					t.Errorf("legacy prompt or current guidance: %+v", p)
+				}
+				out, err := designReadTool(t, scopedDesignTurns(t, s, repo), p.Scope).Handle(ctx, json.RawMessage(`{"path":"code"}`))
+				if err != nil || !strings.Contains(string(out), commit) || !strings.Contains(string(out), "legacy upstream") {
+					t.Errorf("legacy upstream read: %s %v", out, err)
 				}
 				return coreadapter.SessionResult{Session: coreadapter.BackendSession{Backend: p.Profile.Backend, ID: "design-session"}, FinalResponse: "inspected"}, nil
 			})

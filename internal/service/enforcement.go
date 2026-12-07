@@ -353,7 +353,7 @@ func Enforce(opts Options, e Enforcement) Options {
 			runner.Jev = service.jev
 			runner.Assess = service.assessTurn(r)
 			if service.clients != nil {
-				service.clients.Bind(r.Project(), clientturns.Binding{Repository: r, Runner: runner, Capture: turns.Capture, Rehost: turns.Rehost})
+				service.clients.Bind(r.Project(), clientturns.Binding{Repository: r, Runner: runner, Capture: turns.Capture, Rehost: service.designToolRehost(r, turns)})
 			}
 		}
 		runner.ResumableRoles = resumableRole

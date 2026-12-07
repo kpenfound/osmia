@@ -73,7 +73,7 @@ func TestDesignSnapshotsPinUpstreamAndPreserveCheckout(t *testing.T) {
 	}
 	before := state()
 	want := f.advance(t, "upstream")
-	var registry designSnapshotRegistry
+	registry := designSnapshotRegistry{directory: t.TempDir()}
 	scope := snapshotScope()
 	owner, err := registry.acquire(scope)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestDesignSnapshotsRequireSuccessfulFetch(t *testing.T) {
 		if err := os.Rename(f.upstream, f.upstream+".offline"); err != nil {
 			t.Fatal(err)
 		}
-		var registry designSnapshotRegistry
+		registry := designSnapshotRegistry{directory: t.TempDir()}
 		owner, err := registry.acquire(snapshotScope())
 		if err != nil {
 			t.Fatal(err)
@@ -184,7 +184,7 @@ func TestDesignSnapshotsConcurrentResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", counter+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var registry designSnapshotRegistry
+	registry := designSnapshotRegistry{directory: t.TempDir()}
 	owner, err := registry.acquire(snapshotScope())
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +223,7 @@ func TestDesignSnapshotsConcurrentResolve(t *testing.T) {
 func TestDesignSnapshotsSeparateCompleteTurnScopes(t *testing.T) {
 	t.Parallel()
 	f := newSnapshotFixture(t)
-	var registry designSnapshotRegistry
+	registry := designSnapshotRegistry{directory: t.TempDir()}
 	scope := snapshotScope()
 	owner, err := registry.acquire(scope)
 	if err != nil {

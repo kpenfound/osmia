@@ -870,12 +870,27 @@ func (d *Dispatcher) Sweep() []Expired {
 		}
 		st.mu.Unlock()
 		if expired {
+			if err := d.relinquish(st); err != nil {
+				st.mu.Lock()
+				st.finished = false
+				st.mu.Unlock()
+				ghlog.Logger(context.Background()).Warn("cannot release an expired remote turn's claim", "turn", st.rec.Turn, "error", err.Error())
+				continue
+			}
 			st.end()
 			out = append(out, Expired{Project: config.ProjectID(st.rec.Project), Workstream: config.WorkstreamID(st.rec.Workstream), Agent: st.rec.Agent, Turn: st.rec.Turn})
 		}
 	}
 	slices.SortFunc(out, func(a, b Expired) int { return strings.Compare(a.Turn, b.Turn) })
 	return out
+}
+
+func (d *Dispatcher) relinquish(st *turnState) error {
+	b, ok := d.binding(config.ProjectID(st.rec.Project))
+	if !ok {
+		return fmt.Errorf("project %s is not bound", st.rec.Project)
+	}
+	return b.Repository.RelinquishTurn(context.Background(), config.WorkstreamID(st.rec.Workstream), st.rec.Agent, st.rec.Turn)
 }
 
 func (d *Dispatcher) reattach(ctx context.Context, ident fleet.Identity, turn string) (string, bool) {
@@ -890,6 +905,10 @@ func (d *Dispatcher) reattach(ctx context.Context, ident fleet.Identity, turn st
 	}
 	token := randomToken()
 	if b, ok := d.binding(config.ProjectID(st.rec.Project)); ok && b.Rehost != nil && len(st.rec.Capabilities.Tools) != 0 {
+		if _, err := b.Repository.ReclaimTurn(ctx, config.WorkstreamID(st.rec.Workstream), st.rec.Agent, st.rec.Turn); err != nil {
+			ghlog.Logger(ctx).Warn("cannot reclaim a reattached turn", "turn", turn, "error", err.Error())
+			return "", false
+		}
 		endpoint, lease, err := d.rehost(b, st, ident)
 		if err != nil {
 			ghlog.Logger(ctx).Warn("cannot host a reattached turn's tools again", "turn", turn, "error", err.Error())

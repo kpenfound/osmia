@@ -30,7 +30,7 @@ func TestDesignSnapshotsReleaseDuringFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", gate+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var registry designSnapshotRegistry
+	registry := designSnapshotRegistry{directory: t.TempDir()}
 	owner, err := registry.acquire(snapshotScope())
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +71,13 @@ func TestDesignSnapshotsReleaseDuringFetch(t *testing.T) {
 	}
 	if _, err := registry.lookup(snapshotScope()); err == nil {
 		t.Fatal("released turn found")
+	}
+	restarted := designSnapshotRegistry{directory: registry.directory}
+	if _, err := restarted.restore(context.Background(), snapshotScope()); err == nil {
+		t.Fatal("late fetch restored a retired turn")
+	}
+	if _, err := restarted.acquire(snapshotScope()); err == nil {
+		t.Fatal("late fetch recreated a retired turn")
 	}
 	calls, err := os.ReadFile(filepath.Join(gate, "calls"))
 	if err != nil || string(calls) != "fetch\n" {

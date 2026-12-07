@@ -19,7 +19,9 @@ type DesignSnapshot struct {
 }
 
 // DesignSnapshots resolves projects through the service-owned turn state.
-// Successful resolutions share one fetched commit per project until release.
+// Successful resolutions durably record one fetched commit per project until
+// terminal release. Service restart closes local handles and restores the same
+// pins for running remote turns without another fetch.
 // A released owner rejects all calls, including calls through existing handles.
 type DesignSnapshots interface {
 	Resolve(context.Context, config.Project) (DesignSnapshot, error)
