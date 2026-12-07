@@ -180,7 +180,6 @@ func Enforce(opts Options, e Enforcement) Options {
 			Workspaces:         threadWorkspaces{units: units, drifts: drifts, sessions: sessionWorkspaces{cfg: cfg}},
 			Views:              isolation.Views{Directory: views},
 			PreserveMasonViews: true,
-			DaggerAgent:        cfg.DaggerAgentExecution(),
 			Grants:             map[string]coreadapter.Capabilities{trace.Manager: managerGrant, trace.Designer: designerGrant, masonRole: masonGrant, reviewerRole: reviewerGrant, sessionRole: {WriteFiles: true, Execute: true, Web: true, Tools: []string{"show_image"}}},
 			Offered: func(_ context.Context, scope coreadapter.Scope) []string {
 				if verifyOffered(controls.currentConfig(r, cfg), scope) {
