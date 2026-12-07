@@ -409,16 +409,14 @@ func (k *Kind) liveness(r *store.Reader, s store.Subject) (machine.Liveness, err
 }
 
 type unitContext struct {
-	unit      store.Subject
-	data      UnitData
-	ws        store.Subject
-	wsData    flow.WorkstreamData
-	project   flow.ProjectData
-	spec      string
-	charter   string
-	git       *workspace.Git
-	unitName  string
-	workspace string
+	unit    store.Subject
+	data    UnitData
+	ws      store.Subject
+	wsData  flow.WorkstreamData
+	project flow.ProjectData
+	spec    string
+	charter string
+	git     *workspace.Git
 }
 
 func (k *Kind) context(ctx context.Context, id string) (unitContext, error) {

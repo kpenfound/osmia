@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"sync"
 	"time"
 
 	corejev "github.com/kpenfound/agentcore/jev"
@@ -34,9 +33,7 @@ type Decider struct {
 	Config config.Jev
 	Log    *slog.Logger
 	judge  *corejev.Judge
-
-	mu   sync.Mutex
-	wake chan struct{}
+	wake   chan struct{}
 }
 
 // New returns a decider. Provider, when not nil, answers in place of the

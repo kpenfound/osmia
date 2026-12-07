@@ -83,12 +83,6 @@ func (l *cloneLock) exited() {
 	}
 }
 
-func (l *cloneLock) markRecovery(needed bool) {
-	l.mu.Lock()
-	l.recovery = needed
-	l.mu.Unlock()
-}
-
 // ErrCloneContended is the error of a step that could not take a clone's lock
 // before its context ended.
 var ErrCloneContended = errors.New("clone lock is held by another owner")
