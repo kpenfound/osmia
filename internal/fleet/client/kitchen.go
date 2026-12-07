@@ -164,7 +164,7 @@ func runKitchen(ctx context.Context, o Options) (err error) {
 				if len(out.MissingReceipts) != 0 {
 					c.log.Warn("server is missing retained command receipts; dispatch held")
 				}
-				if execution != nil && out.Reconciled {
+				if execution != nil {
 					execution.cleanup(ctx)
 				}
 				if (out.Reconciled || len(out.Envelopes) != 0) && o.KitchenReceived != nil {

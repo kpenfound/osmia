@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,20 @@ func TestKitchenRetentionOwnerRoutesAndProtectedClientExchange(t *testing.T) {
 	}
 	_, err = c.RetainKitchenOrder(ctx, order.ID, retention.Change{Operation: "permission", Action: "allow-unpublished", Inspection: status.Inspection})
 	fixturekit.Must(t, err)
+	decodeReply[transport.SyncResponse](t, rig.post(t, "kitchen", api.ClientRoute(connected.Lease, "kitchen/sync"), transport.SyncRequest{Reconciled: false}))
+	status, err = run()
+	fixturekit.Must(t, err)
+	if cleaner.removed || status.State != "deferred" || !strings.Contains(status.Reason, "reconciliation is incomplete") {
+		t.Fatalf("unreconciled cleanup received a removal grant: %+v", status)
+	}
+	cleaner.failure = errors.New("clone inspection unavailable")
+	status, err = run()
+	fixturekit.Must(t, err)
+	if cleaner.removed || status.State != "deferred" || !strings.Contains(status.Reason, cleaner.failure.Error()) {
+		t.Fatalf("unreconciled inspection failure was hidden: %+v", status)
+	}
+	cleaner.failure = nil
+	connected = connect()
 	var input recovery.Result
 	cleaner.before = func() {
 		var err error

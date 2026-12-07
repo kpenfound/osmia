@@ -167,6 +167,16 @@ func main() {
 			send(map[string]any{"type": "turn.started"})
 		}
 	}
+	gate := filepath.Join(home, "turn-gate")
+	if _, err := os.Stat(gate); err == nil {
+		must(os.WriteFile(gate+".entered", []byte("entered"), 0600))
+		for {
+			if _, err := os.Stat(gate + ".release"); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	git := func(arguments ...string) string {
 		cmd := exec.Command("git", append([]string{"-C", filepath.Join(dir, "project-1")}, arguments...)...)
 		out, err := cmd.CombinedOutput()
@@ -178,10 +188,19 @@ func main() {
 	}
 	must(os.WriteFile(filepath.Join(dir, "project-1", "filters.txt"), []byte(stage+" "+session+" "+uuid.NewString()+"\n"), 0600))
 	git("add", "filters.txt")
-	git("-c", "user.name=Controlled chef", "-c", "user.email=chef@example.invalid", "commit", "-qm", stage)
+	git("-c", "user.name=Controlled chef", "-c", "user.email=chef@example.invalid", "commit", "--allow-empty", "-qm", stage)
 	pr := pulls.PullRequest{Number: 7, URL: "https://github.com/owner/client/pull/7", State: "open", Draft: true,
 		Head: git("symbolic-ref", "--short", "HEAD"), HeadRepository: "owner/client", HeadCommit: git("rev-parse", "HEAD"), Base: "main"}
-	write(filepath.Join(home, "observed-pr.json"), pr)
+	text := "Recorded startup lessons without a PR."
+	if _, err := os.Stat(filepath.Join(home, "no-pr")); os.IsNotExist(err) {
+		write(filepath.Join(home, "observed-pr.json"), pr)
+		text = "Should the filters stay inline? Draft: " + pr.URL
+		if resume {
+			text = "Kept the filters inline and updated the draft PR. " + pr.URL
+		}
+	} else {
+		must(err)
+	}
 	if control.Mode == "before-ack" || control.Mode == "unknown-exit" {
 		wait(control.Gate)
 		if control.Mode == "unknown-exit" {
@@ -207,10 +226,6 @@ func main() {
 			send(map[string]any{"type": "turn.failed", "error": map[string]any{"message": "usage limit reached", "codex_error_info": "usage_limit_reached"}})
 		}
 		return
-	}
-	text := "Should the filters stay inline? Draft: " + pr.URL
-	if resume {
-		text = "Kept the filters inline and updated the draft PR. " + pr.URL
 	}
 	if backend == "claude" {
 		send(map[string]any{"type": "assistant", "session_id": session, "message": map[string]any{"role": "assistant", "content": []any{map[string]string{"type": "text", "text": text}}}})

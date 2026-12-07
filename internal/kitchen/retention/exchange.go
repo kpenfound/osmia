@@ -45,6 +45,11 @@ func RemoteCleanup(ctx context.Context, client *http.Client, url string, id stat
 	exchange := func(inspection workspace.Inspection, remove func(bool) error) error {
 		called = true
 		reader, writer := io.Pipe()
+		stopCancellation := context.AfterFunc(ctx, func() {
+			reader.CloseWithError(ctx.Err())
+			writer.CloseWithError(ctx.Err())
+		})
+		defer stopCancellation()
 		defer reader.Close()
 		defer writer.Close()
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reader)

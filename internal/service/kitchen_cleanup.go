@@ -77,9 +77,16 @@ func (s *Service) kitchenCleanupHTTP(w http.ResponseWriter, r *http.Request, ide
 		failWith(w, kitchenControlError(err).(*APIError))
 		return
 	}
-	if order.Kitchen != connection.Kitchen || !connection.Reconciled {
-		failWith(w, &APIError{Code: Conflict, Message: "cleanup requires this kitchen's reconciled local state"})
+	if order.Kitchen != connection.Kitchen {
+		failWith(w, &APIError{Code: Conflict, Message: "cleanup requires this order's kitchen"})
 		return
+	}
+	if !connection.Reconciled {
+		reason := "Local reconciliation is incomplete; cleanup is deferred until inspection and recovery succeed."
+		if request.Inspection.Reason != "" {
+			reason += " " + request.Inspection.Reason
+		}
+		request.Inspection = &workspace.Inspection{Reason: reason}
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	encoder := json.NewEncoder(w)

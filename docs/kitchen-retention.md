@@ -79,7 +79,9 @@ The connected client admission gateway also implements
 and removing work. A full-duplex exchange at
 `POST /v1/clients/{lease}/kitchen/cleanup` holds the server order acceptance lock
 through removal and its acknowledgement. The connection must belong to the
-order's kitchen and have reconciled local state.
+order's kitchen. Removal requires reconciled local state. An unreconciled client
+can report inspection failures as cleanup deferrals; that exchange cannot grant
+removal, even when an earlier inspection has discard permission.
 
 Inspection occurs before the server lock. A wake or changed PR accepted during
 inspection wins the eligibility recheck. A durable removal intent precedes
@@ -92,10 +94,43 @@ A missing directory without that evidence remains unavailable local state.
 The exchange uses JSON write guards and `100-continue` so rejected requests
 cannot stall while the server drains an unfinished request body. The cleanup
 exchange has a bounded acknowledgement deadline; it does not impose a deadline
-on chef turns.
+on chef turns. Client cancellation closes the streaming request pipe so a
+pending cleanup exchange can release its local lock and disconnect.
 
-Focused Dagger coverage uses accelerated clocks, real local repositories,
-controlled local processes and fake external execution/PR evidence. It verifies
-policy, removal protection, owner routes and the cleanup exchange. It does not
-establish installed-machine CLI compatibility, live-provider behavior or the
-full assembled owner journey.
+## Check the connected cleanup journey
+
+Run the connected retention scenarios through Dagger:
+
+```sh
+dagger check --progress=report --env=race --go-package=internal/kitchenjourney --go-test=TestKitchenResolutionWakeAndProtectedClientCleanup --go-test=TestKitchenNoPRDismissalAndUnavailableDiskFollowUp
+```
+
+The scenarios start the production service and foreground client, prepare an
+approved controlled supplier artifact, and launch ordinary fake external CLIs
+through both production backend adapters. Local repositories and processes
+exercise multiple PR resolutions, final news delivery, the seven-day deadline,
+a wake during Git inspection, reopened/new PRs, unpublished work, inspection
+failure, uncertain process ownership and confirmed client removal. A no-PR
+order stays until dismissal. Follow-ups retain the original project selection
+and link to the removed or lost order. The browser checks local loss against
+the server transcript boundary and retained PR facts.
+
+When cleanup defers, read the named reason under Retention and protected
+cleanup. Repair repository access or inspect the named process in the kitchen
+shell. Request cleanup repair to inspect again. Discard permission applies to
+the inspected contents; it cannot override an unavailable inspection or
+uncertain process ownership. A queued wake keeps the same chef and directory
+until its final turn establishes a new full week.
+
+After confirmed removal, use Create linked new order for further work. For
+irrecoverable local loss, review the remaining Conversation and PR facts before
+creating that linked order on the selected kitchen. It has a new conversation
+and cannot recover unpublished files or missing native sessions.
+
+This automated evidence uses accelerated server time, fake GitHub observations
+and controlled external CLI/supplier programs. It establishes integration
+through owner routes and client cleanup, without establishing installed-machine
+authentication, process-inspection permissions, CLI compatibility, native
+session availability or live-provider behavior. On an intended machine, inspect
+those capabilities through the preparation and repair commands in
+[kitchen operations](kitchens.md) before relying on them.
