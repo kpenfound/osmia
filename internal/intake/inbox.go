@@ -236,7 +236,7 @@ func (s *Controller) ProjectInbox(ctx context.Context, active *Project) ([]Inbox
 	for i := range out.Entries {
 		e := &out.Entries[i]
 		e.Project = active.ID
-		if e.Kind == InboxEscalation {
+		if e.Kind == InboxEscalation || e.Kind == InboxDiscoveryQuestion {
 			e.Answer.Body["project"] = string(active.ID)
 		}
 	}
@@ -588,7 +588,9 @@ func EligibleQuickReply(recommendation string) bool {
 // identity, the ruling is recorded in that workgroup's own trace, which
 // resumes all and only the affected askers in their own repos the next time
 // the shared manager relays it; an ordinary project's own entry is
-// unaffected.
+// unaffected. A project's number that names an owner question about a
+// discovery records the owner's ruling on it with RuleDiscoveryQuestion,
+// which delivers the ruling to the manager.
 func (s *Controller) Answer(ctx context.Context, raw string, req AnswerRequest) (AnswerResponse, *APIError) {
 	number, err := strconv.Atoi(raw)
 	if err != nil || number < 1 || strconv.Itoa(number) != raw {
@@ -596,7 +598,8 @@ func (s *Controller) Answer(ctx context.Context, raw string, req AnswerRequest) 
 	}
 	unknown := &APIError{Code: Validation, Message: fmt.Sprintf("there is no inbox entry %d; list the entries with osmia inbox", number)}
 	var repository *trace.Repository
-	if target, closeTarget, matched, api := s.WorkgroupInboxRepository(ctx, req.Project); matched {
+	target, closeTarget, workgroup, api := s.WorkgroupInboxRepository(ctx, req.Project)
+	if workgroup {
 		if api != nil {
 			return AnswerResponse{}, api
 		}
@@ -616,7 +619,33 @@ func (s *Controller) Answer(ctx context.Context, raw string, req AnswerRequest) 
 	if strings.TrimSpace(req.Text) == "" {
 		return AnswerResponse{}, &APIError{Code: Validation, Message: "text must not be empty"}
 	}
-	return s.RuleInbox(ctx, repository, number, req.Text, unknown)
+	out, ruled := s.RuleInbox(ctx, repository, number, req.Text, unknown)
+	if ruled == unknown && !workgroup {
+		return s.ruleDiscoveryQuestion(ctx, repository, number, req.Text, unknown)
+	}
+	return out, ruled
+}
+
+func (s *Controller) ruleDiscoveryQuestion(ctx context.Context, repository *trace.Repository, number int, text string, unknown *APIError) (AnswerResponse, *APIError) {
+	at := s.Now()
+	q, err := RuleDiscoveryQuestion(ctx, repository, number, text, OwnerActor, at)
+	switch {
+	case errors.Is(err, trace.ErrInboxEntry):
+		return AnswerResponse{}, unknown
+	case errors.Is(err, trace.ErrFeatureState):
+		return AnswerResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("inbox entry %d belongs to abandoned workstream %s and takes no ruling", number, q.Workstream)}
+	case errors.Is(err, trace.ErrRuled):
+		return AnswerResponse{}, &APIError{Code: Conflict, Message: fmt.Sprintf("inbox entry %d is already answered", number)}
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return AnswerResponse{}, &APIError{Code: Unavailable, Message: fmt.Sprintf("the ruling on inbox entry %d was interrupted; refresh the inbox and retry the same answer if it is still open", number)}
+	case err != nil:
+		s.Log().Error("cannot record discovery ruling", "project", repository.Project(), "number", number, "error", err.Error())
+		return AnswerResponse{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot record the ruling on inbox entry %d; check the trace repository", number)}
+	}
+	if !q.RuledAt.IsZero() {
+		at = q.RuledAt
+	}
+	return AnswerResponse{Number: number, Workstream: q.Workstream, Questions: []string{}, Ruling: q.Ruling, At: at, Discovery: q.Discovery}, nil
 }
 
 // WorkgroupInboxRepository resolves req.Project as a cross-repo workgroup's

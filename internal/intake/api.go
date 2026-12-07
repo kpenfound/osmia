@@ -374,6 +374,8 @@ const InboxBase = api.InboxBase
 
 const InboxDiscovery = api.InboxDiscovery
 
+const InboxDiscoveryQuestion = api.InboxDiscoveryQuestion
+
 const InboxProjectCreation = api.InboxProjectCreation
 
 type InboxEntry = api.InboxEntry

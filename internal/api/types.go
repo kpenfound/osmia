@@ -1005,7 +1005,7 @@ type WorkstreamStatus struct {
 	// pull request URL or the recorded upstream commit of an owner-recorded
 	// merge.
 	DeliveryLink string `json:"delivery_link,omitempty"`
-	// Wait names, in plain words, an edge or merge the workstream waits on,
+	// Wait names, in plain words, necessary work, an edge or a merge the workstream waits on,
 	// for example "waiting on owner: repo-a#123 merge". It is "" while
 	// nothing is waited on. A wait is status only: it never creates an
 	// inbox entry or a notification.
@@ -1181,7 +1181,8 @@ type DriftStatus struct {
 	Moved   []string  `json:"moved"`
 }
 
-// StatusView is one status revision as the manager wrote it.
+// StatusView presents the manager status, with current service facts for an
+// idle workstream whose units have merged, or one held by necessary work.
 type StatusView struct {
 	Goal      string    `json:"goal"`
 	Attention string    `json:"attention"`
@@ -1220,6 +1221,10 @@ const (
 	// InboxDiscovery is a discovered piece of work whose disposition Jev
 	// decided but the service could not carry out, so it is the owner's.
 	InboxDiscovery = "discovery"
+	// InboxDiscoveryQuestion is an owner question the manager raised about a
+	// necessary discovery that approved intent cannot settle. It is answered
+	// through POST /v1/inbox/{number} like an escalation, and only by the owner.
+	InboxDiscoveryQuestion = "discovery-question"
 	// InboxProjectCreation reports a project creation that cannot finish
 	// without the owner. Its answer retries the creation; it never adopts or
 	// deletes a repository.
@@ -1281,6 +1286,12 @@ type InboxEntry struct {
 	// Recovery is the exact move a recovery card pins; the answer body carries
 	// the same pin.
 	Recovery *RecoveryMove `json:"recovery,omitempty"`
+	// Discovery, Criterion and Conflict identify a discovery-question entry:
+	// the discovery of Workstream it concerns, the spec criterion the
+	// discovery serves, and why approved intent cannot settle it.
+	Discovery string `json:"discovery,omitempty" description:"The discovery a discovery-question entry concerns, in its workstream."`
+	Criterion string `json:"criterion,omitempty" description:"The spec criterion the discovery of a discovery-question entry serves."`
+	Conflict  string `json:"conflict,omitempty" description:"Why approved intent cannot settle the discovery of a discovery-question entry."`
 }
 
 // InboxJev is Jev's recorded result for an inbox entry. Pick is the option it
@@ -1325,6 +1336,8 @@ type AnswerRequest struct {
 }
 
 // AnswerResponse reports a recorded ruling and the questions it covers.
+// Discovery names the discovery of a discovery-question entry, whose
+// Questions are empty.
 type AnswerResponse struct {
 	Number     int                 `json:"number"`
 	Workstream config.WorkstreamID `json:"workstream"`
@@ -1332,6 +1345,7 @@ type AnswerResponse struct {
 	Questions  []string            `json:"questions"`
 	Ruling     string              `json:"ruling"`
 	At         time.Time           `json:"at"`
+	Discovery  string              `json:"discovery,omitempty" description:"The discovery of a discovery-question entry the ruling answers."`
 }
 
 // SendRequest is an owner message to a workstream's manager.

@@ -127,6 +127,18 @@ func (s *Service) notificationSource(ctx context.Context, repo *trace.Repository
 		return admission.Task{}, observed
 	}
 	switch {
+	case strings.HasPrefix(source.Subject, "owner-question-discovery-"):
+		q, found, err := intake.LatestDiscoveryQuestion(repo, stream, strings.TrimPrefix(source.Subject, "owner-question-"))
+		if err != nil {
+			return unknown(err)
+		}
+		if !found {
+			return unknown(fmt.Errorf("discovery owner question is unavailable"))
+		}
+		if q.State != intake.DiscoveryQuestionRuled {
+			return admission.Task{}, notificationObservation(admission.Obsolete, "discovery question awaits the owner or its ruling is settled")
+		}
+		return notificationReason(repo, stream, entry, source, "carry out owner ruling for discovery "+q.Discovery, decisionEvidence(repo, stream, q.Document.ID, q.Document.Revision))
 	case strings.HasPrefix(source.Subject, "question_"):
 		questions, err := repo.Questions(stream)
 		if err != nil {

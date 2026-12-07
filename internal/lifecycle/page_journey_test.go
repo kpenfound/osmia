@@ -154,7 +154,7 @@ func walkTheRedesignedPage(t *testing.T, v journeyViewport) {
     workspaces: h.querySelector('[data-field=goal]').textContent.includes('workspaces'),
   };
 })()`, &head)
-	if !strings.Contains(head.State, "assembled") || head.ID != string(stream) || head.Cells != "Unit resume: merged,Unit dedupe: merged" || head.Tab != "conversation" || head.Workspaces {
+	if head.State != "PR open" || head.ID != string(stream) || head.Cells != "Unit resume: merged,Unit dedupe: merged" || head.Tab != "conversation" || head.Workspaces {
 		t.Fatalf("the workstream header: %+v", head)
 	}
 
@@ -285,6 +285,7 @@ func walkTheRedesignedPage(t *testing.T, v journeyViewport) {
 	}
 	audit("new menu")
 	p.ClosePopovers()
+	audit("new menu dismissed")
 
 	p.Click("#settings-button")
 	p.Await("Settings", `!document.getElementById('settings-menu').hidden`)

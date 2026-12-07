@@ -149,6 +149,24 @@ review waits because `osmia serve` was started without `GITHUB_TOKEN` shows
 `waiting on owner: final review N waits for a GitHub credential: ...`: nothing
 is pushed or opened until `serve` is restarted with the token.
 
+When all unit cells are merged but necessary discoveries or pending amendments
+hold assembly, the web pane shows `blocked`, the blocking work and a manager
+attention item. The wait remains visible after the manager stops. An idle
+workstream shows its actual next phase, such as assembly or final review, even
+if an earlier manager message says units are running.
+
+If settling a necessary discovery exceeds approved intent, the manager raises
+a necessary work decision in the inbox and Conversation. Its card shows the
+discovery, affected criterion, scope conflict, blocked outcome, options with
+consequences and recommendation. Press **Use recommendation** or choose another
+option to fill your answer, or write your own, then press **Answer** to record
+your ruling. Selecting a recommendation or option alone does not submit it.
+Only your explicit answer settles this owner question.
+The manager receives your ruling and carries out the authorized disposition or
+requests the required amendment. Answering removes the card; assembly still
+waits until every blocking discovery and amendment is settled. The pane and card
+refresh as these changes happen, without a page reload.
+
 A workstream's pull request opens as a draft at assembly with no approval, and
 every later commit of an assembled workstream is pushed to it without one; each
 push is signed as the owner by the service. The owner's decision is **Mark
@@ -389,8 +407,8 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   turn's state (`queued`, `running`, `done` or `failed`), then its text
   indented. It fails like `send`.
 - `inbox` lists every owner decision waiting for you across the workstreams
-  across active projects, oldest first: escalated questions, ratification
-  packets, contested units, amendments presented on the current seal, held drift rebases,
+  across active projects, oldest first: escalated questions, owner questions
+  about necessary discoveries, ratification packets, contested units, amendments presented on the current seal, held drift rebases,
   **Mark ready for review** decisions, **Checks missing** questions, final
   reviews whose pull request checks did not complete, failing publications,
   parked bases, notices held from
@@ -434,7 +452,15 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   Notices are held once the manager's turns delivering them failed five
   times in a row; `send` a message once the cause is fixed, and they follow
   its answer. A loop guard pause, set when a workstream ran
-  `loop.max_sessions` sessions without progress, is answered with `resume`. Decided entries, superseded packet revisions and entries of an
+  `loop.max_sessions` sessions without progress, is answered with `resume`.
+  An owner question about a necessary discovery is raised by the manager when
+  approved intent cannot settle the discovery. It is headed by its inbox
+  number, when it was raised, the member workstream and the discovery, and
+  shows the decision, the criterion the discovery serves, the conflict with
+  approved intent, what is blocked, each option with its consequences and the
+  manager's recommendation. It is answered with `answer`; the manager receives
+  your ruling and carries it out, and the discovery leaves the inbox when you
+  rule. Decided entries, superseded packet revisions and entries of an
   abandoned workstream are left out. Without a project or a trace the inbox is
   empty.
 
@@ -459,7 +485,9 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   change, a presented cancellation and your own objections) are sent to Jev the
   same way and are binding at `jev.owner_threshold` instead; `charter` and
   `delivery` label a decision Jev made "decided by Jev". An option that needs
-  words is sent only when the manager already wrote them.
+  words is sent only when the manager already wrote them. An owner question
+  about a necessary discovery is never sent to Jev: only your ruling answers
+  it.
 - `answer <inbox-number> <ruling>` records your ruling on an inbox entry. The
   ruling is one argument; quote it. The service records it before answering;
   the manager then rephrases it for every asker of the entry, whose
@@ -471,9 +499,12 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   ruling, or belongs to an abandoned workstream, fails with `conflict`
   (exit 5) and records nothing. While several projects are active, inbox
   numbers are counted per project: `answer` finds the project whose open
-  escalation carries the number, and when more than one does it fails with
+  escalation or discovery question carries the number, and when more than one does it fails with
   `validation` (exit 4), listing them; `--project <project-id>` names the
-  project to answer in, with or without `--accept`.
+  project to answer in, with or without `--accept`. A ruling on an owner
+  question about a discovery reports the discovery instead of questions, and
+  the manager receives it as its next event turn to carry out; answering again
+  with the same text records nothing new.
 - `answer <inbox-number> --accept` records the entry's eligible `quick_reply`
   as your ruling through the same path. When the entry has no eligible quick
   reply, or the inbox lists no escalation with that number because it is

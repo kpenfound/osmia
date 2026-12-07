@@ -24,6 +24,16 @@ func (s *Service) notificationDecision(ctx context.Context, repo *trace.Reposito
 	quiet := func(why string) (string, admission.Assessment, bool) {
 		return "", notificationObservation(admission.Obsolete, why), true
 	}
+	if source.Subject == assemblyWaitSubject {
+		blockers, err := s.assemblyBlockers(repo, stream)
+		if err != nil {
+			return unknown(err)
+		}
+		if !blockers.blocked() || blockers.identity() != source.To {
+			return quiet("assembly blockers have resolved or changed")
+		}
+		return "settle necessary work holding assembly: " + blockers.reason(), admission.Assessment{}, true
+	}
 	if source.Subject == intake.KindUnrecognisedSubject {
 		_, _, registered, err := intake.WorkstreamKind(repo, stream)
 		if err != nil {

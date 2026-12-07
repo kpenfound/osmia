@@ -12,7 +12,8 @@ import (
 )
 
 // WorkDiscovery is a revision of discoveries/<id>.json: work found that the
-// plan did not cover, and its disposition.
+// plan did not cover, and its disposition. OwnerRuling is the inbox number of
+// the owner's ruling a disposition carries out, with DecidedBy owner.
 type WorkDiscovery struct {
 	ID            string `json:"id"`
 	Description   string `json:"description"`
@@ -23,6 +24,7 @@ type WorkDiscovery struct {
 	DecidedBy     string `json:"decided_by,omitempty"`
 	Judgment      string `json:"judgment,omitempty"`
 	HandedToOwner string `json:"handed_to_owner,omitempty"`
+	OwnerRuling   int    `json:"owner_ruling,omitempty"`
 }
 
 // ReopenDiscoveries returns the documents and transactions that make every

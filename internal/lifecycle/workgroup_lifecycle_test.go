@@ -153,7 +153,7 @@ func TestDesignProductionSharedLifecycleAfterArchiveCleanupAndRestart(t *testing
 				}
 				for _, q := range qs {
 					id := string(survivor) + ":" + q.Asked.ID
-					if q.State == trace.QuestionOpen && strings.HasPrefix(q.Asked.Question, "direct-") {
+					if q.State == trace.QuestionOpen && strings.HasPrefix(q.Asked.Question, "direct-") && strings.Contains(req.Prompt, q.Asked.Question) {
 						_, err = fixturekit.CallTool(ctx, tools, questions.AnswerTool, map[string]any{"question": id, "text": "Keep the agreed contract.", "citations": []string{"spec#1"}})
 					}
 					if q.State == trace.QuestionOpen && strings.HasPrefix(q.Asked.Question, "escalate-") {
@@ -379,8 +379,7 @@ func TestDesignProductionSharedLifecycleAfterArchiveCleanupAndRestart(t *testing
 						}
 						qs, err := repo.Questions(survivor)
 						fixturekit.Must(t, err)
-						assertSurvivorAnsweredOnce(t, manager, qs, "direct-"+boundary, e)
-						return true
+						return survivorAnsweredOnce(t, manager, qs, "direct-"+boundary, e)
 					}
 					return false
 				})

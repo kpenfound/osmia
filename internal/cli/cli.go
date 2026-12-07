@@ -1253,7 +1253,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		var matches []wire.InboxEntry
 		for _, entry := range list.Entries {
-			if entry.Kind == wire.InboxEscalation && entry.Number == number && (project == "" || entry.Project == project) {
+			if (entry.Kind == wire.InboxEscalation || entry.Kind == wire.InboxDiscoveryQuestion) && entry.Number == number && (project == "" || entry.Project == project) {
 				matches = append(matches, entry)
 			}
 		}
@@ -1286,6 +1286,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if o.json {
 			return output(stdout, stderr, result)
+		}
+		if result.Discovery != "" {
+			fmt.Fprintf(stdout, "Ruling recorded on inbox entry %d (%s, discovery %s)\nThe manager receives it and carries it out.\n", result.Number, result.Workstream, result.Discovery)
+			return 0
 		}
 		fmt.Fprintf(stdout, "Ruling recorded on inbox entry %d (%s, questions %s)\nThe manager relays it to the askers.\n", result.Number, result.Workstream, strings.Join(result.Questions, ", "))
 		return 0
@@ -2234,12 +2238,18 @@ func showInbox(w io.Writer, list wire.InboxResponse) {
 			fmt.Fprintf(w, "\n[contested] %s %s unit %s\n", stamp, stream, e.Unit)
 		case wire.InboxAmendment:
 			fmt.Fprintf(w, "\n[amendment] %s %s amendment %s\n", stamp, stream, e.Amendment)
+		case wire.InboxDiscoveryQuestion:
+			fmt.Fprintf(w, "\n[%d] %s %s discovery %s\n", e.Number, stamp, stream, e.Discovery)
 		default:
 			fmt.Fprintf(w, "\n[%s] %s %s\n", e.Kind, stamp, stream)
 		}
 		block("Question", e.Question)
+		if e.Kind == wire.InboxDiscoveryQuestion {
+			block("Criterion", e.Criterion)
+			block("Conflict", e.Conflict)
+		}
 		block("Blocked", e.Blocked)
-		if e.Kind == wire.InboxEscalation {
+		if e.Kind == wire.InboxEscalation || e.Kind == wire.InboxDiscoveryQuestion {
 			for i, option := range e.Options {
 				block(fmt.Sprintf("Option %d", i+1), option)
 			}
@@ -2309,6 +2319,8 @@ func showInbox(w io.Writer, list wire.InboxResponse) {
 			block("Answer", fmt.Sprintf("osmia send %s \"...\" once the cause is fixed; the held notices follow the manager's answer", stream))
 		case wire.InboxDiscovery:
 			block("Answer", fmt.Sprintf("osmia send %s \"...\" with your decision: assign it to a unit, decline it or keep it as a suggestion; the manager records it", stream))
+		case wire.InboxDiscoveryQuestion:
+			block("Answer", fmt.Sprintf("osmia answer %d \"...\"; only your ruling answers it, and the manager carries it out", e.Number))
 		}
 	}
 }

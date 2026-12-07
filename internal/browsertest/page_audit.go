@@ -107,7 +107,9 @@ const auditScript = `((phone) => {
   // On a phone every control can be pressed on a 44px square: the area that
   // answers a press, pseudo-element included, found by probing outward.
   if (phone) {
-    const controls = scope.querySelectorAll('button, a[href], input:not([type=hidden]):not([type=file]), select, textarea, summary, [role=tab]');
+    const popovers = [...scope.querySelectorAll(':popover-open')];
+    const targetScopes = popovers.length ? popovers : [scope];
+    const controls = targetScopes.flatMap(root => [...root.querySelectorAll('button, a[href], input:not([type=hidden]):not([type=file]), select, textarea, summary, [role=tab]')]);
     for (const raw of controls) {
       if (!visible(raw) || raw.closest('.copy-scratch')) continue;
       if (raw.matches('a') && getComputedStyle(raw).display === 'inline') continue;

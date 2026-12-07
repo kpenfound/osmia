@@ -96,7 +96,7 @@ func TestDesignProductionLifecycleResolverAcrossArchiveCleanup(t *testing.T) {
 			return nil, err
 		}
 		for _, q := range qs {
-			if q.State == trace.QuestionOpen && q.Asked.Question == "survivor-after-resolver-cleanup" {
+			if q.State == trace.QuestionOpen && q.Asked.Question == "survivor-after-resolver-cleanup" && strings.Contains(req.Prompt, q.Asked.Question) {
 				_, err = fixturekit.CallTool(ctx, tools, questions.AnswerTool, map[string]any{"question": string(f.Stream2) + ":" + q.Asked.ID, "text": "Keep the acknowledged offset.", "citations": []string{"spec#1"}})
 				if err != nil {
 					return nil, err
@@ -202,8 +202,7 @@ func TestDesignProductionLifecycleResolverAcrossArchiveCleanup(t *testing.T) {
 			if !e.Acknowledged {
 				return false
 			}
-			assertSurvivorAnsweredOnce(t, manager, qs, "survivor-after-resolver-cleanup", e)
-			return true
+			return survivorAnsweredOnce(t, manager, qs, "survivor-after-resolver-cleanup", e)
 		}
 		return false
 	})

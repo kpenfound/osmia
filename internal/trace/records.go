@@ -372,7 +372,7 @@ func documentPath(p string, stream bool) error {
 	if !stream && (memoryPath(parts) || hearsayPostedPath(parts) || hearsayKeptPath(parts) || p == "charter.md" || p == "kb/entities.json" || p == "kb/sources.json" || p == WorkgroupsPath || p == WorkgroupResolutionsPath || flakePath(parts) || p == ProjectSpecsPath || p == ProjectAmendmentsPath || (len(parts) == 2 && parts[0] == "notices" && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))) || (len(parts) == 2 && (parts[0] == "kb" || parts[0] == "notes") && strings.HasSuffix(parts[1], ".md"))) {
 		return nil
 	}
-	if stream && ((p == "owner/projects.json" || p == "base.json" || p == "base-observation.json" || p == "own-pull-request-outcome.json" || p == "edge-observation.json" || p == "edge-waivers.json" || p == AssumptionsPath) || p == "spec.md" || p == "plan.json" || p == kinds.ClimbSpecPath || p == "seal.json" || (len(parts) == 2 && parts[0] == "handed") || amendmentDraftPath(parts) || amendmentRoundPath(parts) || shedPath(parts) || unitPath(parts) || finalPath(parts) || driftPath(parts) || toolPath(parts) || clientEventPath(parts) || judgmentPath(parts) || routePath(parts) || recoveryPath(parts) || sealingPath(parts) || charterProposalPath(parts) || adaptiveDocumentPath(parts) || sessionEntryPath(parts) || sessionCheckPath(parts) || workstreamMovePath(parts) || climbAttemptPath(parts) || climbRecordPath(parts)) {
+	if stream && ((p == "assembly/wait.json" || p == "owner/projects.json" || p == "base.json" || p == "base-observation.json" || p == "own-pull-request-outcome.json" || p == "edge-observation.json" || p == "edge-waivers.json" || p == AssumptionsPath) || p == "spec.md" || p == "plan.json" || p == kinds.ClimbSpecPath || p == "seal.json" || (len(parts) == 2 && parts[0] == "handed") || amendmentDraftPath(parts) || amendmentRoundPath(parts) || shedPath(parts) || unitPath(parts) || finalPath(parts) || driftPath(parts) || toolPath(parts) || clientEventPath(parts) || judgmentPath(parts) || routePath(parts) || recoveryPath(parts) || sealingPath(parts) || charterProposalPath(parts) || adaptiveDocumentPath(parts) || sessionEntryPath(parts) || sessionCheckPath(parts) || workstreamMovePath(parts) || climbAttemptPath(parts) || climbRecordPath(parts)) {
 		return nil
 	}
 	return fmt.Errorf("unsupported document path %q", p)
@@ -590,5 +590,5 @@ func sealingPath(parts []string) bool {
 }
 
 func adaptiveDocumentPath(parts []string) bool {
-	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups" || parts[0] == "admissions") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
+	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "owner-questions" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups" || parts[0] == "admissions") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
 }
