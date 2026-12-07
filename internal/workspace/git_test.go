@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1345,5 +1346,79 @@ func TestIntegratedComparesContentNotHistory(t *testing.T) {
 			conflicting := f.commitFiles(t, feature, base, map[string]string{"parent.go": "three\n", "other.go": "other\n"})
 			check(conflicting, false)
 		})
+	}
+}
+
+func TestFetchCapturesItsOwnCommitWhileAnotherFetchMovesTheRef(t *testing.T) {
+	f := newFixture(t)
+	first := f.advance(t, "first")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := t.TempDir()
+	ready := filepath.Join(gate, "ready")
+	resume := filepath.Join(gate, "resume")
+	for _, path := range []string{ready, resume} {
+		if err := syscall.Mkfifo(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\ncase \" $* \" in\n*' rev-parse --verify '*)\n if mkdir '" + gate + "/claimed' 2>/dev/null; then\n echo ready > '" + ready + "'\n read resume < '" + resume + "'\n fi\n;;\nesac\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(gate, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", gate+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	type result struct {
+		commit string
+		err    error
+	}
+	fetched := make(chan result, 1)
+	go func() { commit, err := f.provider.Fetch(ctx, "upstream", "main"); fetched <- result{commit, err} }()
+	opened := make(chan error, 1)
+	go func() {
+		file, err := os.Open(ready)
+		if err == nil {
+			var buf [16]byte
+			_, err = file.Read(buf[:])
+			file.Close()
+		}
+		opened <- err
+	}()
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("fetch did not reach capture boundary")
+	}
+	second := f.advance(t, "second")
+	if got, err := (&Git{Clone: f.clone}).Fetch(ctx, "upstream", "main"); err != nil || got != second {
+		t.Fatalf("second fetch %s: %v", got, err)
+	}
+	file, err := os.OpenFile(resume, os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("resume\n"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	select {
+	case got := <-fetched:
+		if got.err != nil || got.commit != first {
+			t.Fatalf("first fetch %s: %v; want %s", got.commit, got.err, first)
+		}
+	case <-ctx.Done():
+		t.Fatal("first fetch did not finish")
+	}
+	if got := git(t, "-C", f.clone, "rev-parse", "refs/remotes/upstream/main"); got != second {
+		t.Fatalf("tracking ref %s, want %s", got, second)
+	}
+	if refs := git(t, "-C", f.clone, "for-each-ref", "--format=%(refname)", "refs/osmia/fetch/"); refs != "" {
+		t.Fatalf("temporary refs retained: %s", refs)
 	}
 }
