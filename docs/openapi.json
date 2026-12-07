@@ -3278,6 +3278,46 @@
         }
       }
     },
+    "/v1/kitchens/orders/{id}/attention": {
+      "get": {
+        "summary": "Read unread responses and durable alert history independently of delivery and Activity",
+        "operationId": "getKitchensOrdersByIdAttention",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/orders/{id}/controls": {
       "get": {
         "summary": "Read order interruption, optional cap, retry eligibility, spend provenance and requested versus confirmed stops",
@@ -3503,6 +3543,55 @@
         }
       }
     },
+    "/v1/kitchens/orders/{id}/mute": {
+      "put": {
+        "summary": "Mute future order alerts without acknowledging or removing conversation and repair history",
+        "operationId": "putKitchensOrdersByIdMute",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionMute"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/orders/{id}/pulls": {
       "get": {
         "summary": "Read PR identity, association provenance, uncertainty, current head evidence and resolution facts",
@@ -3672,6 +3761,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GithubView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/read": {
+      "post": {
+        "summary": "Acknowledge only named chef responses and observed turn ends; older unread gaps remain",
+        "operationId": "postKitchensOrdersByIdRead",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionView"
                 }
               }
             }
@@ -3982,6 +4120,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ControlKitchenStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/{id}/subscriptions": {
+      "get": {
+        "summary": "Read optional kitchen webhook and PR event subscriptions, both off by default",
+        "operationId": "getKitchensByIdSubscriptions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionSubscription"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Select future webhook and PR alerts without replaying history through the existing configured channel",
+        "operationId": "putKitchensByIdSubscriptions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionSubscription"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionSubscription"
                 }
               }
             }
@@ -6672,6 +6897,141 @@
           },
           "workstream": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AttentionEvent": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_app": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "turn-ended",
+              "operational-block",
+              "pr-event"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sequence": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "webhook": {
+            "enum": [
+              "skipped",
+              "pending",
+              "attempted",
+              "sent",
+              "failed",
+              "suppressed"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AttentionMute": {
+        "properties": {
+          "muted": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AttentionRead": {
+        "properties": {
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AttentionResponse": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "conversation": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "sequence": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AttentionSubscription": {
+        "properties": {
+          "pr_events": {
+            "type": "boolean"
+          },
+          "webhook": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AttentionView": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "order": {
+            "type": "string"
+          },
+          "read_through": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "responses": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": "integer"
           }
         },
         "type": "object"

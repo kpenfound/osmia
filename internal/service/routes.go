@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/kitchen/attention"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
 	kgithub "github.com/kpenfound/osmia/internal/kitchen/github"
 	"github.com/kpenfound/osmia/internal/kitchen/recovery"
@@ -37,6 +38,11 @@ type Route struct {
 // Routes lists every endpoint Service.handle serves under api.Prefix.
 var Routes = []Route{
 
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/attention", Summary: "Read unread responses and durable alert history independently of delivery and Activity", Response: attention.View{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/read", Summary: "Acknowledge only named chef responses and observed turn ends; older unread gaps remain", Request: attention.Read{}, Response: attention.View{}},
+	{Method: http.MethodPut, Path: api.Prefix + "/kitchens/orders/{id}/mute", Summary: "Mute future order alerts without acknowledging or removing conversation and repair history", Request: attention.Mute{}, Response: attention.View{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/{id}/subscriptions", Summary: "Read optional kitchen webhook and PR event subscriptions, both off by default", Response: attention.Subscription{}},
+	{Method: http.MethodPut, Path: api.Prefix + "/kitchens/{id}/subscriptions", Summary: "Select future webhook and PR alerts without replaying history through the existing configured channel", Request: attention.Subscription{}, Response: attention.Subscription{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/retention", Summary: "Read final-turn retention timing, protected cleanup permission, repair and local loss limits", Response: retention.Status{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/retention", Summary: "Dismiss a no-PR order, request cleanup repair or explicitly permit discard of inspected unpublished work", Request: retention.Change{}, Response: retention.Status{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/follow-up", Summary: "Explicitly create a linked new order after removal or irrecoverable local loss; unpublished work and native sessions cannot be recovered", Request: retention.FollowUp{}, Response: state.Order{}},

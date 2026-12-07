@@ -434,10 +434,17 @@ func (c *Controller) Admit(ctx context.Context, req AdmissionRequest, conditions
 
 // Complete retains uncertainty unless the backend proves no start or accepted submission.
 func (c *Controller) Complete(ctx context.Context, outcome Outcome) error {
+	_, err := c.CompleteResult(ctx, outcome)
+	return err
+}
+
+// CompleteResult returns the applied reservation, or nil when the outcome is ignored.
+func (c *Controller) CompleteResult(ctx context.Context, outcome Outcome) (*Reservation, error) {
 	if outcome.Evidence == "" || (outcome.Acceptance != string(kruntime.Accepted) && outcome.Acceptance != string(kruntime.NotStarted) && outcome.Acceptance != string(kruntime.Unknown)) {
-		return fmt.Errorf("%w: submission evidence required", ErrValidation)
+		return nil, fmt.Errorf("%w: submission evidence required", ErrValidation)
 	}
-	return c.update(ctx, func(r *record) error {
+	var out *Reservation
+	err := c.update(ctx, func(r *record) error {
 		o := orderState(r, outcome.Order)
 		if o.Released[outcome.Invocation] != "" {
 			return nil
@@ -479,21 +486,31 @@ func (c *Controller) Complete(ctx context.Context, outcome Outcome) error {
 				}
 			}
 		}
+		result := *a
+		out = &result
 		return nil
 	})
+	return out, err
 }
 
 // Reconcile applies externally proven state to the specified invocation only.
 // Stop confirmation alone never resolves uncertain submission or side effects.
 func (c *Controller) Reconcile(ctx context.Context, proof Reconciliation) error {
+	_, err := c.ReconcileResult(ctx, proof)
+	return err
+}
+
+// ReconcileResult returns the applied reservation, or nil when the proof is ignored.
+func (c *Controller) ReconcileResult(ctx context.Context, proof Reconciliation) (*Reservation, error) {
 	if proof.Invocation == "" || proof.Evidence == "" || (proof.Status != "active" && proof.Status != "quiet" && proof.Status != "uncertain") ||
 		(proof.Acceptance != string(kruntime.Accepted) && proof.Acceptance != string(kruntime.NotStarted) && proof.Acceptance != string(kruntime.Unknown)) {
-		return fmt.Errorf("%w: reconciliation requires invocation, status and submission evidence", ErrValidation)
+		return nil, fmt.Errorf("%w: reconciliation requires invocation, status and submission evidence", ErrValidation)
 	}
 	if _, err := c.store.Order(ctx, proof.Order); err != nil {
-		return err
+		return nil, err
 	}
-	return c.update(ctx, func(r *record) error {
+	var out *Reservation
+	err := c.update(ctx, func(r *record) error {
 		o := orderState(r, proof.Order)
 		if o.Released[proof.Invocation] != "" {
 			return nil
@@ -536,8 +553,11 @@ func (c *Controller) Reconcile(ctx context.Context, proof Reconciliation) error 
 		if proof.Acceptance == string(kruntime.Unknown) && !ownerResend {
 			o.Reservation.Status = "uncertain"
 		}
+		result := *o.Reservation
+		out = &result
 		return nil
 	})
+	return out, err
 }
 
 // SetRetryEligibility persists the provider-rest controller's hold and due time.

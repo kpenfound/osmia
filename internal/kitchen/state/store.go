@@ -558,3 +558,13 @@ func (s *Store) Costs(ctx context.Context) ([]Entry, error) {
 	}
 	return out, rows.Err()
 }
+
+// Kitchens lists durable registrations independently of current connections.
+func (s *Store) Kitchens(ctx context.Context) ([]Kitchen, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT body FROM kitchens ORDER BY rowid")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return readRows[Kitchen](rows)
+}

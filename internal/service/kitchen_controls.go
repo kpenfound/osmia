@@ -189,6 +189,7 @@ func kitchenSpend(spend control.Spend) (spendTotal, error) {
 }
 
 func (s *Service) kitchenAdmissionHTTP(w http.ResponseWriter, r *http.Request, ident fleet.Identity, session, route string) {
+	defer s.hub.Publish(Event{Kind: EventRuntime})
 	connection, err := s.kitchenTransport.AuthorizeSession(r.Context(), ident.ID, session)
 	if err != nil {
 		answerWith(w, 200)(control.Admission{}, kitchenControlError(err))
@@ -204,7 +205,11 @@ func (s *Service) kitchenAdmissionHTTP(w http.ResponseWriter, r *http.Request, i
 			err = state.ErrConflict
 		}
 		if err == nil {
-			err = s.kitchenControls.Reconcile(r.Context(), req)
+			var result *control.Reservation
+			result, err = s.kitchenControls.ReconcileResult(r.Context(), req)
+			if err == nil {
+				s.reportKitchenExecution(r.Context(), req.Order, result)
+			}
 		}
 		answerWith(w, 200)(api.MutationResponse{}, kitchenControlError(err))
 		return
@@ -219,7 +224,11 @@ func (s *Service) kitchenAdmissionHTTP(w http.ResponseWriter, r *http.Request, i
 			err = state.ErrConflict
 		}
 		if err == nil {
-			err = s.kitchenControls.Complete(r.Context(), req)
+			var result *control.Reservation
+			result, err = s.kitchenControls.CompleteResult(r.Context(), req)
+			if err == nil {
+				s.reportKitchenExecution(r.Context(), req.Order, result)
+			}
 		}
 		answerWith(w, 200)(api.MutationResponse{}, kitchenControlError(err))
 		return
@@ -253,5 +262,17 @@ func (s *Service) kitchenAdmissionHTTP(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	out, err := s.kitchenControls.Admit(r.Context(), req, control.Conditions{Online: true, Reconciled: reconciled, Pause: s.sharedKitchenPause(), BudgetExhausted: total.Reached(budget.LimitUSD)})
+	if err == nil {
+		reason := ""
+		if !req.Readiness.Authenticated {
+			reason = "Login repair required"
+		}
+		s.reportKitchenBlock(r.Context(), req.Order, "login", reason)
+		reason = ""
+		if !req.Readiness.Prepared {
+			reason = "Preparation incomplete; repair authentication or skills synchronization before launch."
+		}
+		s.reportKitchenBlock(r.Context(), req.Order, "preparation", reason)
+	}
 	answerWith(w, 200)(out, kitchenControlError(err))
 }

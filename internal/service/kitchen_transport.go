@@ -72,6 +72,7 @@ func (s *Service) connectKitchen(w http.ResponseWriter, r *http.Request, ident f
 }
 
 func (s *Service) syncKitchen(w http.ResponseWriter, r *http.Request, ident fleet.Identity, session string) {
+	defer s.hub.Publish(Event{Kind: EventRuntime})
 	var req transport.SyncRequest
 	if !decodeLimit(w, r, &req, resultLimit) {
 		return

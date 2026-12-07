@@ -121,6 +121,7 @@ func (n *notifier) run(ctx context.Context) {
 }
 
 func (n *notifier) pass(ctx context.Context) time.Time {
+	n.kitchenPass(ctx)
 	cfg := n.s.current()
 	path, err := cfg.Root.Notifications()
 	if err != nil {
