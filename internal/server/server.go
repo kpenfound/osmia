@@ -182,6 +182,18 @@ func (s *Server) rebuild(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if b.Subjects == nil {
+		b.Subjects = []store.Subject{}
+	}
+	if b.Decisions == nil {
+		b.Decisions = []store.Decision{}
+	}
+	if b.Turns == nil {
+		b.Turns = []store.Turn{}
+	}
+	if b.Operations == nil {
+		b.Operations = []store.Operation{}
+	}
 	s.board.Store(b)
 	s.events.publish()
 	return nil

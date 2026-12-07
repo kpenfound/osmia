@@ -114,3 +114,28 @@ func TestReadsAnswerWhileAWriterIsBlockedAndHistoryIsLarge(t *testing.T) {
 		t.Fatalf("one page of a 60000-row history took %s and held %d rows", took, strings.Count(page, `"seq"`))
 	}
 }
+
+func TestThePageIsServedBesideTheAPIAndAnEmptyBoardIsStillLists(t *testing.T) {
+	f := newFactory(t, nil)
+	resp, err := http.Get(f.url + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("GET / = %d with policy %q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"))
+	}
+	for _, path := range []string{"/app.js", "/style.css", "/fonts/InstrumentSans-Variable.woff2"} {
+		asset, err := http.Get(f.url + path)
+		if err != nil || asset.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %v %v", path, asset, err)
+		}
+		asset.Body.Close()
+	}
+	board := string(f.request(http.MethodGet, "/board", nil, http.StatusOK))
+	for _, list := range []string{`"decisions":[]`, `"turns":[]`, `"operations":[]`} {
+		if !strings.Contains(board, list) {
+			t.Fatalf("the board of a factory with no work holds no %s: %s", list, board)
+		}
+	}
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Osmia</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preload" href="/fonts/InstrumentSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body data-connection="connecting">
+<header class="bar">
+  <h1>Osmia</h1>
+  <span id="connection" role="status"><span class="dot" aria-hidden="true"></span><span id="connection-label">Connecting…</span></span>
+  <div class="tools">
+    <button type="button" id="pause-button" class="quiet" aria-pressed="false">Pause</button>
+  </div>
+</header>
+<div class="shell">
+  <nav id="sidebar" aria-label="Work">
+    <button type="button" class="row" data-open="home"><span class="glyph" aria-hidden="true">◆</span><span class="title">Needs you</span><span id="needs-count" class="count" hidden></span></button>
+    <h2>Workgroups</h2>
+    <div id="workgroups"></div>
+    <h2>Design sessions</h2>
+    <div id="designs"></div>
+    <button type="button" class="row quiet" data-open="new"><span class="glyph" aria-hidden="true">+</span><span class="title">New work</span><span></span></button>
+    <button type="button" class="row quiet" data-open="projects"><span class="glyph" aria-hidden="true">▣</span><span class="title">Projects</span><span></span></button>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<dialog id="confirm">
+  <form method="dialog" class="form">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-consequence" class="hint"></p>
+    <div class="form-actions">
+      <button value="cancel" class="quiet">Cancel</button>
+      <button value="confirm" id="confirm-action" class="danger"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

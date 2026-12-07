@@ -21,7 +21,7 @@ This file holds the rules for changing this repository. Each rule says why it ex
 
 ## Web page design
 
-The web page lives in `internal/_port/web` until it is rebuilt on the new API. When you change or review it, read these guides first. They are repository files, and the first two are vendored.
+When you change or review `internal/web`, read these guides first. They are repository files, and the first two are vendored.
 
 - Build with [.agents/skills/frontend-design/SKILL.md](.agents/skills/frontend-design/SKILL.md): plan, check the plan for generic defaults, build, then critique. It keeps the page from settling on a generic design.
 - Review with [.agents/skills/web-design-guidelines/SKILL.md](.agents/skills/web-design-guidelines/SKILL.md): the interface checklist and its output format, so every review reads the same.

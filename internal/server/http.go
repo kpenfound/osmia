@@ -14,6 +14,7 @@ import (
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/web"
 )
 
 // Prefix is the path every API route starts with.
@@ -60,6 +61,11 @@ var Routes = []Route{
 // Handler serves the API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !web.Serve(w, r) {
+			http.NotFound(w, r)
+		}
+	})
 	for _, route := range Routes {
 		mux.HandleFunc(route.Method+" "+Prefix+route.Path, func(w http.ResponseWriter, r *http.Request) {
 			if err := route.handle(s, w, r); err != nil {
