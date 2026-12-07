@@ -176,9 +176,9 @@ func AmendmentCommitteePrompt(in RoundInput, standing []shed.Dissent, answers []
 		return p
 	}
 	if in.Round > 1 {
-		return fmt.Sprintf("This is round %d of the shed debate for amendment %s to sealed documents, run because another round was requested. Read request.json and affected.json with the proposed spec.md and plan.json. Apply the charter veto and the fit, size and acceptance advice as in any round, and concede what the architect's earlier answers settled.\n\n%s", in.Round, in.Amendment, p)
+		return fmt.Sprintf("This is round %d of the shed debate for amendment %s to sealed documents, run because another round was requested. Review the requested change in request.json and the proposed spec.md and plan.json for preservation of approved intent. Service-internal affected-scope bookkeeping is not a review obligation. Apply the charter veto and the fit, size and acceptance advice as in any round, and concede what the architect's earlier answers settled.\n\n%s", in.Round, in.Amendment, p)
 	}
-	return fmt.Sprintf("This is the one automatic shed round for amendment %s to sealed documents. Read request.json and affected.json with the proposed spec.md and plan.json. Apply the charter veto and the fit, size and acceptance advice as in any round.\n\n%s", in.Amendment, p)
+	return fmt.Sprintf("This is the one automatic shed round for amendment %s to sealed documents. Review the requested change in request.json and the proposed spec.md and plan.json for preservation of approved intent. Service-internal affected-scope bookkeeping is not a review obligation. Apply the charter veto and the fit, size and acceptance advice as in any round.\n\n%s", in.Amendment, p)
 }
 
 func (a AmendmentDebate) Pass(ctx context.Context) error {
