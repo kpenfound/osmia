@@ -15,7 +15,7 @@ const FactoryPolicyVersion = "adaptive"
 
 // AcceptanceDraftInstructions applies to every architect submission path that
 // drafts acceptance.
-const AcceptanceDraftInstructions = "\n\n## Acceptance and the check gate\nAcceptance states observable behaviours and may name tests the unit adds as evidence. Do not require a whole-suite check pass or run in an acceptance item: the factory runs and selects checks itself, using smart-check selection, so no unit's own work can produce that evidence and the item could not be met. Do not list existing tests to keep passing either: the factory's service-owned check gate catches regressions. A passing service-owned check gate is the evidence that required tests ran and passed.\n"
+const AcceptanceDraftInstructions = "\n\n## Acceptance and the check gate\nAcceptance states observable behaviours and may name tests the unit adds as evidence. Do not make reading a specific file, running a command or named Dagger check, making a tool call, or producing service bookkeeping an acceptance requirement: these are agent procedures, not product outcomes. Do not require a whole-suite check pass or run in an acceptance item: the factory runs and selects checks itself, using smart-check selection, so no unit's own work can produce that evidence and the item could not be met. Do not list existing tests to keep passing either: the factory's service-owned check gate catches regressions. A passing service-owned check gate is the evidence that required tests ran and passed.\n"
 
 // RecordFactoryPolicy commits adoption and its recovery notice together. Repeating
 // reconciliation never loses the notice or creates another one after acknowledgment.
