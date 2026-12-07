@@ -34,11 +34,10 @@ State where a rule applies and stop it there.
 - Narrow an absolute rule to what it protects. "Never approve your own candidate"
   becomes a rule about who approves a candidate and why. "Never commission a
   revision" becomes "do not commission a revision only to widen a footprint".
-- Text about units, plans and unit sizing reaches only a kind that has them. The
-  policy reads `kinds.Kind` flags and documents (`Flags.Units`,
-  `Documents.Planned()`), so a Hill Climb architect or committee turn gets none
-  of it. Add the next kind-specific rule the same way, never by testing a kind's
-  name.
+- Text about units, plans and unit sizing reaches only a kind that has them. A
+  kind supplies its own guidance through `Kind.Guidance`, so another kind's
+  architect turn gets none of the feature kind's. Add the next kind-specific
+  rule the same way, never by testing a kind's name.
 - State a role's rule in that role's text. Do not make every role read it.
 
 ## Name no skill, and keep no general preference
