@@ -40,6 +40,7 @@ func policyKind(repo *trace.Repository, scope coreadapter.Scope) (kindreg.Kind, 
 }
 
 func memoryTurns(turns *isolation.Turns, cfg *config.Config, repo *trace.Repository) *isolation.Turns {
+	turns.DaggerAgent = cfg.DaggerAgentExecution()
 	turns.Context = func(ctx context.Context, scope coreadapter.Scope) (string, error) {
 		kind, err := policyKind(repo, scope)
 		if err != nil {

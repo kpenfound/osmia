@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/redact"
@@ -74,9 +75,10 @@ type Turns struct {
 	// turn's client, which a remote client receives as its starting files. For a
 	// view a remote client builds from a commit it runs on an overlay of only the
 	// files it adds, which the client places over the view it builds.
-	Seed   func(context.Context, coreadapter.Scope, View) error
-	Hosts  coreadapter.MCPHosts
-	Engine coreadapter.Engine
+	Seed        func(context.Context, coreadapter.Scope, View) error
+	Hosts       coreadapter.MCPHosts
+	Engine      coreadapter.Engine
+	DaggerAgent *coreadapter.DaggerAgentSettings
 	// Clients chooses the client each turn runs on. Nil, or a placer that
 	// returns no client, runs the turn on the built-in local client, which runs
 	// sessions with Engine in this process.
@@ -217,6 +219,23 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 		return result, err
 	}
 	capabilities := narrow(grant, selected.Narrow)
+	if input.Profile.Backend == agent.AgentDagger {
+		if input.Scope.Role == "session" {
+			return result, errors.New("only factory roles can use a Dagger agent")
+		}
+		if selected.Execution.DaggerAgent == nil {
+			selected.Execution.DaggerAgent = r.DaggerAgent
+		}
+		if selected.Execution.DaggerAgent == nil {
+			return result, errors.New("no service engine configured for the Dagger agent")
+		}
+		if capabilities.Web {
+			current = append(current, coreadapter.WebUnavailable)
+			capabilities.Web = false
+		}
+	} else {
+		selected.Execution.DaggerAgent = nil
+	}
 	if capabilities.Web {
 		current = append(current, WebGuidance)
 	}
@@ -242,6 +261,9 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 	}
 	placed = client
 	remote := client.Remote()
+	if remote && selected.Execution.DaggerAgent != nil {
+		return result, errors.New("cannot run a Dagger agent on a remote client")
+	}
 	if !remote {
 		cloud, err := coreadapter.DaggerCloudEnvironment(selected.Execution, os.Getenv)
 		if err != nil {
@@ -308,6 +330,15 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 	files, err := client.Files(ctx, turn)
 	if err != nil {
 		return result, err
+	}
+	if reader, ok := files.Skills.(*SkillReader); selected.Execution.DaggerAgent != nil && ok && slices.Contains(capabilities.Tools, "file_read") {
+		roots, err := reader.prepared(ctx)
+		if err != nil {
+			return result, err
+		}
+		for _, root := range roots {
+			input.Prompt = "Read this role skill with file_read: " + filepath.Join(root, "SKILL.md") + "\n" + input.Prompt
+		}
 	}
 	calls := &tally{counts: map[string]int{}}
 	approved, names, err := r.approve(ctx, input.Scope, files, capabilities, calls)

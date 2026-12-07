@@ -651,13 +651,13 @@ landing of a workstream on its base branch are posted to it once
 
 Profiles use lowercase names starting with a letter and containing letters,
 digits, `_` or `-`, at most 64 characters. Each profile requires `agent` (`claude`,
-`codex` or `opencode`) and a nonblank `model`. Model availability is checked by the
+`codex`, `opencode` or `dagger`) and a nonblank `model`. Model availability is checked by the
 provider at execution time, not through network access during loading.
 
 | Profile key | Default | Validation/meaning |
 | --- | --- | --- |
-| `effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max`; provider interpretation remains backend-specific |
-| `fallback` | empty | Another named profile; unknown references and cycles are rejected, including unused profiles |
+| `effort` | `medium` except for Dagger | `low`, `medium`, `high`, `xhigh`, `max`. Omit for Dagger; its provider configuration sets effort. |
+| `fallback` | empty | Another named profile. Omit for Dagger. Unknown references and cycles are rejected, including unused profiles |
 | `timeout` | `45m` | Positive Go duration; explicit empty values are invalid |
 | `max_turns` | `0` | Nonnegative; zero means no turn limit; only Claude supports a nonzero value through the pinned adapter |
 
@@ -738,6 +738,57 @@ All seven roles support this mode with `claude`, `codex` or `opencode` profiles.
 An omitted `image` lets each fallback profile select its agent's default template.
 A custom template must support every agent in that role's fallback chain.
 Reload applies role settings to subsequent turns; an active turn keeps its grants.
+
+### Dagger profiles
+
+Use `agent = "dagger"` for any factory role. Dagger owns the provider login
+and reasoning effort. This example assigns a profile to the reviewer; the
+same profile can be assigned to other roles:
+
+```toml
+[profiles.dagger_agent]
+agent = "dagger"
+model = "openai-codex/gpt-6.2-sol"
+
+[roles.reviewer]
+profile = "dagger_agent"
+sandbox = "none"
+```
+
+Leave out profile effort, fallback, and `budget.per_session`. These turns take
+a local slot and replay Osmia's stored history instead of resuming a Dagger
+session. Exploratory sessions require a profile with a direct worktree and
+cannot use this mode.
+
+Dagger agents use the same managed engine or explicit engine address as the
+factory's checks, from `[dagger]`. Configure OpenAI with `dagger agent` and
+`/setup` as the service user. Set `OSMIA_DAGGER_MCP_IP` to a private IP on the
+service host that the configured engine can reach. Osmia listens there on a
+fresh port for each turn and authenticates the turn's calls with its MCP
+bearer token.
+
+In the service user's Dagger CLI config, allow reads of the empty
+`dagger-agent-workspace` directory under the Osmia root and allow the LLM
+credential provider. Use the absolute path for your Osmia root:
+
+```toml
+[host_policy]
+version = 1
+
+[host_policy.files]
+read = ["/absolute/path/to/osmia/dagger-agent-workspace"]
+
+[host_policy.secrets]
+providers = ["llmconfig"]
+```
+
+Choose a different backend if a role must not execute commands at all. Stock
+Dagger exposes `DangEval` even to read-only roles: a reviewer can run commands
+in its Dagger session, but the candidate checkout is not mounted there.
+Roles read files and role skills through `file_read`. A mason edits its view
+through `file_write` and reports through `done`; Osmia captures those edits
+and runs the candidate checks. This mode does not supply a shell on the
+service's view or a native web grant.
 
 ### Sandbox size
 

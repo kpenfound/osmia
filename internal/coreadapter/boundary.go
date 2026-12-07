@@ -174,6 +174,11 @@ func (e CoreExecutor) Check(ctx context.Context, iso Isolation, settings Executi
 	if err := turnEnvironment(iso.Environment, settings); err != nil {
 		return err
 	}
+	if settings.DaggerAgent != nil {
+		if err := e.checkDaggerAgent(settings); err != nil {
+			return err
+		}
+	}
 	return validateFileTree(iso.Workspace.Directory, settings.RunsDagger())
 }
 
@@ -297,6 +302,10 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	if req.SessionDir == "" {
 		return nil, unsupported("execution request", "session directory is required")
 	}
+	if settings.DaggerAgent != nil {
+		result, err := e.runDaggerAgent(ctx, req, *settings.DaggerAgent)
+		return result, refusal(err)
+	}
 	var skillDirs []string
 	if len(req.Profile.Skills) != 0 {
 		if source, ok := e.Runner.(SkillSource); ok {
@@ -358,7 +367,7 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	session, fallback, err := e.prepare(ctx, engine, full, reduced, settings)
 	if fallback {
 		full = *reduced
-		req.Prompt = webUnavailable + "\n\n" + req.Prompt
+		req.Prompt = WebUnavailable + "\n\n" + req.Prompt
 		session, _, err = e.prepare(ctx, engine, full, nil, settings)
 	}
 	if err != nil {
@@ -385,7 +394,7 @@ func refusal(err error) error {
 	return err
 }
 
-const webUnavailable = "Web search and page fetching are not available on this turn: the execution environment could not keep it to its granted tools with them. Work without them, and cite no URL you did not read."
+const WebUnavailable = "Web search and page fetching are not available on this turn: the execution environment could not keep it to its granted tools with them. Work without them, and cite no URL you did not read."
 
 type attempt struct {
 	iso    Isolation
@@ -535,6 +544,9 @@ func checkPolicy(p agent.Policy, iso Isolation, settings ExecutionSettings, gran
 // and compatible. It reads no transcript and launches nothing. An engine without
 // this capability selects owned-log replay.
 func (e CoreExecutor) CheckResume(ctx context.Context, previous, next Profile, session BackendSession) error {
+	if previous.Backend == agent.AgentDagger || next.Backend == agent.AgentDagger {
+		return unsupported("resume", "Dagger turns replay service-owned history")
+	}
 	checker, ok := e.Runner.(ResumeChecker)
 	if !ok {
 		return unsupported("resume", "execution engine cannot verify saved session compatibility and availability")
