@@ -11,12 +11,14 @@ stored with the factory's state.
 ```toml
 [listen]
 socket = "osmia.sock"      # Unix socket, relative to the root
-web = ""                   # optional loopback host:port for the same API
+web = ""                   # optional loopback host:port for the same API and the page
+tailnet = ""               # optional hostname to join the tailnet as and serve the same on
 
 [capacity]
 turns = 4                  # agent sessions at once, across every project
 checks = 2                 # unit check runs at once
 per_workstream = 3         # sessions one workstream may hold
+# local_slots = 0          # sessions on the service's own machine; unset is up to turns
 
 [budget]
 retries = 3                # times a failed turn or operation runs again
@@ -62,7 +64,15 @@ owner_threshold = 0.9      # the same for the owner's own decisions
 
 [hearsay]
 url = ""
-token_env = ""
+token_env = ""             # the owner's token; required with url
+work_source = ""           # hooks source for the manager's and Jev's decisions
+owner_source = ""          # hooks source for your decisions
+principal = ""             # with agent and agent_token_env, gives planning
+agent = ""                 # roles tools that read memory
+agent_token_env = ""
+
+[telemetry]
+endpoint = ""              # an OTLP/HTTP collector's base URL
 
 [notify]
 webhook = ""
@@ -81,8 +91,9 @@ decision the manager leaves for `stall_after` moves to you
 A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `[roles.<role>]` load on every turn type of the role, and skills under
 `[turns.<type>]` load on that turn type as well. The turn types are `design`,
-`manage`, `draft`, `debate`, `debate-reply`, `implement`, `review-unit` and
-`review-final`.
+`manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
+`debate-revision`, `implement`, `review-unit`, `resolve-conflict`,
+`review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
 
 ## Environment
 
@@ -90,3 +101,19 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 | --- | --- |
 | `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
+
+## Projects
+
+`osmia project add <name> <owner/repo> <clone>` registers a project, with
+`--fork owner/repo` when you deliver through a fork and `--base` for a base
+branch other than `main`. The API's `POST /v1/projects` also takes
+`delivery` (`"jev"` lets a workstream land on the base branch of a project
+without a fork), `flake_fixes` and `hearsay_scope`.
+
+## Clients
+
+Another machine runs sessions for the service with
+`osmia client --server <url> --slots <n>`. It needs `sbx`, the agent
+programs and their logins, and no configuration of its own. The service
+places a new session on whichever machine has a free slot and sends a session
+that resumes a saved one back to the machine that holds it.

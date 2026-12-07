@@ -41,7 +41,7 @@ Everything else in this document exists to keep work moving along that path or t
 
 | Term | Meaning |
 |---|---|
-| project | One repository with its charter, settings and entity map. |
+| project | One repository with its charter and settings. |
 | workgroup | One feature request across one or more projects, with one member workstream per project and one shared manager. A single-project request is a workgroup with one member. |
 | workstream | One project's share of a workgroup: a spec slice, a plan, units, one feature branch and one pull request. |
 | brief | The handoff from a design session, or the handed document. |
@@ -172,7 +172,7 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
-The turn types are: `design`, `manage`, `draft`, `debate`, `debate-reply`, `implement`, `review-unit`, `resolve-conflict`, `review-conflict` and `review-final`. A kind may declare more (section 9).
+The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` and `review-unit`, and Hill Climb adds `climb-evaluator` and `climb-attempt`.
 
 ### 6.2 Skills
 
@@ -194,9 +194,9 @@ Every role's tools are scoped to its turn. The manager has six:
 | `ask` | Open a new decision for the owner. |
 | `revise` | Propose a revision to a plan, a spec or the charter (section 5.2). A charter revision is an owner decision. |
 | `set_status` | Set the one-line status you see for the work, which also titles the pull request. |
-| `read_code` | Read a project's code at a commit, or a unit's candidate. |
+| `read_code` | Read a workstream's feature branch, or a unit's candidate. |
 
-The manager needs no tool to read factory records. Its read-only view holds the documents of every member of its workgroup (briefs, specs, plans, unit reports, verdicts, check results, final reports) and the project's charter and entity map as files, and it reads them with the backend's own file tools.
+The manager needs no tool to read factory records. Its read-only view holds the documents of every member of its workgroup (briefs, specs, plans, unit reports, verdicts, check results, final reports) and the project's charter as files, and it reads them with the backend's own file tools.
 
 Everything else the manager does is one of the six. Ruling on a unit that ran out of send-backs, deciding a plan revision, opening a flake-fix workstream and recommending delivery are each an `answer` to a decision the service opened. Kicking, retrying, reopening or sending work back is a `transition`.
 
@@ -216,7 +216,7 @@ A session receives only its view, its skills, its scoped MCP endpoint and a publ
 
 ### 7.2 Clients
 
-Sessions run on clients. The service's own machine is the built-in local client. Any other machine on the tailnet can run `osmia client`. A client holds a session's files and saved session and nothing else. The service keeps all state, every git write, every check run and every tool handler.
+Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in its own sandbox, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client holds a session's files and saved session and nothing else. The service keeps all state, every git write, every check run and every tool handler.
 
 ### 7.3 Workspaces
 
@@ -226,11 +226,11 @@ The service keeps Git worktrees under the Osmia root: one for the feature branch
 
 One check runner serves every caller.
 
-- **Unit checks** run locally on the service's Dagger engine against the exact candidate. The service selects which checks a change can affect.
+- **Unit checks** run locally on the service's Dagger engine against the exact candidate. With Jev configured, the service asks it which of the project's checks the change can affect and runs those; otherwise it runs them all.
 - **Final checks** are the pull request's Dagger Cloud statuses on the pushed commit.
 - A failed check is rerun once. One that passes its rerun is a flake and counts as a pass.
 
-On a project with `flake_fixes` on, the service records each flake in the project's state and opens a decision for the manager with two options: open a flake-fix workstream or decline with a reason. The service writes the hand-in from the recorded check output. That workstream is an ordinary hand-in: you ratify it and approve its delivery.
+On a project with `flake_fixes` on, the service opens a decision for the workstream's manager with two options: open a flake-fix workstream or decline with a reason. The service writes the hand-in from the recorded check output. That workstream is an ordinary hand-in: you ratify it and approve its delivery.
 
 ### 7.5 Scheduling
 
@@ -269,7 +269,7 @@ Deletion waits on nothing outside the service. A Hearsay post that has not been 
 
 A workgroup is deleted with its last member. A design session is deleted with the workgroup it started, or when you discard it. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
 
-Project state outlives workstreams: the charter, the entity map, the project's settings, its recorded flakes and its Hearsay publish queue.
+Project state outlives workstreams: the charter, the project's settings and its Hearsay publish queue.
 
 ## 9. Kinds
 
@@ -280,7 +280,9 @@ A kind is the code that runs a workstream while it is building. The spine calls 
 - a step function the scheduler calls to advance the building state;
 - a progress summary and a pull request section.
 
-`feature` is the kind this document describes: a spec, a plan and units. `hill-climb` improves one measured number by repeated attempts against an evaluator you approve. Its approvals are decisions (section 4.2) and its attempts are turns of its own turn types.
+`feature` is the kind this document describes: a spec, a plan and units.
+
+`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. A mason builds the evaluator, the service measures the baseline at least twice, and you approve the evaluator before any attempt runs. Each attempt is one mason turn. The service measures it and keeps it only when the number improves by the stated margin, every guardrail holds and no protected path changed; Go alone decides. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
 
 The kind is chosen at hand-in and never changes.
 
@@ -288,10 +290,9 @@ The kind is chosen at hand-in and never changes.
 
 Integrations subscribe to the history stream. The state core does not call them.
 
-- **Hearsay** is optional project memory for decisions. The service publishes a decision when it is made: your rulings, ratified specs, charter revisions, the manager's answers on intent and scope, and accepted final-review findings. Most come from planning. Each post is queued per project with its full content and retried until Hearsay accepts it. The service also adds scoped Hearsay context to a turn's bundle. Reaching a terminal state publishes nothing by default. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter and the entity map.
-- **Telemetry** exports spans to a collector you run.
+- **Hearsay** is optional project memory for decisions. The service publishes a decision when it is made: your rulings, ratified specs, charter revisions, the manager's answers on intent and scope, and accepted final-review findings. Most come from planning. Each post is queued per project with its full content and retried until Hearsay accepts it. The service also adds scoped Hearsay context to a turn's bundle. Reaching a terminal state publishes nothing by default. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter. Planning roles also read Hearsay through memory tools when the configuration names an agent identity.
+- **Telemetry** exports each history row as a span to an OTLP collector you run, one trace per workstream.
 - **Notifications** post each new owner decision to a webhook.
-- **The error reporter** files a scrubbed issue for a service fault.
 
 ## 11. The service
 

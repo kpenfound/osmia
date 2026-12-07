@@ -17,14 +17,15 @@ osmia sandbox build          # build the osmia:latest sandbox template once
 osmia serve                  # run the service
 # In another terminal:
 osmia project add widgets acme/widgets ~/src/widgets
-osmia handin widgets --brief brief.md
+osmia handin widgets --brief brief.md    # or --issue <url>
 osmia status
 osmia inbox
 osmia answer <decision> <option>
 ```
 
 `GITHUB_TOKEN` lets the service push the feature branch and open the pull
-request. Without it nothing is pushed.
+request. Without it nothing is pushed. `osmia doctor` checks what the machine
+needs, and setting `listen.web` or `listen.tailnet` serves the page.
 
 ## How it works
 

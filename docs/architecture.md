@@ -35,14 +35,21 @@ transaction, and their results come back as further transactions.
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
 | [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, and design sessions. It calls a kind through the `Kind` interface. |
 | [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, masons, checks, reviewers and landing. |
+| [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, the evaluator, calibration and measured attempts. |
 | [turns](../internal/turns) | Turn types, their protocol prompts, the one request builder, retries and the `Sessions` boundary to the machine that runs the model. |
 | [sessions](../internal/sessions) | Sessions in a Docker Sandbox through agentcore: grants, the MCP endpoint that serves a turn's tools, and the policy check before a session runs. |
 | [decide](../internal/decide) | The Jev step of a decision. |
+| [fleet](../internal/fleet) | Placement of sessions on the local machine and on connected clients, the client protocol and `osmia client`. |
+| [outbox](../internal/outbox) | Sending queued posts to Hearsay and the notification webhook. |
+| [memory](../internal/memory) | The tools planning roles read Hearsay with. |
+| [telemetry](../internal/telemetry) | Exporting history rows as OpenTelemetry spans. |
+| [web](../internal/web) | The page, a client of the API. |
+| [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
 | [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. |
-| [checks](../internal/checks) | Running `dagger check` on an exported commit and reading a commit's check statuses from GitHub. |
+| [checks](../internal/checks), [checkselect](../internal/checkselect) | Selecting and running a project's Dagger checks on an exported commit, running a Hill Climb evaluator, and reading a commit's check statuses from GitHub. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
-| [pulls](../internal/pulls), [issues](../internal/issues) | The GitHub API. |
+| [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, commit statuses and issue text through the GitHub API. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` sandbox template. |
 
@@ -63,10 +70,10 @@ ends the service copies the files back, snapshots them and records the
 candidate commit. No session holds a version control tool or a delivery
 credential.
 
-## Packages waiting for the store
+## Agentcore gaps
 
-`internal/_port` holds packages that were written against the previous trace
-store and do not build yet: the web page, the full check runner with smart
-selection, clients on other machines, Hearsay, telemetry, the entity map and
-the doctor. Go's tools skip the directory. A package moves back to `internal`
-once it builds against `store` and `core`.
+Capabilities Osmia needs that the pinned agentcore does not provide.
+
+| Capability | Stand-in |
+| --- | --- |
+| Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |

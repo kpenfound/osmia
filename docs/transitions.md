@@ -33,9 +33,10 @@ All moves require that no operation of the workstream is running, except the mov
 | building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for check statuses. Queue `review-final`. |
 | building | assembled | manager | The kind reports nothing left in flight. | As above. |
 | assembled | assembled | manager | | Run the assembled entry again on the current branch. |
+| assembled | assembled | service | A rebase finished. | Run the assembled entry again. |
 | assembled, delivered | building | service | A revision was applied, or a rebase changed the branch. | Hand back to the kind's step function. |
 | assembled, delivered | building | manager | The pull request is open. | As above. |
-| assembled | delivered | owner | `deliver` decision answered for the current final review, pushed commit and text. | Put the approved text on the pull request and mark it ready. |
+| assembled | delivered | owner | The final review read the pushed commit, and no edge of the workstream is waiting. | Put the approved text on the pull request and mark it ready. |
 | delivered | assembled | manager | The pull request is open. | Run the assembled entry again. |
 | building, assembled, delivered | gone | service | The pull request merged or closed, upstream already holds the branch's changes, or the kind ended the work. | Delete (design section 8.4). |
 | `*` | gone | owner | | Cancel turns, release capacity, delete. |
@@ -93,15 +94,17 @@ One per live feature branch at a time. Scheduled by the project's `upstream_reba
 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
-| (none) | rebasing | service | The schedule is due, or the workstream entered assembled. | Start the rebase operation. |
-| (none) | rebasing | manager | | Start the rebase operation. |
+| (none) | rebasing | service | The schedule is due for a building workstream, or publishing found a conflict with upstream. | Start the rebase operation. |
+| (none) | rebasing | owner | | Start the rebase operation. |
+| rebasing | rebasing | manager | | Start the rebase operation again. |
 | rebasing | done | service | The rebase was clean. | |
 | rebasing | conflicted | service | The rebase stopped on conflicts. | Queue a `resolve-conflict` turn. |
 | conflicted | reviewing | service | The resolution is recorded. | Queue a `review-conflict` turn. |
 | reviewing | done | service | The verdict is satisfactory. | Move the branch to the resolved commit. |
 | reviewing | conflicted | service | The verdict has findings. Send-back budget remains. | Queue a `resolve-conflict` turn with the findings. |
 | conflicted, reviewing | conflicted | manager | | Queue a `resolve-conflict` turn with the note. |
-| rebasing, conflicted, reviewing | skipped | manager | | Leave the branch on its current base until the next schedule. |
+| conflicted | conflicted | service | The next commit of the rebase conflicts too. | Queue a `resolve-conflict` turn. |
+| rebasing, conflicted, reviewing | skipped | manager | | Drop the rebase in progress and leave the branch on its current base until the next schedule. |
 
 `done` and `skipped` are terminal.
 
@@ -157,7 +160,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
 | `checks-missing` | No check status arrived for the current push. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A cost budget is spent. | Workstream or factory | owner | Raise the budget. Pause. Abandon. |
-| `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Project | manager | Open a flake-fix workstream. Decline with a reason. |
+| `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
 | `no-change-needed` | The architect judges a selected project needs no change. | Workgroup member | owner | Drop the member. Redraft with a note. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
@@ -168,20 +171,23 @@ The kind replaces the unit table with one inner subject, `climb`.
 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
-| (none) | evaluator | service | The workstream entered building. | Build the evaluator as one unit. |
-| evaluator | calibrating | service | The evaluator unit merged. | Run the calibration measurements. |
-| calibrating | awaiting-approval | service | Calibration is within the sealed limits. | Open `climb-approval`. |
-| calibrating | evaluator | manager | | Rework the evaluator with the note. |
-| awaiting-approval | climbing | owner | `climb-approval` answered approve. | Start attempts. |
-| climbing | concluding | service | A stop rule fired. | Promote the best kept attempt, or none. |
-| climbing | concluding | manager | | As above. |
-| concluding | (build complete) | service | The promotion is recorded. | The workstream moves to assembled, or to gone when nothing was kept and the owner declines the evaluator-only pull request. |
+| (none) | evaluator | service | The workstream entered building. | Queue a `climb-evaluator` turn. |
+| evaluator, calibrating, awaiting-approval | evaluator | manager | | Queue a `climb-evaluator` turn with the note. |
+| evaluator | calibrating | service | The evaluator turn ended. | Measure the baseline at least twice. |
+| calibrating | calibrating | manager | | Measure again. |
+| calibrating | awaiting-approval | service | Repeated measurements differ by less than the improvement an attempt must reach. | Open `climb-approval`. |
+| awaiting-approval | climbing | owner | `climb-approval` answered approve. | Queue a `climb-attempt` turn. |
+| climbing | climbing | service | An attempt was measured and no stop rule fired. | Queue the next `climb-attempt` turn. |
+| climbing | climbing | manager | | Queue a `climb-attempt` turn with the note. |
+| climbing | concluded | service | The attempt limit, the target or the plateau was reached. | The workstream moves to assembled. |
+| climbing | concluded | manager | | As above. |
+
+`concluded` is terminal.
 
 | Decision | Opened when | Answerers | Options and effect |
 |---|---|---|---|
 | `climb-approval` | Calibration finished. | owner | Approve: climbing. Rework: evaluator. |
-| `climb-metric` | Calibration found a broken or too-noisy metric. | manager, then owner | Rework the evaluator. Revise the climb spec. Abandon: owner only. |
-| `climb-extend` | A hard stop limit was reached with improvement still arriving. | owner | Extend the limit. Conclude. |
+| `climb-metric` | Repeated measurements differ too much to climb on. | manager, then owner | Any manager move of the climb. |
 
 ## Where today's states go
 
@@ -207,4 +213,6 @@ Every state or holding mechanism in the current factory maps to a row above.
 | Dependency waiver | Edge `dropped`. |
 | Base workstream (`--base`) | An edge inside one project. |
 | Climb `held-broken-metric`, `held-too-noisy` | `climb-metric`. |
+| Entity map and resolved footprints | A unit's footprint is a list of path globs. |
+| Exploratory sessions, previews, the verification lever, the error reporter | Not part of the factory. |
 | Checks choice | `checks-missing`. |
