@@ -255,7 +255,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
 	judge := decide.NewJudge(cfg.Jev, nil)
-	dagger := checks.Dagger{Engine: cfg.Dagger, Judge: judge}
+	dagger := checks.Dagger{Engine: cfg.Dagger, Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sessions.New(root, cfg), Pulls: github,
 		Checks: dagger, Measure: dagger, Judge: judge, Statuses: checks.PullStatuses{Reader: github}, Log: log})
 	if err != nil {

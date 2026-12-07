@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 
 	corejev "github.com/kpenfound/agentcore/jev"
+	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/checkselect"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -27,10 +29,13 @@ import (
 type Dagger struct {
 	Bin    string
 	Engine config.Dagger
-	// Judge, when set, selects the checks a change can affect, and
-	// Threshold is the probability a check needs to be selected.
-	Judge     *corejev.Judge
-	Threshold float64
+	// Judge, when set, selects the checks a change can affect. Threshold
+	// is the probability a check needs to be selected, and FallbackPicks
+	// how many of the likeliest checks run when none reaches it; zero then
+	// runs every check.
+	Judge         *corejev.Judge
+	Threshold     float64
+	FallbackPicks int
 }
 
 const maxOutput = 4 << 20
@@ -61,38 +66,101 @@ func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Write
 	return 0, err
 }
 
-// selectChecks asks Jev which of the project's checks the diff can affect.
-// It returns the links to run and a sentence that says what was selected. No
-// links means every check: without Jev, when Jev falls back, when the
-// project's checks cannot be listed and when nothing was selected.
+func (d Dagger) list(ctx context.Context, dir string, all bool, roots ...string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return checkselect.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+		return d.command(ctx, dir, stdout, stderr, args...)
+	})
+}
+
+// prefilter narrows the listed checks in two stages before they are ranked.
+// Breadth asks which top-level collections of checks the change can affect at
+// all. Depth asks, for each collection kept, how finely its checks need to be
+// told apart. A stage that cannot be asked, or whose answer cannot be used,
+// leaves the links as the stage before it left them.
+func (d Dagger) prefilter(ctx context.Context, dir string, links []string, state map[string]any, threshold float64) []string {
+	roots, err := d.list(ctx, dir, false)
+	if err != nil {
+		return links
+	}
+	members := map[string][]string{}
+	for _, root := range roots {
+		if _, seen := members[root]; seen {
+			continue
+		}
+		if members[root], err = d.list(ctx, dir, true, root); err != nil {
+			return links
+		}
+	}
+	plan, err := checkselect.BreadthScoped(roots, links, members)
+	if err != nil || len(plan.Roots) == 0 {
+		return links
+	}
+	breadth := d.Judge.Evaluate(ctx, checkselect.BreadthRequest(state, plan))
+	if breadth.Outcome != corejev.Accepted || breadth.Response == nil {
+		return links
+	}
+	kept, ok := checkselect.ApplyBreadth(*breadth.Response, plan, threshold)
+	if !ok {
+		return links
+	}
+	depthPlan := checkselect.Depth(kept)
+	request := checkselect.DepthRequest(state, depthPlan)
+	result := checkselect.Finest(depthPlan)
+	if len(request.Questions) == 0 {
+		result, _ = checkselect.ApplyDepth(systemone.Response{}, depthPlan)
+		return result.Links
+	}
+	depth := d.Judge.Evaluate(ctx, request)
+	if depth.Outcome == corejev.Accepted && depth.Response != nil {
+		if applied, ok := checkselect.ApplyDepth(*depth.Response, depthPlan); ok {
+			result = applied
+		}
+	}
+	return result.Links
+}
+
+// selectChecks asks Jev which of the project's checks the diff can affect:
+// breadth, then depth, then a ranking of what is left. It returns the links
+// to run and a sentence that says what was selected. No links means every
+// check: without Jev, when the ranking falls back, when the project's checks
+// cannot be listed, when the change or the candidates do not fit a request,
+// and when nothing was selected and no fallback picks are configured.
 func (d Dagger) selectChecks(ctx context.Context, dir, diff string) ([]string, string) {
 	if d.Judge == nil || diff == "" {
 		return nil, ""
 	}
-	links, err := checkselect.List(ctx, true, nil, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
-		return d.command(ctx, dir, stdout, stderr, args...)
-	})
+	links, err := d.list(ctx, dir, true)
 	state, ok := checkselect.State(diff)
 	if err != nil || !ok || len(links) < 2 {
-		return nil, ""
-	}
-	candidates, ok := checkselect.Narrow(links, links, checkselect.MaxQuestions)
-	if !ok {
-		return nil, ""
-	}
-	decision := d.Judge.Evaluate(ctx, checkselect.Request(state, candidates))
-	if decision.Outcome != corejev.Accepted || decision.Response == nil {
 		return nil, ""
 	}
 	threshold := d.Threshold
 	if threshold <= 0 {
 		threshold = 0.5
 	}
-	selected := checkselect.Selected(*decision.Response, candidates, threshold)
-	if len(selected) == 0 || len(selected) == len(candidates) {
+	filtered := d.prefilter(ctx, dir, links, state, threshold)
+	candidates, ok := checkselect.Narrow(filtered, links, checkselect.MaxQuestions)
+	if !ok || len(candidates) == 0 {
 		return nil, ""
 	}
-	return selected, fmt.Sprintf("The service ran the %d of %d checks this change can affect.", checkselect.Covered(selected, links), checkselect.Leaves(links))
+	decision := d.Judge.Evaluate(ctx, checkselect.Request(state, candidates))
+	if decision.Outcome != corejev.Accepted || decision.Response == nil {
+		return nil, ""
+	}
+	selected := checkselect.Selected(*decision.Response, candidates, threshold)
+	if len(selected) == 0 {
+		selected = checkselect.FallbackPicks(*decision.Response, candidates, d.FallbackPicks)
+	}
+	if len(selected) == 0 {
+		return nil, ""
+	}
+	covered, total := checkselect.Covered(selected, links), checkselect.Leaves(links)
+	if covered >= total {
+		return nil, ""
+	}
+	return selected, fmt.Sprintf("The service ran the %d of %d checks this change can affect.", covered, total)
 }
 
 func (d Dagger) runs(ctx context.Context, dir string, links []string) (bool, string, error) {

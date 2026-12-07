@@ -149,6 +149,11 @@ type Jev struct {
 	APIKeyEnv      string  `toml:"api_key_env" json:"api_key_env,omitempty"`
 	Threshold      float64 `toml:"threshold" json:"threshold"`
 	OwnerThreshold float64 `toml:"owner_threshold" json:"owner_threshold"`
+	// CheckThreshold is the probability a check needs to be selected for a
+	// change, and CheckFallbackPicks how many of the likeliest checks run
+	// when none reaches it; zero then runs every check.
+	CheckThreshold     float64 `toml:"check_threshold" json:"check_threshold"`
+	CheckFallbackPicks int     `toml:"check_fallback_picks" json:"check_fallback_picks,omitempty"`
 }
 
 // Hearsay configures the optional decision memory. An empty URL turns it off.
@@ -203,7 +208,7 @@ func Default() *Config {
 		Poll:     Poll{PullRequest: Duration(10 * time.Minute), Upstream: Duration(6 * time.Hour), ChecksGrace: Duration(2 * time.Minute)},
 		Profiles: map[string]Profile{"default": {Agent: "claude"}},
 		Roles:    map[string]Role{},
-		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9},
+		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9, CheckThreshold: 0.5},
 	}
 	for _, role := range Roles {
 		c.Roles[role] = Role{Profile: "default"}
@@ -261,7 +266,7 @@ func (c *Config) validate(path string) error {
 			return fail(name, "must be at least 1")
 		}
 	}
-	for name, value := range map[string]int{"budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds} {
+	for name, value := range map[string]int{"budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds, "jev.check_fallback_picks": c.Jev.CheckFallbackPicks} {
 		if value < 0 {
 			return fail(name, "must not be negative")
 		}
@@ -269,7 +274,7 @@ func (c *Config) validate(path string) error {
 	if c.Budget.PerWorkstreamUSD < 0 {
 		return fail("budget.per_workstream_usd", "must not be negative")
 	}
-	for name, value := range map[string]float64{"jev.threshold": c.Jev.Threshold, "jev.owner_threshold": c.Jev.OwnerThreshold} {
+	for name, value := range map[string]float64{"jev.threshold": c.Jev.Threshold, "jev.owner_threshold": c.Jev.OwnerThreshold, "jev.check_threshold": c.Jev.CheckThreshold} {
 		if value <= 0 || value > 1 {
 			return fail(name, "must be above 0 and at most 1")
 		}

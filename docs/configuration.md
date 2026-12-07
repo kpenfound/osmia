@@ -63,6 +63,8 @@ model = ""
 api_key_env = ""           # unset, or naming an unset variable, turns Jev off
 threshold = 0.9            # confidence a pick needs to decide
 owner_threshold = 0.9      # the same for the owner's own decisions
+check_threshold = 0.5      # probability a check needs to be selected for a change
+check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 runs all
 
 [hearsay]
 url = ""
@@ -92,6 +94,17 @@ checks fail or whose reviewer has findings returns to its mason until
 `send_backs` is spent. Either one then opens a decision for the manager, and a
 decision the manager leaves for `stall_after` moves to you
 ([design](design.md#45-one-stuck-policy)).
+
+## Check selection
+
+With Jev on, the service selects the checks a unit's change can affect in
+three steps: which top-level collections of checks it can affect at all, how
+finely each kept collection's checks need telling apart, and a ranking of the
+checks that remain. Every check runs instead when Jev is off, when the
+project's checks cannot be listed, when the change or the remaining checks do
+not fit one request, when the ranking falls back, and when nothing is
+selected and `check_fallback_picks` is 0. A failed breadth or depth step
+keeps what the step before it left.
 
 ## Capacity limits and fallbacks
 
