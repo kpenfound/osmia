@@ -72,7 +72,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 
 ## Revision
 
-A revision changes a plan, a spec or a charter. It belongs to a workgroup and names the members it affects.
+A revision changes one workstream's plan or spec, or its project's charter.
 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
@@ -159,10 +159,9 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
 | `checks-missing` | No check status arrived for the current push. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
-| `budget` | A cost budget is spent. | Workstream or factory | owner | Raise the budget. Pause. Abandon. |
+| `budget` | A workstream's cost budget is spent. | Workstream | owner | Raise the budget. Pause. Abandon. |
 | `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
-| `no-change-needed` | The architect judges a selected project needs no change. | Workgroup member | owner | Drop the member. Redraft with a note. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
 
 ## Rows a kind adds: `hill-climb`

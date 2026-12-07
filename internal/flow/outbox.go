@@ -52,7 +52,7 @@ func (f *Factory) decided(tx *store.Tx, d store.Decision) {
 		return
 	}
 	switch machine.DecisionKind(d.Kind) {
-	case machine.Question, machine.OwnerQuestion, machine.Ratify, machine.PlanRevision, machine.IntentRevision, machine.Deliver, machine.NoChangeNeeded:
+	case machine.Question, machine.OwnerQuestion, machine.Ratify, machine.PlanRevision, machine.IntentRevision, machine.Deliver:
 	default:
 		return
 	}

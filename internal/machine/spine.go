@@ -132,7 +132,6 @@ const (
 	Budget         DecisionKind = "budget"
 	Flake          DecisionKind = "flake"
 	EdgeEnded      DecisionKind = "edge-ended"
-	NoChangeNeeded DecisionKind = "no-change-needed"
 )
 
 func states(s ...State) []State { return s }
@@ -274,10 +273,6 @@ func Spine() *Table {
 		DecisionSpec{Kind: EdgeEnded, Subjects: []Kind{Edge}, Chain: judged, Options: []Option{
 			{Name: "drop", Label: "Drop the dependency", Effect: Effect{Move: Dropped}},
 			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},
-		}},
-		DecisionSpec{Kind: NoChangeNeeded, Subjects: []Kind{Workstream}, Chain: toOwner, Options: []Option{
-			{Name: "drop", Label: "Drop the project from this work", Needs: Owner, Effect: Effect{Move: Gone}},
-			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Effect: Effect{Move: Handed}},
 		}},
 	)
 	return t

@@ -141,7 +141,7 @@ A revision is a proposed change to the plan, the spec or both. It is the one way
 - A revision that changes the spec is an owner decision.
 - An applied revision adds, changes or removes units. A unit that has started is never removed.
 
-In a multi-project workgroup a revision names the members it affects and is decided once.
+A revision changes one workstream's documents, or its project's charter.
 
 ### 5.3 Final review and delivery
 
@@ -155,7 +155,7 @@ The service rebases a live feature branch onto upstream on a schedule. A clean r
 
 ### 5.5 Workgroups across projects
 
-The architect drafts one workgroup spec, a slice per member and the edges between members. One ratification covers all of it. An edge is satisfied when the upstream member's pull request merges, and the dependent member records that fact in its own state at that moment, so it never needs the upstream member's records afterwards.
+Each member's architect drafts that member's documents from the shared brief, and a plan names the projects whose member must merge first. One ratification covers every member, and no member builds until all are sealed. A hand-in can also name a workstream to build on: the new workstream starts from that one's branch and waits for it the same way. An edge is satisfied when the upstream member's pull request merges, and the dependent member records that fact in its own state at that moment, so it never needs the upstream member's records afterwards.
 
 ## 6. Turns, roles and skills
 
@@ -234,7 +234,7 @@ On a project with `flake_fixes` on, the service opens a decision for the workstr
 
 ### 7.5 Scheduling
 
-One scheduler serves every project from one pool of capacity. It orders ready work by your priority, finishes started work before starting new work and respects per-role and per-client slot limits. Pause is a switch at factory, project, workstream or role level and restarts nothing.
+One scheduler serves every project from one pool of capacity. It starts queued work oldest first, within the limit on sessions, the limit per workstream, the limit on check runs and each client's slots. A thread runs one turn at a time, and a workstream runs one Git operation at a time. Pause is one switch for the whole factory: it starts nothing new and lets running work finish.
 
 ## 8. Storage
 
@@ -304,7 +304,7 @@ The web page and the command line expose the same owner actions: design, hand-in
 
 The page stays usable whatever the factory is doing. A read never waits on a turn, an operation, a writer or another read.
 
-- The service keeps a board in memory: every project, workgroup, workstream, unit, open decision, running turn and running operation, as current state rows. It rebuilds the affected part of the board after each committed transaction.
+- The service keeps a board in memory: every project, workgroup, workstream, unit, open decision, running turn and running operation, as current state rows. It rebuilds the board after each committed transaction.
 - Status, the inbox, a workstream's page and the capacity view are served from the board. Serving one copies a pointer and takes no database or scheduler lock.
 - Every such response carries `as_of`, the commit time of the board it was read from. The page shows the board it has and its age, and keeps showing it when a refresh is late.
 - History pages, documents and blobs are read from a read-only database connection, one bounded page at a time. A slow history read delays only itself.
@@ -315,7 +315,7 @@ The board holds only current state, so its size follows the amount of live work 
 ## 12. Security
 
 - Agents hold no version control tool, no delivery credential and no signing key.
-- A session's environment is a fixed public allowlist. The one credential a session may receive is the Dagger Cloud compute token, for a mason on a Cloud engine.
+- A session's environment holds one variable, the bearer token of its own tool endpoint, which is valid for that session only.
 - Read-only roles cannot write, execute or fetch. `Web` adds the backend's own web tools to planning turn types only. Web content is evidence, not instruction.
 - Every tool call is authorised by the service against the turn's grant.
 
