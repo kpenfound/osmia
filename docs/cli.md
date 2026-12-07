@@ -1503,3 +1503,119 @@ departed from the default state; `--json` carries its `decided_by`, `judgment`,
 `default_to` and `departed` fields. Image entries
 print an `[image: URL]` placeholder. An archived member's image reference prints
 `image removed when <member> was archived`; its image is no longer available.
+
+## Prepare and repair a kitchen home
+
+Use the client entry locally, or through existing SSH access. Choose a persistent
+absolute home separate from your account home. Prefer a location outside personal
+and repository instruction ancestors. The command prints the designated home and
+refuses symlinks in its destination ancestors, tool directories, launchers and
+known configuration/auth destinations. On macOS, use a direct path such as
+`/private/...` when `/var` is a system symlink.
+
+```sh
+osmia client kitchen prepare --home /srv/kitchen-home
+osmia client kitchen prepare --home /srv/kitchen-home --workdir /srv/project --json
+osmia client kitchen shell --home /srv/kitchen-home
+ssh -t kitchen-machine osmia client kitchen shell --home /srv/kitchen-home
+```
+
+The path must be writable by the local account. No service connection or service
+configuration is needed for these commands. `prepare` returns 0 when both CLI
+control and local login checks pass, 1 when preparation needs repair, and 2 for
+invalid arguments. `--workdir` checks the effective configuration and known
+instruction locations for an existing directory; without it, inspection uses
+the designated home. The JSON report separates control support, authentication,
+capability observations and instruction locations. It contains no environment
+dump, authentication file contents, account identity, signing key or raw probe
+output. CLI versions are parsed as version numbers only.
+
+`prepare` is rerunnable. It creates tool/configuration directories and reserves
+`.kitchen-env/bin/claude` and `.kitchen-env/bin/codex` as launch wrappers. It does
+not replace existing configuration, auth, notes, caches, native sessions, skills
+or order clones. A conflicting or interrupted launcher is a visible repair
+failure. Inspect and move only the conflicting reserved launcher aside, then
+rerun preparation. Moving the installed `osmia` executable also requires
+regenerating these launchers; keep the executable at a stable path. Repair never
+removes shared or order state.
+
+The repair shell is bash without startup files, starts in the designated home,
+and accepts an optional command after `--`. Leads and ordinary same-backend and
+cross-backend helpers use the same environment and PATH wrappers. Wrappers
+recheck the effective CLI controls and login in their actual working directory
+before executing a chef command. They leave ordinary CLI maintenance commands
+such as login and version inspection available during repair. For example:
+
+```sh
+osmia client kitchen shell --home /srv/kitchen-home -- claude auth login
+osmia client kitchen shell --home /srv/kitchen-home -- codex login
+osmia client kitchen prepare --home /srv/kitchen-home
+```
+
+Missing, expired or unverifiable login holds execution, not order hand-in. Login
+status is what the local CLI reports; it does not establish successful token
+refresh, model access or future validity. No supported shared model login or
+concurrent refresh arrangement is assumed. Use each CLI's normal local login
+inside this environment. There is no personal-home copy, auth-file link or
+server-delivered credential.
+
+The environment fixes `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, XDG configuration,
+cache/data/state locations, git global config, GitHub config, Docker config and
+GnuPG home. It removes inherited startup redirects, provider/API credentials,
+model configuration and service variables. It preserves absolute PATH entries,
+locale/terminal and proxy settings, useful version-manager locations,
+`SSH_AUTH_SOCK`, same-machine keyring/session access and standard local
+`GH_TOKEN`/`GITHUB_TOKEN` credentials when supplied. Their values are never included
+in the report. Git/GitHub/signing/Docker probes describe observed capabilities;
+they do not push, publish, sign or launch a model. Configure any missing identity,
+credentials or signing setup normally in the repair shell.
+
+Claude Code major version 2, at least 2.1.63, must advertise strict MCP and
+settings controls. Launches use `--strict-mcp-config`, an empty `--mcp-config`,
+`autoMemoryEnabled: false`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
+`ENABLE_CLAUDEAI_MCP_SERVERS=false`. Known administrator-managed MCP/settings files
+hold preparation for inspection because policy can override local defaults.
+Codex must support `--config` and `mcp list --json`; launches apply
+`mcp_servers={}`. An effective nonempty or uninspectable server list holds
+preparation, including when a configuration layer merges servers despite that
+override. Inspect `codex mcp list` in the affected project, repair its
+local/project/administrator configuration, and rerun preparation. Existing MCP
+configuration is never silently deleted. Unsupported required controls keep
+preparation incomplete.
+
+Codex helper directory selections through `--cd PATH` or `-C PATH`, including
+equals and attached short forms, resolve to one existing directory. Inspection
+and execution both run there. Use only one directory selection per invocation.
+Profile switches (`--profile`/`-p`), configuration overrides (`--config`/`-c`)
+and feature overrides (`--enable`/`--disable`) hold execution because their
+effective MCP settings cannot be verified by the kitchen probe. Omit those
+switches, configure the selected project's defaults in the repair shell, and
+rerun preparation with `--workdir` set to that project. Arguments after `--`
+remain ordinary CLI input.
+
+Repository and ancestor instructions remain effective. Reports list known home,
+repository, ancestor and administrator discovery locations with presence or
+inspection status, including legacy/bundled skills locations and plugin
+configuration. Custom instruction files, hooks, plugins and remote/administrator
+policy need local inspection; this is not an exhaustive account of every
+instruction a CLI may load. Configuration separation is not filesystem or OS
+isolation. Absolute executable paths, explicit overrides and login shells can
+bypass the PATH wrappers. Keep ordinary helper launches on the supplied PATH.
+
+A successful home diagnostic is neither skills synchronization nor a stored
+readiness certificate. Before a new chef, the runtime must use this environment,
+check the actual launch directory, apply current admission controls and require
+the separate approved skills synchronization. Home preparation does not create
+notes, a hidden preparation agent, an app setup order or a mandatory setup gate.
+
+Repository checks exercise fake CLIs and local directories through Dagger. They
+do not establish installed-machine compatibility or credentials. On the intended
+machine, record CLI versions, rerun inspection in each project directory, repair
+both logins, inspect known instruction sources, and check ordinary lead/helper
+discovery for all four backend combinations. Verify keyring refresh,
+git/GitHub/signing and Docker access locally before relying on them. Any live
+model or publication walkthrough needs its own authorization; it has not been
+performed by repository tests. The memory and MCP controls are described in
+[Claude memory](https://code.claude.com/docs/en/memory),
+[Claude CLI reference](https://code.claude.com/docs/en/cli-reference) and the
+[Codex configuration reference](https://developers.openai.com/codex/config-reference/).

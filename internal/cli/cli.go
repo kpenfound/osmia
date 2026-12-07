@@ -33,6 +33,7 @@ const usage = `Usage: osmia <command> [--root PATH]
        osmia --version
   serve [--detach]
   client --server URL --slots N [--dir PATH]  run sessions on this machine for a server; foreground only
+  client kitchen prepare|shell --home PATH  prepare or repair a persistent kitchen home
   stop
   doctor [--json]
   engine status|restart|prune [--json]
@@ -262,7 +263,7 @@ func versionLine(b wire.Identity) string {
 // never loads configuration or opens runtime files.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "client" {
-		return runClient(ctx, args[1:], stdout, stderr)
+		return runClient(ctx, args[1:], stdin, stdout, stderr)
 	}
 	o, err := parse(args)
 	invalid := func() int { fmt.Fprintln(stderr, "invalid arguments; use osmia --help"); return 2 }

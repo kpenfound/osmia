@@ -352,3 +352,30 @@ open PRs are closed or left as drafts. Merged work is never reverted.
 - [Running the service](running.md) for the web page, phone access, reload and notifications.
 - [Charter](charter.md) for writing a project's guidance and rules.
 - [Hearsay](hearsay.md) for optional memory.
+
+## Prepare a trusted kitchen machine
+
+Kitchen chefs use ordinary local tools and credentials, with merging left to the
+owner. Choose a persistent separate home and run local preparation:
+
+```sh
+osmia client kitchen prepare --home /srv/kitchen-home
+osmia client kitchen shell --home /srv/kitchen-home
+```
+
+Create `/srv/kitchen-home` with permissions for your local account, or choose
+another writable direct absolute path. Preparation shows the chosen home,
+preserves existing state and reports missing tool controls or login without
+printing secrets. In the repair shell, use `claude auth login` and `codex login`
+as needed, then rerun preparation. You can also open the shell through existing
+SSH access. Order hand-in does not require a working login; execution waits for
+repair. This separates configuration, not filesystem access.
+
+Read [kitchen preparation and repair](cli.md#prepare-and-repair-a-kitchen-home)
+for effective PATH/home settings, project instruction checks, MCP and memory
+controls, safe reruns and the installed-machine capability walkthrough. Approved
+skills synchronization and execution admission are separate requirements.
+Optional app setup uses an ordinary editable order and can be skipped; it is
+not a home-readiness test. Preview URLs must come from actual app output or an
+owner/chef supplied URL. Use existing connectivity or SSH forwarding as needed;
+Osmia does not publish ports automatically or promise owner-side reachability.

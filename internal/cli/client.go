@@ -16,7 +16,9 @@ import (
 	"github.com/kpenfound/osmia/internal/fleet/client"
 )
 
-const clientUsage = `Usage: osmia client --server URL --slots N [--dir PATH]
+const clientUsage = `Kitchen preparation and repair: osmia client kitchen --help
+
+Usage: osmia client --server URL --slots N [--dir PATH]
   --server URL  the server's tailnet API, such as https://osmia.example.ts.net
   --slots N     how many turns this machine runs at once
   --dir PATH    where the client keeps its clones, sessions and unsent files
@@ -137,7 +139,10 @@ func osInterrupts() (<-chan struct{}, func()) {
 
 // runClient runs `osmia client`: a foreground client of the server named by
 // --server. It reads no configuration, opens no trace and logs to stderr only.
-func runClient(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "kitchen" {
+		return runKitchenHome(ctx, args[1:], stdin, stdout, stderr)
+	}
 	o, err := parseClient(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
