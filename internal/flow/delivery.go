@@ -540,6 +540,21 @@ func (f *Factory) registerDelivery() {
 		if err != nil || len(members) != 0 {
 			return err
 		}
+		sessions, err := tx.Reader().ByKind(string(machine.Design))
+		if err != nil {
+			return err
+		}
+		for _, session := range sessions {
+			data, err := decode[DesignData](session)
+			if err != nil {
+				return err
+			}
+			if data.Workgroup == s.Workgroup {
+				if err := tx.Forget(session.ID); err != nil {
+					return err
+				}
+			}
+		}
 		return tx.Forget(s.Workgroup)
 	})
 }

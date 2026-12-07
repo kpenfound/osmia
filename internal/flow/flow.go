@@ -214,6 +214,7 @@ func New(f *Factory) *Factory {
 	f.registerIntake()
 	f.registerDelivery()
 	f.registerManager()
+	f.registerDesign()
 	f.registerStuck()
 	return f
 }

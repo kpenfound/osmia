@@ -88,6 +88,9 @@ func call(t *testing.T, req turns.Request, name string, input any) string {
 		if err != nil {
 			t.Errorf("tool %s failed: %v", name, err)
 		}
+		if strings.HasPrefix(out, "Refused: ") {
+			t.Logf("%s turn: %s was refused: %s", req.Turn.Type, name, out)
+		}
 		return out
 	}
 	t.Errorf("a %s turn has no tool %s", req.Turn.Type, name)

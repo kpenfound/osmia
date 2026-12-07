@@ -42,6 +42,10 @@ var Routes = []Route{
 	{http.MethodPost, "/transition", "Move a subject to another state as the owner", (*Server).transition},
 	{http.MethodPost, "/workgroups/{id}/message", "Send the workgroup's manager a message", (*Server).message},
 	{http.MethodGet, "/workgroups/{id}/conversation", "Read the owner's conversation with a workgroup's manager", (*Server).conversation},
+	{http.MethodPost, "/design", "Open a design session in a project", (*Server).openDesign},
+	{http.MethodPost, "/design/{id}/message", "Send a design session's designer a message", (*Server).designMessage},
+	{http.MethodGet, "/design/{id}/conversation", "Read the owner's conversation with a design session's designer", (*Server).designConversation},
+	{http.MethodPost, "/design/{id}/start", "Start the work a design session's brief describes", (*Server).startDesign},
 	{http.MethodGet, "/history/{scope}", "Read one page of a workstream's or workgroup's history", (*Server).history},
 	{http.MethodGet, "/documents/{scope}", "List a scope's documents", (*Server).documents},
 	{http.MethodGet, "/documents/{scope}/{path...}", "Read a document revision", (*Server).document},
@@ -308,9 +312,17 @@ type Message struct {
 }
 
 func (s *Server) conversation(w http.ResponseWriter, r *http.Request) error {
+	return s.thread(w, r, flow.ManagerThread(r.PathValue("id")), "manager")
+}
+
+func (s *Server) designConversation(w http.ResponseWriter, r *http.Request) error {
+	return s.thread(w, r, flow.DesignThread(r.PathValue("id")), "designer")
+}
+
+func (s *Server) thread(w http.ResponseWriter, r *http.Request, name, role string) error {
 	var thread []store.Turn
 	if err := s.Store.View(r.Context(), func(rd *store.Reader) (err error) {
-		thread, err = rd.Thread(flow.ManagerThread(r.PathValue("id")))
+		thread, err = rd.Thread(name)
 		return
 	}); err != nil {
 		return err
@@ -327,9 +339,52 @@ func (s *Server) conversation(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		out = append(out, Message{Turn: turn.ID, From: "manager", Text: string(body), At: turn.Ended})
+		out = append(out, Message{Turn: turn.ID, From: role, Text: string(body), At: turn.Ended})
 	}
 	reply(w, http.StatusOK, map[string]any{"messages": out})
+	return nil
+}
+
+func (s *Server) openDesign(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Project string `json:"project"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var session store.Subject
+	if err := s.write(r, func(tx *store.Tx) (err error) { session, err = s.Flow.OpenDesign(tx, in.Project); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusCreated, session)
+	return nil
+}
+
+func (s *Server) designMessage(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.Design(tx, r.PathValue("id"), in.Text) }); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, map[string]string{"design": r.PathValue("id")})
+	return nil
+}
+
+func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Revision int `json:"revision"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartDesign(tx, r.PathValue("id"), in.Revision) }); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, map[string]string{"design": r.PathValue("id")})
 	return nil
 }
 

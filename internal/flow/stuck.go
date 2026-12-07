@@ -68,7 +68,6 @@ func (f *Factory) registerStuck() {
 		machine.EnterReviewRebase: "a scheduled rebase",
 		machine.EnterRebased:      "a scheduled rebase",
 		machine.EnterSatisfied:    "a dependency edge",
-		machine.EnterStart:        "a design session",
 	} {
 		c.On(entry, pending(what))
 	}

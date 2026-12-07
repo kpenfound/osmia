@@ -48,7 +48,7 @@ func (f *Factory) Say(tx *store.Tx, workgroup, message string) error {
 	if strings.TrimSpace(message) == "" {
 		return &core.Refused{Reason: "a message needs text"}
 	}
-	return f.wakeManager(tx, workgroup, "The owner wrote to you:\n\n"+message, "owner")
+	return f.wakeManager(tx, workgroup, ownerWrote+message, "owner")
 }
 
 func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]string, error) {
