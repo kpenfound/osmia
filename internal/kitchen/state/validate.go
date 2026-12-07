@@ -62,7 +62,7 @@ func validateEvent(e Event) error {
 			return fmt.Errorf("receipt requires accepted event, conversation and evidence")
 		}
 		switch r.Stage {
-		case ReceivedLocally, Submitted, SubmissionUncertain, ProvenNotSubmitted:
+		case ReceivedLocally, Submitted, SubmissionUncertain, ProvenNotSubmitted, ResendAuthorized:
 		default:
 			return fmt.Errorf("unknown delivery stage %q", r.Stage)
 		}
@@ -118,12 +118,29 @@ func validateReferences(ctx context.Context, tx *sql.Tx, order OrderID, e Event)
 		if err != nil {
 			return err
 		}
-		if target.Message != nil {
-			if target.Message.Author != Owner || target.Message.Conversation != conversation {
-				return fmt.Errorf("receipt must reference an owner message in the same conversation")
+		var original ConversationID
+		if target.Message != nil && target.Message.Author == Owner {
+			original = target.Message.Conversation
+		} else if target.Wake != nil {
+			original = target.Wake.Conversation
+		} else {
+			return fmt.Errorf("receipt must reference an owner message or wake")
+		}
+		if conversation != original {
+			if e.Receipt.Stage == ReceivedLocally || e.Receipt.Stage == ResendAuthorized {
+				return fmt.Errorf("local receipt and resend authorization must retain the accepted conversation")
 			}
-		} else if target.Wake == nil || target.Wake.Conversation != conversation {
-			return fmt.Errorf("receipt must reference a message or wake in the same conversation")
+			current := conversation
+			for current != original {
+				c, err := readJSON[Conversation](tx.QueryRowContext(ctx, "SELECT body FROM conversations WHERE id = ? AND order_id = ?", current, order))
+				if err != nil {
+					return err
+				}
+				if c.Replaces == "" {
+					return fmt.Errorf("receipt destination requires an owner-chosen replacement of the accepted conversation")
+				}
+				current = c.Replaces
+			}
 		}
 	case e.Observation != nil:
 		conversation = e.Observation.Conversation

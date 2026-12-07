@@ -65,3 +65,7 @@ func (g kitchenGateway) Admit(ctx context.Context, request control.AdmissionRequ
 func (g kitchenGateway) Complete(ctx context.Context, outcome control.Outcome) error {
 	return g.client.Do(ctx, http.MethodPost, api.ClientRoute(g.session, "kitchen/outcome"), outcome, nil)
 }
+
+func (g kitchenGateway) Reconcile(ctx context.Context, proof control.Reconciliation) error {
+	return g.client.Do(ctx, http.MethodPost, api.ClientRoute(g.session, "kitchen/reconcile"), proof, &api.MutationResponse{})
+}

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/kitchen/localstate"
 	kr "github.com/kpenfound/osmia/internal/kitchen/runtime"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 )
@@ -39,6 +41,13 @@ type stream struct {
 }
 
 func watch(child *kr.Child, expected string, observer kr.Observer, ready chan<- kr.Submission) {
+	lock, lockErr := localstate.TryOpen(filepath.Dir(child.Process.Stdout), "codex-observe:"+child.Process.Stdout)
+	if lockErr != nil {
+		ready <- kr.Submission{Acceptance: kr.Unknown, Evidence: "Existing output observer owns reconciliation", Process: &child.Process}
+		_ = child.Wait()
+		return
+	}
+	defer lock.Close()
 	waited := make(chan error, 1)
 	go func() { waited <- child.Wait() }()
 	s := stream{expected: expected, observer: observer, seen: map[string]bool{}}

@@ -872,6 +872,55 @@
         }
       }
     },
+    "/v1/clients/{lease}/kitchen/reconcile": {
+      "post": {
+        "summary": "Tailnet listener only: reconcile retained invocation, process and side-effect evidence before admitting new work",
+        "operationId": "postClientsByLeaseKitchenReconcile",
+        "parameters": [
+          {
+            "name": "lease",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlReconciliation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/clients/{lease}/kitchen/sync": {
       "post": {
         "summary": "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes",
@@ -3005,6 +3054,144 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ControlOrderStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/delivery": {
+      "get": {
+        "summary": "Read accepted, locally received, submitted and uncertain deliveries with their evidence times and safe replacement offers",
+        "operationId": "getKitchensOrdersByIdDelivery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/messages": {
+      "post": {
+        "summary": "Accept an ordinary owner message or wake durably, including while the kitchen is busy or offline",
+        "operationId": "postKitchensOrdersByIdMessages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/recovery": {
+      "post": {
+        "summary": "Explicitly resend uncertain input as a new delivery or choose an offered labelled replacement retaining original conversation provenance",
+        "operationId": "postKitchensOrdersByIdRecovery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryChoice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryResult"
                 }
               }
             }
@@ -8202,6 +8389,29 @@
         },
         "type": "object"
       },
+      "ControlReconciliation": {
+        "properties": {
+          "acceptance": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "invocation": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "owner_choice": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ControlReservation": {
         "properties": {
           "acceptance": {
@@ -11268,6 +11478,90 @@
         },
         "type": "object"
       },
+      "RecoveryChoice": {
+        "properties": {
+          "action": {
+            "enum": [
+              "resend",
+              "replace"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RecoveryDelivery": {
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "conversation": {
+            "type": "string"
+          },
+          "destination_conversation": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "uncertain_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RecoveryInput": {
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "message",
+              "wake"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RecoveryMove": {
         "properties": {
           "from": {
@@ -11365,6 +11659,46 @@
           },
           "workstream": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RecoveryResult": {
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/StateConversation"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/StateEntry"
+          }
+        },
+        "type": "object"
+      },
+      "RecoveryStatus": {
+        "properties": {
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/RecoveryDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "local_state": {
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "replacement_offers": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -12327,6 +12661,9 @@
           "evidence": {
             "type": "string"
           },
+          "invocation": {
+            "type": "string"
+          },
           "stage": {
             "type": "string"
           }
@@ -12342,6 +12679,9 @@
             ]
           },
           "command": {
+            "type": "string"
+          },
+          "conversation": {
             "type": "string"
           },
           "invocation": {
@@ -12373,6 +12713,9 @@
             "type": "string"
           },
           "stage": {
+            "type": "string"
+          },
+          "target": {
             "type": "string"
           }
         },

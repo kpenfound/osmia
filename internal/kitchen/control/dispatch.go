@@ -17,6 +17,11 @@ type Gateway interface {
 	Complete(context.Context, Outcome) error
 }
 
+// Reconciler settles retained admission after local process, session and side-effect inspection.
+type Reconciler interface {
+	Reconcile(context.Context, Reconciliation) error
+}
+
 // Dispatcher connects current admission to the local runtime and selected backend.
 // Active execution is independent of this request's connectivity and cancellation.
 type Dispatcher struct {

@@ -96,7 +96,11 @@ func (r *Runtime) Prepare(ctx context.Context, order state.Order, backend string
 	task := order.Request.Text + "\n\nCreate and maintain useful pull requests through review as appropriate. Only the owner merges pull requests. Repository instructions apply."
 	err = r.update(order.ID, func(record *Record) error {
 		if record.Order != "" {
-			if record.Conversation != order.Conversation || record.Backend != backend || record.Task != task || !reflect.DeepEqual(record.Workspace, w) {
+			originalConversation, originalTask := record.Conversation, record.Task
+			if len(record.Originals) > 0 {
+				originalConversation, originalTask = record.Originals[0].Conversation, record.Originals[0].Task
+			}
+			if originalConversation != order.Conversation || record.Backend != backend || originalTask != task || !reflect.DeepEqual(record.Workspace, w) {
 				return state.ErrConflict
 			}
 			return nil
@@ -148,6 +152,9 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 	if backend == nil || backend.Name() != record.Backend {
 		return noStart("backend unavailable")
 	}
+	if record.Admission != "" {
+		return noStart("admission intent requires reconciliation before another invocation")
+	}
 	if (record.Attempt.ID != "" && record.Attempt.Submission.Acceptance == Unknown) || record.Phase == Uncertain || record.Phase == Running {
 		return noStart("existing execution requires reconciliation before submission")
 	}
@@ -182,9 +189,19 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 			return err
 		}
 		if authorize != nil {
+			if err := r.update(order, func(current *Record) error { current.Admission = id; return nil }); err != nil {
+				return err
+			}
 			if err := authorize(ctx, order, id); err != nil {
 				result = Submission{Acceptance: NotStarted, Evidence: "current admission refused backend launch"}
-				return err
+				clearErr := r.update(order, func(current *Record) error {
+					if current.Admission == id {
+						current.Admission = ""
+						current.UnsubmittedAdmission = &Attempt{ID: id, At: time.Now().UTC(), Submission: Submission{Acceptance: NotStarted, Evidence: "Admission did not reach the local backend invocation boundary"}}
+					}
+					return nil
+				})
+				return errors.Join(err, clearErr)
 			}
 		}
 		at := time.Now().UTC()
@@ -197,7 +214,8 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 			if current.Attempt.ID != "" {
 				current.History = append(current.History, current.Attempt)
 			}
-			current.Attempt = Attempt{ID: id, Mode: mode, At: at, Submission: Submission{Acceptance: Unknown, Evidence: "backend invocation may be accepted; reconcile before retrying"}}
+			current.Admission = ""
+			current.Attempt = Attempt{ID: id, Mode: mode, Input: message, Conversation: record.Conversation, At: at, Submission: Submission{Acceptance: Unknown, Evidence: "backend invocation may be accepted; reconcile before retrying"}}
 			current.Phase = Uncertain
 			if preparation != nil {
 				current.Skills = preparation

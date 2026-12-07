@@ -201,7 +201,16 @@ func (s *Server) Sync(ctx context.Context, node, session string, req SyncRequest
 			return SyncResponse{}, fmt.Errorf("upload belongs to another kitchen")
 		}
 		e := upload.Event
-		if e.Observation == nil && e.Receipt == nil && e.Control == nil && (e.Message == nil || e.Message.Author != state.Chef) {
+		if e.Receipt != nil && e.Receipt.Stage == state.ResendAuthorized {
+			return SyncResponse{}, fmt.Errorf("only the owner may authorize a resend")
+		}
+		if e.Retention != nil {
+			r := e.Retention
+			if r.Kind != "local-state" || (r.LocalState != "unavailable" && r.LocalState != "retained") || r.Reason == "" || r.EligibleAt != nil || r.FinalTurn != "" || r.UnpublishedPermission != "" {
+				return SyncResponse{}, fmt.Errorf("client availability evidence cannot authorize retention or cleanup")
+			}
+		}
+		if e.Observation == nil && e.Receipt == nil && e.Control == nil && e.Retention == nil && (e.Message == nil || e.Message.Author != state.Chef) {
 			return SyncResponse{}, fmt.Errorf("client upload requires a receipt or external observation")
 		}
 		if e.Control != nil && (e.Control.Command == "" || e.Control.Stage == "requested") {
@@ -230,12 +239,14 @@ func (s *Server) Sync(ctx context.Context, node, session string, req SyncRequest
 		}
 	}
 	m.Connection.LastContact, m.Connection.Inventory = now, req.Inventory
+	enumerated := m.Enumerated
 	m.Connection.Reconciled = m.Enumerated && req.Reconciled && len(out.MissingReceipts) == 0
 	m.Enumerated = true
 	out.Reconciled = m.Connection.Reconciled
-	if out.Reconciled {
+	if enumerated && len(out.MissingReceipts) == 0 {
 		for _, d := range m.Connection.Deliveries {
-			if d.ReceivedAt == nil {
+			controlOnly := d.Envelope.Entry != nil && d.Envelope.Entry.Event.Control != nil
+			if d.ReceivedAt == nil && (out.Reconciled || controlOnly) {
 				out.Envelopes = append(out.Envelopes, d.Envelope)
 			}
 		}

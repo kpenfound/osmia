@@ -16,7 +16,7 @@ func (r *Runtime) Reconcile(order state.OrderID, attempt string, submission Subm
 	}
 	submission = normalize(submission)
 	if (phase != Running && phase != Quiet && phase != Prepared && phase != Uncertain) ||
-		(submission.Acceptance == Unknown && phase != Uncertain) ||
+		(submission.Acceptance == Unknown && phase != Uncertain && phase != Quiet) ||
 		(submission.Acceptance == NotStarted && phase != Prepared && phase != Quiet) ||
 		(submission.Acceptance == Accepted && phase == Prepared) {
 		return errors.New("reconciliation facts conflict")

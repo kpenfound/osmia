@@ -84,7 +84,7 @@ func (s *Service) fleetRequest(w http.ResponseWriter, r *http.Request) bool {
 	}
 	parts := strings.Split(rest, "/")
 	switch {
-	case rest == "kitchen/admit" || rest == "kitchen/outcome":
+	case rest == "kitchen/admit" || rest == "kitchen/outcome" || rest == "kitchen/reconcile":
 		s.kitchenAdmissionHTTP(w, r, ident, lease, rest)
 	case rest == "kitchen/sync":
 		s.syncKitchen(w, r, ident, lease)

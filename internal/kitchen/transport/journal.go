@@ -269,3 +269,17 @@ func (j *Journal) Executions(ctx context.Context) ([]LocalExecution, error) {
 	r, err := j.read(ctx)
 	return r.Executions, err
 }
+
+// Envelope returns a durably received immutable command, including settled commands.
+func (j *Journal) Envelope(ctx context.Context, id string) (Envelope, error) {
+	r, err := j.read(ctx)
+	if err != nil {
+		return Envelope{}, err
+	}
+	for _, e := range r.Inbox {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Envelope{}, state.ErrNotFound
+}

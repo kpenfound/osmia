@@ -439,6 +439,12 @@ Go still owns dispatch, observation, capacity and control transitions.
 Kitchen admission, capacity, spend and resumable owner controls are described
 in [Kitchen capacity and controls](kitchen-controls.md).
 
+Kitchen message delivery, native output reconciliation and explicit
+resend/replacement contracts are described in
+[Kitchen recovery](kitchen-recovery.md). Native session files and input/output
+journals remain local; the server receives ordinary observed conversation and
+timestamped receipts.
+
 [Kitchen state](../internal/kitchen/state) stores server records in
 `kitchens/kitchen.db` under the Osmia root. It neither opens factory trace
 databases nor registers orders as workstreams. Its own application identity

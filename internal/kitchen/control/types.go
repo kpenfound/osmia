@@ -120,9 +120,10 @@ type Outcome struct {
 
 // Reconciliation supplies proof about a specific admitted invocation.
 type Reconciliation struct {
-	Order      state.OrderID
-	Invocation string
-	Status     string
-	Acceptance string
-	Evidence   string
+	OwnerChoice state.EventID `json:"owner_choice,omitempty"`
+	Order       state.OrderID `json:"order"`
+	Invocation  string        `json:"invocation"`
+	Status      string        `json:"status"`
+	Acceptance  string        `json:"acceptance"`
+	Evidence    string        `json:"evidence"`
 }

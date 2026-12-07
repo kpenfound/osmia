@@ -227,6 +227,17 @@ func TestKitchenConversationReplacementAndLinkedOrdersKeepHistory(t *testing.T) 
 	if err != nil || !reflect.DeepEqual(retry, replacement) {
 		t.Fatalf("replacement retry: %+v, %v", retry, err)
 	}
+	appendEvent(t, s, original.ID, Event{ID: "pending", At: observedAt, Message: &Message{Conversation: original.Conversation, Author: Owner, Text: "Continue the requested fix"}})
+	appendEvent(t, s, original.ID, Event{ID: "replacement-delivery", At: observedAt, Receipt: &ClientReceipt{Event: "pending", Conversation: replacement.ID, Stage: Submitted, Evidence: "CLI acknowledged the pending input in the owner-chosen replacement"}})
+	for _, stage := range []DeliveryStage{ReceivedLocally, ResendAuthorized} {
+		if _, err := s.Append(ctx, original.ID, Event{ID: EventID(stage), At: observedAt, Receipt: &ClientReceipt{Event: "pending", Conversation: replacement.ID, Stage: stage, Evidence: "client"}}); err == nil {
+			t.Fatal("replacement rewrote local receipt or resend provenance")
+		}
+	}
+	appendEvent(t, s, original.ID, Event{ID: "new-input", At: observedAt, Message: &Message{Conversation: replacement.ID, Author: Owner, Text: "Review this result"}})
+	if _, err := s.Append(ctx, original.ID, Event{ID: "reverse-delivery", At: observedAt, Receipt: &ClientReceipt{Event: "new-input", Conversation: original.Conversation, Stage: Submitted, Evidence: "client"}}); err == nil {
+		t.Fatal("receipt sent replacement input to a retired ancestor")
+	}
 	appendEvent(t, s, original.ID, Event{ID: "replacement-answer", At: observedAt, Message: &Message{Conversation: replacement.ID, Author: Chef, Text: "Continuing with the supplied transcript."}})
 	for _, reason := range []LinkReason{FollowUp, LostMachine} {
 		r := request()

@@ -5,6 +5,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
+	"github.com/kpenfound/osmia/internal/kitchen/recovery"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -38,6 +39,10 @@ var Routes = []Route{
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/controls", Summary: "Interrupt resumably, clear owner interruption or set an optional cap; caps are off by default and cannot enforce an exact dollar ceiling", Request: control.OrderChange{}, Response: control.OrderStatus{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/budget", Summary: "Read shared daily spend with local-day boundary, kitchen cost sources and unknown or approximate helper coverage; active work can exceed the limit", Response: api.KitchenBudgetStatus{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/admit", Summary: "Tailnet listener only: reserve an invocation under current capacity, preparation, auth, pause, budget, cap, retry and uncertainty holds; duplicate invocations require reconciliation", Request: control.AdmissionRequest{}, Response: control.Admission{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/reconcile", Summary: "Tailnet listener only: reconcile retained invocation, process and side-effect evidence before admitting new work", Request: control.Reconciliation{}, Response: api.MutationResponse{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/delivery", Summary: "Read accepted, locally received, submitted and uncertain deliveries with their evidence times and safe replacement offers", Response: recovery.Status{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/messages", Summary: "Accept an ordinary owner message or wake durably, including while the kitchen is busy or offline", Request: recovery.Input{}, Response: recovery.Result{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/recovery", Summary: "Explicitly resend uncertain input as a new delivery or choose an offered labelled replacement retaining original conversation provenance", Request: recovery.Choice{}, Response: recovery.Result{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/outcome", Summary: "Tailnet listener only: retain backend submission evidence for the admitted invocation without assuming cessation", Request: control.Outcome{}, Response: api.MutationResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/connections", Summary: "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop", Response: transport.ConnectionsResponse{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/sync", Summary: "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes", Request: transport.SyncRequest{}, Response: transport.SyncResponse{}},

@@ -76,7 +76,11 @@ func (s *Service) syncKitchen(w http.ResponseWriter, r *http.Request, ident flee
 	if !decodeLimit(w, r, &req, resultLimit) {
 		return
 	}
-	out, err := s.kitchenTransport.Sync(r.Context(), ident.ID, session, req)
+	err := s.kitchenRecovery().Pump(r.Context(), transport.KitchenID(ident.ID))
+	var out transport.SyncResponse
+	if err == nil {
+		out, err = s.kitchenTransport.Sync(r.Context(), ident.ID, session, req)
+	}
 	if errors.Is(err, transport.ErrSession) {
 		err = &APIError{Code: api.LeaseEnded, Message: err.Error()}
 	} else if errors.Is(err, state.ErrConflict) {

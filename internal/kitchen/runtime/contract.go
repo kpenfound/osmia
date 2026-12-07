@@ -124,10 +124,12 @@ const (
 
 // Attempt is persisted before invoking an external backend.
 type Attempt struct {
-	ID         string
-	Mode       string
-	At         time.Time
-	Submission Submission
+	Input        string
+	Conversation state.ConversationID
+	ID           string
+	Mode         string
+	At           time.Time
+	Submission   Submission
 }
 
 // Event retains local evidence and a stable upload identity.
@@ -148,19 +150,40 @@ type Stop struct {
 
 // Record preserves one lead, directory, native session, observations and stop requests.
 type Record struct {
-	Order         state.OrderID
-	Conversation  state.ConversationID
-	Backend       string
-	Workspace     workspace.Record
-	Task          string
-	NotesIndex    string
-	NativeSession string
-	Begun         bool
-	Phase         Phase
-	Attempt       Attempt
-	History       []Attempt
-	Events        []Event
-	Processes     []Process
-	Stops         []Stop
-	Skills        *skills.Attempt
+	Admission            string
+	UnsubmittedAdmission *Attempt
+	Resends              []ResendAuthorization
+	Originals            []Original
+	ReplacementEvidence  state.EventID
+	Order                state.OrderID
+	Conversation         state.ConversationID
+	Backend              string
+	Workspace            workspace.Record
+	Task                 string
+	NotesIndex           string
+	NativeSession        string
+	Begun                bool
+	Phase                Phase
+	Attempt              Attempt
+	History              []Attempt
+	Events               []Event
+	Processes            []Process
+	Stops                []Stop
+	Skills               *skills.Attempt
+}
+
+// Original preserves native conversation and transcript provenance for a labelled replacement.
+type Original struct {
+	Conversation         state.ConversationID
+	NativeSession        string
+	Task                 string
+	Attempt              string
+	Evidence             state.EventID
+	PendingInputIncluded bool
+}
+
+// ResendAuthorization links an explicit owner choice to retained unknown submission history.
+type ResendAuthorization struct {
+	Attempt string
+	Choice  state.EventID
 }

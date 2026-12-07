@@ -193,6 +193,21 @@ func (s *Service) kitchenAdmissionHTTP(w http.ResponseWriter, r *http.Request, i
 		answerWith(w, 200)(control.Admission{}, kitchenControlError(err))
 		return
 	}
+	if route == "kitchen/reconcile" {
+		var req control.Reconciliation
+		if !decode(w, r, &req) {
+			return
+		}
+		order, err := s.kitchenStore.Order(r.Context(), req.Order)
+		if err == nil && order.Kitchen != connection.Kitchen {
+			err = state.ErrConflict
+		}
+		if err == nil {
+			err = s.kitchenControls.Reconcile(r.Context(), req)
+		}
+		answerWith(w, 200)(api.MutationResponse{}, kitchenControlError(err))
+		return
+	}
 	if route == "kitchen/outcome" {
 		var req control.Outcome
 		if !decode(w, r, &req) {

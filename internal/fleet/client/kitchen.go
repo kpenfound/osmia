@@ -135,7 +135,7 @@ func runKitchen(ctx context.Context, o Options) error {
 				if len(out.MissingReceipts) != 0 {
 					c.log.Warn("server is missing retained command receipts; dispatch held")
 				}
-				if out.Reconciled && o.KitchenReceived != nil {
+				if (out.Reconciled || len(out.Envelopes) != 0) && o.KitchenReceived != nil {
 					o.KitchenReceived(journal)
 				}
 			}
@@ -163,4 +163,8 @@ func (g kitchenAdmissionGateway) Admit(ctx context.Context, request control.Admi
 
 func (g kitchenAdmissionGateway) Complete(ctx context.Context, outcome control.Outcome) error {
 	return g.client.post(ctx, api.ClientRoute(g.session, "kitchen/outcome"), outcome, &api.MutationResponse{}, callTimeout)
+}
+
+func (g kitchenAdmissionGateway) Reconcile(ctx context.Context, proof control.Reconciliation) error {
+	return g.client.post(ctx, api.ClientRoute(g.session, "kitchen/reconcile"), proof, &api.MutationResponse{}, callTimeout)
 }

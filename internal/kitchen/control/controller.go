@@ -23,6 +23,7 @@ type Controller struct {
 }
 
 type orderRecord struct {
+	Released map[string]state.EventID
 	OrderStatus
 	Through int64
 	Seen    map[string]bool
@@ -376,7 +377,7 @@ func (c *Controller) Admit(ctx context.Context, req AdmissionRequest, conditions
 					receipts[receipt.Event] = receipt.Stage
 				}
 			case state.SubmissionUncertain:
-				if previous != state.Submitted && previous != state.ProvenNotSubmitted {
+				if previous != state.Submitted && previous != state.ResendAuthorized {
 					receipts[receipt.Event] = receipt.Stage
 				}
 			default:
@@ -415,6 +416,9 @@ func (c *Controller) Complete(ctx context.Context, outcome Outcome) error {
 	}
 	return c.update(ctx, func(r *record) error {
 		o := orderState(r, outcome.Order)
+		if o.Released[outcome.Invocation] != "" {
+			return nil
+		}
 		a := o.Reservation
 		if a == nil || a.Invocation != outcome.Invocation {
 			return state.ErrConflict
@@ -466,12 +470,41 @@ func (c *Controller) Reconcile(ctx context.Context, proof Reconciliation) error 
 	}
 	return c.update(ctx, func(r *record) error {
 		o := orderState(r, proof.Order)
+		if o.Released[proof.Invocation] != "" {
+			return nil
+		}
 		if o.Reservation != nil && o.Reservation.Invocation != proof.Invocation {
+			if proof.Acceptance == string(kruntime.NotStarted) && proof.Status == "quiet" {
+				o.Seen[proof.Invocation] = true
+				return nil
+			}
 			return state.ErrConflict
+		}
+		ownerResend := false
+		if proof.OwnerChoice != "" && proof.Status == "quiet" {
+			entries, err := c.store.Entries(ctx, proof.Order, 0)
+			if err != nil {
+				return err
+			}
+			for _, e := range entries {
+				ctl := e.Event.Control
+				if e.Event.ID == proof.OwnerChoice && ctl != nil && ctl.Kind == "delivery-resend" && ctl.Stage == "requested" && ctl.Invocation == proof.Invocation {
+					ownerResend = true
+				}
+			}
+			if !ownerResend {
+				return state.ErrConflict
+			}
+		}
+		if ownerResend {
+			if o.Released == nil {
+				o.Released = map[string]state.EventID{}
+			}
+			o.Released[proof.Invocation] = proof.OwnerChoice
 		}
 		o.Seen[proof.Invocation] = true
 		o.Reservation = &Reservation{Invocation: proof.Invocation, Status: proof.Status, Acceptance: proof.Acceptance, Evidence: proof.Evidence}
-		if proof.Acceptance == string(kruntime.Unknown) {
+		if proof.Acceptance == string(kruntime.Unknown) && !ownerResend {
 			o.Reservation.Status = "uncertain"
 		}
 		return nil

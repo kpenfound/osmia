@@ -199,6 +199,9 @@ func (s *Service) effectiveProfiles(state runtime.State) map[string]EffectivePro
 const sessionCheckWriteMargin = time.Minute
 
 func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
+	if s.kitchenRecoveryHTTP(w, r) {
+		return
+	}
 	if s.kitchenControlHTTP(w, r) {
 		return
 	}

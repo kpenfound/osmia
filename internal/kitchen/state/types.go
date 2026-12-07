@@ -134,12 +134,16 @@ const (
 	Submitted DeliveryStage = "submitted"
 	// SubmissionUncertain records that acceptance could not be proven.
 	SubmissionUncertain DeliveryStage = "submission-uncertain"
+	// ResendAuthorized records an explicit owner choice without resolving the original submission.
+	ResendAuthorized DeliveryStage = "resend-authorized"
 	// ProvenNotSubmitted records evidence that no work was submitted.
 	ProvenNotSubmitted DeliveryStage = "proven-not-submitted"
 )
 
-// ClientReceipt is evidence about one accepted message or wake, not a verdict.
+// ClientReceipt is evidence about one accepted message or wake.
+// Conversation identifies the observed destination, including an owner-chosen replacement.
 type ClientReceipt struct {
+	Invocation   string         `json:"invocation,omitempty"`
 	Event        EventID        `json:"event"`
 	Conversation ConversationID `json:"conversation"`
 	Stage        DeliveryStage  `json:"stage"`
@@ -224,16 +228,18 @@ type ExecutionObservation struct {
 // Control records an owner's command or its observed receipt/confirmation.
 // Admission and control controllers own the meaning and transitions of Kind.
 type Control struct {
-	Invocation     string     `json:"invocation,omitempty"`
-	Kind           string     `json:"kind"`
-	Command        EventID    `json:"command,omitempty"`
-	Stage          string     `json:"stage"`
-	Reason         string     `json:"reason,omitempty"`
-	ActiveSlots    *int       `json:"active_slots,omitempty"`
-	OrderCapUSD    *float64   `json:"order_cap_usd,omitempty"`
-	NextEligibleAt *time.Time `json:"next_eligible_at,omitempty"`
-	RetryEpisode   string     `json:"retry_episode,omitempty"`
-	RetryCount     int        `json:"retry_count,omitempty"`
+	Target         EventID        `json:"target,omitempty"`
+	Conversation   ConversationID `json:"conversation,omitempty"`
+	Invocation     string         `json:"invocation,omitempty"`
+	Kind           string         `json:"kind"`
+	Command        EventID        `json:"command,omitempty"`
+	Stage          string         `json:"stage"`
+	Reason         string         `json:"reason,omitempty"`
+	ActiveSlots    *int           `json:"active_slots,omitempty"`
+	OrderCapUSD    *float64       `json:"order_cap_usd,omitempty"`
+	NextEligibleAt *time.Time     `json:"next_eligible_at,omitempty"`
+	RetryEpisode   string         `json:"retry_episode,omitempty"`
+	RetryCount     int            `json:"retry_count,omitempty"`
 }
 
 // Retention records eligibility, deferral or removal evidence without deleting

@@ -72,7 +72,10 @@ func open(directory, key string, nonblocking bool) (*File, error) {
 }
 
 // Close releases ownership without affecting any execution.
-func (f *File) Close() error { return f.lock.Close() }
+func (f *File) Close() error {
+	unlockErr := syscall.Flock(int(f.lock.Fd()), syscall.LOCK_UN)
+	return errors.Join(unlockErr, f.lock.Close())
+}
 
 // Load decodes a record; an absent record leaves the destination unchanged.
 func (f *File) Load(destination any) error {
