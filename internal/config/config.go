@@ -45,6 +45,7 @@ type Config struct {
 	Profiles map[string]Profile `toml:"profiles" json:"profiles"`
 	Roles    map[string]Role    `toml:"roles" json:"roles"`
 	Turns    map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Dagger   Dagger             `toml:"dagger" json:"dagger"`
 	Jev      Jev                `toml:"jev" json:"jev"`
 	Hearsay  Hearsay            `toml:"hearsay" json:"hearsay"`
 	Notify   Notify             `toml:"notify" json:"notify"`
@@ -119,6 +120,15 @@ type Role struct {
 // Turn configures one turn type: the skills it loads beside its role's.
 type Turn struct {
 	Skills []string `toml:"skills" json:"skills,omitempty"`
+}
+
+// Dagger names the engine the service's checks run on. A mason's sandbox is
+// given the same engine, with the Dagger CLI release Version, so it can run
+// the project's checks while it builds. An empty Engine uses the Dagger CLI's
+// own engine for checks and gives masons none.
+type Dagger struct {
+	Engine  string `toml:"engine" json:"engine,omitempty"`
+	Version string `toml:"version" json:"version,omitempty"`
 }
 
 // Jev configures the decision maker. An empty APIKeyEnv, or an unset
@@ -228,6 +238,9 @@ func (c *Config) validate(path string) error {
 		if value <= 0 || value > 1 {
 			return fail(name, "must be above 0 and at most 1")
 		}
+	}
+	if c.Dagger.Engine != "" && c.Dagger.Version == "" {
+		return fail("dagger.version", "is required with dagger.engine: a mason's sandbox installs this Dagger CLI release")
 	}
 	for name, p := range c.Profiles {
 		field := "profiles." + name

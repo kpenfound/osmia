@@ -1,0 +1,375 @@
+// Command osmia runs the Osmia service and talks to a running one.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/checks"
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/sandbox"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/sessions"
+	"github.com/kpenfound/osmia/internal/store"
+)
+
+const usage = `osmia runs a personal software factory.
+
+  osmia serve                               run the service
+  osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main]
+  osmia handin <project>... --brief <file> [--skip-debate] [--kind feature]
+  osmia status                              show every workstream and what it waits on
+  osmia inbox                               show the decisions that wait on you
+  osmia answer <decision> <option> [text]   answer a decision
+  osmia move <subject> <state> [note]       move a workstream or unit
+  osmia say <workgroup> <text>              write to a workgroup's manager
+  osmia pause | osmia resume                stop or start scheduling work
+  osmia sandbox build | osmia sandbox check build or check the sbx template
+
+Every command takes --root <dir>; the default is ~/.local/share/osmia.
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "osmia:", err)
+		os.Exit(1)
+	}
+}
+
+func defaultRoot() string {
+	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		return filepath.Join(dir, "osmia")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "osmia")
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	command, args := args[0], args[1:]
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	root := flags.String("root", defaultRoot(), "the Osmia root directory")
+	brief := flags.String("brief", "", "the file that holds the brief; - reads standard input")
+	kind := flags.String("kind", "", "the workstream kind")
+	skipDebate := flags.Bool("skip-debate", false, "go straight to ratification")
+	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
+	base := flags.String("base", "main", "the upstream base branch")
+	key := flags.String("key", "", "the hand-in key; handing in the same key twice makes one workgroup")
+	var positional []string
+	for len(args) > 0 {
+		if err := flags.Parse(args); err != nil {
+			return err
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		positional = append(positional, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if command == "serve" {
+		return serve(ctx, *root)
+	}
+	if command == "sandbox" {
+		return sandboxCommand(ctx, positional, out)
+	}
+	c := client{root: *root}
+	need := func(n int, shape string) error {
+		if len(positional) < n {
+			return fmt.Errorf("usage: osmia %s", shape)
+		}
+		return nil
+	}
+	switch command {
+	case "project":
+		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone>"))
+		}
+		clone, err := filepath.Abs(positional[3])
+		if err != nil {
+			return err
+		}
+		var created store.Subject
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base}}, &created); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
+		return nil
+	case "handin":
+		if err := need(1, "handin <project>... --brief <file>"); err != nil {
+			return err
+		}
+		var text []byte
+		var err error
+		switch *brief {
+		case "":
+			return errors.New("handin needs --brief <file>")
+		case "-":
+			text, err = io.ReadAll(os.Stdin)
+		default:
+			text, err = os.ReadFile(*brief)
+		}
+		if err != nil {
+			return err
+		}
+		projects, err := c.projects(ctx, positional)
+		if err != nil {
+			return err
+		}
+		if *key == "" {
+			*key = fmt.Sprintf("cli-%d", time.Now().UnixNano())
+		}
+		var handed server.HandInResponse
+		if err := c.call(ctx, http.MethodPost, "/handin", flow.HandIn{Key: *key, Projects: projects, Brief: string(text), Kind: *kind, SkipDebate: *skipDebate}, &handed); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Handed in as workgroup %s with workstreams %s.\n", handed.Workgroup, strings.Join(handed.Workstreams, ", "))
+		return nil
+	case "status":
+		return c.status(ctx, out)
+	case "inbox":
+		return c.inbox(ctx, out)
+	case "answer":
+		if err := need(2, "answer <decision> <option> [text]"); err != nil {
+			return err
+		}
+		if err := c.call(ctx, http.MethodPost, "/decisions/"+positional[0]+"/answer", server.AnswerRequest{Option: positional[1], Text: strings.Join(positional[2:], " ")}, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Answered.")
+		return nil
+	case "move":
+		if err := need(2, "move <subject> <state> [note]"); err != nil {
+			return err
+		}
+		var moved store.Subject
+		if err := c.call(ctx, http.MethodPost, "/transition", server.TransitionRequest{Subject: positional[0], To: positional[1], Note: strings.Join(positional[2:], " ")}, &moved); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s %s is now %s.\n", moved.Kind, moved.ID, moved.State)
+		return nil
+	case "say":
+		if err := need(2, "say <workgroup> <text>"); err != nil {
+			return err
+		}
+		if err := c.call(ctx, http.MethodPost, "/workgroups/"+positional[0]+"/message", map[string]string{"text": strings.Join(positional[1:], " ")}, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Sent.")
+		return nil
+	case "pause":
+		return c.call(ctx, http.MethodPut, "/pause", nil, nil)
+	case "resume":
+		return c.call(ctx, http.MethodDelete, "/pause", nil, nil)
+	}
+	return fmt.Errorf("unknown command %q; run osmia help", command)
+}
+
+func sandboxCommand(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: osmia sandbox build | osmia sandbox check")
+	}
+	host := sandbox.Host{Stdout: out}
+	switch args[0] {
+	case "build":
+		return host.Build(ctx)
+	case "check":
+		return host.Check(ctx)
+	}
+	return errors.New("usage: osmia sandbox build | osmia sandbox check")
+}
+
+func serve(ctx context.Context, root string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return err
+	}
+	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sessions.New(root, cfg), Pulls: github,
+		Checks: checks.Dagger{Engine: cfg.Dagger}, Statuses: checks.PullStatuses{Reader: github}, Log: log})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+	socket := filepath.Join(root, cfg.Listen.Socket)
+	os.Remove(socket)
+	listeners := []net.Listener{}
+	unix, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(socket)
+	listeners = append(listeners, unix)
+	if cfg.Listen.Web != "" {
+		web, err := net.Listen("tcp", cfg.Listen.Web)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, web)
+	}
+	web := &http.Server{Handler: srv.Handler()}
+	for _, l := range listeners {
+		go web.Serve(l)
+		log.Info("listening", "address", l.Addr().String())
+	}
+	err = srv.Run(ctx)
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	web.Shutdown(shutdown)
+	return err
+}
+
+type client struct{ root string }
+
+func (c client) call(ctx context.Context, method, path string, body, out any) error {
+	cfg, err := config.Load(c.root)
+	if err != nil {
+		return err
+	}
+	socket := filepath.Join(c.root, cfg.Listen.Socket)
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://osmia"+server.Prefix+path, reader)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return fmt.Errorf("the service at %s does not answer; start it with osmia serve: %w", socket, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		var failure struct {
+			Error struct{ Message string } `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) == nil && failure.Error.Message != "" {
+			return errors.New(failure.Error.Message)
+		}
+		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+func (c client) projects(ctx context.Context, names []string) ([]string, error) {
+	var board server.Board
+	if err := c.call(ctx, http.MethodGet, "/board", nil, &board); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, name := range names {
+		found := ""
+		for _, s := range board.Subjects {
+			if s.Kind == "project" && (s.Name == name || s.ID == name) {
+				found = s.ID
+			}
+		}
+		if found == "" {
+			return nil, fmt.Errorf("%q is not a registered project", name)
+		}
+		ids = append(ids, found)
+	}
+	return ids, nil
+}
+
+func (c client) status(ctx context.Context, out io.Writer) error {
+	var board server.Board
+	if err := c.call(ctx, http.MethodGet, "/board", nil, &board); err != nil {
+		return err
+	}
+	waiting := map[string]string{}
+	for _, d := range board.Decisions {
+		waiting[d.Subject] = fmt.Sprintf("waits on the %s (%s)", d.Answerer, d.Kind)
+	}
+	for _, turn := range board.Turns {
+		if waiting[turn.Subject] == "" {
+			waiting[turn.Subject] = fmt.Sprintf("%s turn %s", turn.Type, turn.State)
+		}
+	}
+	for _, op := range board.Operations {
+		if waiting[op.Subject] == "" {
+			waiting[op.Subject] = fmt.Sprintf("%s %s", op.Action, op.State)
+		}
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(w, "As of %s", board.AsOf.Local().Format(time.TimeOnly))
+	if board.Paused {
+		fmt.Fprint(w, " (paused)")
+	}
+	fmt.Fprintln(w)
+	for _, s := range board.Subjects {
+		switch s.Kind {
+		case "workstream":
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.ID, s.Name, s.State, waiting[s.ID])
+		case "project", "workgroup":
+		default:
+			fmt.Fprintf(w, "  %s %s\t%s\t%s\t%s\n", s.Kind, s.ID, s.Name, s.State, waiting[s.ID])
+		}
+	}
+	return w.Flush()
+}
+
+func (c client) inbox(ctx context.Context, out io.Writer) error {
+	var inbox server.Inbox
+	if err := c.call(ctx, http.MethodGet, "/inbox", nil, &inbox); err != nil {
+		return err
+	}
+	if len(inbox.Decisions) == 0 {
+		fmt.Fprintln(out, "Nothing waits on you.")
+		return nil
+	}
+	for _, d := range inbox.Decisions {
+		fmt.Fprintf(out, "%s  %s\n  %s\n", d.ID, d.Kind, d.Question)
+		if d.Detail != "" {
+			fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(strings.TrimSpace(d.Detail), "\n", "\n  "))
+		}
+		if d.Recommendation != "" {
+			fmt.Fprintf(out, "  Recommended: %s\n", d.Recommendation)
+		}
+		for _, o := range d.Options {
+			fmt.Fprintf(out, "    %s: %s\n", o.Name, o.Label)
+		}
+		fmt.Fprintln(out)
+	}
+	return nil
+}
