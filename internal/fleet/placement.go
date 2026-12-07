@@ -48,7 +48,8 @@ type Turn struct {
 	ID   string
 	Role string
 	// Profile is the turn's main profile.
-	Profile string
+	Profile   string
+	LocalOnly bool
 	// SessionClient is the client that holds the saved session the turn
 	// resumes. It is empty for a turn that starts a new session or replays its
 	// log.
@@ -253,6 +254,9 @@ func runnable(c Client, profile string) bool {
 }
 
 func (p *Placement) pinned(t Turn, clients []Client) (string, bool) {
+	if t.LocalOnly {
+		return Local, true
+	}
 	if t.SessionClient == "" {
 		return "", false
 	}
@@ -409,6 +413,9 @@ func (p *Placement) reserve(t Turn, client string, rotate, begun bool) {
 }
 
 func (p *Placement) usable(client string, t Turn, clients []Client) bool {
+	if t.LocalOnly && client != Local {
+		return false
+	}
 	if client == Local {
 		n, set := p.localLimit()
 		return !set || n > 0

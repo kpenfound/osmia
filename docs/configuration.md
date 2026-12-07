@@ -739,6 +739,58 @@ An omitted `image` lets each fallback profile select its agent's default templat
 A custom template must support every agent in that role's fallback chain.
 Reload applies role settings to subsequent turns; an active turn keeps its grants.
 
+### Brokered Dagger reviewer
+
+To try a Dagger reviewer without changing any other role, add a reviewer-only
+profile:
+
+```toml
+[profiles.dagger_review]
+agent = "dagger"
+model = "openai-codex/gpt-6.2-sol"
+
+[roles.reviewer]
+profile = "dagger_review"
+sandbox = "none"
+```
+
+Leave out role skills, profile effort and fallback, and `budget.per_session`.
+Dagger manages provider settings. Osmia replays its stored history instead of
+resuming Dagger sessions. The review runs on the service's own machine and
+takes a local slot.
+
+Run stock Dagger v1.0.0-beta.31 with a dedicated engine container and
+configure OpenAI with `dagger agent` and `/setup` as the service user. Set
+these variables in the service's environment:
+
+| Variable | Value |
+| --- | --- |
+| `OSMIA_DAGGER_REVIEW_ENGINE` | The dedicated local container, for example `container+podman://osmia-review-engine`. |
+| `OSMIA_DAGGER_REVIEW_CONFIG` | Absolute path to the Dagger CLI config for the reviewer. |
+| `OSMIA_DAGGER_REVIEW_WORKSPACE` | Absolute path to an operator-owned empty directory. |
+| `OSMIA_DAGGER_REVIEW_MCP_IP` | Private IP assigned to the service and reachable from that engine on its dedicated network. Osmia listens there on a fresh port for each review. |
+
+In the Dagger CLI config, allow only the empty directory and the LLM
+credential provider:
+
+```toml
+[host_policy]
+version = 1
+
+[host_policy.files]
+read = ["/absolute/path/to/empty-review-workspace"]
+
+[host_policy.secrets]
+providers = ["llmconfig"]
+```
+
+The dedicated engine must not mount the checkout or reach unrelated factory
+services, host credentials, or the container runtime socket. Configure the
+network outside Osmia: the engine needs the MCP broker and the configured
+model endpoint. Preload the pinned bridge image or allow its registry. Dagger's
+built-ins remain available inside the engine. Only
+Osmia's scoped tools reach the review view or record a verdict.
+
 ### Sandbox size
 
 `cpus` and `memory` in `[roles.<role>]` size each sandbox the role creates. They

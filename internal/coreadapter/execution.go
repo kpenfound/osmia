@@ -36,6 +36,7 @@ func unsupported(capability, reason string) error { return &UnsupportedError{cap
 type ExecutionSettings struct {
 	Mode, Image     string
 	Domains, Mounts []string
+	BrokeredReview  bool
 	// CPUs and Memory size an sbx turn's sandbox: a CPU count and a limit
 	// such as 4g, passed to the sandbox's creation. Zero and empty leave the
 	// size to sbx.
@@ -227,7 +228,11 @@ const invalidOutcome = "invalid_outcome"
 func translateTurn(t PreparedTurn) (agent.Request, error) {
 	var req agent.Request
 	p := t.Profile
-	if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode}, p.Backend) {
+	if p.Backend == agent.AgentDagger {
+		if t.Scope.Role != "reviewer" || !t.Execution.BrokeredReview || t.Resume != nil || len(t.MCP) != 1 {
+			return req, unsupported("backend", "Dagger requires a brokered reviewer turn with one MCP endpoint and no resume")
+		}
+	} else if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode}, p.Backend) || t.Execution.BrokeredReview {
 		return req, unsupported("backend", p.Backend)
 	}
 	if p.CostLimitUSD < 0 || math.IsNaN(p.CostLimitUSD) || math.IsInf(p.CostLimitUSD, 0) {
@@ -263,9 +268,11 @@ func translateTurn(t PreparedTurn) (agent.Request, error) {
 	if len(t.Sandbox.Verified.Capabilities.Tools) != 0 && len(servers) == 0 {
 		return agent.Request{}, unsupported("tools", "granted tools require a service MCP endpoint")
 	}
-	req.Profile.AllowedTools = allowedTools(p.Backend, servers, t.Sandbox.Verified.Capabilities.Tools, len(req.Profile.Skills) != 0)
-	if err := req.Profile.Validate(); err != nil {
-		return agent.Request{}, unsupported("sandbox", err.Error())
+	if p.Backend != agent.AgentDagger {
+		req.Profile.AllowedTools = allowedTools(p.Backend, servers, t.Sandbox.Verified.Capabilities.Tools, len(req.Profile.Skills) != 0)
+		if err := req.Profile.Validate(); err != nil {
+			return agent.Request{}, unsupported("sandbox", err.Error())
+		}
 	}
 	if t.Resume != nil {
 		if t.Resume.Backend != p.Backend || p.Backend == agent.AgentCodex || !ValidSession(*t.Resume) {

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/thread"
 )
@@ -10,7 +11,7 @@ import (
 // that client can still be waited for. resumable is the thread runner's
 // ResumableRoles.
 func PlacementTurn(c Candidate, resumable func(role string) bool) fleet.Turn {
-	t := fleet.Turn{Project: string(c.Project), Workstream: string(c.Workstream), Agent: c.Thread.Identity.ID, ID: c.Turn.Request.TurnID, Role: c.Thread.Identity.Role, Profile: c.Turn.Request.Profile.Name}
+	t := fleet.Turn{Project: string(c.Project), Workstream: string(c.Workstream), Agent: c.Thread.Identity.ID, ID: c.Turn.Request.TurnID, Role: c.Thread.Identity.Role, Profile: c.Turn.Request.Profile.Name, LocalOnly: c.Turn.Request.Profile.Backend == agent.AgentDagger}
 	if client, ok := thread.Resumes(c.Thread, c.Turn, resumable); ok {
 		t.SessionClient = client
 	}
@@ -39,7 +40,7 @@ func (s *Scheduler) places(candidates []Candidate) planned {
 	for _, c := range candidates {
 		ft := PlacementTurn(c, s.options.Resumable)
 		out.turns[turnOf(c)] = ft
-		if ft.SessionClient != "" {
+		if ft.SessionClient != "" || ft.LocalOnly {
 			if client, ok := placement.Pinned(ft); ok {
 				out.pinned[turnOf(c)] = client
 			}

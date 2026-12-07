@@ -174,6 +174,11 @@ func (e CoreExecutor) Check(ctx context.Context, iso Isolation, settings Executi
 	if err := turnEnvironment(iso.Environment, settings); err != nil {
 		return err
 	}
+	if settings.BrokeredReview {
+		if err := e.checkDaggerReview(iso, settings); err != nil {
+			return err
+		}
+	}
 	return validateFileTree(iso.Workspace.Directory, settings.RunsDagger())
 }
 
@@ -296,6 +301,10 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	iso := e.Required
 	if req.SessionDir == "" {
 		return nil, unsupported("execution request", "session directory is required")
+	}
+	if settings.BrokeredReview {
+		result, err := e.runDaggerReview(ctx, req)
+		return result, refusal(err)
 	}
 	var skillDirs []string
 	if len(req.Profile.Skills) != 0 {
@@ -535,6 +544,9 @@ func checkPolicy(p agent.Policy, iso Isolation, settings ExecutionSettings, gran
 // and compatible. It reads no transcript and launches nothing. An engine without
 // this capability selects owned-log replay.
 func (e CoreExecutor) CheckResume(ctx context.Context, previous, next Profile, session BackendSession) error {
+	if previous.Backend == agent.AgentDagger || next.Backend == agent.AgentDagger {
+		return unsupported("resume", "brokered Dagger reviews replay service-owned history")
+	}
 	checker, ok := e.Runner.(ResumeChecker)
 	if !ok {
 		return unsupported("resume", "execution engine cannot verify saved session compatibility and availability")

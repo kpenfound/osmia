@@ -26,6 +26,21 @@ func runs(profile string) api.ProfileCapability {
 	return api.ProfileCapability{Profile: profile, Runnable: true}
 }
 
+func TestLocalOnlyReviewWaitsForLocalCapacity(t *testing.T) {
+	t.Parallel()
+	p, r, _ := placementRig(t)
+	n := node("a")
+	report(t, r, connect(t, r, n, 1).Lease, n, runs("review"))
+	turn := Turn{ID: "review", Role: "reviewer", Profile: "review", LocalOnly: true}
+	if got := p.Take(turn); got.Client != "" || got.Pinned != Local || got.Reason != WaitClient {
+		t.Fatalf("local review used a remote slot: %+v", got)
+	}
+	p.LocalSlots = func() (int, bool) { return 1, true }
+	if got := p.Take(turn); got.Client != Local {
+		t.Fatalf("local slot was not used: %+v", got)
+	}
+}
+
 func TestBeginUsesTheSlotTheSchedulerTookAndGivesItBackOnRelease(t *testing.T) {
 	t.Parallel()
 	p, r, _ := placementRig(t)

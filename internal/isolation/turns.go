@@ -242,6 +242,9 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 	}
 	placed = client
 	remote := client.Remote()
+	if remote && selected.Execution.BrokeredReview {
+		return result, errors.New("brokered Dagger review requires the local client")
+	}
 	if !remote {
 		cloud, err := coreadapter.DaggerCloudEnvironment(selected.Execution, os.Getenv)
 		if err != nil {

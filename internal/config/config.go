@@ -253,6 +253,7 @@ func (c *Config) masonDagger(sandbox string) (*agent.Dagger, string) {
 func (c *Config) RoleExecution(role string) coreadapter.ExecutionSettings {
 	r := c.Roles[role]
 	execution := coreadapter.ExecutionSettings{Mode: r.Sandbox, Image: r.Image, CPUs: r.CPUs, Memory: r.Memory, Skills: slices.Clone(r.Skills)}
+	execution.BrokeredReview = role == "reviewer" && c.Profiles[r.Profile].Agent == agent.AgentDagger
 	if role == "mason" {
 		execution.Dagger, execution.DaggerCloudTokenEnv = c.masonDagger(r.Sandbox)
 	}
@@ -586,6 +587,9 @@ func (c *Config) validateCommittee(path string) error {
 			return fieldError(path, field, "unknown profile "+name)
 		}
 		for next := name; next != ""; next = c.Profiles[next].Fallback {
+			if c.Profiles[next].Agent == agent.AgentDagger {
+				return fieldError(path, field, "dagger is available only to the reviewer")
+			}
 			if c.Roles["committee"].Sandbox == "claude" && c.Profiles[next].Agent != "claude" {
 				return fieldError(path, field, "claude sandbox requires claude in the entire fallback chain")
 			}
@@ -959,17 +963,29 @@ func (c *Config) validateProfiles(path string, md toml.MetaData) error {
 		if !profileName.MatchString(name) {
 			return fieldError(path, prefix, "expected lowercase profile name (letters, digits, _ or -; max 64)")
 		}
-		if !slices.Contains([]string{"claude", "codex", "opencode"}, p.Agent) {
-			return fieldError(path, prefix+".agent", "expected claude, codex or opencode")
+		if !slices.Contains([]string{"claude", "codex", "opencode", agent.AgentDagger}, p.Agent) {
+			return fieldError(path, prefix+".agent", "expected claude, codex, opencode or dagger")
 		}
 		if strings.TrimSpace(p.Model) == "" {
 			return fieldError(path, prefix+".model", "model is required")
 		}
-		if !md.IsDefined("profiles", name, "effort") {
-			p.Effort = "medium"
-		}
-		if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, p.Effort) {
-			return fieldError(path, prefix+".effort", "expected low, medium, high, xhigh or max")
+		if p.Agent == agent.AgentDagger {
+			if md.IsDefined("profiles", name, "effort") {
+				return fieldError(path, prefix+".effort", "Dagger's provider configuration sets effort")
+			}
+			if p.Fallback != "" {
+				return fieldError(path, prefix+".fallback", "a Dagger review profile cannot fall back to another profile")
+			}
+			if c.Budget.SessionLimitUSD() != 0 {
+				return fieldError(path, "budget.per_session", "Dagger does not enforce dollar cost caps")
+			}
+		} else {
+			if !md.IsDefined("profiles", name, "effort") {
+				p.Effort = "medium"
+			}
+			if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, p.Effort) {
+				return fieldError(path, prefix+".effort", "expected low, medium, high, xhigh or max")
+			}
 		}
 		if !md.IsDefined("profiles", name, "timeout") {
 			p.Timeout = "45m"
@@ -1059,6 +1075,9 @@ func (c *Config) validateProfiles(path string, md toml.MetaData) error {
 		}
 		for _, first := range []string{r.Profile, r.EventsProfile} {
 			for next := first; next != ""; next = c.Profiles[next].Fallback {
+				if c.Profiles[next].Agent == agent.AgentDagger && (name != "reviewer" || next != r.Profile || r.Sandbox != agent.SandboxNone || len(r.Skills) != 0) {
+					return fieldError(path, prefix+".profile", "dagger requires the reviewer role's primary profile, sandbox none and no skills")
+				}
 				if r.Sandbox == "claude" && c.Profiles[next].Agent != "claude" {
 					return fieldError(path, prefix+".sandbox", "claude sandbox requires claude in the entire fallback chain")
 				}
