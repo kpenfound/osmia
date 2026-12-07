@@ -2490,3 +2490,36 @@ half-deleted trace is never mistaken for a live one. Archived
 workstreams undergo this same cleanup automatically, once per archive. Other
 workstreams and project records are preserved. Copies made outside Osmia's
 root are outside this cleanup.
+
+
+## Kitchen skills and local notes
+
+New kitchen chefs require a configured external skills adapter and independently
+established owner approval for an immutable source/artifact identity. No supplier
+is configured by default. Missing approval, unavailable or incompatible content,
+and incomplete or unsafe synchronization leave preparation pending. The
+[consumer contract and supplier handoff request](kitchen-skills-supplier.md) lists
+the exact missing delivery evidence, invocation inputs and repair prerequisites.
+Controlled test artifacts establish consumer conformance only; they cannot
+approve an artifact, configure a supplier fallback or prove installed CLI
+discovery.
+
+The consumer synchronizes the entire approved catalog, support resources,
+attribution and both short user indices into the explicit kitchen home before
+each new chef. It retains safe approval/source/artifact provenance and durable
+attempt state outside the home. Runtime admission must use preparation under the
+same per-home synchronization lock; a previous ready revision cannot release a
+failed refresh. Interrupted work requires the supplier's documented inspection
+and recovery path before another writer. Repair preserves orders and shared
+state. See the handoff document for failure stages and recovery requirements.
+
+Shared knowledge lives in ordinary files under the kitchen home's notes
+directory. Initial notes include a short index and general notes; project files
+can be created and linked directly. Chefs and owners may edit, reorganize or
+delete them. Repeated initialization respects existing notes and deletions.
+There is no review queue or automatic notes remote. Repository instructions
+retain authority. An optional closing invitation can suggest recording useful
+lessons or proposing reusable guidance through an ordinary PR. It creates no
+required turn or cleanup dependency. Only independently observed owner-merged
+skills/catalog/index updates become approved acquisition inputs for the next
+new chef; quiet chefs may encounter refreshed shared guidance on resume.
