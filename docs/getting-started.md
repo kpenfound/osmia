@@ -379,3 +379,35 @@ Optional app setup uses an ordinary editable order and can be skipped; it is
 not a home-readiness test. Preview URLs must come from actual app output or an
 owner/chef supplied URL. Use existing connectivity or SSH forwarding as needed;
 Osmia does not publish ports automatically or promise owner-side reachability.
+
+## Give work to a kitchen
+
+Open **Kitchens** in the sidebar. Registered machines show contact time
+separately from observed running, queued and quiet orders. A disconnected
+kitchen may still be working. Missing login, preparation, reconciliation,
+capacity and control holds explain why new work waits.
+
+Expand **Connect, prepare or repair a kitchen**, set the designated home and the
+server address reachable from that machine, and run the displayed client
+commands on it. The shell command uses the same designated environment for
+the client. Keep the client directory across reconnects. No additional
+registration form is needed; worker slots remain separate.
+
+Select a kitchen and one or more registry projects, then write a request.
+Issue and PR links can be part of the text. **Use app setup request** fills an
+editable ordinary request; **Skip setup** restores your work request. Setup
+uses an active slot and the shared daily budget like any other order. It
+never gates a real order. You can also select **Create a new repository for
+this order**, give its name and charter, and choose private or public.
+Repository creation uses your configured GitHub account and defaults to private.
+
+While sending, acceptance is unconfirmed. After a lost response or reload,
+**Recover this submission** retries the saved request and recovers the same
+order. Keep browser storage enabled and retain it until acceptance is
+confirmed. Once accepted, **Write another order** starts a separate request.
+Do not reenter an unconfirmed request in another browser.
+
+Supplied links and previews show their source and timestamp. Localhost belongs
+to the kitchen machine; a displayed URL does not establish access from your
+browser. Arrange access through your existing network or SSH forwarding.
+Osmia never publishes preview ports automatically.

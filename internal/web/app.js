@@ -7,11 +7,11 @@
   // workstream and "feeds" that of every workstream the page shows. Kinds the
   // page does not show are ignored; every stream starts with a resync.
   const reads = {
-    resync: ['status', 'runtime', 'config', 'inbox', 'charter', 'feeds', 'activity'],
+    resync: ['kitchens', 'status', 'runtime', 'config', 'inbox', 'charter', 'feeds', 'activity'],
     workstream: ['status', 'feed'],
     conversation: ['feed'],
     inbox: ['inbox', 'charter', 'status', 'feed'],
-    runtime: ['runtime', 'status'],
+    runtime: ['runtime', 'status', 'kitchens'],
     config: ['config'],
     spend: ['status'],
     capacity: ['status'],
@@ -121,6 +121,7 @@
   // workstream by the tab, the Activity unit filter and the opened
   // Activity entries as &tab=, &unit=, &open= and &entry=.
   function parseRoute(hash) {
+    if (hash === '#kitchens') return { kind: 'kitchens', id: '' };
     if (hash === '#comparisons') return { kind: 'comparison-list', id: '' };
     const [head, ...rest] = hash.replace(/^#/, '').split('&');
     const route = { kind: '', id: '', tab: 'conversation', unit: '', open: [], entry: '' };
@@ -155,7 +156,7 @@
   const ui = {
     selected: startRoute.kind === 'workstream' ? startRoute.id : stored('selected', null),
     section: 'projects',
-    view: startRoute.kind === 'comparison-list' ? 'comparison-list' : startRoute.kind === 'comparison' ? 'comparison' : startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
+    view: startRoute.kind === 'kitchens' ? 'kitchens' : startRoute.kind === 'comparison-list' ? 'comparison-list' : startRoute.kind === 'comparison' ? 'comparison' : startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
     comparison: startRoute.kind === 'comparison' ? startRoute.id : null,
     aboutMember: null,
     workgroup: startRoute.kind === 'workgroup' ? startRoute.id : null,
@@ -173,6 +174,7 @@
   // routeHash is the location hash for what the owner is looking at.
   function routeHash() {
     const enc = encodeURIComponent;
+    if (ui.view === 'kitchens') return '#kitchens';
     if (ui.view === 'comparison-list') return '#comparisons';
     if (ui.view === 'comparison' && ui.comparison) return '#comparison=' + enc(ui.comparison);
     if (ui.view === 'workgroup' && ui.workgroup) return '#workgroup=' + enc(ui.workgroup);
@@ -653,6 +655,12 @@
             }
           }
         }
+        if (names.includes('kitchens/connections') && ui.view === 'kitchens') {
+          for (const kitchen of views['kitchens/connections']?.kitchens || []) {
+            dirty.add('kitchens/' + kitchen.kitchen + '/orders');
+            dirty.add('kitchens/' + kitchen.kitchen + '/controls');
+          }
+        }
         if (views.inbox) {
           const listed = listedDetails();
           for (const name of [...details.keys()]) {
@@ -713,6 +721,7 @@
 
   // expand turns an event's view names into view paths.
   function expand(name, event) {
+    if (name === 'kitchens') return ui.view === 'kitchens' ? kitchenReads() : [];
     if (name === 'feeds') {
       return [...listedFeeds(), ...streams().filter((w) => isDesignId(w.workstream) && !w.archived)
         .flatMap((w) => ['design/' + w.workstream, 'design/' + w.workstream + '/conversation'])];
@@ -2162,6 +2171,7 @@
   // an edit of the hash.
   function restoreRoute() {
     const route = parseRoute(location.hash);
+    if (route.kind === 'kitchens') { openView('kitchens'); refreshKitchens(); return; }
     if (route.kind === 'comparison-list') { openView('comparison-list'); mark(['comparisons']); return; }
     if (route.kind === 'comparison') { openComparison(route.id); return; }
     if (route.kind === 'workgroup') {
@@ -4276,6 +4286,296 @@
         : 'Kitchens accept work while busy or offline. Both requires existing owner-owned repositories and owner review before landing.';
     const comparison = design?.comparison || (id && stored('comparison.' + id, null));
     byId('design-comparison-link').replaceChildren(...(comparison ? [el('a', { href: '#comparison=' + encodeURIComponent(comparison) }, 'Compare attempts')] : []));
+  }
+
+
+  const setupOrderText = 'Explore the selected applications, get them running where practical, and record useful startup, dependency, check and preview instructions in the shared project notes. Explain anything you could not exercise. Choose your own approach and helpers. If a repository improvement is useful, create and maintain a PR through CI and review; leave merging to me.';
+  let kitchenSubmission = stored('kitchen-submission', null);
+  let kitchenSubmitting = false;
+  let kitchenProjects = stored('kitchen-draft', {}).projects || [];
+
+  function kitchenReads() {
+    return ['kitchens/connections', 'kitchens/budget', ...(views['kitchens/connections']?.kitchens || []).flatMap(k => ['kitchens/' + k.kitchen + '/orders', 'kitchens/' + k.kitchen + '/controls'])];
+  }
+
+  function refreshKitchens() { mark(kitchenReads()); }
+
+  function kitchenTime(at) {
+    return at ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(at)) : 'Not reported';
+  }
+
+  function kitchenHolds(kitchen, status, order) {
+    const holds = [];
+    if (kitchen.stale) holds.push('Kitchen disconnected; current activity unknown');
+    if (!kitchen.reconciled) holds.push('Local reconciliation pending');
+    for (const capability of kitchen.capabilities || []) {
+      if (!capability.available) holds.push(capability.name + ': ' + (capability.repair || 'Local repair needed'));
+    }
+    if (!kitchen.capabilities?.length) holds.push('Preparation not reported; inspect the designated environment locally');
+    if (status?.settings.pause !== 'none' && status?.settings.pause) holds.push(status.settings.pause === 'hard' ? 'Hard pause; stop confirmation is separate' : 'Soft pause; active chefs continue');
+    const shared = views.runtime?.effective?.pauses?.filter(p => p.target?.scope === 'factory' || p.target === 'factory') || [];
+    for (const pause of shared) holds.push('Shared ' + pause.mode + ' pause');
+    const budget = views['kitchens/budget'];
+    if (budget?.limit_usd && Number(budget.spend_usd) >= Number(budget.limit_usd)) holds.push('Daily budget exhausted; active chefs continue');
+    if (order?.interrupted) holds.push('Owner interruption');
+    if (order?.retry_hold) holds.push(order.retry_hold);
+    if (order?.next_eligible_at) holds.push('Next eligible: ' + kitchenTime(order.next_eligible_at));
+    if (order?.reservation?.acceptance === 'unknown') holds.push('Submission uncertain; reconciliation required');
+    for (const stop of (order?.stops || []).filter(s => !order.reservation || s.invocation === order.reservation.invocation)) holds.push('Stop ' + stop.stage + ': ' + stop.reason);
+    return holds;
+  }
+
+  function kitchenPreviews(view) {
+    const supplied = [
+      { text: view.order.request.text, at: view.order.accepted_at, source: 'Supplied in request' },
+      ...(view.conversation || []).map(e => ({ text: e.event.message?.text || e.event.observation?.text, at: e.event.at, source: e.event.message?.author === 'owner' ? 'Supplied by owner' : 'Supplied by chef' })),
+      ...(view.activity || []).map(e => ({ text: e.event.observation?.text, at: e.event.at, source: 'Observed output' })),
+    ];
+    const links = new Map();
+    for (const sample of supplied) {
+      for (const match of sample.text?.matchAll(/https?:\/\/[^\s<>"']+/g) || []) {
+        const address = match[0].replace(/[.,;)]+$/, '');
+        try {
+          const url = new URL(address);
+          if (!url.username && !url.password && !links.has(address)) links.set(address, sample);
+        } catch {}
+      }
+    }
+    return links.size ? el('details', { 'data-disclosure': 'previews:' + view.order.id }, el('summary', {}, 'Supplied links and previews'), el('p', { class: 'hint' }, 'Reachability from your machine is unknown. Osmia does not publish ports automatically.'), el('ul', {}, ...[...links].map(([url, sample]) => el('li', {}, el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url), el('p', { class: 'meta' }, sample.source + ' at ' + kitchenTime(sample.at)))))) : null;
+  }
+
+  function kitchenOrderRow(view, kitchen, status) {
+    const order = view.order;
+    const control = status?.orders?.find(o => o.order === order.id);
+    const conversation = view.conversations?.at(-1)?.id || order.conversation;
+    const observations = [
+      ...(kitchen.inventory?.executions || []).filter(e => e.order === order.id).map(e => ({ ...e, at: e.observed_at, sequence: 0 })),
+      ...[...(view.activity || []), ...(view.conversation || [])].filter(e => ['turn-started', 'turn-ended'].includes(e.event.observation?.kind)).map(e => ({
+        ...e.event.observation, conversation: e.event.observation.conversation || order.conversation,
+        status: e.event.observation.kind === 'turn-started' ? 'running' : 'quiet',
+        at: e.event.observation.source?.observed_at || e.event.at, sequence: e.sequence,
+      })),
+    ].filter(e => e.conversation === conversation).sort((a, b) =>
+      Date.parse(b.at) - Date.parse(a.at) ||
+      Number(b.invocation === control?.reservation?.invocation) - Number(a.invocation === control?.reservation?.invocation) ||
+      b.sequence - a.sequence);
+    const latest = observations[0];
+    const observed = (latest?.status === 'active' ? 'running' : latest?.status) || 'queued';
+    const holds = kitchenHolds(kitchen, status, control);
+    const queued = [...(view.activity || []), ...(view.conversation || [])].filter(e => e.event.wake || e.event.message?.author === 'owner');
+    const receipts = view.delivery || [];
+    const pending = queued.filter(e => !receipts.some(r => r.event.receipt?.event === e.event.id && r.event.receipt.stage === 'submitted'));
+    if ((observed === 'queued' || (pending.length && observed !== 'running')) && status && status.active_orders >= status.settings.active_slots) holds.push('Waiting for capacity');
+    if (pending.length && observed === 'running') holds.push('Queued input waits for the current turn');
+    return el('li', { 'data-order': order.id },
+      el('a', { class: 'kitchen-order-request', href: '#kitchen-order=' + encodeURIComponent(order.id) }, order.request.text),
+      el('p', { class: 'meta' }, 'Accepted ' + kitchenTime(order.accepted_at)),
+      el('p', { 'data-field': 'execution' }, (kitchen.stale ? 'Last observed: ' : 'Observed: ') + observed + (latest?.at ? ' at ' + kitchenTime(latest.at) : '')),
+      pending.length ? el('p', {}, pending.length + ' accepted messages or wakes awaiting confirmed submission') : null,
+      holds.length ? el('ul', { 'data-field': 'holds' }, ...holds.map(h => el('li', {}, h))) : null,
+      kitchenPreviews(view));
+  }
+
+  function renderKitchens() {
+    if (ui.view !== 'kitchens') return;
+    const path = 'kitchens/connections';
+    const kitchens = views[path]?.kitchens;
+    const list = byId('kitchen-list');
+    if (failures[path] || !kitchens) {
+      list.replaceChildren(failures[path] ? stateBlock('error', 'Kitchens could not be read.', failures[path], retryButton([path])) : stateBlock('loading', 'Reading kitchens…'));
+    } else {
+      const key = JSON.stringify(kitchenReads().map(p => [views[p], failures[p]]));
+      if (list.dataset.shown !== key) {
+        const opened = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.disclosure));
+        const focused = list.contains(document.activeElement) ? document.activeElement : null;
+        const disclosure = focused?.closest('details')?.dataset.disclosure;
+        const href = focused?.getAttribute('href');
+        list.dataset.shown = key;
+        list.replaceChildren(...(kitchens.length ? kitchens.map(k => {
+          const base = 'kitchens/' + k.kitchen;
+          const status = views[base + '/controls'];
+          const orders = views[base + '/orders'];
+          const facts = [
+            ['Connection', k.stale ? 'Disconnected; current activity unknown' : 'Connected'],
+            ['Last contact', kitchenTime(k.last_contact)],
+            ['Capacity', status ? status.active_orders + ' reserved / ' + status.settings.active_slots + ' active slots' : k.capacity + ' active slots; reservations not read'],
+          ];
+          return el('section', { class: 'kitchen-machine', 'data-kitchen': k.kitchen }, el('h3', {}, k.name),
+            el('dl', { class: 'kitchen-facts' }, ...facts.flatMap(([label, value]) => [el('dt', {}, label), el('dd', {}, value)])),
+            el('details', { 'data-disclosure': 'preparation:' + k.kitchen }, el('summary', {}, 'Preparation and control holds'), el('ul', {}, ...kitchenHolds(k, status).map(h => el('li', {}, h))), ...(k.capabilities || []).filter(c => c.available).map(c => el('p', { class: 'meta' }, c.name + (c.version ? ': ' + c.version : ': available')))),
+            ...['orders', 'controls'].filter(name => failures[base + '/' + name]).map(name => stateBlock('error', name === 'orders' ? 'Orders could not be read.' : 'Controls could not be read.', failures[base + '/' + name], retryButton([base + '/' + name]))),
+            !orders ? stateBlock('loading', 'Reading orders…') : orders.orders.length ? el('ol', { class: 'kitchen-orders' }, ...orders.orders.map(o => kitchenOrderRow(o, k, status))) : el('p', { class: 'hint' }, 'No orders yet. Give this kitchen real work or an optional setup request.'));
+        }) : [stateBlock('empty', 'No kitchens connected yet.', 'Open Connect, prepare or repair a kitchen below and run the client on your intended machine.')]));
+        for (const d of list.querySelectorAll('details')) d.open = opened.has(d.dataset.disclosure);
+        if (disclosure) [...list.querySelectorAll('details')].find(d => d.dataset.disclosure === disclosure)?.querySelector('summary')?.focus({ preventScroll: true });
+        else if (href) [...list.querySelectorAll('a')].find(a => a.getAttribute('href') === href)?.focus({ preventScroll: true });
+      }
+    }
+    const select = byId('order-kitchen');
+    const optionsKey = JSON.stringify(kitchens);
+    if (kitchens && select.dataset.shown !== optionsKey) {
+      const selected = kitchenSubmission?.request.kitchen || select.value || stored('kitchen-draft', {}).kitchen || '';
+      select.replaceChildren(el('option', { value: '' }, 'Choose a kitchen'), ...kitchens.map(k => el('option', { value: k.kitchen }, k.name + (k.stale ? ' (disconnected)' : ''))));
+      select.value = selected;
+      select.dataset.shown = optionsKey;
+    }
+    const projectsSelect = byId('order-projects');
+    const projectsKey = JSON.stringify(projects());
+    if (projectsSelect.dataset.shown !== projectsKey) {
+      projectsSelect.replaceChildren(...projects().map(p => {
+        const option = el('option', { value: p.id }, p.name);
+        option.selected = kitchenProjects.includes(p.id);
+        return option;
+      }));
+      projectsSelect.dataset.shown = projectsKey;
+    }
+    byId('kitchen-order-fields').disabled = !!kitchenSubmission;
+    byId('order-submit').disabled = kitchenSubmitting || !!kitchenSubmission?.order;
+    byId('order-submit').textContent = kitchenSubmitting ? 'Sending order…' : kitchenSubmission?.order ? 'Order accepted' : kitchenSubmission ? 'Recover this submission' : 'Give order to kitchen';
+    byId('order-next').hidden = !kitchenSubmission?.order;
+    byId('order-new-fields').hidden = !byId('order-new').checked;
+    projectsSelect.disabled = byId('order-new').checked;
+    for (const field of ['name', 'repo', 'charter']) byId('kitchen-order-form').elements[field].required = byId('order-new').checked;
+  }
+
+  function saveKitchenDraft() {
+    const form = byId('kitchen-order-form');
+    const selected = [...form.elements.projects.selectedOptions].map(o => o.value);
+    kitchenProjects = [...kitchenProjects.filter(id => selected.includes(id)), ...selected.filter(id => !kitchenProjects.includes(id))];
+    const draft = { projects: kitchenProjects, create: form.elements.create.checked };
+    for (const field of ['kitchen', 'text', 'name', 'repo', 'charter', 'visibility', 'description']) draft[field] = form.elements[field].value;
+    store('kitchen-draft', draft);
+  }
+
+  function kitchenOrderFieldError(field, message) {
+    const form = byId('kitchen-order-form');
+    const input = form.elements[field?.replace(/^new_project\./, '')];
+    if (!input?.closest('.field')) return;
+    const id = input.id + '-error';
+    let error = byId(id);
+    if (!error) {
+      error = el('p', { id, class: 'field-error', 'aria-live': 'polite' });
+      input.closest('.field').append(error);
+    }
+    error.textContent = message;
+    input.setAttribute('aria-invalid', 'true');
+    const description = new Set((input.getAttribute('aria-describedby') || '').split(' ').filter(Boolean));
+    description.add(id);
+    input.setAttribute('aria-describedby', [...description].join(' '));
+    return input;
+  }
+
+  function clearKitchenOrderErrors() {
+    for (const input of byId('kitchen-order-form').querySelectorAll('[aria-invalid]')) {
+      input.removeAttribute('aria-invalid');
+      const id = input.id + '-error';
+      const description = (input.getAttribute('aria-describedby') || '').split(' ').filter(value => value && value !== id).join(' ');
+      if (description) input.setAttribute('aria-describedby', description);
+      else input.removeAttribute('aria-describedby');
+      byId(id)?.remove();
+    }
+  }
+
+  async function submitKitchenOrder(event) {
+    event.preventDefault();
+    if (kitchenSubmitting || kitchenSubmission?.order) return;
+    const result = byId('kitchen-order-result');
+    const form = byId('kitchen-order-form');
+    clearKitchenOrderErrors();
+    let invalidField;
+    if (!kitchenSubmission) {
+      saveKitchenDraft();
+      if (!form.elements.create.checked && !kitchenProjects.length) {
+        show(result, 'error', 'Choose at least one project or create a new repository.');
+        kitchenOrderFieldError('projects', 'Choose at least one project or create a new repository.').focus();
+        return;
+      }
+      const req = { operation: randomRequestKey(), kitchen: form.elements.kitchen.value, text: form.elements.text.value, projects: form.elements.create.checked ? [] : kitchenProjects };
+      if (form.elements.create.checked) {
+        req.new_project = {};
+        for (const field of ['name', 'repo', 'charter', 'visibility', 'description']) req.new_project[field] = form.elements[field].value;
+      }
+      const pin = { request: req };
+      try {
+        localStorage.setItem('osmia.kitchen-submission', JSON.stringify(pin));
+      } catch {
+        show(result, 'error', 'Allow browser storage before sending so an interrupted submission can be recovered.');
+        return;
+      }
+      kitchenSubmission = pin;
+    }
+    kitchenSubmitting = true;
+    show(result, 'pending', 'Sending order… Acceptance is not confirmed.');
+    renderKitchens();
+    try {
+      const out = await request('POST', '/kitchens/orders', kitchenSubmission.request);
+      kitchenSubmission.order = out.order;
+      store('kitchen-submission', kitchenSubmission);
+      show(result, 'success', 'Order accepted ' + kitchenTime(out.order.accepted_at) + '. Execution waits for contact, preparation, capacity and current holds.');
+      refreshKitchens();
+    } catch (err) {
+      if (err.code === 'validation') {
+        kitchenSubmission = null;
+        store('kitchen-submission', null);
+        show(result, 'error', err.message + ' Correct the request and send it again.');
+        const field = err.field || err.message.match(/^(?:new_project\.)?(name|repo|charter|visibility|description|text|projects)\b/)?.[0];
+        invalidField = kitchenOrderFieldError(field, err.message);
+      } else {
+        show(result, 'error', 'Acceptance unconfirmed. ' + err.message + ' Recover this submission to check the same order; do not submit it elsewhere.');
+      }
+    } finally {
+      kitchenSubmitting = false;
+      renderKitchens();
+      invalidField?.focus();
+    }
+  }
+
+  function setupKitchens() {
+    const form = byId('kitchen-order-form');
+    const draft = stored('kitchen-draft', {});
+    for (const field of ['kitchen', 'text', 'name', 'repo', 'charter', 'visibility', 'description']) {
+      if (draft[field] !== undefined) form.elements[field].value = draft[field];
+    }
+    form.elements.create.checked = draft.create || false;
+    if (kitchenSubmission) {
+      form.elements.text.value = kitchenSubmission.request.text;
+      show(byId('kitchen-order-result'), kitchenSubmission.order ? 'success' : 'pending', kitchenSubmission.order ? 'Order accepted. Write another order when you have another request.' : 'Acceptance unconfirmed. Recover this submission to check the same order.');
+    }
+    form.addEventListener('input', () => { clearKitchenOrderErrors(); saveKitchenDraft(); renderKitchens(); });
+    form.addEventListener('change', () => { saveKitchenDraft(); renderKitchens(); });
+    form.addEventListener('submit', submitKitchenOrder);
+    byId('order-next').addEventListener('click', () => {
+      kitchenSubmission = null;
+      store('kitchen-submission', null);
+      form.elements.text.value = '';
+      show(byId('kitchen-order-result'), '', '');
+      saveKitchenDraft();
+      renderKitchens();
+      form.elements.text.focus();
+    });
+    let beforeSetup = '';
+    byId('order-setup').addEventListener('click', () => { beforeSetup = form.elements.text.value; form.elements.text.value = setupOrderText; saveKitchenDraft(); });
+    byId('order-skip-setup').addEventListener('click', () => { form.elements.text.value = beforeSetup; saveKitchenDraft(); form.elements.text.focus(); });
+    byId('kitchens-refresh').addEventListener('click', refreshKitchens);
+    const home = byId('kitchen-home');
+    const server = byId('kitchen-server');
+    home.value = stored('kitchen-home', home.value);
+    server.value = stored('kitchen-server', location.origin);
+    const commands = () => {
+      const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+      store('kitchen-home', home.value);
+      store('kitchen-server', server.value);
+      const target = quote(home.value);
+      byId('kitchen-commands').textContent = 'osmia client kitchen prepare --home ' + target + '\n' +
+        'osmia client kitchen shell --home ' + target + '\n' +
+        'osmia client kitchen shell --home ' + target + ' -- osmia client --server ' + quote(server.value) + ' --mode kitchen --capacity 1 --dir ' + quote(home.value + '/client');
+    };
+    home.addEventListener('input', commands);
+    server.addEventListener('input', commands);
+    commands();
+    window.addEventListener('beforeunload', event => {
+      if (!kitchenSubmission && form.elements.text.value.trim()) { event.preventDefault(); event.returnValue = ''; }
+    });
   }
 
   function comparisonCell(attempt, field) {
@@ -6469,6 +6769,7 @@
     renderDesignView();
     renderDesignKitchen();
     renderComparison();
+    renderKitchens();
     renderPauses();
     renderPauseForm();
     renderActivity();
@@ -6488,10 +6789,12 @@
   setupOwnerForms();
   setupSessionForms();
   setupDesignForms();
+  setupKitchens();
   window.addEventListener('pagehide', () => {
     for (const composer of dictationComposers.values()) composer.stop();
   });
   render();
+  if (ui.view === 'kitchens') refreshKitchens();
   if (ui.comparison) mark(['comparisons/' + ui.comparison]);
   if (ui.view === 'comparison-list') mark(['comparisons']);
   byId('pause-form').addEventListener('submit', pause);
@@ -6504,7 +6807,7 @@
   byId('reload').addEventListener('click', reload);
   setInterval(() => {
     if (document.visibilityState === 'visible' && document.body.dataset.connection === 'live') {
-      mark(['config']);
+      mark(['config', ... (ui.view === 'kitchens' ? kitchenReads() : [])]);
     }
   }, configInterval);
   setInterval(expireDismissals, dismissCheckInterval);

@@ -135,7 +135,7 @@ func (s *Controller) KitchenOrder(ctx context.Context, store *state.Store, direc
 	if submission.NewProject != nil {
 		current, refusal := s.ProjectCreation.State(submission.Creation)
 		if refusal != nil {
-			return api.KitchenOrderResponse{}, refusal
+			return api.KitchenOrderResponse{}, kitchenPinnedRefusal(refusal)
 		}
 		if current.State != api.CreationComplete {
 			if current.State == api.CreationNotStarted && s.Current().ProjectCreation.RepoOwner != submission.CreationOwner {
@@ -146,7 +146,7 @@ func (s *Controller) KitchenOrder(ctx context.Context, store *state.Store, direc
 				request = api.ProjectCreateRequest{ID: submission.Creation}
 			}
 			if _, refusal := s.ProjectCreation.Create(ctx, request); refusal != nil {
-				return api.KitchenOrderResponse{}, refusal
+				return api.KitchenOrderResponse{}, kitchenPinnedRefusal(refusal)
 			}
 		}
 	}
@@ -178,4 +178,13 @@ func kitchenError(err error) *APIError {
 		code = NotFound
 	}
 	return &APIError{Code: code, Message: fmt.Sprint(err)}
+}
+
+func kitchenPinnedRefusal(refusal *APIError) *APIError {
+	if refusal.Code != Validation {
+		return refusal
+	}
+	pinned := *refusal
+	pinned.Code = Conflict
+	return &pinned
 }

@@ -1527,6 +1527,21 @@ osmia client kitchen shell --home /srv/kitchen-home
 ssh -t kitchen-machine osmia client kitchen shell --home /srv/kitchen-home
 ```
 
+To connect from this environment through the existing client family, use the
+server address reachable from the kitchen machine:
+
+```sh
+osmia client kitchen shell --home /srv/kitchen-home -- osmia client --server https://osmia.example.ts.net --mode kitchen --capacity 1 --dir /srv/kitchen-home/client
+```
+
+Keep the same home and client directory on reconnect. The web page's Kitchens
+section generates these commands from your chosen paths and address, and shows
+reported capability repair reasons separately from last contact and execution
+observations. An empty capability report means preparation is not reported,
+rather than successful. Run local preparation for the resolved home and
+redacted diagnostics. A successful local inventory does not establish approved
+skills synchronization or launch admission.
+
 The path must be writable by the local account. No service connection or service
 configuration is needed for these commands. `prepare` returns 0 when both CLI
 control and local login checks pass, 1 when preparation needs repair, and 2 for

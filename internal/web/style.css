@@ -2064,6 +2064,7 @@ button {
 }
 
 input[type="text"],
+input[type="url"],
 select,
 textarea {
   width: 100%;
@@ -3448,3 +3449,24 @@ details.footnote > :not(summary) {
 .comparison-fact details { color: var(--text-muted); }
 #comparison-list li { content-visibility: auto; overflow-wrap: anywhere; padding-block: .5rem; }
 
+
+.kitchen-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 2rem; }
+.kitchen-layout > * { min-width: 0; }
+.kitchen-machine { padding-block: 1rem; content-visibility: auto; overflow-wrap: anywhere; }
+.kitchen-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1rem; }
+.kitchen-facts dt { color: var(--text-muted); }
+.kitchen-facts dd { margin: 0; }
+.kitchen-orders { padding-left: 1.2rem; }
+.kitchen-orders > li { padding-block: .6rem; content-visibility: auto; }
+.kitchen-layout fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+#kitchen-commands { white-space: pre-wrap; overflow-wrap: anywhere; }
+#order-projects { min-height: 6rem; }
+@media (max-width: 900px) { .kitchen-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; } }
+
+.view[data-view="kitchens"] { max-width: 72rem; }
+
+.kitchen-order-request { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.skip-link { position: fixed; top: .5rem; left: .5rem; transform: translateY(-200%); z-index: 100; padding: .5rem .75rem; background: var(--surface-overlay); }
+.skip-link:focus-visible { transform: translateY(0); }
+
+.kitchen-layout fieldset, #order-new-fields { display: grid; gap: .75rem; }

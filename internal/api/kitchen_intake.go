@@ -26,3 +26,8 @@ type DesignKitchenRequest struct {
 type KitchenOrderResponse struct {
 	Order state.Order `json:"order"`
 }
+
+// KitchenOrdersResponse lists retained requests and observations for one kitchen.
+type KitchenOrdersResponse struct {
+	Orders []state.OrderView `json:"orders"`
+}

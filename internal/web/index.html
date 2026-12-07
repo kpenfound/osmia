@@ -13,6 +13,7 @@
 <script src="/app.js" defer></script>
 </head>
 <body data-connection="connecting" data-picker="closed">
+<a class="skip-link" href="#main">Skip to content</a>
 <header class="bar">
   <button type="button" id="picker-toggle" class="icon" aria-label="Workstreams" aria-controls="sidebar" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
@@ -103,6 +104,7 @@
 
 <div class="shell">
   <nav id="sidebar" aria-label="Workstreams">
+    <p class="sidebar-head"><a href="#kitchens">Kitchens</a></p>
     <p class="sidebar-head"><a href="#comparisons">Comparisons</a></p>
     <div class="sidebar-head">
       <span>Workstreams</span>
@@ -117,7 +119,7 @@
     </details>
   </nav>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section id="problems" class="problems" aria-label="Problems" aria-labelledby="problems-title" role="alert" hidden>
       <div class="problems-head">
         <p id="problems-title" class="state-title"></p>
@@ -387,6 +389,50 @@
         <div class="form-actions"><button type="submit" class="primary">Record owner decision</button></div>
         <p class="result" role="status"></p>
       </form>
+    </section>
+
+    <section class="view" data-view="kitchens" aria-labelledby="kitchens-title" hidden>
+      <div class="view-head"><h2 id="kitchens-title">Kitchens</h2><button type="button" id="kitchens-refresh">Refresh kitchens</button></div>
+      <p class="hint">One continuing chef per order. Quiet means no observed turn is running; apps may still use ports. Disconnected activity is unknown.</p>
+      <div class="kitchen-layout">
+        <div id="kitchen-list" aria-live="polite"></div>
+        <div>
+          <form id="kitchen-order-form" class="form">
+            <h3>Give work to a kitchen</h3>
+            <fieldset id="kitchen-order-fields">
+              <div class="field"><label for="order-kitchen">Kitchen</label><select id="order-kitchen" name="kitchen" autocomplete="off" required></select></div>
+              <div class="field"><label for="order-projects">Projects</label><select id="order-projects" name="projects" autocomplete="off" multiple size="4" aria-describedby="order-projects-hint"></select><p id="order-projects-hint" class="hint">Select one or more registered projects. Selected order is preserved in the request.</p></div>
+              <label class="check"><input type="checkbox" id="order-new" name="create" autocomplete="off">Create a new repository for this order</label>
+              <div id="order-new-fields" hidden>
+                <p class="hint">Kitchen only. Create under your GitHub account, private by default.</p>
+                <div class="field"><label for="order-name">Project name</label><input type="text" id="order-name" name="name" autocomplete="off"></div>
+                <div class="field"><label for="order-repo">Repository name</label><input type="text" id="order-repo" name="repo" autocomplete="off" spellcheck="false"></div>
+                <div class="field"><label for="order-visibility">Visibility</label><select id="order-visibility" name="visibility" autocomplete="off"><option value="private">Private</option><option value="public">Public</option></select></div>
+                <div class="field"><label for="order-description">Description</label><input type="text" id="order-description" name="description" autocomplete="off"></div>
+                <div class="field"><label for="order-charter">Project charter</label><textarea id="order-charter" name="charter" autocomplete="off" rows="3"></textarea></div>
+              </div>
+              <div class="actions"><button type="button" id="order-setup">Use app setup request</button><button type="button" id="order-skip-setup">Skip setup</button></div>
+              <p class="hint">Setup is optional and editable. It uses ordinary capacity and budget. You can hand in real work immediately.</p>
+              <div class="field"><label for="order-text">Request</label><textarea id="order-text" name="text" rows="6" autocomplete="off" required placeholder="Describe the work, including issue or PR links…"></textarea></div>
+            </fieldset>
+            <p id="kitchen-order-result" class="result" role="status"></p>
+            <div class="actions"><button type="submit" class="primary" id="order-submit">Give order to kitchen</button><button type="button" id="order-next" hidden>Write another order</button></div>
+          </form>
+          <details class="side-section" id="kitchen-preparation">
+            <summary>Connect, prepare or repair a kitchen</summary>
+            <p>Run these commands on the kitchen machine, locally or through your existing SSH access. Choose a persistent home separate from your personal home. Keep the same home for preparation, repair, lead and helper tools.</p>
+            <div class="field"><label for="kitchen-home">Designated kitchen home</label><input type="text" id="kitchen-home" name="home" autocomplete="off" spellcheck="false" value="/srv/kitchen-home"></div>
+            <div class="field"><label for="kitchen-server">Server address used by this machine</label><input id="kitchen-server" name="server" type="url" autocomplete="off" spellcheck="false"></div>
+            <pre id="kitchen-commands"></pre>
+            <p>Preparation reports the resolved home, tool versions, missing capabilities and supported login repair without printing secrets. Rerun it after repair. It preserves orders, notes, caches and sessions. Repair authentication with the CLI’s normal login inside this shell.</p>
+            <p>This is configuration separation. Repository, ancestor, administrator and bundled instructions may still apply. Approved skills must synchronize before a new chef; absent or incompatible supplier content leaves preparation pending.</p>
+          </details>
+          <details class="side-section">
+            <summary>Preview access</summary>
+            <p>Only supplied URLs from order requests or observed output appear below orders. Reachability from your machine is unknown. Use your existing route or SSH forwarding. Osmia does not publish ports automatically or guarantee a reachable app.</p>
+          </details>
+        </div>
+      </div>
     </section>
 
     <section class="view" data-view="comparison-list" aria-labelledby="comparisons-title" hidden>
