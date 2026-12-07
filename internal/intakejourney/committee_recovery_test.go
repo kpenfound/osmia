@@ -178,6 +178,43 @@ func TestTheOwnerWithdrawsAnAmendmentWhoseDebateCannotFinish(t *testing.T) {
 	}
 }
 
+func TestAbandonedAmendmentQuestionSettlesItsOperation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, stream, _ := askingAmendmentRound(t)
+	defer f.Stop(t)
+	ops, err := f.Repository().Operations(stream)
+	fixturekit.Must(t, err)
+	_, err = f.C.Abandon(ctx, stream, "The owner cancelled the work.")
+	fixturekit.Must(t, err)
+	f.Stop(t)
+	repo, err := trace.Open(f.S.Current().Root, f.S.Current().Project)
+	fixturekit.Must(t, err)
+	defer func() { _ = repo.Close() }()
+	f.S.SetSole(&journey.ActiveProject{Repository: repo})
+	debate := intake.AmendmentDebate{Debate: &intake.Debate{S: f.S.Intake().DebateDependencies(), Repository: repo}}
+	checked := 0
+	for _, op := range ops {
+		if op.Operation.Action != intake.AmendmentRoundAction || op.Result != nil {
+			continue
+		}
+		checked++
+		observation, err := debate.Inspect(ctx, op.Operation)
+		fixturekit.Must(t, err)
+		if observation.State != coreadapter.EffectCompleted || observation.Result == nil || observation.Result.Outcome != "failed" || !strings.Contains(observation.Result.Evidence, "abandoned") {
+			t.Fatalf("abandoned round remains unsettled: %+v", observation)
+		}
+		result, err := debate.Apply(ctx, op.Operation)
+		fixturekit.Must(t, err)
+		if result.Outcome != observation.Result.Outcome || result.Evidence != observation.Result.Evidence {
+			t.Fatalf("retry changed terminal result: %+v, observed %+v", result, observation.Result)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no pending amendment round waited on the committee question")
+	}
+}
+
 func TestTheManagerWithdrawsAnAmendmentWhoseDebateCannotFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
