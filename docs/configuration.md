@@ -782,7 +782,9 @@ read = ["/absolute/path/to/osmia/dagger-agent-workspace"]
 providers = ["llmconfig"]
 ```
 
-Dagger's built-ins operate in the agent's client session, not the service view.
+Choose a different backend if a role must not execute commands at all. Stock
+Dagger exposes `DangEval` even to read-only roles: a reviewer can run commands
+in its Dagger session, but the candidate checkout is not mounted there.
 Roles read files and role skills through `file_read`. A mason edits its view
 through `file_write` and reports through `done`; Osmia captures those edits
 and runs the candidate checks. This mode does not supply a shell on the
