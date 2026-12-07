@@ -285,6 +285,7 @@ func walkTheRedesignedPage(t *testing.T, v journeyViewport) {
 	}
 	audit("new menu")
 	p.ClosePopovers()
+	audit("new menu dismissed")
 
 	p.Click("#settings-button")
 	p.Await("Settings", `!document.getElementById('settings-menu').hidden`)

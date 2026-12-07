@@ -557,6 +557,24 @@ Identifiers stay out: commit hashes, branch names, file paths, session ids, mode
 
 The service tells the manager what happened: a unit finished, a review came back, a question was raised, a landing succeeded, upstream moved. Events are written to a durable outbox in the same transaction as the state change, coalesced over a short window, and delivered as one turn, retried until delivered. Routine progress, such as a unit starting, passing its checks, being approved or landing, or the workstream changing state, asks for no judgment: it waits for a longer window, `events.progress_window`, or goes out with the next event that does. While an event turn is queued or running, new events wait for the next one rather than queue another turn. Event turns may run on a lighter profile than the turns that answer you. After the first failed delivery, the service retries immediately; repeated failures wait thirty seconds, doubling up to fifteen minutes. The delay is recovered from durable turn results, does not acknowledge undelivered events, and does not delay new events. When the owner's start of a design workgroup completes, the service raises a notice, not routine progress, that asks the manager to title the started work through its status goal (§6.7); it is delivered after `events.window` once per start, on the manager thread that continues the conversation. Only the manager receives events. Workers receive turns from the scheduler and nothing else, and are never told to wait for another agent.
 
+When every unit of the current sealed plan has merged, necessary discoveries
+and pending amendments hold assembly. Go records their evidence as an assembly
+wait and admits one logical manager decision for that condition, including on
+startup. The notice names the blockers, says all units have merged and asks the
+manager to settle the required work or raise an owner question when approved
+intent cannot settle it. Re-recording an unchanged open discovery and returning
+from a manager turn preserve the wait without another wake. A queued notice is
+rechecked before execution and retired when its decision is obsolete.
+
+Status shows this wait, its reasons and manager attention even after a manager
+turn ends without action. Completed units and no running agents project the
+actual next phase or wait instead of stale manager claims that units are running.
+A declined or suggested discovery ceases blocking; an assignment stays required
+until its unit merges. Every pending amendment must also settle. Clearing this
+wait leaves dependency updates, commissioned revisions and other assembly
+prerequisites in force. The wait itself does not answer an owner question or
+change approved acceptance.
+
 Events tell the manager what the state machine did; they are the cue for its work outside the loop. Transitions stay the scheduler's and the router's, and the manager changes state only through its tools: moves, rulings, revisions, retries and dependency drops that are its own decisions (section 6.6), and the decisions you could take, applied as yours are. It never implements, reviews or holds version control.
 
 The manager acts on events to keep work moving, and never takes an accepted action for started work. The result of each of its action tools (`move_unit`, `move_workstream`, `resolve_contested`, `resolve_objection`, `request_change`, `decide_change`, `route_amendment`, `decide_amendment`, `record_discovery`, `answer`, `relay_ruling`, `hand_back_drift`, `triage_finding`, `pull_request_checks`, `drop_dependency` and `retry_change`) says, computed in Go from the workstream's records after the action took effect, what work is now queued or running: `queued` lists each worker turn queued or running, each operation in flight that nothing holds, each unit in a state the scheduler starts work for, each answer awaiting delivery and each filed amendment awaiting its draft, with its role, unit and what it is. When the list is empty, `nothing_will_run` says until when: a pause lifts, a hold clears, the owner decides an open card, or the manager gets another turn. The manager tells you work is under way only when a result shows it queued, and otherwise may register a conditional watch (section 6.6) and finish while Go reassesses.

@@ -48,9 +48,15 @@ func unresolvedWork(r *trace.Repository, stream config.WorkstreamID) (bool, erro
 	if due, err := lifecycle.DependencyUpdateDue(r, stream); err != nil || due {
 		return due, err
 	}
+	b, err := blockingAssemblyWork(r, stream)
+	return b.blocked(), err
+}
+
+func blockingAssemblyWork(r *trace.Repository, stream config.WorkstreamID) (assemblyBlockers, error) {
+	out := assemblyBlockers{}
 	ds, err := discoveries(r, stream)
 	if err != nil {
-		return false, err
+		return assemblyBlockers{}, err
 	}
 	for _, d := range ds {
 		switch d.Disposition {
@@ -59,28 +65,30 @@ func unresolvedWork(r *trace.Repository, stream config.WorkstreamID) (bool, erro
 		case "assigned":
 			st, err := r.Workflow(stream, trace.UnitSubject(d.Unit))
 			if err != nil {
-				return false, err
+				return assemblyBlockers{}, err
 			}
 			if st.Value == UnitMerged {
 				continue
 			}
 		}
-		return true, nil
+		out.Discoveries = append(out.Discoveries, assemblyDiscoveryBlocker{workDiscovery: d})
 	}
 	requests, err := trace.Read[trace.Amendment](r, stream)
 	if err != nil {
-		return false, err
+		return assemblyBlockers{}, err
 	}
 	for _, a := range requests {
 		st, err := r.Workflow(stream, amendmentSubject(a.ID))
 		if err != nil {
-			return false, err
+			return assemblyBlockers{}, err
 		}
 		if !slices.Contains([]string{amendmentRuled, intake.AmendmentApplied, "declined", intake.AmendmentRejected, intake.AmendmentUnapplied, "invalid"}, st.Value) {
-			return true, nil
+			out.Amendments = append(out.Amendments, a)
 		}
 	}
-	return false, nil
+	slices.SortFunc(out.Discoveries, func(a, b assemblyDiscoveryBlocker) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(out.Amendments, func(a, b trace.Amendment) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
 }
 
 func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() time.Time) coreadapter.Tool {

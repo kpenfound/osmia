@@ -78,7 +78,7 @@ func (s *Service) presentWorkstream(repo *trace.Repository, w *WorkstreamStatus)
 			w.DisplayState = landedState(landing)
 		}
 	}
-	return nil
+	return s.presentAssemblyPhase(repo, w)
 }
 
 func landedState(landing delivery.DeliveryLanding) string {

@@ -1005,7 +1005,7 @@ type WorkstreamStatus struct {
 	// pull request URL or the recorded upstream commit of an owner-recorded
 	// merge.
 	DeliveryLink string `json:"delivery_link,omitempty"`
-	// Wait names, in plain words, an edge or merge the workstream waits on,
+	// Wait names, in plain words, necessary work, an edge or a merge the workstream waits on,
 	// for example "waiting on owner: repo-a#123 merge". It is "" while
 	// nothing is waited on. A wait is status only: it never creates an
 	// inbox entry or a notification.
@@ -1181,7 +1181,8 @@ type DriftStatus struct {
 	Moved   []string  `json:"moved"`
 }
 
-// StatusView is one status revision as the manager wrote it.
+// StatusView presents the manager status, with current service facts for an
+// idle workstream whose units have merged, or one held by necessary work.
 type StatusView struct {
 	Goal      string    `json:"goal"`
 	Attention string    `json:"attention"`
