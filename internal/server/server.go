@@ -8,8 +8,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	corejev "github.com/kpenfound/agentcore/jev"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/decide"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -30,8 +32,11 @@ type Options struct {
 	Checks   flow.Checks
 	Statuses flow.Statuses
 	Sign     flow.Signer
-	Now      func() time.Time
-	Log      *slog.Logger
+	// Jev, when not nil, answers Jev's questions in place of the
+	// configured API.
+	Jev corejev.Provider
+	Now func() time.Time
+	Log *slog.Logger
 	// Tick and Sweep override the scheduler's timers.
 	Tick  time.Duration
 	Sweep time.Duration
@@ -43,6 +48,7 @@ type Server struct {
 	Core      *core.Core
 	Flow      *flow.Factory
 	Scheduler *scheduler.Scheduler
+	Decider   *decide.Decider
 	Config    *config.Config
 
 	now    func() time.Time
@@ -79,6 +85,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Config: o.Config, now: o.Now, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
+	s.Decider = decide.New(st, c, o.Config.Jev, o.Jev, o.Log)
+	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}
 	s.Scheduler.SetPaused(s.paused.Load)
 	if err := s.loadPause(ctx); err != nil {
@@ -114,8 +122,11 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	deciding := make(chan struct{})
+	go func() { defer close(deciding); s.Decider.Run(ctx) }()
 	err := s.Scheduler.Run(ctx)
 	<-done
+	<-deciding
 	return err
 }
 

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -179,7 +180,39 @@ func (statuses) Statuses(context.Context, string, string) (flow.CheckResult, err
 	return flow.CheckResult{State: "passed"}, nil
 }
 
+// jev is a scripted Jev: for each decision kind, the option it picks and
+// how confident it is. A kind it has no pick for is deferred.
+type jev struct {
+	mu    sync.Mutex
+	picks map[string]pick
+	fail  bool
+	asked []string
+}
+
+type pick struct {
+	option     string
+	confidence float64
+}
+
+func (j *jev) Evaluate(_ context.Context, r systemone.Request) (systemone.Response, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	data, _ := json.Marshal(r.State)
+	var asked struct{ Decision string }
+	json.Unmarshal(data, &asked)
+	j.asked = append(j.asked, asked.Decision)
+	if j.fail {
+		return systemone.Response{}, &systemone.Error{Kind: systemone.ErrorKind("unavailable"), Message: "Jev is down"}
+	}
+	chosen, ok := j.picks[asked.Decision]
+	if !ok {
+		chosen = pick{"defer", 0.99}
+	}
+	return systemone.Response{Model: "jev-scripted", Answers: map[string]systemone.Answer{"decision": {Kind: systemone.KindChoice, Choice: chosen.option, Confidence: chosen.confidence, Probabilities: map[string]float64{chosen.option: chosen.confidence}}}}, nil
+}
+
 type factory struct {
+	jev      *jev
 	t        *testing.T
 	root     string
 	upstream string
@@ -208,12 +241,19 @@ func git(t *testing.T, args ...string) string {
 // whose repository is a local upstream the service delivers through.
 func newFactory(t *testing.T, tune func(*config.Config)) *factory {
 	t.Helper()
+	return newFactoryWith(t, nil, tune)
+}
+
+// newFactoryWith starts a service that asks the scripted Jev, when one is
+// given.
+func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *factory {
+	t.Helper()
 	home, err := os.MkdirTemp("", "journey-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
-	f := &factory{t: t, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
+	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
 		agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
 	scratch := filepath.Join(home, "scratch")
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {
@@ -242,11 +282,15 @@ func newFactory(t *testing.T, tune func(*config.Config)) *factory {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	srv, err := server.New(ctx, server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: f.checks, Statuses: statuses{},
+	options := server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: f.checks, Statuses: statuses{},
 		Sign: func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
 			return head, nil
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: 60 * time.Millisecond})
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: 60 * time.Millisecond}
+	if f.jev != nil {
+		options.Jev = f.jev
+	}
+	srv, err := server.New(ctx, options)
 	if err != nil {
 		cancel()
 		f.t.Fatal(err)

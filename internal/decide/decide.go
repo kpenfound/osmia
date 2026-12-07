@@ -1,0 +1,187 @@
+// Package decide is the Jev step of a decision. A decision whose chain
+// starts with Jev waits on it first: Jev is asked once, with what the card
+// shows, and a pick at or above the threshold is recorded as the answer.
+// Anything else passes the decision to the next answerer with Jev's view.
+package decide
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	corejev "github.com/kpenfound/agentcore/jev"
+	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/store"
+)
+
+const (
+	questionID  = "decision"
+	deferOption = "defer"
+	timeout     = 30 * time.Second
+)
+
+// Decider asks Jev about the decisions that wait on it.
+type Decider struct {
+	Store  *store.Store
+	Core   *core.Core
+	Config config.Jev
+	Log    *slog.Logger
+	judge  *corejev.Judge
+
+	mu   sync.Mutex
+	wake chan struct{}
+}
+
+// New returns a decider. Provider, when not nil, answers in place of the
+// configured API. Without a provider and without an API key the decider is
+// off and Enabled reports false.
+func New(st *store.Store, c *core.Core, cfg config.Jev, provider corejev.Provider, log *slog.Logger) *Decider {
+	d := &Decider{Store: st, Core: c, Config: cfg, Log: log, wake: make(chan struct{}, 1)}
+	enabled := provider != nil || (cfg.APIKeyEnv != "" && os.Getenv(cfg.APIKeyEnv) != "")
+	if !enabled {
+		return d
+	}
+	settings := corejev.DefaultSettings()
+	settings.Enabled, settings.Timeout = true, timeout
+	if cfg.URL != "" {
+		settings.URL = cfg.URL
+	}
+	if cfg.Model != "" {
+		settings.Model = cfg.Model
+	}
+	if cfg.APIKeyEnv != "" {
+		settings.APIKeyEnv = cfg.APIKeyEnv
+	}
+	d.judge = &corejev.Judge{Config: func() corejev.Settings { return settings }}
+	if provider != nil {
+		d.judge.Provider = func(corejev.Settings, string) corejev.Provider { return provider }
+		d.judge.Getenv = func(string) string { return "provided" }
+	}
+	return d
+}
+
+// Enabled reports whether Jev is asked at all.
+func (d *Decider) Enabled() bool { return d.judge != nil }
+
+// Run asks Jev about each decision that waits on it until the context ends.
+func (d *Decider) Run(ctx context.Context) {
+	if !d.Enabled() {
+		return
+	}
+	d.Store.Subscribe(func(store.Change) {
+		select {
+		case d.wake <- struct{}{}:
+		default:
+		}
+	})
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		var waiting []store.Decision
+		err := d.Store.View(ctx, func(r *store.Reader) error {
+			open, err := r.OpenDecisions()
+			for _, decision := range open {
+				if decision.Answerer == string(machine.AnswerJev) {
+					waiting = append(waiting, decision)
+				}
+			}
+			return err
+		})
+		if err != nil && ctx.Err() == nil {
+			d.Log.Error("reading the decisions that wait on Jev failed", "error", err.Error())
+		}
+		for _, decision := range waiting {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := d.decide(ctx, decision); err != nil && ctx.Err() == nil {
+				d.Log.Error("Jev step failed", "decision", decision.ID, "error", err.Error())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.wake:
+		case <-tick.C:
+		}
+	}
+}
+
+type state struct {
+	Decision       string `json:"decision"`
+	Question       string `json:"question"`
+	Detail         string `json:"detail,omitempty"`
+	Recommendation string `json:"recommendation,omitempty"`
+}
+
+func (d *Decider) pass(ctx context.Context, decision store.Decision, why string) error {
+	err := d.Store.Update(ctx, func(tx *store.Tx) error {
+		_, err := d.Core.Pass(tx, decision.ID, machine.AnswerJev, why, "")
+		return err
+	})
+	var refused *core.Refused
+	if errors.As(err, &refused) {
+		return nil
+	}
+	return err
+}
+
+func (d *Decider) decide(ctx context.Context, decision store.Decision) error {
+	spec, ok := d.Core.Table.Decision(machine.DecisionKind(decision.Kind))
+	if !ok {
+		return d.pass(ctx, decision, "Jev does not know this kind of decision.")
+	}
+	options := []systemone.Option{}
+	labels := map[string]string{}
+	for _, o := range decision.Options {
+		need := machine.Authority(o.Needs)
+		if need == "" {
+			need = machine.Manager
+		}
+		if o.Text || !spec.AuthorityOf(machine.AnswerJev).Covers(need) {
+			continue
+		}
+		options = append(options, systemone.Option{Name: o.Name, Description: o.Label})
+		labels[o.Name] = o.Label
+	}
+	if len(options) == 0 {
+		return d.pass(ctx, decision, "Every option needs written words or the owner, so Jev did not decide.")
+	}
+	options = append(options, systemone.Option{Name: deferOption, Description: "What is shown does not settle this. Leave it to the next answerer."})
+	instructions := "Choose the option the question, its detail and the recommendation support. Choose defer when they do not settle it; a recommendation alone is not a reason."
+	threshold := d.Config.Threshold
+	if spec.OwnerThreshold {
+		threshold = d.Config.OwnerThreshold
+	}
+	result := d.judge.Evaluate(ctx, systemone.Request{
+		State:     state{decision.Kind, decision.Question, decision.Detail, decision.Recommendation},
+		Questions: map[string]systemone.Question{questionID: systemone.Choice(instructions, options...)},
+	})
+	if result.Outcome != corejev.Accepted || result.Response == nil {
+		return d.pass(ctx, decision, fmt.Sprintf("Jev could not be asked (%s), so it did not decide.", result.Reason))
+	}
+	answer := result.Response.Answers[questionID]
+	switch {
+	case answer.Choice == deferOption:
+		return d.pass(ctx, decision, "Jev deferred this decision.")
+	case labels[answer.Choice] == "":
+		return d.pass(ctx, decision, "Jev picked an option the decision does not offer, so it did not decide.")
+	case answer.Confidence < threshold:
+		return d.pass(ctx, decision, fmt.Sprintf("Jev recommends %q with confidence %.2f, below the %.2f it needs to decide.", labels[answer.Choice], answer.Confidence, threshold))
+	}
+	err := d.Store.Update(ctx, func(tx *store.Tx) error {
+		return d.Core.Answer(tx, decision.ID, machine.AnswerJev, answer.Choice, "", answer.Confidence)
+	})
+	var refused *core.Refused
+	if errors.As(err, &refused) {
+		return d.pass(ctx, decision, fmt.Sprintf("Jev decided %q with confidence %.2f, but the service refused it: %s", labels[answer.Choice], answer.Confidence, refused.Reason))
+	}
+	return err
+}

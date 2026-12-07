@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -77,7 +78,10 @@ func (f *Factory) registerStuck() {
 }
 
 // Sweep removes the files of workstreams, workgroups and turns the store no
-// longer holds: stored bodies, feature and unit workspaces, and views. It
+// longer holds: stored bodies, feature and unit workspaces, and views. In a
+// project's workspace directory it removes only directories named for a
+// workstream or a unit, so the scratch directories of a running Git
+// operation stay. It
 // runs at start and after deletions, so a crash between a deletion and its
 // cleanup leaves nothing behind for long.
 func (f *Factory) Sweep(ctx context.Context) error {
@@ -133,7 +137,9 @@ func (f *Factory) Sweep(ctx context.Context) error {
 		}
 		git := f.Git(p.ID, data)
 		pruned := false
-		remove(git.Directory, func(name string) bool { return known[name] }, func(string) { pruned = true })
+		remove(git.Directory, func(name string) bool {
+			return known[name] || !(strings.HasPrefix(name, "w_") || strings.HasPrefix(name, "u_"))
+		}, func(string) { pruned = true })
 		if pruned {
 			if err := git.Prune(ctx); err != nil {
 				failures = append(failures, err)
