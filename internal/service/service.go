@@ -39,6 +39,7 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/jev"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/lifecycle"
@@ -228,6 +229,7 @@ type Service struct {
 	fleet                 *fleet.Registry
 	kitchenTransport      *transport.Server
 	kitchenStore          *state.Store
+	kitchenControls       *control.Controller
 	clients               *clientturns.Dispatcher
 	placement             *fleet.Placement
 	socketInfo            os.FileInfo

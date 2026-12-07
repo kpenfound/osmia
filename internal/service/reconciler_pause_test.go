@@ -347,6 +347,8 @@ func openPauseStore(t *testing.T, f *architectFixture, streams ...config.Workstr
 	fixturekit.Must(t, err)
 	t.Cleanup(func() { store.Close() })
 	f.s.store = store
+	fixturekit.Must(t, f.s.openKitchenTransport(context.Background(), f.s.cfg.Root))
+	t.Cleanup(f.s.closeKitchenTransport)
 	return store
 }
 

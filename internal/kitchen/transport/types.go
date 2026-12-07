@@ -17,6 +17,7 @@ type Capability struct {
 
 // Execution is the last externally observed local state, never inferred from connectivity.
 type Execution struct {
+	Invocation   string               `json:"invocation,omitempty"`
 	Order        state.OrderID        `json:"order"`
 	Conversation state.ConversationID `json:"conversation"`
 	Status       string               `json:"status"`

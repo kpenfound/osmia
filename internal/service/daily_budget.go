@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -40,6 +41,12 @@ func (d dailyBudget) Pass(ctx context.Context) error {
 		if changed {
 			d.s.hub.Publish(Event{Kind: EventSpend})
 		}
+
+		kitchen, _, err := d.s.kitchenDaySpend(ctx, day)
+		if err != nil {
+			return err
+		}
+		spend = spend.plus(kitchen)
 	}
 	return d.enforce(day, limitText, spend)
 }
@@ -72,7 +79,11 @@ func (d dailyBudget) enforce(day calendarDay, limitText string, spend spendTotal
 	if spend.known.Cmp(limit) < 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("Daily budget reached: known spend on %s is USD %s of the USD %s per-day budget; dispatch resumes at the next local day", day.date, spend, limitText)
+	coverage := "known"
+	if spend.approximate {
+		coverage = "observed measured and approximate"
+	}
+	reason := fmt.Sprintf("Daily budget reached: %s spend on %s is USD %s of the USD %s per-day budget; dispatch resumes at the next local day", coverage, day.date, spend, limitText)
 	if spend.unknown > 0 {
 		reason += fmt.Sprintf("; %d attempt(s) have unknown cost, so actual spend may be higher", spend.unknown)
 	}
@@ -184,5 +195,30 @@ func (s *Service) dailyBudgetStatus() *DailyBudgetStatus {
 		}
 	}
 	spend := s.spends.of(day.date, members)
-	return &DailyBudgetStatus{Day: day.date, SpendUSD: spend.String(), LimitUSD: cfg.Budget.PerDay, UnknownCosts: spend.unknown, LowerBound: spend.unknown > 0}
+
+	addition, kitchen, err := s.kitchenDaySpend(context.Background(), day)
+	if err == nil {
+		spend = spend.plus(addition)
+	}
+	return &DailyBudgetStatus{Kitchen: kitchen, KitchenUnavailable: err != nil, Day: day.date, SpendUSD: spend.String(), LimitUSD: cfg.Budget.PerDay, UnknownCosts: spend.unknown, LowerBound: spend.unknown > 0 || err != nil}
+}
+
+func (s *Service) kitchenDaySpend(ctx context.Context, day calendarDay) (spendTotal, *control.Spend, error) {
+	empty := spendTotal{known: new(big.Rat)}
+	if s.kitchenStore == nil {
+		return empty, nil, nil
+	}
+	costs, err := control.DailyCosts(ctx, s.kitchenStore, day.start, day.end)
+	if err != nil {
+		return empty, nil, err
+	}
+	if len(costs) == 0 {
+		return empty, nil, nil
+	}
+	summary, err := control.Sum(costs)
+	if err != nil {
+		return empty, nil, err
+	}
+	addition, err := kitchenSpend(summary)
+	return addition, &summary, err
 }

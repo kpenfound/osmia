@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 )
 
@@ -96,6 +97,9 @@ func runKitchen(ctx context.Context, o Options) error {
 					return fmt.Errorf("server did not grant a kitchen connection")
 				}
 				session = response.Lease
+				if o.KitchenConnected != nil {
+					o.KitchenConnected(kitchenAdmissionGateway{client: c, session: session})
+				}
 			} else if !transient(err) {
 				return err
 			}
@@ -144,4 +148,19 @@ func runKitchen(ctx context.Context, o Options) error {
 		}
 	}
 	return nil
+}
+
+type kitchenAdmissionGateway struct {
+	client  *Client
+	session string
+}
+
+func (g kitchenAdmissionGateway) Admit(ctx context.Context, request control.AdmissionRequest) (control.Admission, error) {
+	var out control.Admission
+	err := g.client.post(ctx, api.ClientRoute(g.session, "kitchen/admit"), request, &out, callTimeout)
+	return out, err
+}
+
+func (g kitchenAdmissionGateway) Complete(ctx context.Context, outcome control.Outcome) error {
+	return g.client.post(ctx, api.ClientRoute(g.session, "kitchen/outcome"), outcome, &api.MutationResponse{}, callTimeout)
 }

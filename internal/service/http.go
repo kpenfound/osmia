@@ -199,6 +199,9 @@ func (s *Service) effectiveProfiles(state runtime.State) map[string]EffectivePro
 const sessionCheckWriteMargin = time.Minute
 
 func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
+	if s.kitchenControlHTTP(w, r) {
+		return
+	}
 	if s.kitchenIntakeHTTP(w, r) {
 		return
 	}
@@ -215,7 +218,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == api.Prefix+"/kitchens/connections" && r.Method == http.MethodGet {
-		connections, err := s.kitchenTransport.Connections(r.Context())
+		connections, err := s.kitchenConnections(r.Context())
 		answerWith(w, 200)(transport.ConnectionsResponse{Kitchens: connections}, err)
 		return
 	}

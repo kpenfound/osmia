@@ -207,6 +207,7 @@ const (
 // ExecutionObservation contains externally supplied facts, not chef reports.
 // Kind names the observation; fields carry available evidence only.
 type ExecutionObservation struct {
+	Invocation      string           `json:"invocation,omitempty"`
 	Conversation    ConversationID   `json:"conversation,omitempty"`
 	Kind            ObservationKind  `json:"kind"`
 	Text            string           `json:"text,omitempty"`
@@ -223,6 +224,7 @@ type ExecutionObservation struct {
 // Control records an owner's command or its observed receipt/confirmation.
 // Admission and control controllers own the meaning and transitions of Kind.
 type Control struct {
+	Invocation     string     `json:"invocation,omitempty"`
 	Kind           string     `json:"kind"`
 	Command        EventID    `json:"command,omitempty"`
 	Stage          string     `json:"stage"`

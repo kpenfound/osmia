@@ -272,3 +272,20 @@ func (s *Server) Connections(ctx context.Context) ([]Connection, error) {
 	}
 	return out, rows.Err()
 }
+
+// AuthorizeSession verifies current authenticated contact before admission or outcome recording.
+func (s *Server) AuthorizeSession(ctx context.Context, node, session string) (Connection, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Connection{}, err
+	}
+	defer tx.Rollback()
+	m, err := readRecord[machine](ctx, tx, string(KitchenID(node)))
+	if err != nil {
+		return Connection{}, err
+	}
+	if m.Session != session || len(session) < len(s.epoch) || session[:len(s.epoch)] != s.epoch || s.now().Sub(m.Connection.LastContact) >= s.staleAfter {
+		return Connection{}, ErrSession
+	}
+	return m.Connection, nil
+}

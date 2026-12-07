@@ -123,16 +123,16 @@ func (r *Runtime) Prepare(ctx context.Context, order state.Order, backend string
 // Start synchronizes the intended approved skills before a new chef's launch.
 // It performs no scheduling, automatic retries, replacement or transcript replay.
 func (r *Runtime) Start(ctx context.Context, order state.OrderID, request skills.Request, backend Backend) (Submission, error) {
-	return r.invoke(ctx, order, request, backend, "start", "")
+	return r.invoke(ctx, order, request, backend, "start", "", nil)
 }
 
 // Resume submits ordinary new input to the existing native conversation.
 // The caller must reconcile processes, delivery and side effects and apply current admission first.
 func (r *Runtime) Resume(ctx context.Context, order state.OrderID, message string, backend Backend) (Submission, error) {
-	return r.invoke(ctx, order, skills.Request{}, backend, "resume", message)
+	return r.invoke(ctx, order, skills.Request{}, backend, "resume", message, nil)
 }
 
-func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skills.Request, backend Backend, mode, message string) (Submission, error) {
+func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skills.Request, backend Backend, mode, message string, authorize Authorizer) (Submission, error) {
 	lock, err := localstate.TryOpen(r.options.Directory, "invocation:"+string(order))
 	if err != nil {
 		return Submission{Acceptance: NotStarted, Evidence: "another local invocation owns dispatch"}, err
@@ -180,6 +180,12 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 		id, err := localstate.Name()
 		if err != nil {
 			return err
+		}
+		if authorize != nil {
+			if err := authorize(ctx, order, id); err != nil {
+				result = Submission{Acceptance: NotStarted, Evidence: "current admission refused backend launch"}
+				return err
+			}
 		}
 		at := time.Now().UTC()
 		err = r.update(order, func(current *Record) error {
@@ -329,7 +335,7 @@ func (r *Runtime) Observe(order state.OrderID, attempt string, o Observation) er
 		}
 		source := state.Provenance{Source: current.Backend + "-cli", ObservedAt: o.At}
 		upload := state.Event{ID: state.EventID(attempt + ":" + o.ID), At: o.At, Observation: &state.ExecutionObservation{
-			Conversation: current.Conversation, Kind: o.Kind, Text: o.Text, Error: o.Error, Cost: o.Cost, ProviderReset: o.ProviderReset, Model: o.Model, Source: source,
+			Invocation: attempt, Conversation: current.Conversation, Kind: o.Kind, Text: o.Text, Error: o.Error, Cost: o.Cost, ProviderReset: o.ProviderReset, Model: o.Model, Source: source,
 		}}
 		if o.Kind == Narration {
 			upload.Observation = nil
@@ -361,7 +367,7 @@ func (r *Runtime) Flush(ctx context.Context, order state.OrderID) error {
 		status = Uncertain
 	}
 	return r.options.Journal.PutExecution(ctx, transport.LocalExecution{
-		Execution: transport.Execution{Order: order, Conversation: record.Conversation, Status: string(status), ObservedAt: latest(record)},
+		Execution: transport.Execution{Invocation: record.Attempt.ID, Order: order, Conversation: record.Conversation, Status: string(status), ObservedAt: latest(record)},
 		Session:   record.NativeSession, Directories: directories,
 	})
 }
@@ -385,4 +391,23 @@ func repositories(w workspace.Record) []Repository {
 		out = append(out, Repository{Directory: c.Directory, Repository: c.Selection.Repository, StartingCommit: c.StartingCommit, Branch: c.Branch})
 	}
 	return out
+}
+
+// Authorizer checks current server controls immediately before a backend invocation.
+type Authorizer func(context.Context, state.OrderID, string) error
+
+// StartAdmitted prepares skills and requests fresh admission immediately before launch.
+func (r *Runtime) StartAdmitted(ctx context.Context, order state.OrderID, request skills.Request, backend Backend, authorize Authorizer) (Submission, error) {
+	if authorize == nil {
+		return Submission{Acceptance: NotStarted, Evidence: "admission unavailable"}, errors.New("admission unavailable")
+	}
+	return r.invoke(ctx, order, request, backend, "start", "", authorize)
+}
+
+// ResumeAdmitted requests fresh admission for input to the continuing native conversation.
+func (r *Runtime) ResumeAdmitted(ctx context.Context, order state.OrderID, message string, backend Backend, authorize Authorizer) (Submission, error) {
+	if authorize == nil {
+		return Submission{Acceptance: NotStarted, Evidence: "admission unavailable"}, errors.New("admission unavailable")
+	}
+	return r.invoke(ctx, order, skills.Request{}, backend, "resume", message, authorize)
 }

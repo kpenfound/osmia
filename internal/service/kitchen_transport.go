@@ -8,6 +8,7 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/fleet"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 )
@@ -19,6 +20,10 @@ func (s *Service) openKitchenTransport(ctx context.Context, root config.Root) er
 	}
 	s.kitchenStore = store
 	dir, err := root.Kitchens()
+	if err != nil {
+		return err
+	}
+	s.kitchenControls, err = control.Open(dir, store, s.now)
 	if err != nil {
 		return err
 	}
@@ -51,6 +56,14 @@ func (s *Service) connectKitchen(w http.ResponseWriter, r *http.Request, ident f
 		return
 	}
 	connection, session, err := s.kitchenTransport.Connect(r.Context(), ident.ID, ident.Name, *req.Kitchen)
+	if err == nil {
+		err = s.kitchenControls.InitializeCapacity(r.Context(), connection.Kitchen, connection.Capacity)
+		if err == nil {
+			var status control.KitchenStatus
+			status, err = s.kitchenControls.Kitchen(r.Context(), connection.Kitchen)
+			connection.Capacity = status.Settings.ActiveSlots
+		}
+	}
 	if errors.Is(err, transport.ErrLocalState) {
 		err = &APIError{Code: api.Conflict, Message: err.Error()}
 	}
@@ -71,5 +84,23 @@ func (s *Service) syncKitchen(w http.ResponseWriter, r *http.Request, ident flee
 	} else if errors.Is(err, state.ErrNotFound) {
 		err = &APIError{Code: api.Conflict, Message: "reconciliation requires a missing server kitchen record"}
 	}
+	if err == nil {
+		err = s.deliverKitchenStops(r.Context())
+	}
 	answerWith(w, 200)(out, err)
+}
+
+func (s *Service) kitchenConnections(ctx context.Context) ([]transport.Connection, error) {
+	connections, err := s.kitchenTransport.Connections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range connections {
+		status, err := s.kitchenControls.Kitchen(ctx, connections[i].Kitchen)
+		if err != nil {
+			return nil, err
+		}
+		connections[i].Capacity = status.Settings.ActiveSlots
+	}
+	return connections, nil
 }

@@ -2,6 +2,7 @@
 package api
 
 import (
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/bundle"
@@ -743,16 +744,19 @@ type FailureStreak struct {
 }
 
 // DailyBudgetStatus is the known spend of the service host's current local
-// calendar day, Day as YYYY-MM-DD, across every workstream, against the
+// calendar day, Day as YYYY-MM-DD, across factory workstreams and kitchen orders, against the
 // configured budget.per_day. Amounts are decimal USD strings. UnknownCosts
 // counts that day's attempts whose cost is unknown; when there are any,
-// LowerBound is true and actual spend may be higher.
+// LowerBound is true and actual spend may be higher. Kitchen identifies approximate
+// and unavailable kitchen portions; soft holds let active work exceed the limit.
 type DailyBudgetStatus struct {
-	Day          string `json:"day"`
-	SpendUSD     string `json:"spend_usd"`
-	LimitUSD     string `json:"limit_usd"`
-	UnknownCosts int    `json:"unknown_costs"`
-	LowerBound   bool   `json:"lower_bound"`
+	KitchenUnavailable bool           `json:"kitchen_unavailable,omitempty"`
+	Kitchen            *control.Spend `json:"kitchen,omitempty"`
+	Day                string         `json:"day"`
+	SpendUSD           string         `json:"spend_usd"`
+	LimitUSD           string         `json:"limit_usd"`
+	UnknownCosts       int            `json:"unknown_costs"`
+	LowerBound         bool           `json:"lower_bound"`
 }
 
 // CapacityStatus reports shared role and check slot accounting and the

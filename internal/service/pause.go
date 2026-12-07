@@ -103,6 +103,9 @@ func (s *Service) setPause(p runtime.Pause) error {
 	s.log().Info("pause set", "scope", p.Target.Scope, "project", string(p.Target.Project), "workstream", string(p.Target.Workstream), "mode", p.Mode, "reason", p.Reason)
 	st, _ := s.effective()
 	s.turns.stop(st.Pauses)
+	if p.Target == factoryTarget {
+		return s.deliverKitchenStops(context.Background())
+	}
 	return nil
 }
 
@@ -111,6 +114,9 @@ func (s *Service) clearPause(target runtime.Target) error {
 		return err
 	}
 	s.log().Info("pause cleared", "scope", target.Scope, "project", string(target.Project), "workstream", string(target.Workstream))
+	if target == factoryTarget {
+		return s.deliverKitchenStops(context.Background())
+	}
 	return nil
 }
 

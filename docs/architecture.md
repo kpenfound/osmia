@@ -436,6 +436,9 @@ Kitchen orders have no workstream roles, gates, plans, units, Jev routing,
 factory scheduler, mandatory verifier, reflection gate or reporting schema.
 Go still owns dispatch, observation, capacity and control transitions.
 
+Kitchen admission, capacity, spend and resumable owner controls are described
+in [Kitchen capacity and controls](kitchen-controls.md).
+
 [Kitchen state](../internal/kitchen/state) stores server records in
 `kitchens/kitchen.db` under the Osmia root. It neither opens factory trace
 databases nor registers orders as workstreams. Its own application identity

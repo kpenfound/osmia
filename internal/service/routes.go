@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -31,6 +32,13 @@ type Route struct {
 
 // Routes lists every endpoint Service.handle serves under api.Prefix.
 var Routes = []Route{
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Read independent kitchen capacity, pauses, active reservations, cost coverage and pending stop evidence", Response: control.KitchenStatus{}},
+	{Method: http.MethodPut, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Adjust active-order capacity or soft/hard pause; reducing capacity does not evict active chefs", Request: control.SettingsChange{}, Response: control.KitchenStatus{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/controls", Summary: "Read order interruption, optional cap, retry eligibility, spend provenance and requested versus confirmed stops", Response: control.OrderStatus{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/controls", Summary: "Interrupt resumably, clear owner interruption or set an optional cap; caps are off by default and cannot enforce an exact dollar ceiling", Request: control.OrderChange{}, Response: control.OrderStatus{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/budget", Summary: "Read shared daily spend with local-day boundary, kitchen cost sources and unknown or approximate helper coverage; active work can exceed the limit", Response: api.KitchenBudgetStatus{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/admit", Summary: "Tailnet listener only: reserve an invocation under current capacity, preparation, auth, pause, budget, cap, retry and uncertainty holds; duplicate invocations require reconciliation", Request: control.AdmissionRequest{}, Response: control.Admission{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/outcome", Summary: "Tailnet listener only: retain backend submission evidence for the admitted invocation without assuming cessation", Request: control.Outcome{}, Response: api.MutationResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/connections", Summary: "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop", Response: transport.ConnectionsResponse{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/sync", Summary: "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes", Request: transport.SyncRequest{}, Response: transport.SyncResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/images/{workstream}/{image}", Summary: "Read a live PNG or JPEG attachment with nosniff", Response: "", Binary: true},

@@ -81,9 +81,10 @@ func (b budgetSignals) check(ctx context.Context, stream config.WorkstreamID, li
 }
 
 type spendTotal struct {
-	known     *big.Rat
-	precision int
-	unknown   int
+	approximate bool
+	known       *big.Rat
+	precision   int
+	unknown     int
 }
 
 func sumCosts(costs []trace.Cost) (spendTotal, error) {
@@ -107,11 +108,11 @@ func sumCosts(costs []trace.Cost) (spendTotal, error) {
 }
 
 func (t spendTotal) equal(other spendTotal) bool {
-	return t.known.Cmp(other.known) == 0 && t.precision == other.precision && t.unknown == other.unknown
+	return t.approximate == other.approximate && t.known.Cmp(other.known) == 0 && t.precision == other.precision && t.unknown == other.unknown
 }
 
 func (t spendTotal) plus(other spendTotal) spendTotal {
-	return spendTotal{known: new(big.Rat).Add(t.known, other.known), precision: max(t.precision, other.precision), unknown: t.unknown + other.unknown}
+	return spendTotal{approximate: t.approximate || other.approximate, known: new(big.Rat).Add(t.known, other.known), precision: max(t.precision, other.precision), unknown: t.unknown + other.unknown}
 }
 
 func (t spendTotal) String() string {

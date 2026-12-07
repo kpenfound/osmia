@@ -500,3 +500,33 @@ func (s *Store) View(ctx context.Context, order OrderID) (OrderView, error) {
 	}
 	return v, tx.Commit()
 }
+
+// Costs returns cost observations across all kitchens without counting project membership twice.
+func (s *Store) Costs(ctx context.Context) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT order_id, sequence, accepted_at, body FROM events ORDER BY rowid")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Entry{}
+	for rows.Next() {
+		var e Entry
+		var at string
+		var body []byte
+		if err := rows.Scan(&e.Order, &e.Sequence, &at, &body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &e.Event); err != nil {
+			return nil, err
+		}
+		if e.Event.Observation == nil || e.Event.Observation.Cost == nil {
+			continue
+		}
+		e.AcceptedAt, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

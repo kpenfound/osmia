@@ -30,6 +30,7 @@ import (
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/skills"
 )
@@ -48,6 +49,8 @@ type Options struct {
 	KitchenReconcile func(context.Context, *transport.Journal) error
 	// KitchenReceived signals durable local envelopes; execution remains controller-owned.
 	KitchenReceived func(*transport.Journal)
+	// KitchenConnected supplies the current authenticated admission gateway after each connection.
+	KitchenConnected func(control.Gateway)
 	// Server is the base URL of the server's tailnet API.
 	Server string
 	// Slots is how many turns the client runs at once.

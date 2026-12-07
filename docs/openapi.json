@@ -774,6 +774,104 @@
         }
       }
     },
+    "/v1/clients/{lease}/kitchen/admit": {
+      "post": {
+        "summary": "Tailnet listener only: reserve an invocation under current capacity, preparation, auth, pause, budget, cap, retry and uncertainty holds; duplicate invocations require reconciliation",
+        "operationId": "postClientsByLeaseKitchenAdmit",
+        "parameters": [
+          {
+            "name": "lease",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlAdmissionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlAdmission"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/clients/{lease}/kitchen/outcome": {
+      "post": {
+        "summary": "Tailnet listener only: retain backend submission evidence for the admitted invocation without assuming cessation",
+        "operationId": "postClientsByLeaseKitchenOutcome",
+        "parameters": [
+          {
+            "name": "lease",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlOutcome"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/clients/{lease}/kitchen/sync": {
       "post": {
         "summary": "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes",
@@ -2694,6 +2792,34 @@
         }
       }
     },
+    "/v1/kitchens/budget": {
+      "get": {
+        "summary": "Read shared daily spend with local-day boundary, kitchen cost sources and unknown or approximate helper coverage; active work can exceed the limit",
+        "operationId": "getKitchensBudget",
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KitchenBudgetStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/connections": {
       "get": {
         "summary": "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop",
@@ -2792,6 +2918,180 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StateOrderView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/controls": {
+      "get": {
+        "summary": "Read order interruption, optional cap, retry eligibility, spend provenance and requested versus confirmed stops",
+        "operationId": "getKitchensOrdersByIdControls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlOrderStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Interrupt resumably, clear owner interruption or set an optional cap; caps are off by default and cannot enforce an exact dollar ceiling",
+        "operationId": "postKitchensOrdersByIdControls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlOrderChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlOrderStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/{id}/controls": {
+      "get": {
+        "summary": "Read independent kitchen capacity, pauses, active reservations, cost coverage and pending stop evidence",
+        "operationId": "getKitchensByIdControls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlKitchenStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Adjust active-order capacity or soft/hard pause; reducing capacity does not evict active chefs",
+        "operationId": "putKitchensByIdControls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlSettingsChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlKitchenStatus"
                 }
               }
             }
@@ -7715,6 +8015,308 @@
         },
         "type": "object"
       },
+      "ControlAdmission": {
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "holds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ControlAdmissionRequest": {
+        "properties": {
+          "invocation": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "readiness": {
+            "$ref": "#/components/schemas/ControlReadiness"
+          }
+        },
+        "type": "object"
+      },
+      "ControlCostEntry": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/StateCost"
+          },
+          "event": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlKitchenStatus": {
+        "properties": {
+          "active_orders": {
+            "type": "integer"
+          },
+          "kitchen": {
+            "type": "string"
+          },
+          "orders": {
+            "items": {
+              "$ref": "#/components/schemas/ControlOrderStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ControlSettings"
+          }
+        },
+        "type": "object"
+      },
+      "ControlOrderChange": {
+        "properties": {
+          "action": {
+            "enum": [
+              "interrupt",
+              "resume",
+              "cap"
+            ],
+            "type": "string"
+          },
+          "cap_usd": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "operation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlOrderStatus": {
+        "properties": {
+          "cap_notice": {
+            "type": "string"
+          },
+          "cap_usd": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "costs": {
+            "items": {
+              "$ref": "#/components/schemas/ControlCostEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "interrupted": {
+            "type": "boolean"
+          },
+          "next_eligible_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "order": {
+            "type": "string"
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/ControlReservation"
+          },
+          "retry_hold": {
+            "type": "string"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/ControlSpend"
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/components/schemas/ControlStop"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ControlOutcome": {
+        "properties": {
+          "acceptance": {
+            "enum": [
+              "accepted",
+              "not-started",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "invocation": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlReadiness": {
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "prepared": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ControlReservation": {
+        "properties": {
+          "acceptance": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "invocation": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlSettings": {
+        "properties": {
+          "active_slots": {
+            "type": "integer"
+          },
+          "pause": {
+            "enum": [
+              "none",
+              "soft",
+              "hard"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlSettingsChange": {
+        "properties": {
+          "active_slots": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "operation": {
+            "type": "string"
+          },
+          "pause": {
+            "enum": [
+              "none",
+              "soft",
+              "hard"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlSpend": {
+        "properties": {
+          "approximate_usd": {
+            "type": "string"
+          },
+          "known_usd": {
+            "type": "string"
+          },
+          "observations": {
+            "type": "integer"
+          },
+          "unknown": {
+            "type": "integer"
+          },
+          "usd": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ControlStop": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invocation": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ConversationEntry": {
         "properties": {
           "at": {
@@ -7882,6 +8484,12 @@
         "properties": {
           "day": {
             "type": "string"
+          },
+          "kitchen": {
+            "$ref": "#/components/schemas/ControlSpend"
+          },
+          "kitchen_unavailable": {
+            "type": "boolean"
           },
           "limit_usd": {
             "type": "string"
@@ -9692,6 +10300,49 @@
           },
           "reason": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "KitchenBudgetStatus": {
+        "properties": {
+          "costs": {
+            "items": {
+              "$ref": "#/components/schemas/ControlCostEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "day": {
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kitchen": {
+            "$ref": "#/components/schemas/ControlSpend"
+          },
+          "limit_usd": {
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "spend_usd": {
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "unknown_costs": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -11693,6 +12344,9 @@
           "command": {
             "type": "string"
           },
+          "invocation": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },
@@ -11840,6 +12494,9 @@
             "$ref": "#/components/schemas/StateCost"
           },
           "error": {
+            "type": "string"
+          },
+          "invocation": {
             "type": "string"
           },
           "kind": {
@@ -13036,6 +13693,9 @@
       "TransportExecution": {
         "properties": {
           "conversation": {
+            "type": "string"
+          },
+          "invocation": {
             "type": "string"
           },
           "observed_at": {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -68,6 +69,17 @@ func validateEvent(e Event) error {
 	case e.Observation != nil:
 		if e.Observation.Kind == "" || e.Observation.Source.Source == "" || e.Observation.Source.ObservedAt.IsZero() {
 			return fmt.Errorf("observation requires kind and timestamped source")
+		}
+		if c := e.Observation.Cost; c != nil {
+			if c.Source.Source == "" || c.Source.ObservedAt.IsZero() || c.Helpers == "" || (c.Coverage != Known && c.Coverage != Approximate && c.Coverage != Unavailable) {
+				return fmt.Errorf("cost requires timestamped source, coverage and helper coverage")
+			}
+			if c.USD != nil && (math.IsNaN(*c.USD) || math.IsInf(*c.USD, 0) || *c.USD < 0) {
+				return fmt.Errorf("cost must be finite and nonnegative")
+			}
+			if c.Coverage != Unavailable && c.USD == nil {
+				return fmt.Errorf("measured or approximate cost requires an amount")
+			}
 		}
 		if (e.Observation.Kind == TurnStarted || e.Observation.Kind == TurnEnded) && e.Observation.Conversation == "" {
 			return fmt.Errorf("turn observation requires its conversation")
