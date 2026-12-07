@@ -132,6 +132,49 @@ design transcript and service orchestration context excluded.
 Previews use actual chef/owner URLs and the existing network. Osmia does not
 publish ports or establish reachability from the owner's machine.
 
+## Keep lessons and acquire approved updates
+
+Edit the shared home's `notes/index.md`, general notes and project notes
+directly. Chefs may rename or delete them; preparation preserves those edits.
+Notes have no automatic remote. The optional closing invitation adds no
+required turn, report or cleanup gate.
+
+Propose reusable skills, catalog and index changes through an ordinary PR.
+An unmerged proposal cannot authorize an update. After the owner merges,
+independently record the merge and bind its exact source revision, artifact
+digest and whole catalog scope in the approval file. Use the supplier handoff
+checklist to verify the artifact and adapter. Stop the foreground client,
+update its skills configuration and restart the same command with the same
+home and client directory. Existing sessions and queued orders remain.
+Before a new chef starts, the client acquires that intended revision,
+checks compatibility and validates the whole independent installation.
+An older ready revision cannot clear a failed refresh.
+
+For interrupted synchronization:
+
+1. Retain the shared home, order clones and client journal. The current hold,
+   source/artifact provenance and unresolved synchronization attempt remain
+   outside chef-visible content under the client's per-server skills state.
+2. Inspect Kitchens' preparation repair reason and the local client log.
+   Stop the client before changing configuration or destinations. Use the
+   kitchen repair shell for ordinary local inspection.
+3. Follow the delivered supplier's documented inspection and recovery procedure.
+   Establish process quiescence and safe managed ownership before retrying.
+   Move unmanaged collisions aside only after inspecting and preserving them;
+   remove unsafe redirects without deleting their targets. Do not delete
+   preparation records or mark an attempt ready by hand.
+4. Restore approved artifact access and a compatible adapter, then restart the
+   same client. Its consumer invokes reconciliation for incomplete work.
+   Busy, stale or incompatible recovery evidence retains the hold. Only a
+   matching full completion receipt, verified files and removal of dropped
+   managed entries permit current launch admission.
+
+Repair preserves notes, credentials, caches, native sessions and unmanaged
+content. Supplier recovery is a delivery prerequisite; an arbitrary installer
+rerun is not a supported recovery procedure. See the
+[supplier handoff request](kitchen-skills-supplier.md) for the exact missing
+real configuration evidence.
+
 ## Connected evidence and machine capabilities
 
 Run the bounded connected scenarios through Dagger:
@@ -150,6 +193,31 @@ and launch admission. The test records source/revision, artifact reference and
 digest, and labels its separate approval as simulated. A partial synchronization
 gate proves no chef launches before validated completion. No configured supplier
 in ordinary operation ever falls back to this fixture.
+
+The learning scenario `TestKitchenApprovedLearningRefreshAndRepairStartsNextChef`
+runs both backends. It edits local notes after a first chef, holds an unmerged
+revision-two proposal, observes a simulated independent owner merge, interrupts
+refresh, restarts through refused reconciliation, rejects undeleted managed
+entries and admits a separate next chef after validated repair. Fixture one
+contains two skills and ten files; fixture two updates preview guidance and
+drops startup guidance, leaving six files including support, attribution and
+both indices. The controlled CLI reads those six installed files on start and
+again on an owner reply with both artifact source files absent. Preservation
+assertions cover notes/deletions, credentials, caches, native sessions,
+unmanaged skills and source artifact bytes. No closing turn is required.
+
+`TestKitchenSupplierFailuresHoldProductionAdmission` holds one accepted order
+through unavailable artifact, approval/source/digest mismatches, incompatible
+capabilities, redirected or occupied destinations and empty, partial or
+mismatched completion receipts. Owner connection capabilities expose repair
+reasons; runtime records and admission show no chef launch or reservation.
+A complete reconciled retry starts that same accepted order.
+
+Run these connected checks alone with:
+
+```sh
+dagger check --progress=report --env=race --go-package=internal/kitchenjourney --go-test=TestKitchenApprovedLearningRefreshAndRepairStartsNextChef --go-test=TestKitchenSupplierFailuresHoldProductionAdmission
+```
 
 These results establish connected consumer behavior. They do not establish
 external supplier agreement or availability, approve a real artifact, or settle

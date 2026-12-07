@@ -222,3 +222,13 @@ preservation and interruption/repair. They do not establish supplier agreement,
 real artifact approval/delivery, installed CLI discovery, machine credentials,
 live model behavior or the assembled owner journey. The connected journey and
 refresh checks own their additional integration evidence.
+
+The connected learning and repair scenarios and operator recovery steps are in
+[Run a kitchen](kitchens.md#keep-lessons-and-acquire-approved-updates).
+They reuse this executable with `connected <gate> [mode]`: the fixed advertised
+CLI versions match the controlled CLI, while the optional mode selects the same
+bounded adverse responses. Two immutable fixture artifacts and independently
+simulated merge observations traverse the built client, real consumer and
+current admission. The controlled CLI's explicit file reads demonstrate copy
+usability, not automatic discovery by an installed lead or helper. These checks
+satisfy no row of the real supplier configuration checklist above.

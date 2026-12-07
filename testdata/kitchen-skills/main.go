@@ -29,6 +29,10 @@ func main() {
 		write(a)
 		return
 	}
+	connected := mode == "connected"
+	if connected && len(os.Args) > 3 {
+		mode = os.Args[3]
+	}
 	var request skills.WireRequest
 	must(json.NewDecoder(os.Stdin).Decode(&request))
 	if request.Protocol != skills.Protocol {
@@ -61,7 +65,7 @@ func main() {
 		must(json.Unmarshal(request.Input, &r))
 		a, _ := fixtureFor(r.Artifact)
 		targets := r.Targets["claude"] == "fixture-claude" && r.Targets["codex"] == "fixture-codex"
-		if mode == "connected" {
+		if connected {
 			targets = r.Targets["claude"] == "2.1.321" && r.Targets["codex"] == "0.174.0"
 		}
 		if !reflect.DeepEqual(a, r.Artifact) || !targets {

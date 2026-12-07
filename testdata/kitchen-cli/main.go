@@ -154,8 +154,17 @@ func main() {
 	if resume {
 		stage = "reply"
 	}
-	write(filepath.Join(home, "launch-evidence", session+"-"+stage+".json"), evidence)
 	control := loadScenario(home)
+	if control.Mode == "skills" {
+		guidance := map[string]string{}
+		for _, path := range []string{".claude/skills/preview/SKILL.md", ".agents/skills/preview/SKILL.md", "guidance/preview/example.txt", "guidance/preview/LICENSE", ".claude/CLAUDE.md", ".codex/AGENTS.md"} {
+			b, err := os.ReadFile(filepath.Join(home, path))
+			must(err)
+			guidance[path] = string(b)
+		}
+		evidence["guidance"] = guidance
+	}
+	write(filepath.Join(home, "launch-evidence", session+"-"+stage+".json"), evidence)
 	write(filepath.Join(home, "launch-evidence", uuid.NewString()+"-invocation.json"), evidence)
 	if control.Mode != "before-ack" && control.Mode != "unknown-exit" {
 		if backend == "claude" {
