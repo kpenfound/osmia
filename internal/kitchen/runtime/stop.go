@@ -64,7 +64,14 @@ func (r *Runtime) DeliverStop(ctx context.Context, order state.OrderID, id strin
 	if pending == nil {
 		return StopResult{}, state.ErrNotFound
 	}
-	if pending.Attempted || pending.Result.Stage == "confirmed" {
+	if pending.Result.Stage == "confirmed" {
+		return pending.Result, nil
+	}
+	if pending.Attempt == record.Attempt.ID && endedAndAbsent(record) {
+		result := StopResult{Stage: "confirmed", Evidence: "Observed native turn end and cessation of every retained lead/helper incarnation; untracked helpers remain outside coverage"}
+		return result, r.ConfirmStop(order, id, result)
+	}
+	if pending.Attempted {
 		return pending.Result, nil
 	}
 	if pending.Attempt != record.Attempt.ID {
@@ -123,4 +130,33 @@ func (r *Runtime) ConfirmStop(order state.OrderID, id string, result StopResult)
 		}
 		return state.ErrNotFound
 	})
+}
+
+func endedAndAbsent(record Record) bool {
+	if record.Phase != Quiet || record.Attempt.Submission.Acceptance != Accepted {
+		return false
+	}
+	ended := false
+	for _, event := range record.Events {
+		if event.Attempt == record.Attempt.ID && event.Observation.Kind == state.TurnEnded {
+			ended = true
+		}
+	}
+	if !ended {
+		return false
+	}
+	lead := false
+	for _, process := range record.Processes {
+		if process.Kind != "lead" && process.Kind != "helper" {
+			continue
+		}
+		if process.Kind == "lead" {
+			lead = true
+		}
+		status := Inspect(process)
+		if status != Gone && status != Reused {
+			return false
+		}
+	}
+	return lead
 }

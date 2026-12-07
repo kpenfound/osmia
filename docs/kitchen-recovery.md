@@ -56,9 +56,10 @@ Choose an offer with the recovery endpoint using `action: "replace"` and the
 offer event's ID as `target`. The replacement is labelled as an owner choice.
 It retains the same directory, original native identity and prior locally
 observed transcript provenance. Transcript context does not restore hidden native
-state. The original server conversation remains available. Preparing the
-replacement does not execute work; a new chef must pass skills preparation and
-current admission before starting.
+state. The original server conversation remains available. Selecting the
+replacement prepares its labelled context. The client dispatches its first task through approved skills preparation and current admission, preserving
+the original directory. A pending triggering reply supplies the durable launch
+work; selecting a replacement is not an exception to any hold.
 
 The reply that established unavailable native continuation becomes labelled
 pending owner input in the replacement's first task. Its delivery follows the
@@ -80,7 +81,11 @@ cannot recover unpushed changes, native session files or unuploaded transcript.
 Active chefs continue during a server outage. Runtime observations persist
 locally and uploads retain their identities until the server acknowledges them.
 A requested hard pause or interrupt stays pending until delivery and cessation
-are separately observed. Reconnect exchanges inventory, drains buffered evidence
+are separately observed. If the native turn completes while control delivery is
+offline, reconnect can confirm the stop after observing that turn end and the
+absence of every recorded lead/helper incarnation. A missing process alone is
+insufficient. Confirmation covers recorded processes; untracked helpers remain
+outside that evidence. Reconnect exchanges inventory, drains buffered evidence
 and reconciles existing work before admitting another invocation. A local admission
 intent distinguishes a crash before the backend boundary from an unknown CLI
 launch, including the first turn of an order. Stop and owner
@@ -114,3 +119,53 @@ establish installed-machine login, live provider behavior or credential refresh.
 Provider usage limits retain this recovery path. See
 [provider retry controls](kitchen-provider-retry.md) for the durable reset and
 bounded schedule, owner wait/cancel actions and one-attempt retry.
+
+## Check recovery on the intended machine
+
+The connected Dagger journeys use the built foreground client, production service
+listeners and owner APIs, local repositories, and controlled external CLI,
+supplier and GitHub responses. They interrupt acknowledgement after a local
+commit and PR observation, restart the service and client with their disk intact,
+recover receipts and side effects, and preserve exact native continuation. They
+also exercise offline completion with a pending hard pause, provider reset and
+bounded retries through current holds, and an explicitly selected transcript
+replacement after a proven prelaunch resume refusal.
+
+Run these focused scenarios with the race detector:
+
+```sh
+dagger check --progress=report --env=race --go-package=internal/kitchenjourney --go-test=TestKitchenUncertainSubmissionReconcilesBeforeFurtherDispatch --go-test=TestKitchenActiveWorkBuffersAcrossOutageAndPendingHardPause --go-test=TestKitchenNativeResumeRefusalOffersExplicitTranscriptReplacement
+dagger check --progress=report --env=race --go-package=internal/kitchenjourney --go-test=TestKitchenDueProviderRetryRechecksCurrentHoldsAfterRestart --go-test=TestKitchenUnknownProviderResetExhaustsSixDurableRetries
+```
+
+These checks establish controlled integration. They do not establish installed
+credentials, supplier availability, live CLI compatibility, provider behavior,
+publication or complete helper accounting. The following capability walkthrough
+requires an authorized order on the intended machine; it is not a recorded live
+run.
+
+1. Record the installed CLI versions, resolved kitchen home, approved supplier
+   identity, starting commits and redacted preparation results. Use the ordinary
+   repair shell to inspect authentication and execution/resume help. Claude
+   requires its supported stream interfaces and advertised `--resume`; Codex
+   requires an accepted release and exact native UUID as described in
+   [Codex conversations](kitchen-codex.md).
+2. Complete one turn and reply. Confirm that the native session and directories
+   stay the same and that delivery has separate acceptance, receipt and
+   submission times.
+3. Disconnect service contact during active work. Check local output and
+   progress, then request a hard pause on the server. Treat it as pending until
+   the client receives it and cessation is observed. Retain the client directory
+   and shared home across restart.
+4. Restore contact and inspect Conversation, delivery, current controls and PR
+   head facts. Reconciliation must inspect the existing session/processes and
+   branches/PRs before another invocation. If acknowledgement remains unknown,
+   use the explicit resend action only after reviewing the possible side effects.
+5. For a proven prelaunch resume refusal, inspect the labelled replacement offer
+   before selecting it. Confirm that the original conversation remains available
+   and that the replacement shows prior transcript and pending-input provenance.
+   An arbitrary execution error or missing contact supplies no such offer.
+6. Exercise provider rest and one current hold at a time. Record the next eligible
+   time and retry counter before restart and after reconnect. Release the hold
+   and confirm one eligible attempt in the retained session. Check local-day
+   budget boundaries and unavailable helper costs separately.

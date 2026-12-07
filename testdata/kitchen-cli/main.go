@@ -32,6 +32,36 @@ func write(path string, value any) {
 	must(os.Rename(tmp, path))
 }
 
+type scenario struct {
+	Mode  string
+	Gate  string
+	Reset *float64
+}
+
+func loadScenario(home string) scenario {
+	var s scenario
+	b, err := os.ReadFile(filepath.Join(home, "cli-control.json"))
+	if err == nil {
+		must(json.Unmarshal(b, &s))
+	}
+	return s
+}
+
+func wait(gate string) {
+	if gate == "" {
+		return
+	}
+	write(gate, true)
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(gate + ".release"); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	must(fmt.Errorf("controlled CLI gate timed out: %s", gate))
+}
+
 func main() {
 	backend, args := os.Args[1], os.Args[2:]
 	if slices.Contains(args, "--version") {
@@ -43,6 +73,16 @@ func main() {
 		return
 	}
 	if slices.Contains(args, "--help") {
+		if loadScenario(os.Getenv("HOME")).Mode == "no-resume" {
+			if backend == "claude" {
+				fmt.Println("--config --strict-mcp-config --mcp-config --settings --print --verbose --input-format --output-format stream-json --replay-user-messages --session-id --dangerously-skip-permissions --add-dir")
+			} else if slices.Contains(args, "resume") {
+				fmt.Println("resume unavailable")
+			} else {
+				fmt.Println("--config --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check status")
+			}
+			return
+		}
 		fmt.Println("--config --strict-mcp-config --mcp-config --settings --print --verbose --input-format --output-format stream-json --replay-user-messages --session-id --dangerously-skip-permissions --resume --add-dir --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check status")
 		return
 	}
@@ -51,14 +91,38 @@ func main() {
 		return
 	}
 	if slices.Contains(args, "auth") {
+		if loadScenario(os.Getenv("HOME")).Mode == "no-auth" {
+			os.Exit(1)
+		}
 		fmt.Println("{\"loggedIn\":true}")
 		return
 	}
 	if slices.Contains(args, "login") {
+		if loadScenario(os.Getenv("HOME")).Mode == "no-auth" {
+			os.Exit(1)
+		}
 		return
 	}
 	if backend == "gh" {
-		fmt.Println("[]")
+		home := os.Getenv("HOME")
+		write(filepath.Join(home, "pr-inspection-attempt.json"), time.Now())
+		if _, err := os.Stat(filepath.Join(home, "gh-unavailable")); err == nil {
+			os.Exit(1)
+		}
+		var p pulls.PullRequest
+		b, err := os.ReadFile(filepath.Join(home, "observed-pr.json"))
+		if err != nil {
+			fmt.Println("[]")
+			return
+		}
+		must(json.Unmarshal(b, &p))
+		write(filepath.Join(home, "pr-inspected.json"), p)
+		repo, branch := slices.Index(args, "--repo"), slices.Index(args, "--head")
+		if repo < 0 || branch < 0 || args[repo+1] != p.HeadRepository || args[branch+1] != p.Head {
+			fmt.Println("[]")
+			return
+		}
+		send([]any{map[string]any{"number": p.Number, "url": p.URL, "headRefName": p.Head, "headRefOid": p.HeadCommit, "state": p.State}})
 		return
 	}
 	dir, err := os.Getwd()
@@ -91,13 +155,17 @@ func main() {
 		stage = "reply"
 	}
 	write(filepath.Join(home, "launch-evidence", session+"-"+stage+".json"), evidence)
-	if backend == "claude" {
-		send(map[string]any{"type": "system", "subtype": "init", "session_id": session, "model": "controlled-cli"})
-		user["isReplay"] = true
-		send(user)
-	} else {
-		send(map[string]any{"type": "thread.started", "thread_id": session})
-		send(map[string]any{"type": "turn.started"})
+	control := loadScenario(home)
+	write(filepath.Join(home, "launch-evidence", uuid.NewString()+"-invocation.json"), evidence)
+	if control.Mode != "before-ack" && control.Mode != "unknown-exit" {
+		if backend == "claude" {
+			send(map[string]any{"type": "system", "subtype": "init", "session_id": session, "model": "controlled-cli"})
+			user["isReplay"] = true
+			send(user)
+		} else {
+			send(map[string]any{"type": "thread.started", "thread_id": session})
+			send(map[string]any{"type": "turn.started"})
+		}
 	}
 	git := func(arguments ...string) string {
 		cmd := exec.Command("git", append([]string{"-C", filepath.Join(dir, "project-1")}, arguments...)...)
@@ -108,12 +176,38 @@ func main() {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	must(os.WriteFile(filepath.Join(dir, "project-1", "filters.txt"), []byte(stage+" "+session+"\n"), 0600))
+	must(os.WriteFile(filepath.Join(dir, "project-1", "filters.txt"), []byte(stage+" "+session+" "+uuid.NewString()+"\n"), 0600))
 	git("add", "filters.txt")
 	git("-c", "user.name=Controlled chef", "-c", "user.email=chef@example.invalid", "commit", "-qm", stage)
 	pr := pulls.PullRequest{Number: 7, URL: "https://github.com/owner/client/pull/7", State: "open", Draft: true,
 		Head: git("symbolic-ref", "--short", "HEAD"), HeadRepository: "owner/client", HeadCommit: git("rev-parse", "HEAD"), Base: "main"}
 	write(filepath.Join(home, "observed-pr.json"), pr)
+	if control.Mode == "before-ack" || control.Mode == "unknown-exit" {
+		wait(control.Gate)
+		if control.Mode == "unknown-exit" {
+			return
+		}
+		if backend == "claude" {
+			send(map[string]any{"type": "system", "subtype": "init", "session_id": session, "model": "controlled-cli"})
+			user["isReplay"] = true
+			send(user)
+		} else {
+			send(map[string]any{"type": "thread.started", "thread_id": session})
+			send(map[string]any{"type": "turn.started"})
+		}
+	}
+	if control.Mode == "after-ack" {
+		wait(control.Gate)
+	}
+	if control.Mode == "limit" {
+		if backend == "claude" {
+			send(map[string]any{"type": "rate_limit_event", "session_id": session, "rate_limit_info": map[string]any{"status": "rejected", "resetsAt": control.Reset}})
+			send(map[string]any{"type": "result", "subtype": "error_during_execution", "session_id": session, "is_error": true, "result": "provider limited"})
+		} else {
+			send(map[string]any{"type": "turn.failed", "error": map[string]any{"message": "usage limit reached", "codex_error_info": "usage_limit_reached"}})
+		}
+		return
+	}
 	text := "Should the filters stay inline? Draft: " + pr.URL
 	if resume {
 		text = "Kept the filters inline and updated the draft PR. " + pr.URL

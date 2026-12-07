@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -187,6 +188,53 @@ func TestKitchenRuntimeStopConfirmationRequiresCurrentInvocation(t *testing.T) {
 			submission, err := restarted.Resume(context.Background(), f.order.ID, "duplicate", b)
 			if err == nil || submission.Acceptance != kr.NotStarted {
 				t.Fatalf("unrelated cessation admitted duplicate resume: acceptance=%s err=%v", submission.Acceptance, err)
+			}
+		})
+	}
+}
+
+func TestKitchenRuntimeReconcilesPendingStopOnlyAfterNativeEndAndProcessCessation(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		t.Run(map[bool]string{false: "exit-without-turn-end", true: "observed-turn-end"}[ended], func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, "complete")
+			child, _, err := kr.StartProcess(exec.Command("/bin/sh", "-c", "exec sleep 60"), t.TempDir())
+			must(t, err)
+			t.Cleanup(func() { _, _ = kr.Interrupt(child.Process); _ = child.Wait() })
+			b := backend{
+				start: func(_ context.Context, _ kr.Launch, o kr.Observer) (kr.Submission, error) {
+					must(t, o(child.Started()))
+					must(t, o(kr.Observation{ID: "start", At: time.Now().UTC(), Kind: state.TurnStarted}))
+					return kr.Submission{Acceptance: kr.Accepted, Evidence: "native acknowledgement", NativeSession: "native", Process: &child.Process}, nil
+				},
+				stop: func(context.Context, kr.StopRequest) (kr.StopResult, error) {
+					return kr.StopResult{Stage: "requested", Evidence: "verified signal requested"}, nil
+				},
+			}
+			_, err = f.runtime.Start(context.Background(), f.order.ID, f.request, b)
+			must(t, err)
+			result, err := f.runtime.RequestStop(context.Background(), f.order.ID, "pending-stop", b)
+			must(t, err)
+			if result.Stage != "requested" {
+				t.Fatal("running process reported stopped")
+			}
+			record, err := f.runtime.Read(f.order.ID)
+			must(t, err)
+			if ended {
+				must(t, f.runtime.Observe(f.order.ID, record.Attempt.ID, kr.Observation{ID: "end", At: time.Now().UTC(), Kind: state.TurnEnded}))
+			}
+			result, err = f.runtime.DeliverStop(context.Background(), f.order.ID, "pending-stop", b)
+			must(t, err)
+			if result.Stage == "confirmed" {
+				t.Fatal("native turn end concealed a remaining process")
+			}
+			_, err = kr.Interrupt(child.Process)
+			must(t, err)
+			_ = child.Wait()
+			result, err = f.runtime.DeliverStop(context.Background(), f.order.ID, "pending-stop", b)
+			must(t, err)
+			if (result.Stage == "confirmed") != ended {
+				t.Fatalf("cessation without matching native turn evidence: %+v", result)
 			}
 		})
 	}

@@ -40,7 +40,10 @@ current attempt's outcome to settle first.
 
 Every attempt still requires current capacity, preparation, authentication,
 pause, daily budget, order cap, owner interruption, stop confirmation and
-delivery certainty. An owner action cannot override these holds. Waiting or
+delivery certainty. A daily-budget pause is durable shared control state.
+Changing or removing the configured limit does not clear that pause; wait for
+the local-day boundary or explicitly resume the shared paused target through
+`DELETE /v1/runtime/pause` with `{"scope":"factory"}`. An owner action cannot override these holds. Waiting or
 cancelling changes retry eligibility; an active process requires the separate
 interruption control.
 
@@ -58,7 +61,18 @@ reply can use the eligible attempt in the same conversation. Admission discards
 an obsolete timer wake after another input consumes its permit or the schedule
 changes.
 
-Focused Dagger scenarios cover timing, current holds, concurrent admission,
-owner operations, wake transport, recovery and preservation with fake external
-backends and local repositories. These checks do not establish installed CLI
-compatibility, credential validity or live-provider success.
+Connected Dagger scenarios in `internal/kitchenjourney` traverse the built
+client and production adapters with controlled CLI provider-limit streams.
+Known resets and all six unknown-reset waits survive service restart. A delayed
+due retry is tested against current capacity, preparation intent, local login,
+soft/hard pause, daily budget, order cap, owner interruption, owner retry wait
+and unavailable side-effect inspection. Blocked work consumes no retry;
+releasing the hold permits one continuation without catch-up dispatch.
+
+The bounded episode is also exercised through both backends, including
+exhaustion across client restart and an idempotent owner retry. Focused component
+checks cover invalid reset evidence, cancellation and schedule restart. These
+checks do not establish installed CLI compatibility, credential validity,
+external supplier availability or live-provider success. See the
+[recovery walkthrough](kitchen-recovery.md#check-recovery-on-the-intended-machine)
+for the machine observations still needed.

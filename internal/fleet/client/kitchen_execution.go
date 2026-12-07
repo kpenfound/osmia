@@ -184,6 +184,19 @@ func (k *kitchenExecution) reconcile(ctx context.Context, _ *transport.Journal) 
 		}
 		inspection := recovery.Inspection{Environment: k.env, PullRequests: k.pullRequests, Session: local.SessionInspector(recoverer)}
 		failures = append(failures, local.Reconcile(ctx, id, inspection.Inspect))
+		record, err = k.runtime.Read(id)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		for _, stop := range record.Stops {
+			envelope, err := k.journal.Envelope(ctx, "event:"+stop.ID)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			k.control(ctx, envelope)
+		}
 	}
 	return errors.Join(failures...)
 }
@@ -237,6 +250,10 @@ func (k *kitchenExecution) deliver(ctx context.Context, envelope transport.Envel
 		if err != nil {
 			return err
 		}
+		if !record.Begun && record.ReplacementEvidence != "" {
+			_, err := k.start(ctx, envelope.Order, gateway, k.backends[record.Backend])
+			return err
+		}
 		return k.local(gateway).Deliver(ctx, envelope, k.backends[record.Backend])
 	}
 	record, err := k.runtime.Read(envelope.Order)
@@ -255,13 +272,17 @@ func (k *kitchenExecution) deliver(ctx context.Context, envelope transport.Envel
 	if err := k.runtime.Flush(ctx, envelope.Order); err != nil {
 		return err
 	}
-	dispatcher := control.Dispatcher{Runtime: k.runtime, Gateway: gateway, Readiness: k.startReadiness}
-	result, runErr := dispatcher.Start(ctx, envelope.Order, k.request(ctx), k.backends[record.Backend])
-	flushErr := k.runtime.Flush(ctx, envelope.Order)
+	result, runErr := k.start(ctx, envelope.Order, gateway, k.backends[record.Backend])
 	if result.Acceptance == kr.Accepted {
-		return errors.Join(runErr, flushErr, k.journal.MarkHandled(ctx, envelope.ID))
+		return errors.Join(runErr, k.journal.MarkHandled(ctx, envelope.ID))
 	}
-	return errors.Join(runErr, flushErr)
+	return runErr
+}
+
+func (k *kitchenExecution) start(ctx context.Context, id state.OrderID, gateway control.Gateway, backend kr.Backend) (kr.Submission, error) {
+	dispatcher := control.Dispatcher{Runtime: k.runtime, Gateway: gateway, Readiness: k.startReadiness}
+	result, err := dispatcher.Start(ctx, id, k.request(ctx), backend)
+	return result, errors.Join(err, k.runtime.Flush(ctx, id))
 }
 
 func (k *kitchenExecution) control(ctx context.Context, envelope transport.Envelope) {

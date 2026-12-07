@@ -310,3 +310,21 @@ func (f *Rig) Record(t *testing.T, id state.OrderID) kr.Record {
 	fixturekit.Must(t, file.Load(&record))
 	return record
 }
+
+// RestartService reopens the same durable service root and retargets the client network.
+func (f *Rig) RestartService(t *testing.T) {
+	t.Helper()
+	f.Network.Route("http://"+f.S.TailnetAddr(), true)
+	f.C.Close()
+	fixturekit.Must(t, f.S.Close())
+	f.S, f.C = servicetest.Start(t, f.Options)
+	f.Network.Route("http://"+f.S.TailnetAddr(), false)
+}
+
+// Crash terminates only the foreground client, leaving detached native work and local disk intact.
+func (f *Rig) Crash(t *testing.T) {
+	t.Helper()
+	fixturekit.Must(t, f.Command.Process.Kill())
+	<-f.done
+	f.Command = nil
+}
