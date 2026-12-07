@@ -124,6 +124,7 @@ func (d Dispatcher) Inspect(ctx context.Context, op coreadapter.Operation) (core
 	}
 	switch {
 	case !q.CompletedAt.IsZero():
+		d.release(t, q)
 		if d.Relay != nil && q.Admission == nil {
 			if err := d.Relay(ctx, t, q); err != nil {
 				return coreadapter.Observation{}, err
@@ -189,10 +190,15 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			}
 			prepared, err := d.Prepare(ctx, in)
 			if err != nil {
+				d.release(t, q)
 				return coreadapter.OperationResult{}, err
 			}
 			prepared.Scope.Turn = in.Turn
 			_, runErr = r.RunNext(ctx, in.Workstream, in.Agent, prepared)
+			var blocked *admission.Blocked
+			if runErr != nil && !errors.As(runErr, &blocked) {
+				d.release(t, q)
+			}
 		}
 		_, q, _, err = d.find(in)
 		if err != nil {
@@ -202,6 +208,7 @@ func (d Dispatcher) Apply(ctx context.Context, op coreadapter.Operation) (coread
 			return coreadapter.OperationResult{}, errors.Join(runErr, errors.New("turn did not complete"))
 		}
 	}
+	d.release(t, q)
 	if d.Relay != nil && q.Admission == nil {
 		if err := d.Relay(ctx, t, q); err != nil {
 			return coreadapter.OperationResult{}, err
@@ -227,4 +234,11 @@ func ineligible(t trace.Thread, q trace.QueuedTurn) error {
 		}
 	}
 	return fmt.Errorf("turn %s on %s's thread is not eligible to run", q.Request.TurnID, trace.DisplayRole(t.Identity.ID))
+}
+
+func (d Dispatcher) release(t trace.Thread, q trace.QueuedTurn) {
+	if d.Runner.ReleaseTurn != nil {
+		req := q.Request
+		d.Runner.ReleaseTurn(coreadapter.Scope{Project: string(d.Runner.Store.Project()), Workstream: string(req.Workstream), Unit: req.Unit, Thread: req.ThreadID, Turn: req.TurnID, Role: t.Identity.Role})
+	}
 }

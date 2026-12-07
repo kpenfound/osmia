@@ -358,7 +358,7 @@ func TestDesignSessionProductionEnforcementGrantsOnlyReadOnlyTools(t *testing.T)
 			}
 		}
 		for _, repo := range []config.ProjectID{project, second} {
-			if repo == project && !strings.Contains(req.Prompt, "Conventions for repo "+string(repo)) {
+			if repo == project && !strings.Contains(req.Prompt, "- repo (") {
 				fail("missing repo entity map in context: %s", repo)
 			}
 			out, err := fixturekit.CallTool(ctx, tools, intake.DesignReadRepoToolName, map[string]any{"repo": repo, "path": "README.md"})

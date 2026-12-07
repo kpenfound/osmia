@@ -9,6 +9,8 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/intake"
+	"github.com/kpenfound/osmia/internal/thread"
+	"github.com/kpenfound/osmia/internal/trace"
 	"github.com/kpenfound/osmia/internal/workspace"
 )
 
@@ -145,4 +147,49 @@ func fetchDesignSnapshot(ctx context.Context, project config.Project) (intake.De
 		Project: project.ID, Clone: project.Clone, Upstream: project.Upstream,
 		BaseBranch: project.BaseBranch, Commit: commit,
 	}, nil
+}
+
+func (s *Service) prepareDesignTurn(ctx context.Context, repo *trace.Repository, prepared *coreadapter.PreparedTurn) error {
+	scope := prepared.Scope
+	if scope.Role != trace.Designer && scope.Role != trace.Manager {
+		return nil
+	}
+	design, err := intake.IsDesignWorkstream(repo, config.WorkstreamID(scope.Workstream))
+	if err != nil || !design {
+		return err
+	}
+	if _, err := s.designSnapshots.lookup(scope); err == nil {
+		return nil
+	}
+	current, err := s.intake().DesignTurnContext(ctx, repo, scope)
+	if err != nil {
+		return err
+	}
+	prepared.Context = []string{current}
+	return nil
+}
+
+func (s *Service) designTurnLifecycle(repo *trace.Repository, runner *thread.Runner) {
+	runner.PrepareTurn = func(ctx context.Context, prepared *coreadapter.PreparedTurn) error {
+		return s.prepareDesignTurn(ctx, repo, prepared)
+	}
+	runner.ReleaseTurn = func(scope coreadapter.Scope) {
+		if _, err := s.designSnapshots.lookup(scope); err == nil {
+			s.designSnapshots.release(scope)
+		}
+	}
+}
+
+func (r *designSnapshotRegistry) releaseAll() {
+	r.mu.Lock()
+	var scopes []coreadapter.Scope
+	for scope, owner := range r.turns {
+		if owner != nil {
+			scopes = append(scopes, scope)
+		}
+	}
+	r.mu.Unlock()
+	for _, scope := range scopes {
+		r.release(scope)
+	}
 }

@@ -27,6 +27,7 @@ func threadRunner(cfg *config.Config, store *trace.Repository, turns coreadapter
 
 func (s *Service) threadRunner(cfg *config.Config, store *trace.Repository, turns coreadapter.Turns, now func() time.Time) thread.Runner {
 	r := threadRunner(cfg, store, turns, now)
+	s.designTurnLifecycle(store, &r)
 	r.OnProviderLimit = s.recordProviderLimit
 	r.AdmitRole = s.admitRole
 	r.Jev = s.jev
@@ -41,12 +42,14 @@ func (s *Service) configuredThreads(store *trace.Repository, cfg *config.Config)
 	}
 	switch dispatcher := bound.(type) {
 	case thread.Dispatcher:
+		s.designTurnLifecycle(store, &dispatcher.Runner)
 		if dispatcher.Runner.Assess == nil {
 			dispatcher.Runner.Assess = s.assessTurn(store)
 		}
 		bound = dispatcher
 	case *thread.Dispatcher:
 		copy := *dispatcher
+		s.designTurnLifecycle(store, &copy.Runner)
 		if copy.Runner.Assess == nil {
 			copy.Runner.Assess = s.assessTurn(store)
 		}

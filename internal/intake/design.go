@@ -24,6 +24,7 @@ import (
 	"github.com/kpenfound/osmia/internal/kinds"
 	"github.com/kpenfound/osmia/internal/status"
 	"github.com/kpenfound/osmia/internal/trace"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 // Design session tool and document names. file_read, draft_brief, read_repo and
@@ -470,9 +471,9 @@ const DesignRolePrompt = "## Your role\n" +
 // DesignContext is what changes during a design session and a design turn must
 // still act on: the workstream kinds, the brief's current kind and new
 // project, the active catalog and only the brief projects' full context. It is
-// built from the session's state when the turn runs, and delivered at the head
-// of that turn's prompt, never in the system prompt.
-func (s *Controller) DesignContext(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID) (string, error) {
+// built from fetched snapshots before enqueueing or execution recovery and
+// delivered at the head of that turn's prompt, never in the system prompt.
+func (s *Controller) DesignContext(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, snapshots DesignSnapshots) (string, error) {
 	brief, _, err := LatestDesignBrief(repository, stream)
 	if err != nil {
 		return "", err
@@ -497,6 +498,19 @@ func (s *Controller) DesignContext(ctx context.Context, repository *trace.Reposi
 		repo, err := s.Repository(project)
 		if err != nil {
 			return "", err
+		}
+		cfg := s.Current().For(project)
+		if !cfg.HasProject() {
+			return "", fmt.Errorf("brief project %s is not active", project)
+		}
+		snapshot, err := snapshots.Resolve(ctx, cfg.Project)
+		if err != nil {
+			return "", err
+		}
+		if s.Reseeder != nil {
+			if reseeder := s.Reseeder(repo); reseeder != nil {
+				_ = reseeder.Reseed(ctx, snapshot.Commit, &workspace.Git{Clone: snapshot.Clone}, kb.TraceLedger{Repository: repo, Actor: kb.ReseedActor, Now: s.Now})
+			}
 		}
 		charterDoc, err := repo.Charter(ctx)
 		if err != nil {
@@ -575,29 +589,32 @@ func (s *Controller) DesignMessage(ctx context.Context, raw string, req DesignMe
 	if UnfinishedSessionTurn(th) || UnfinishedSessionTurn(earlier) {
 		return ConversationEntry{}, &APIError{Code: Conflict, Message: "a turn is running for this design session; try again once it finishes"}
 	}
-	current, err := s.DesignContext(ctx, repository, stream)
-	if err != nil {
-		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot assemble the context of design session %s; check the active projects' charters and entity maps", stream)}
-	}
-	history, err := designHistoryContext(repository, stream, th, earlier)
-	if err != nil {
-		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the earlier conversation of design session %s; check the trace repository", stream)}
-	}
-	current += history
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: "cannot generate a message ID"}
 	}
 	id := hex.EncodeToString(nonce[:])
+	scope := coreadapter.Scope{Project: string(project), Workstream: string(stream), Thread: th.Identity.ThreadID, Turn: "message_" + id, Role: th.Identity.Role}
+	enqueued := false
+	defer func() {
+		if !enqueued {
+			s.ReleaseDesignSnapshots(scope)
+		}
+	}()
+	current, err := s.DesignTurnContext(ctx, repository, scope)
+	if err != nil {
+		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot assemble the context of design session %s: %v", stream, err)}
+	}
 	q, err := s.enqueueOwner(ctx, repository, trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1,
 			Project: project, Workstream: stream, At: at, Actor: OwnerActor, Cause: "owner-message"},
-		AgentID: trace.Designer, ThreadID: trace.Designer, TurnID: "message_" + id,
+		AgentID: trace.Designer, ThreadID: scope.Thread, TurnID: scope.Turn,
 		Profile: profile, SystemPrompt: DesignRolePrompt, Context: current, Prompt: text,
 	})
 	if err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot record the message for design session %s; check the trace repository", stream)}
 	}
+	enqueued = true
 	return Conversation(q)[0], nil
 }
 

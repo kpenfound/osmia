@@ -192,6 +192,7 @@ type Service struct {
 	gateWorkers           sync.Map
 	climbWorkers          sync.Map
 	reseeders             sync.Map
+	designSnapshots       designSnapshotRegistry
 	mu                    sync.Mutex
 	cfg                   *config.Config
 	revisions             map[config.ProjectID]int
@@ -599,6 +600,7 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 		s.mu.Lock()
 		s.projects = nil
 		s.mu.Unlock()
+		s.designSnapshots.releaseAll()
 		s.slots.Close()
 		s.spans.end()
 		if e := s.telemetry.Close(); e != nil {

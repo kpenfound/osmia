@@ -347,6 +347,7 @@ func Enforce(opts Options, e Enforcement) Options {
 		turns = memoryTurns(turns, cfg, r)
 		runner := threadRunner(cfg, r, &questions.Turns{Turns: execution.NewVerdictTurns(execution.NewReportingTurns(execution.NewRetriedTurns(turns, units.UnitWorkspaces, r), reports), verdicts), Repository: r}, now)
 		if service := controls.service.Load(); service != nil {
+			service.designTurnLifecycle(r, &runner)
 			runner.OnProviderLimit = service.recordProviderLimit
 			runner.AdmitRole = service.admitRole
 			runner.Jev = service.jev
