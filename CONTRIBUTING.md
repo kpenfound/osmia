@@ -39,7 +39,6 @@ Tests must not launch live model sessions or perform remote pushes or delivery.
 - Format Go with `gofmt` and document user-visible behavior or configuration.
 - After changing an API route or its request or response types, update
   `server.Routes`.
-  The generate check fails while the committed file is stale.
 - Check the diff for local state, secrets, generated files and unrelated edits.
 - Report each check actually run and its result. If a check cannot run, give the
   exact blocker.
