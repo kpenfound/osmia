@@ -3150,6 +3150,182 @@
         }
       }
     },
+    "/v1/kitchens/orders/{id}/pulls": {
+      "get": {
+        "summary": "Read PR identity, association provenance, uncertainty, current head evidence and resolution facts",
+        "operationId": "getKitchensOrdersByIdPulls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Explicitly attach, correct or detach a kitchen PR; only the owner resolves remote PRs",
+        "operationId": "postKitchensOrdersByIdPulls",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/pulls/forward": {
+      "post": {
+        "summary": "Explicitly forward visible PR news to the continuing chef through durable ordinary delivery",
+        "operationId": "postKitchensOrdersByIdPullsForward",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubForward"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/pulls/poll": {
+      "post": {
+        "summary": "Discover suggestions and observe CI, conflicts, reviews and resolution through shared network capacity",
+        "operationId": "postKitchensOrdersByIdPullsPoll",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/orders/{id}/recovery": {
       "post": {
         "summary": "Explicitly resend uncertain input as a new delivery or choose an offered labelled replacement retaining original conversation provenance",
@@ -10287,6 +10463,83 @@
         },
         "type": "object"
       },
+      "GithubChange": {
+        "properties": {
+          "detach": {
+            "type": "boolean"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "pull": {
+            "$ref": "#/components/schemas/GithubIdentity"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "replaces": {
+            "$ref": "#/components/schemas/GithubIdentity"
+          }
+        },
+        "type": "object"
+      },
+      "GithubForward": {
+        "properties": {
+          "news": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GithubIdentity": {
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GithubView": {
+        "properties": {
+          "news": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "notice": {
+            "type": "string"
+          },
+          "pulls": {
+            "items": {
+              "$ref": "#/components/schemas/StatePullRequestFact"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "uncertain": {
+            "type": "integer"
+          },
+          "unresolved": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "HandInRequest": {
         "properties": {
           "base": {
@@ -11524,6 +11777,160 @@
           },
           "unattributed": {
             "$ref": "#/components/schemas/ProviderSpend"
+          }
+        },
+        "type": "object"
+      },
+      "PullsCheck": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullsComment": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullsPullObservation": {
+        "properties": {
+          "additions": {
+            "type": "integer"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PullsCheck"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/PullsComment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conflicting": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deletions": {
+            "type": "integer"
+          },
+          "merged_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pull": {
+            "$ref": "#/components/schemas/PullsPullRequest"
+          }
+        },
+        "type": "object"
+      },
+      "PullsPullRequest": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "head": {
+            "type": "string"
+          },
+          "head_commit": {
+            "type": "string"
+          },
+          "head_repository": {
+            "type": "string"
+          },
+          "merge_commit": {
+            "type": "string"
+          },
+          "merged": {
+            "type": "boolean"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -13175,14 +13582,33 @@
           "association": {
             "$ref": "#/components/schemas/StateProvenance"
           },
+          "authorization": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "branch": {
             "type": "string"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "details": {
+            "$ref": "#/components/schemas/PullsPullObservation"
           },
           "head": {
             "type": "string"
           },
           "number": {
             "type": "integer"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
           },
           "project": {
             "type": "string"
@@ -13191,6 +13617,9 @@
             "type": "string"
           },
           "state": {
+            "type": "string"
+          },
+          "uncertainty": {
             "type": "string"
           }
         },

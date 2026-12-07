@@ -1697,6 +1697,9 @@ CLIs/providers/GitHub and local repositories through Dagger; connected evidence
 must traverse production entry points and wiring. It does not establish
 installed-machine credentials, CLI compatibility or live-model success.
 
+[Following kitchen pull requests](kitchen-pr-observation.md) describes association
+confirmation and correction, remote observation, authorized news and explicit forwarding.
+
 ### Kitchen intake APIs
 
 `POST /v1/kitchens/orders` accepts `operation`, `kitchen`, plain `text`, an ordered

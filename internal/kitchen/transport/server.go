@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/kitchen/state"
@@ -201,6 +202,9 @@ func (s *Server) Sync(ctx context.Context, node, session string, req SyncRequest
 			return SyncResponse{}, fmt.Errorf("upload belongs to another kitchen")
 		}
 		e := upload.Event
+		if e.Observation != nil && strings.HasPrefix(string(e.Observation.Kind), "kitchen-pr-") {
+			return SyncResponse{}, fmt.Errorf("PR authorization and association decisions belong to the server")
+		}
 		if e.Receipt != nil && e.Receipt.Stage == state.ResendAuthorized {
 			return SyncResponse{}, fmt.Errorf("only the owner may authorize a resend")
 		}

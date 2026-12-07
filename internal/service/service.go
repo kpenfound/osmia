@@ -99,6 +99,8 @@ type Options struct {
 	// workstreams. It defaults to the GitHub REST API with the service's
 	// GITHUB_TOKEN environment variable, which no session receives.
 	PullRequests pulls.Client
+	// KitchenPulls reads external PR evidence; it defaults to PullRequests when supported.
+	KitchenPulls pulls.Observer
 	// CloudStatuses reads the combined commit statuses of a pushed commit,
 	// which the final review watches. It defaults to PullRequests when that
 	// reads statuses, as the GitHub client does.
@@ -253,6 +255,7 @@ type Service struct {
 	statusViews           readview.Cache[StatusResponse]
 	removed               removedPublication
 	removedDone           chan struct{}
+	kitchenPullsDone      chan struct{}
 }
 
 func (s *Service) log() *slog.Logger {
@@ -551,6 +554,8 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 	s.reporter = newErrorReporter(s, capture)
 	s.reporter.configure(cfg)
 	go s.reporter.run(s.lifetime)
+	s.kitchenPullsDone = make(chan struct{})
+	go s.runKitchenPulls(s.lifetime)
 	s.removedDone = make(chan struct{})
 	go func() {
 		defer close(s.removedDone)
@@ -591,6 +596,7 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 		<-s.notifier.done
 		<-s.reporter.done
 		<-s.removedDone
+		<-s.kitchenPullsDone
 		if s.tailnet != nil {
 			<-s.tailnetDone
 		}

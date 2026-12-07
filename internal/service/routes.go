@@ -5,6 +5,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
+	kgithub "github.com/kpenfound/osmia/internal/kitchen/github"
 	"github.com/kpenfound/osmia/internal/kitchen/recovery"
 	"github.com/kpenfound/osmia/internal/kitchen/retry"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
@@ -36,6 +37,10 @@ type Route struct {
 var Routes = []Route{
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Read durable provider reset evidence, bounded retry counter, next eligible time and owner hold", Response: retry.Status{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Wait, cancel automatic retries, request one retry now or restart the six bounded waits; every attempt requires current admission and recovery", Request: retry.Change{}, Response: retry.Status{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/pulls", Summary: "Read PR identity, association provenance, uncertainty, current head evidence and resolution facts", Response: kgithub.View{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/pulls", Summary: "Explicitly attach, correct or detach a kitchen PR; only the owner resolves remote PRs", Request: kgithub.Change{}, Response: kgithub.View{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/pulls/poll", Summary: "Discover suggestions and observe CI, conflicts, reviews and resolution through shared network capacity", Response: kgithub.View{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/pulls/forward", Summary: "Explicitly forward visible PR news to the continuing chef through durable ordinary delivery", Request: kgithub.Forward{}, Response: kgithub.View{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Read independent kitchen capacity, pauses, active reservations, cost coverage and pending stop evidence", Response: control.KitchenStatus{}},
 	{Method: http.MethodPut, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Adjust active-order capacity or soft/hard pause; reducing capacity does not evict active chefs", Request: control.SettingsChange{}, Response: control.KitchenStatus{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/controls", Summary: "Read order interruption, optional cap, retry eligibility, spend provenance and requested versus confirmed stops", Response: control.OrderStatus{}},

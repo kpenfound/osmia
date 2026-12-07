@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/pulls"
 )
 
 // KitchenID identifies a kitchen, never a workstream worker.
@@ -188,13 +189,19 @@ type StartingCommit struct {
 
 // PullRequestFact preserves observed identity and association provenance.
 type PullRequestFact struct {
-	Project     config.ProjectID `json:"project"`
-	Repository  string           `json:"repository"`
-	Number      int              `json:"number"`
-	Branch      string           `json:"branch"`
-	Head        string           `json:"head"`
-	State       string           `json:"state"`
-	Association Provenance       `json:"association"`
+	Project       config.ProjectID       `json:"project"`
+	Repository    string                 `json:"repository"`
+	Number        int                    `json:"number"`
+	Branch        string                 `json:"branch"`
+	Head          string                 `json:"head"`
+	State         string                 `json:"state"`
+	Association   Provenance             `json:"association"`
+	Confirmed     bool                   `json:"confirmed"`
+	Detached      bool                   `json:"detached,omitempty"`
+	Uncertainty   string                 `json:"uncertainty,omitempty"`
+	ObservedAt    time.Time              `json:"observed_at"`
+	Details       *pulls.PullObservation `json:"details,omitempty"`
+	Authorization map[string]string      `json:"authorization,omitempty"`
 }
 
 // ObservationKind identifies an externally observed fact without a readiness verdict.

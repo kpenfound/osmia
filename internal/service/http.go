@@ -202,6 +202,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	if s.kitchenRetryHTTP(w, r) {
 		return
 	}
+	if s.kitchenPullHTTP(w, r) {
+		return
+	}
 	if s.kitchenRecoveryHTTP(w, r) {
 		return
 	}
