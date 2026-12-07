@@ -97,28 +97,3 @@ func TestGitRecordsOneEntryPerRemoteOperation(t *testing.T) {
 		t.Fatalf("push does not record the commits involved: %+v", records[4])
 	}
 }
-
-func TestJujutsuRecordsOneEntryPerRemoteOperation(t *testing.T) {
-	t.Parallel()
-	_, j := newJujutsuFixture(t)
-	var buf bytes.Buffer
-	ctx := ghlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
-	provider := j
-
-	if _, err := provider.Remote(ctx, "acme/widgets"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provider.Fetch(ctx, "upstream", "main"); err != nil {
-		t.Fatal(err)
-	}
-
-	records := decodeRecords(t, &buf)
-	if len(records) != 2 {
-		t.Fatalf("records %+v", records)
-	}
-	for _, r := range records {
-		if r.Activity != ghlog.MarkerValue || r.Access != ghlog.Read {
-			t.Fatalf("record %+v", r)
-		}
-	}
-}

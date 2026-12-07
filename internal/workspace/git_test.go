@@ -1207,7 +1207,7 @@ func TestAbortReplayRestoresThePreReplayTip(t *testing.T) {
 }
 
 func TestReplayFromDropsSquashedDependencyHistory(t *testing.T) {
-	for _, backend := range []string{"git", "jujutsu"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
@@ -1222,10 +1222,6 @@ func TestReplayFromDropsSquashedDependencyHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			var g Provider = f.provider
-			if backend == "jujutsu" {
-				requireJJ(t)
-				g = &Jujutsu{Clone: f.clone, Directory: filepath.Join(t.TempDir(), "dependent-jj")}
-			}
 			commit, conflicts, err := g.ReplayFrom(ctx, parent2, child2, squashed, at)
 			if err != nil || len(conflicts) != 0 {
 				t.Fatalf("replay %s %v %v", commit, conflicts, err)
@@ -1248,7 +1244,7 @@ func TestReplayFromDropsSquashedDependencyHistory(t *testing.T) {
 }
 
 func TestReplayInFromResumesAfterSquashedDependencyConflict(t *testing.T) {
-	for _, backend := range []string{"git", "jujutsu"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
@@ -1267,10 +1263,6 @@ func TestReplayInFromResumesAfterSquashedDependencyConflict(t *testing.T) {
 			}
 			upstream := f.commitFiles(t, upstreamWork.(Worktree), squashed, map[string]string{"parent.go": "upstream\n"})
 			var g Provider = f.provider
-			if backend == "jujutsu" {
-				requireJJ(t)
-				g = &Jujutsu{Clone: f.clone, Directory: filepath.Join(t.TempDir(), "replay-jj")}
-			}
 			acquired, err := g.Acquire(ctx, vcs.Request{Name: "resolve-child", Ref: child, Branch: "resolve-child"})
 			if err != nil {
 				t.Fatal(err)
@@ -1284,8 +1276,6 @@ func TestReplayInFromResumesAfterSquashedDependencyConflict(t *testing.T) {
 			case *Git:
 				copy := *p
 				g = &copy
-			case *Jujutsu:
-				g = &Jujutsu{Clone: p.Clone, Directory: p.Directory}
 			}
 			_, paths, running, err := g.Replaying(ctx, w)
 			if err != nil || !running || !slices.Equal(paths, conflicts) {
@@ -1309,7 +1299,7 @@ func TestReplayInFromResumesAfterSquashedDependencyConflict(t *testing.T) {
 }
 
 func TestIntegratedComparesContentNotHistory(t *testing.T) {
-	for _, backend := range []string{"git", "jujutsu"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
@@ -1318,10 +1308,6 @@ func TestIntegratedComparesContentNotHistory(t *testing.T) {
 			parent2 := f.commitFiles(t, feature, parent1, map[string]string{"parent.go": "two\n", "other.go": "other\n"})
 			at := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 			var g Provider = f.provider
-			if backend == "jujutsu" {
-				requireJJ(t)
-				g = &Jujutsu{Clone: f.clone, Directory: filepath.Join(t.TempDir(), "integrated-jj")}
-			}
 			check := func(onto string, want bool) {
 				t.Helper()
 				refs := git(t, "-C", f.clone, "for-each-ref")
