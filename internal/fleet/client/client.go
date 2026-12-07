@@ -42,6 +42,12 @@ type Options struct {
 	Mode string
 	// KitchenCapacity is independent of worker Slots and defaults to one.
 	KitchenCapacity int
+	// KitchenHome selects production execution assembly; empty retains transport-only hooks.
+	KitchenHome string
+	// KitchenBackend selects the ordinary lead CLI for newly accepted orders.
+	KitchenBackend string
+	// KitchenSkillsConfig names local supplier configuration and independent owner approval.
+	KitchenSkillsConfig string
 	// KitchenCapabilities supplies redacted tool and preparation diagnostics.
 	KitchenCapabilities func(context.Context) ([]transport.Capability, error)
 	// KitchenReconcile inspects retained execution and receipt state before dispatch.

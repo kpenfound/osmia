@@ -191,6 +191,11 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 		if err != nil {
 			return err
 		}
+		if preparation != nil {
+			if err := r.update(order, func(current *Record) error { current.Skills = preparation; return nil }); err != nil {
+				return err
+			}
+		}
 		if authorize != nil {
 			if err := r.update(order, func(current *Record) error { current.Admission = id; return nil }); err != nil {
 				return err

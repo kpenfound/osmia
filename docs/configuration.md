@@ -2492,6 +2492,12 @@ workstreams and project records are preserved. Copies made outside Osmia's
 root are outside this cleanup.
 
 
+## Run a kitchen
+
+See [the kitchen quickstart](kitchens.md) for service/client commands, local
+preparation and repair, supplier configuration, pending preparation and the
+owner conversation/PR journey.
+
 ## Kitchen skills and local notes
 
 New kitchen chefs require a configured external skills adapter and independently

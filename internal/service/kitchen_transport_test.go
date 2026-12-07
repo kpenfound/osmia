@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,7 +152,7 @@ func TestKitchenClientProductionConnectionSurvivesOfflineAndRestarts(t *testing.
 	if strings.Contains(string(body), "native-local") || strings.Contains(string(body), "/work/app") {
 		t.Fatal("local native session or clone references leaked into server inventory")
 	}
-	if !read.Kitchens[0].Stale || read.Kitchens[0].Inventory.Executions[0].Status != "active" || read.Kitchens[0].Deliveries[1].ReceivedAt != nil {
+	if !read.Kitchens[0].Stale || read.Kitchens[0].Inventory.Executions[0].Status != "active" || !slices.ContainsFunc(read.Kitchens[0].Deliveries, func(d transport.Delivery) bool { return d.Envelope.ID == "event:hard-pause" && d.ReceivedAt == nil }) {
 		t.Fatalf("offline state: %+v", read)
 	}
 	select {
@@ -180,7 +181,7 @@ func TestKitchenClientProductionConnectionSurvivesOfflineAndRestarts(t *testing.
 	})
 	waitKitchen(t, func() bool {
 		got, err := s.KitchenTransport().Connections(ctx)
-		return err == nil && len(got) == 1 && len(got[0].Deliveries) == 2 && got[0].Deliveries[1].ReceivedAt != nil
+		return err == nil && len(got) == 1 && len(got[0].Deliveries) == 3 && slices.ContainsFunc(got[0].Deliveries, func(d transport.Delivery) bool { return d.Envelope.ID == "event:hard-pause" && d.ReceivedAt != nil })
 	})
 	view, err := s.KitchenStore().View(ctx, order.ID)
 	fixturekit.Must(t, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestKitchenOwnerReplyTraversesProductionDeliveryAndRecoveryRoutes(t *testin
 		t.Fatal("dispatch preceded reconnect inventory")
 	}
 	delivered := sync(transport.SyncRequest{Reconciled: true})
-	if len(delivered.Envelopes) != 1 || delivered.Envelopes[0].Entry.Event.ID != accepted.Entry.Event.ID {
+	if len(delivered.Envelopes) != 2 || !slices.ContainsFunc(delivered.Envelopes, func(e transport.Envelope) bool { return e.Entry != nil && e.Entry.Event.ID == accepted.Entry.Event.ID }) || !slices.ContainsFunc(delivered.Envelopes, func(e transport.Envelope) bool { return e.Request != nil && e.Request.ID == order.ID }) {
 		t.Fatalf("accepted input not pumped to transport: %+v", delivered)
 	}
 	journal, err := transport.OpenJournal(filepath.Join(t.TempDir(), "journal"))

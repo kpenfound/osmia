@@ -56,9 +56,10 @@ type Upload struct {
 // SyncRequest uploads buffered records before asking for further dispatch.
 // Reconciled is supplied by local recovery after inspecting existing state.
 type SyncRequest struct {
-	Inventory  Inventory `json:"inventory"`
-	Uploads    []Upload  `json:"uploads"`
-	Reconciled bool      `json:"reconciled"`
+	Capabilities []Capability `json:"capabilities,omitempty"`
+	Inventory    Inventory    `json:"inventory"`
+	Uploads      []Upload     `json:"uploads"`
+	Reconciled   bool         `json:"reconciled"`
 }
 
 // SyncResponse acknowledges only persisted uploads and returns unreceived envelopes.

@@ -242,6 +242,9 @@ func (s *Server) Sync(ctx context.Context, node, session string, req SyncRequest
 			out.MissingReceipts = append(out.MissingReceipts, id)
 		}
 	}
+	if req.Capabilities != nil {
+		m.Connection.Capabilities = req.Capabilities
+	}
 	m.Connection.LastContact, m.Connection.Inventory = now, req.Inventory
 	enumerated := m.Enumerated
 	m.Connection.Reconciled = m.Enumerated && req.Reconciled && len(out.MissingReceipts) == 0

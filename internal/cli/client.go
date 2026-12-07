@@ -25,27 +25,31 @@ Usage: osmia client --server URL --slots N [--dir PATH]
   --capacity N  kitchen active-order capacity (default: 1); independent of slots
   --dir PATH    where the client keeps its clones, sessions and unsent files
                 (default: osmia-client under the machine's user data directory)
-osmia client runs in the foreground and takes flags only: it reads no config file
-and has no background mode. Keep it running with the machine's own tools.
+osmia client runs in the foreground with connection settings supplied by flags.
+It has no background mode. Keep it running with the machine's own tools.
 The first Ctrl+C or SIGTERM drains it: it takes no new turns and exits once its
 running turns are sent. A second cancels them and still sends their files.
-Kitchen example: osmia client --server URL --mode kitchen --capacity 1 --dir PATH
-Kitchen transport holds dispatch until execution recovery is attached. Its
-interrupts stop connectivity while retaining local work and unsent observations.
+Kitchen example: osmia client --server URL --mode kitchen --home PATH --backend claude --dir PATH
+  --home PATH           designated persistent kitchen home
+  --backend NAME        claude (default) or codex for new chefs
+  --skills-config PATH  local consumer-v1 supplier and independent approval configuration
+Without a supplier, preparation stays pending. Kitchen interrupts stop connectivity
+while retaining local work and unsent observations.
 `
 
 type clientOptions struct {
-	server, dir string
-	slots       int
-	mode        string
-	capacity    int
-	help        bool
+	server, dir             string
+	home, backend, supplier string
+	slots                   int
+	mode                    string
+	capacity                int
+	help                    bool
 }
 
 // foregroundOnly is why a client refuses a flag that asks for a background run
 // or a configuration file.
 func foregroundOnly(flag string) error {
-	return fmt.Errorf("osmia client runs in the foreground and takes flags only; %s is not supported (it has no background mode and reads no config file)", flag)
+	return fmt.Errorf("osmia client runs in the foreground and takes flags only; %s is not supported (connection settings come from flags and it has no background mode)", flag)
 }
 
 func parseClient(args []string) (clientOptions, error) {
@@ -63,7 +67,7 @@ func parseClient(args []string) (clientOptions, error) {
 		case "--help", "-h":
 			o.help = true
 			continue
-		case "--server", "--slots", "--dir", "--mode", "--capacity":
+		case "--server", "--slots", "--dir", "--mode", "--capacity", "--home", "--backend", "--skills-config":
 		default:
 			return o, fmt.Errorf("unknown flag %s", key)
 		}
@@ -82,6 +86,15 @@ func parseClient(args []string) (clientOptions, error) {
 			return o, fmt.Errorf("%s needs a value", key)
 		}
 		switch key {
+		case "--home":
+			o.home = value
+		case "--backend":
+			if value != "claude" && value != "codex" {
+				return o, errors.New("--backend must be claude or codex")
+			}
+			o.backend = value
+		case "--skills-config":
+			o.supplier = value
 		case "--server":
 			o.server = value
 		case "--dir":
@@ -110,6 +123,9 @@ func parseClient(args []string) (clientOptions, error) {
 	}
 	if o.mode != "kitchen" && seen["--capacity"] {
 		return o, errors.New("--capacity requires kitchen mode")
+	}
+	if o.mode != "kitchen" && (o.home != "" || o.backend != "" || o.supplier != "") {
+		return o, errors.New("--home, --backend and --skills-config require kitchen mode")
 	}
 	return o, nil
 }
@@ -161,8 +177,7 @@ func osInterrupts() (<-chan struct{}, func()) {
 	return out, func() { signal.Stop(signals); close(done) }
 }
 
-// runClient runs `osmia client`: a foreground client of the server named by
-// --server. It reads no configuration, opens no trace and logs to stderr only.
+// runClient runs the foreground client of the server named by --server.
 func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "kitchen" {
 		return runKitchenHome(ctx, args[1:], stdin, stdout, stderr)
@@ -177,8 +192,12 @@ func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		fmt.Fprint(stdout, clientUsage)
 		return 0
 	}
-	if o.server == "" || (o.mode != "kitchen" && o.slots == 0) {
-		fmt.Fprintln(stderr, "osmia client needs --server and --slots; use osmia client --help")
+	if o.server == "" {
+		fmt.Fprintln(stderr, "osmia client needs --server; use osmia client --help")
+		return 2
+	}
+	if o.mode != "kitchen" && o.slots == 0 {
+		fmt.Fprintln(stderr, "worker mode needs --slots; use osmia client --help")
 		return 2
 	}
 	if o.dir == "" {
@@ -187,10 +206,14 @@ func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			return 2
 		}
 	}
+	if o.mode == "kitchen" && o.home == "" {
+		fmt.Fprintln(stderr, "kitchen mode needs --home PATH; use osmia client --help")
+		return 2
+	}
 	interrupts, stop := clientInterrupts()
 	defer stop()
 	logger := newServiceLogger(stderr)
-	err = runClientProcess(context.WithoutCancel(ctx), client.Options{Server: o.server, Mode: o.mode, KitchenCapacity: o.capacity, Slots: o.slots, Dir: o.dir, Interrupts: interrupts, Logger: logger})
+	err = runClientProcess(context.WithoutCancel(ctx), client.Options{Server: o.server, Mode: o.mode, KitchenCapacity: o.capacity, KitchenHome: o.home, KitchenBackend: o.backend, KitchenSkillsConfig: o.supplier, Slots: o.slots, Dir: o.dir, Interrupts: interrupts, Logger: logger})
 	if err != nil {
 		logger.Error("the client stopped", "error", err.Error())
 		return 1

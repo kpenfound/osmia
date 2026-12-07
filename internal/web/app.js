@@ -4578,7 +4578,7 @@
       const target = quote(home.value);
       byId('kitchen-commands').textContent = 'osmia client kitchen prepare --home ' + target + '\n' +
         'osmia client kitchen shell --home ' + target + '\n' +
-        'osmia client kitchen shell --home ' + target + ' -- osmia client --server ' + quote(server.value) + ' --mode kitchen --capacity 1 --dir ' + quote(home.value + '/client');
+        'osmia client --server ' + quote(server.value) + ' --mode kitchen --capacity 1 --home ' + target + ' --backend claude --dir ' + quote(home.value + '-client');
     };
     home.addEventListener('input', commands);
     server.addEventListener('input', commands);

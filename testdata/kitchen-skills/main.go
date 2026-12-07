@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/kitchen/skills"
 )
@@ -59,7 +60,11 @@ func main() {
 		var r skills.CheckRequest
 		must(json.Unmarshal(request.Input, &r))
 		a, _ := fixtureFor(r.Artifact)
-		if !reflect.DeepEqual(a, r.Artifact) || r.Targets["claude"] != "fixture-claude" || r.Targets["codex"] != "fixture-codex" {
+		targets := r.Targets["claude"] == "fixture-claude" && r.Targets["codex"] == "fixture-codex"
+		if mode == "connected" {
+			targets = r.Targets["claude"] == "2.1.321" && r.Targets["codex"] == "0.174.0"
+		}
+		if !reflect.DeepEqual(a, r.Artifact) || !targets {
 			fail()
 		}
 		c := skills.Compatibility{
@@ -100,6 +105,20 @@ func main() {
 				must(os.WriteFile(p, []byte(contents[e.Path]), 0600))
 			}
 			if n == 0 {
+				if mode == "connected" && len(os.Args) > 2 {
+					gate := os.Args[2]
+					must(os.WriteFile(gate, []byte("controlled partial synchronization"), 0600))
+					deadline := time.Now().Add(time.Minute)
+					for {
+						if _, err := os.Stat(gate + ".release"); err == nil {
+							break
+						}
+						if time.Now().After(deadline) {
+							fail()
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
 				switch mode {
 				case "partial":
 					write(skills.SyncResult{Status: "partial"})

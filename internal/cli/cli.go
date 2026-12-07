@@ -33,6 +33,7 @@ const usage = `Usage: osmia <command> [--root PATH]
        osmia --version
   serve [--detach]
   client --server URL --slots N [--dir PATH]  run sessions on this machine for a server; foreground only
+  client --server URL --mode kitchen --home PATH [--backend claude|codex] [--skills-config PATH]
   client kitchen prepare|shell --home PATH  prepare or repair a persistent kitchen home
   stop
   doctor [--json]

@@ -77,7 +77,10 @@ func (s *Service) syncKitchen(w http.ResponseWriter, r *http.Request, ident flee
 	if !decodeLimit(w, r, &req, resultLimit) {
 		return
 	}
-	err := s.kitchenControls.PumpRetries(r.Context(), transport.KitchenID(ident.ID))
+	err := s.enqueueKitchenOrders(r.Context(), transport.KitchenID(ident.ID))
+	if err == nil {
+		err = s.kitchenControls.PumpRetries(r.Context(), transport.KitchenID(ident.ID))
+	}
 	if err == nil {
 		err = s.kitchenRecovery().Pump(r.Context(), transport.KitchenID(ident.ID))
 	}
@@ -111,4 +114,17 @@ func (s *Service) kitchenConnections(ctx context.Context) ([]transport.Connectio
 		connections[i].Capacity = status.Settings.ActiveSlots
 	}
 	return connections, nil
+}
+
+func (s *Service) enqueueKitchenOrders(ctx context.Context, kitchen state.KitchenID) error {
+	orders, err := s.kitchenStore.Orders(ctx, kitchen)
+	if err != nil {
+		return err
+	}
+	for _, order := range orders {
+		if _, err := s.kitchenTransport.Enqueue(ctx, kitchen, transport.Envelope{ID: "order:" + string(order.ID), Order: order.ID, Request: &order}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

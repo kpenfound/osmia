@@ -24,8 +24,10 @@ func TestKitchenProviderRetryOwnerRoutesAndDurableWakeTransport(t *testing.T) {
 	}
 	order, err := rig.s.KitchenStore().CreateOrder(ctx, "provider-rest", connection.Kitchen.Kitchen, state.Request{Text: "Continue this feature", Projects: []state.ProjectSelection{{Project: fixturekit.Project, Repository: "local", SettingsRevision: 1}}})
 	fixturekit.Must(t, err)
+	var received []string
 	sync := func(req transport.SyncRequest) transport.SyncResponse {
 		t.Helper()
+		req.Inventory.Receipts = append(req.Inventory.Receipts, received...)
 		return decodeReply[transport.SyncResponse](t, rig.post(t, "kitchen", api.ClientRoute(connection.Lease, "kitchen/sync"), req))
 	}
 	at := rig.s.now().Add(-10 * time.Minute)
@@ -44,8 +46,11 @@ func TestKitchenProviderRetryOwnerRoutesAndDurableWakeTransport(t *testing.T) {
 	}
 	for range 2 {
 		out := sync(transport.SyncRequest{Reconciled: true})
-		if len(out.Envelopes) != 0 {
-			t.Fatal("wait emitted an automatic wake")
+		for _, envelope := range out.Envelopes {
+			if envelope.Request == nil || envelope.Request.ID != order.ID {
+				t.Fatal("wait emitted work other than the pinned initial order")
+			}
+			received = append(received, envelope.ID)
 		}
 	}
 	_, err = rig.c.ChangeKitchenRetry(ctx, order.ID, retry.Change{Operation: "cancel", Action: "cancel"})

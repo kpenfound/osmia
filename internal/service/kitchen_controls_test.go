@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,9 @@ func TestKitchenOwnerControlsAndAuthenticatedAdmission(t *testing.T) {
 	}
 	pending, err := rig.s.KitchenTransport().Connections(ctx)
 	fixturekit.Must(t, err)
-	if !pending[0].Stale || len(pending[0].Deliveries) != 1 || pending[0].Deliveries[0].ReceivedAt != nil {
+	if !pending[0].Stale || len(pending[0].Deliveries) != 2 || !slices.ContainsFunc(pending[0].Deliveries, func(d transport.Delivery) bool {
+		return d.Envelope.Entry != nil && d.Envelope.Entry.Event.ID == status.Stops[0].ID && d.ReceivedAt == nil
+	}) {
 		t.Fatalf("offline pending control not retained: %+v", pending)
 	}
 	if stale := rig.post(t, "kitchen", api.ClientRoute(response.Lease, "kitchen/admit"), req); stale.status == 200 {

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,7 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 )
 
-func runKitchen(ctx context.Context, o Options) error {
+func runKitchen(ctx context.Context, o Options) (err error) {
 	u, err := url.Parse(o.Server)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("--server requires an http or https URL without credentials")
@@ -57,6 +58,18 @@ func runKitchen(ctx context.Context, o Options) error {
 		return err
 	}
 	defer journal.Close()
+	var execution *kitchenExecution
+	if o.KitchenHome != "" {
+		execution, err = openKitchenExecution(o, dir, journal)
+		if err != nil {
+			return err
+		}
+		o.KitchenCapabilities = execution.capabilities
+		o.KitchenReconcile = execution.reconcile
+		o.KitchenConnected = func(g control.Gateway) { execution.gateway = g }
+		o.KitchenReceived = func(*transport.Journal) { execution.received(ctx) }
+	}
+
 	c := &Client{opts: o, base: base, http: o.HTTP, log: o.Logger}
 	if c.http == nil {
 		c.http = &http.Client{}
@@ -69,7 +82,15 @@ func runKitchen(ctx context.Context, o Options) error {
 		interval = 5 * time.Second
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	defer func() {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			err = nil
+		}
+		cancel()
+		if execution != nil {
+			execution.tasks.Wait()
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -119,6 +140,12 @@ func runKitchen(ctx context.Context, o Options) error {
 			if err != nil {
 				return err
 			}
+			if execution != nil {
+				req.Capabilities, err = execution.capabilities(ctx)
+				if err != nil {
+					return err
+				}
+			}
 			var out transport.SyncResponse
 			err = c.post(ctx, api.ClientRoute(session, "kitchen/sync"), req, &out, callTimeout)
 			if err != nil {
@@ -136,6 +163,9 @@ func runKitchen(ctx context.Context, o Options) error {
 				}
 				if len(out.MissingReceipts) != 0 {
 					c.log.Warn("server is missing retained command receipts; dispatch held")
+				}
+				if execution != nil && out.Reconciled {
+					execution.cleanup(ctx)
 				}
 				if (out.Reconciled || len(out.Envelopes) != 0) && o.KitchenReceived != nil {
 					o.KitchenReceived(journal)

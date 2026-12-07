@@ -77,8 +77,8 @@ func TestKitchenClientUsesExistingCommandWithIndependentCapacity(t *testing.T) {
 	var got client.Options
 	runClientProcess = func(_ context.Context, o client.Options) error { got = o; return nil }
 	clientInterrupts = func() (<-chan struct{}, func()) { return make(chan struct{}), func() {} }
-	code, _, errOut := runClientCommand(t, "--server", "https://machine.example.ts.net", "--mode", "kitchen", "--capacity", "3", "--dir", t.TempDir())
-	if code != 0 || got.Mode != "kitchen" || got.KitchenCapacity != 3 || got.Slots != 0 {
+	code, _, errOut := runClientCommand(t, "--server", "https://machine.example.ts.net", "--mode", "kitchen", "--capacity", "3", "--home", filepath.Join(t.TempDir(), "home"), "--backend", "codex", "--skills-config", "/local/supplier.json", "--dir", t.TempDir())
+	if code != 0 || got.Mode != "kitchen" || got.KitchenCapacity != 3 || got.Slots != 0 || got.KitchenHome == "" || got.KitchenBackend != "codex" || got.KitchenSkillsConfig != "/local/supplier.json" {
 		t.Fatalf("kitchen options %+v, exit %d: %s", got, code, errOut)
 	}
 	for _, flags := range [][]string{{"--mode", "kitchen", "--slots", "1"}, {"--mode", "worker", "--capacity", "2"}, {"--mode", "unknown"}, {"--mode", "kitchen", "--capacity", "0"}} {

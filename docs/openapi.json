@@ -15848,6 +15848,12 @@
       },
       "TransportSyncRequest": {
         "properties": {
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/TransportCapability"
+            },
+            "type": "array"
+          },
           "inventory": {
             "$ref": "#/components/schemas/TransportInventory"
           },

@@ -139,7 +139,7 @@ func (m *Manager) Prepare(ctx context.Context, order state.OrderID, projects []s
 			return r, err
 		} else {
 			if _, err := os.Stat(partial); errors.Is(err, os.ErrNotExist) {
-				if _, err := m.git(ctx, r.Directory, "clone", "--no-local", "--", c.Selection.Repository, partial); err != nil {
+				if _, err := m.git(ctx, r.Directory, "clone", "--no-local", "--", cloneSource(c.Selection.Repository), partial); err != nil {
 					return r, errors.New("repository clone incomplete; inspect retained partial directory before retrying")
 				}
 			} else if err != nil {
@@ -208,9 +208,16 @@ func (m *Manager) inspect(ctx context.Context, dir, repository string) error {
 	if err != nil || root != dir {
 		return errors.New("local clone is unavailable or uninspectable; retain workspace for repair")
 	}
-	origin, err := m.git(ctx, dir, "remote", "get-url", "origin")
-	if err != nil || origin != repository {
+	origin, err := m.git(ctx, dir, "config", "--get", "remote.origin.url")
+	if err != nil || origin != cloneSource(repository) {
 		return errors.New("local clone repository identity differs; inspect before reuse")
 	}
 	return nil
+}
+
+func cloneSource(repository string) string {
+	if !filepath.IsAbs(repository) && !strings.Contains(repository, ":") {
+		return "https://github.com/" + repository + ".git"
+	}
+	return repository
 }
