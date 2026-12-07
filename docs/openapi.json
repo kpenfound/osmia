@@ -5241,6 +5241,10 @@
           "batch": {
             "type": "string"
           },
+          "discovery": {
+            "description": "The discovery of a discovery-question entry the ruling answers.",
+            "type": "string"
+          },
           "number": {
             "type": "integer"
           },
@@ -9299,9 +9303,21 @@
           "blocked": {
             "type": "string"
           },
+          "conflict": {
+            "description": "Why approved intent cannot settle the discovery of a discovery-question entry.",
+            "type": "string"
+          },
+          "criterion": {
+            "description": "The spec criterion the discovery of a discovery-question entry serves.",
+            "type": "string"
+          },
           "decline": {
             "$ref": "#/components/schemas/InboxAnswer",
             "description": "The answer that declines the evaluator-only pull request of a Hill Climb workstream that kept no attempt, which ends the workstream as concluded, no improvement. Present only on that delivery entry, beside the Mark ready answer."
+          },
+          "discovery": {
+            "description": "The discovery a discovery-question entry concerns, in its workstream.",
+            "type": "string"
           },
           "jev": {
             "$ref": "#/components/schemas/InboxJev",

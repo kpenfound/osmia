@@ -89,8 +89,10 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 		"Only the manager changes a discovery: pass its id and revision, as factory_context reads them, with a disposition (assigned with unit, declined, suggestion for optional work, or open) and a reason against the approved intent. Call decide for the discovery first (kind discovery-disposition, subject its id). When Jev's decision is binding, only the disposition Jev picked is recorded, with your reasoning."
 	properties := `"key":{"type":"string"},"id":{"type":"string"},"revision":{"type":"integer"},"description":{"type":"string"},"criterion":{"type":"string"},"disposition":{"type":"string","enum":["open","assigned","declined","suggestion"]},"unit":{"type":"string"},"reason":{"type":"string"}`
 	if scope.Role == trace.Manager {
-		description += " workstream: the member workstream ID of your workgroup the discovery belongs to, as factory_context read it. Omit it for this conversation's own workstream. owner_decided: true only to record a disposition the owner gave in the message this turn answers; that needs no decide result."
-		properties += `,"owner_decided":{"type":"boolean"}`
+		description += " workstream: the member workstream ID of your workgroup the discovery belongs to, as factory_context read it. Omit it for this conversation's own workstream. owner_decided: true only to record a disposition the owner gave in the message this turn answers; that needs no decide result. " +
+			"owner_ruling: the inbox number of the owner's ruling on this discovery's owner question, to record the disposition that ruling authorizes; it needs no decide result, and a ruling carries out one disposition of its own discovery only. " +
+			"A discovery raised to the owner with escalate_discovery takes no other disposition while its question waits. " + discoveryEscalationHint
+		properties += `,"owner_decided":{"type":"boolean"},"owner_ruling":{"type":"integer","minimum":1}`
 	}
 	return coreadapter.Tool{Name: discoveryTool, Effect: coreadapter.ToolMemory, Description: description, InputSchema: memberSchema(scope, properties), Handle: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 		if err := r.ActiveTurn(scope); err != nil {
@@ -102,11 +104,12 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 			Revision     int                 `json:"revision"`
 			Workstream   config.WorkstreamID `json:"workstream"`
 			OwnerDecided bool                `json:"owner_decided"`
+			OwnerRuling  int                 `json:"owner_ruling"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
-		in.DecidedBy, in.Judgment, in.HandedToOwner = "", "", ""
+		in.DecidedBy, in.Judgment, in.HandedToOwner, in.workDiscovery.OwnerRuling = "", "", "", 0
 		if scope.Role != trace.Manager && scope.Role != masonRole && scope.Role != reviewerRole {
 			return nil, errors.New("discovery recording is not granted to this role")
 		}
@@ -192,6 +195,28 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 		if in.Disposition != "open" && strings.TrimSpace(in.Reason) == "" {
 			return priorityRefusal("a disposition other than open needs a reason; say why it follows from the approved intent")
 		}
+		var question intake.RecordedDiscoveryQuestion
+		asked := false
+		if prior.Revision > 0 {
+			if question, asked, err = intake.LatestDiscoveryQuestion(target, stream, in.ID); err != nil {
+				return nil, err
+			}
+		}
+		if in.OwnerRuling != 0 {
+			switch {
+			case scope.Role != trace.Manager || prior.Revision == 0:
+				return priorityRefusal("owner_ruling names an existing discovery, and only the manager carries out the owner's ruling")
+			case in.OwnerDecided:
+				return priorityRefusal("pass owner_ruling or owner_decided, not both")
+			case !asked || question.State != intake.DiscoveryQuestionRuled || question.Number != in.OwnerRuling:
+				return priorityRefusal(fmt.Sprintf("inbox entry %d is not an owner ruling waiting to be carried out for discovery %s; pass the number of the owner's ruling on this discovery's own owner question", in.OwnerRuling, in.ID))
+			case in.Disposition == "open":
+				return priorityRefusal("owner_ruling records the disposition the owner's ruling authorizes: assigned, declined or suggestion. When the ruling calls for a revision first, commission it with route_amendment and leave the discovery as it is")
+			}
+		}
+		if asked && question.State == intake.DiscoveryQuestionPending && in.Disposition != "open" && !in.OwnerDecided {
+			return priorityRefusal(fmt.Sprintf("discovery %s is with the owner as inbox entry %d, and only the owner's ruling settles it; the ruling arrives as a service event naming the discovery", in.ID, question.Number))
+		}
 		if in.OwnerDecided {
 			if prior.Revision == 0 || scope.Role != trace.Manager {
 				return priorityRefusal("owner_decided names an existing discovery, and only the manager relays the owner's disposition")
@@ -205,6 +230,8 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 		var bound *jev.Result
 		switch {
 		case in.OwnerDecided:
+		case in.OwnerRuling != 0:
+			in.DecidedBy, in.workDiscovery.OwnerRuling = trace.DecidedByOwner, in.OwnerRuling
 		case in.Disposition == "open":
 			in.DecidedBy, in.Judgment, in.HandedToOwner = old.DecidedBy, old.Judgment, old.HandedToOwner
 		case prior.Revision > 0:
@@ -264,11 +291,38 @@ func recordDiscovery(r *trace.Repository, scope coreadapter.Scope, now func() ti
 			h.Unit = in.Unit
 			txs = append(txs, trace.Transaction{ExpectedVersion: assignment.Version, Transition: trace.Transition{Header: h, Subject: trace.UnitSubject(in.Unit), From: assignment.Value, To: assignment.Value, Reason: "Necessary work assigned: " + in.Description}})
 		}
-		if _, err := target.RecordDocumentsWith(ctx, []trace.Document{doc}, txs...); err != nil {
+		records := []trace.Document{doc}
+		if asked && in.Disposition != "open" && question.State != intake.DiscoveryQuestionSettled {
+			settled := question.DiscoveryQuestion
+			settled.State = intake.DiscoveryQuestionSettled
+			settled.Settled = fmt.Sprintf("Discovery revision %d recorded disposition %s", rev, in.Disposition)
+			switch {
+			case in.OwnerRuling != 0:
+				settled.Settled += fmt.Sprintf(" under the owner's ruling on inbox entry %d", in.OwnerRuling)
+			case in.OwnerDecided:
+				settled.Settled += " as the owner decided in conversation"
+			}
+			qdoc, qtx, err := intake.DiscoveryQuestionRevision(target, question, settled, doc.Actor, scope.Turn, settled.Settled, now())
+			if err != nil {
+				return nil, err
+			}
+			records = append(records, qdoc)
+			txs = append(txs, qtx)
+		}
+		if _, err := target.RecordDocumentsWith(ctx, records, txs...); err != nil {
 			return nil, err
 		}
 		if handed != "" {
 			return json.Marshal(map[string]any{"recorded": true, "id": in.ID, "revision": rev, "detail": "the service could not carry out Jev's decision; the discovery is open and in the owner's inbox with Jev's judgment"})
+		}
+		if scope.Role == trace.Manager && prior.Revision > 0 && in.Disposition == "open" {
+			next := "The discovery is still open and still blocks completion of the workstream; recording it open settles nothing. " + discoveryEscalationHint
+			if asked && question.State == intake.DiscoveryQuestionPending {
+				next = fmt.Sprintf("The discovery is still open and waits for the owner's ruling on inbox entry %d.", question.Number)
+			} else if asked && question.State == intake.DiscoveryQuestionRuled {
+				next = fmt.Sprintf("The discovery is still open. The owner's ruling on inbox entry %d waits to be carried out with owner_ruling %d, or with route_amendment when it calls for a revision first.", question.Number, question.Number)
+			}
+			return json.Marshal(map[string]any{"recorded": true, "id": in.ID, "revision": rev, "next": next})
 		}
 		return json.Marshal(map[string]any{"recorded": true, "id": in.ID, "revision": rev})
 	}}
@@ -312,12 +366,26 @@ func discoveryEntries(r *trace.Repository, stream config.WorkstreamID) ([]intake
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	asked, err := intake.DiscoveryQuestions(r, stream)
+	if err != nil {
+		return nil, err
+	}
+	pending := map[string]intake.RecordedDiscoveryQuestion{}
+	for _, q := range asked {
+		if q.State == intake.DiscoveryQuestionPending {
+			pending[q.Discovery] = q
+		}
+	}
 	var out []intake.InboxEntry
 	for _, id := range ids {
 		d := latest[id]
 		var x workDiscovery
 		if err := json.Unmarshal([]byte(d.Content), &x); err != nil {
 			return nil, err
+		}
+		if q, ok := pending[x.ID]; ok && x.Disposition == "open" {
+			out = append(out, discoveryQuestionEntry(stream, q))
+			continue
 		}
 		if x.Disposition != "open" || x.HandedToOwner == "" {
 			continue

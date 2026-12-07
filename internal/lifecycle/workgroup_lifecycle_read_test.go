@@ -24,7 +24,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func assertSurvivorAnsweredOnce(t *testing.T, manager trace.Thread, qs []trace.QuestionState, question string, e trace.OutboxEntry) {
+func survivorAnsweredOnce(t *testing.T, manager trace.Thread, qs []trace.QuestionState, question string, e trace.OutboxEntry) bool {
 	t.Helper()
 	acks, deliveries := 0, 0
 	claims := map[string]bool{}
@@ -42,6 +42,9 @@ func assertSurvivorAnsweredOnce(t *testing.T, manager trace.Thread, qs []trace.Q
 	}
 	answered := 0
 	for _, turn := range manager.Turns {
+		if turn.Request.ID == qs[i].Ruling.Cause && turn.CompletedAt.IsZero() {
+			return false
+		}
 		if turn.CompletedAt.IsZero() || turn.Status() != "idle" {
 			continue
 		}
@@ -56,6 +59,7 @@ func assertSurvivorAnsweredOnce(t *testing.T, manager trace.Thread, qs []trace.Q
 	if acks != 1 || deliveries > 1 || answered != 1 {
 		t.Fatalf("survivor event duplicated or lost: acks=%d deliveries=%d answered=%d", acks, deliveries, answered)
 	}
+	return true
 }
 
 func TestDesignProductionLifecycleReadAcrossArchiveCleanup(t *testing.T) {
@@ -111,7 +115,7 @@ func TestDesignProductionLifecycleReadAcrossArchiveCleanup(t *testing.T) {
 					}
 				}
 				for _, q := range right {
-					if q.State == trace.QuestionOpen && q.Asked.Question == "survivor-after-read-cleanup" {
+					if q.State == trace.QuestionOpen && q.Asked.Question == "survivor-after-read-cleanup" && strings.Contains(req.Prompt, q.Asked.Question) {
 						_, err := fixturekit.CallTool(ctx, tools, questions.AnswerTool, map[string]any{"question": string(f.Stream2) + ":" + q.Asked.ID, "text": "Keep the acknowledged offset.", "citations": []string{"spec#1"}})
 						if err != nil {
 							return nil, err
@@ -312,8 +316,7 @@ func TestDesignProductionLifecycleReadAcrossArchiveCleanup(t *testing.T) {
 					if !e.Acknowledged {
 						return false
 					}
-					assertSurvivorAnsweredOnce(t, manager, qs, "survivor-after-read-cleanup", e)
-					return true
+					return survivorAnsweredOnce(t, manager, qs, "survivor-after-read-cleanup", e)
 				}
 				return false
 			})

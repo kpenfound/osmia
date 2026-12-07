@@ -206,6 +206,9 @@ func decisionResult(sub decisionSubject, res jev.Result) (json.RawMessage, error
 		return json.Marshal(result{Decision: "unavailable", Kind: string(sub.kind), Next: "Jev's decision could not be recorded now. Call decide again; the outcome tool refuses this subject until a result exists."})
 	}
 	next := "Jev's decision is not binding here. The decision is yours: record any outcome the record supports."
+	if sub.kind == jev.KindDiscovery {
+		next = "Jev's decision is not binding here, so the discovery is still open and undecided: this result disposes of nothing. The decision is yours. Record the disposition approved intent supports with record_discovery. " + discoveryEscalationHint
+	}
 	if res.Status == jev.FallbackOnly {
 		next += fmt.Sprintf(" Fallback: %s: %s", res.Reason, res.Detail)
 	} else if res.Deferred {
@@ -390,6 +393,11 @@ func (s *Service) discoverySubject(ctx context.Context, repository *trace.Reposi
 		return decisionSubject{}, fmt.Sprintf("Jev's decision on discovery %s could not be carried out; the owner decides it", id), nil
 	case d.Disposition != "open":
 		return decisionSubject{}, fmt.Sprintf("discovery %s is already %s; its disposition is decided once", id, d.Disposition), nil
+	}
+	if q, waiting, err := pendingDiscoveryQuestion(repository, stream, id); err != nil {
+		return decisionSubject{}, "", err
+	} else if waiting {
+		return decisionSubject{}, fmt.Sprintf("discovery %s is with the owner as inbox entry %d, and only the owner's ruling settles it; the ruling arrives as a service event naming the discovery", id, q.Number), nil
 	}
 	return decisionSubject{repository: repository, stream: stream, kind: jev.KindDiscovery, key: jev.DiscoveryKey(id),
 		options: decisionOptions(

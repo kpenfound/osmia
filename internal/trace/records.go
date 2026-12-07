@@ -590,5 +590,5 @@ func sealingPath(parts []string) bool {
 }
 
 func adaptiveDocumentPath(parts []string) bool {
-	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups" || parts[0] == "admissions") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
+	return len(parts) == 2 && (parts[0] == "discoveries" || parts[0] == "owner-questions" || parts[0] == "sources" || parts[0] == "traces" || parts[0] == "follow-ups" || parts[0] == "admissions") && strings.HasSuffix(parts[1], ".json") && key(strings.TrimSuffix(parts[1], ".json"))
 }

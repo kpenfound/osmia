@@ -201,6 +201,13 @@ func (s *Service) holdingCause(repository *trace.Repository) func(config.Workstr
 				if err == nil && trace.ManagerLike(t.Identity.Role) {
 					return scheduler.NotHeld
 				}
+				if err == nil {
+					for _, q := range t.Turns {
+						if q.Request.TurnID == input.Turn && !q.CompletedAt.IsZero() {
+							return scheduler.NotHeld
+						}
+					}
+				}
 			}
 			return scheduler.HeldByOther
 		}

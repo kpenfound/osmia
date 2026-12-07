@@ -294,7 +294,7 @@ func manager(t *testing.T, turn *enforcertest.Turn, root, project, workstream st
 	if work := turn.Request.Workspace.Directory(); filepath.Dir(work) != turn.Request.SessionDir {
 		t.Fatalf("working directory %s is not the session's own", work)
 	}
-	granted := append([]string{"file_read", "factory_context", "record_discovery", "read_remote_file", "read_cloud_trace", status.ToolName, "notify", "capacity", "inspect_code", "preview", "record_delivery_brief", "pull_request_checks", "ask_owner_about_checks", "prioritise", "pause", "resume", "request_change", "decide_change", "decide_amendment", "decide_charter", "resolve_contested", "resolve_objection", "decide", "flake_fix", "triage_finding", "move_unit", "move_workstream", "hand_back_drift", "drop_dependency", "retry_change", "follow_up"}, questions.ManagerTools...)
+	granted := append([]string{"file_read", "factory_context", "record_discovery", "escalate_discovery", "read_remote_file", "read_cloud_trace", status.ToolName, "notify", "capacity", "inspect_code", "preview", "record_delivery_brief", "pull_request_checks", "ask_owner_about_checks", "prioritise", "pause", "resume", "request_change", "decide_change", "decide_amendment", "decide_charter", "resolve_contested", "resolve_objection", "decide", "flake_fix", "triage_finding", "move_unit", "move_workstream", "hand_back_drift", "drop_dependency", "retry_change", "follow_up"}, questions.ManagerTools...)
 	granted = append(granted, "project_context")
 	var tools []string
 	for _, allowed := range turn.Request.Profile.AllowedTools {

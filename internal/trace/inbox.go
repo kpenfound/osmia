@@ -44,6 +44,13 @@ type inboxCounter struct {
 	Next int `json:"next"`
 }
 
+// ReserveInboxNumber takes the project's next inbox number, the number an
+// owner decision answered through POST /v1/inbox/{number} carries. A number is
+// never reused. r must be the project's own trace.
+func (r *Repository) ReserveInboxNumber(ctx context.Context) (int, error) {
+	return r.reserveInboxNumber(ctx)
+}
+
 func (r *Repository) reserveInboxNumber(ctx context.Context) (int, error) {
 	if r.stream != "" {
 		return 0, fmt.Errorf("inbox numbering belongs to the project's own trace")

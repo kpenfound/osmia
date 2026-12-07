@@ -82,7 +82,7 @@ func (s *Controller) ManagerEventsPrompt(project config.ProjectID, repository *t
 		if host != stream {
 			note = fmt.Sprintf(ManagerEventsOtherMember, stream, stream)
 		}
-		return fmt.Sprintf(ManagerEvents, host) + "\n\n" + ManagerRolePrompt + "\n\n" + FollowUpGuidance + "\n\n" + ManagerDocumentsGuidance + "\n\n" + questions.Guidance + "\n\n" + AmendmentGuidance + "\n\n" + ContestGuidance + "\n\n" + ObjectionGuidance + "\n\n" + DriftHandbackGuidance + "\n\n" + OwnerWritingGuidance, strings.TrimSpace(note) + "\n\n" + context, nil
+		return fmt.Sprintf(ManagerEvents, host) + "\n\n" + ManagerRolePrompt + "\n\n" + FollowUpGuidance + "\n\n" + ManagerDocumentsGuidance + "\n\n" + DiscoveryGuidance + "\n\n" + questions.Guidance + "\n\n" + AmendmentGuidance + "\n\n" + ContestGuidance + "\n\n" + ObjectionGuidance + "\n\n" + DriftHandbackGuidance + "\n\n" + OwnerWritingGuidance, strings.TrimSpace(note) + "\n\n" + context, nil
 	}
 }
 
