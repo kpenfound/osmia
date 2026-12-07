@@ -1,0 +1,209 @@
+# Transition table
+
+This page lists every subject, its states, the legal moves between them and the decisions that block them. It is the data behind [design section 4](design.md#4-the-state-core). The Go table is generated from the same rows, and the build fails when a non-terminal state lacks a manager exit or an owner exit.
+
+## How to read a row
+
+| Column | Meaning |
+|---|---|
+| From, To | States of the subject. `*` means any non-terminal state. |
+| Who | Who may ask for the move: `service` (code reacting to a recorded result), `manager`, `owner`. The owner may take every manager move. Jev takes a move only by answering a decision. |
+| Requires | What must hold at the moment of the move. |
+| On entry | What the service does when the subject enters the target state. |
+
+A move into the state a subject is already in restarts that stage. Every manager or owner move takes a note, which the next turn of that stage receives.
+
+Requirements shared by all moves of a subject are listed once above its table.
+
+## Workstream
+
+All moves require that no operation of the workstream is running, except the move that operation's result causes.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | handed | owner | Projects are active. Kind is registered. | Queue a `draft` turn. |
+| handed | sketched | service | The architect's documents validate for the kind. | Queue the first `debate` round, or open `shed-outcome` when debate is skipped. |
+| sketched | in-shed | service | A debate round is queued. | Run `debate` and `debate-reply` turns up to the round cap, then open `shed-outcome`. |
+| sketched, in-shed | sketched | manager | | Queue a `draft` turn with the note. |
+| in-shed | in-shed | manager | | Queue one more debate round. |
+| sketched, in-shed | ratified | owner | `ratify` decision answered ratify, for every member of the workgroup. | Start the seal operation: record the seal, resolve footprints, create the feature branch. |
+| ratified | ratified | manager | | Start the seal operation again. |
+| ratified | building | service | Every member's seal operation succeeded. | Hand the workstream to its kind's step function. |
+| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for check statuses. Queue `review-final`. |
+| building | assembled | manager | The kind reports nothing left in flight. | As above. |
+| assembled | assembled | manager | | Run the assembled entry again on the current branch. |
+| assembled, delivered | building | service | A revision was applied, or a rebase changed the branch. | Hand back to the kind's step function. |
+| assembled, delivered | building | manager | The pull request is open. | As above. |
+| assembled | delivered | owner | `deliver` decision answered for the current final review, pushed commit and text. | Put the approved text on the pull request and mark it ready. |
+| delivered | assembled | manager | The pull request is open. | Run the assembled entry again. |
+| building, assembled, delivered | gone | service | The pull request merged or closed, or the kind ended the work. | Delete (design section 8.4). |
+| assembled, delivered | gone | owner | Upstream holds the branch's changes (owner-recorded merge). | Delete. |
+| `*` | gone | owner | | Cancel turns, release capacity, delete. |
+
+The manager's exit from every state is one of the manager rows above or `ask`, which opens an owner decision. Abandoning is owner-only: the manager asks for it.
+
+## Unit (kind `feature`)
+
+Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No move applies while the unit's landing operation is running.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | planned | service | The unit is in the applied plan. | |
+| planned | ready | service | Every unit it depends on has merged. | |
+| planned | ready | manager | Every unit it depends on has merged. | |
+| ready | planned | manager | | |
+| ready | implementing | service | Readiness check passes (footprints, capacity, pause, budget). | Queue an `implement` turn. |
+| implementing | checking | service | The mason's `done` recorded a candidate. | Start the unit-checks operation on the candidate. |
+| checking | reviewing | service | Checks passed on the candidate. | Queue a `review-unit` turn. |
+| checking | implementing | service | Checks failed. Send-back budget remains. | Queue an `implement` turn with the failures. |
+| reviewing | approved | service | The verdict is satisfactory for the current candidate. | Start the landing operation. |
+| reviewing | implementing | service | The verdict has findings. Send-back budget remains. | Queue an `implement` turn with the findings. |
+| approved | reviewing | service | A rebase changed the candidate. | Queue a `review-unit` turn. |
+| approved | merged | service | The landing operation succeeded. | Rebase units in flight. |
+| implementing, checking, reviewing, approved | implementing | manager | | Queue an `implement` turn with the note and a fresh send-back budget. |
+| implementing, checking, reviewing, approved | checking | manager | | Start the unit-checks operation again. |
+| implementing, checking, reviewing, approved | reviewing | manager | A completed check run exists for the candidate. | Queue a `review-unit` turn with the note. |
+| implementing, checking, reviewing | approved | owner | | Record the owner's approval in place of a verdict. Start the landing operation. |
+| planned, ready | removed | service | An applied revision dropped the unit. | |
+| removed | planned | service | An applied revision added the unit again. | |
+
+`merged` and `removed` are terminal for the stuck policy. When the send-back budget is spent, the service opens `unit-stuck` instead of moving the unit.
+
+## Revision
+
+A revision changes a plan, a spec or a charter. It belongs to a workgroup and names the members it affects.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | drafting | manager | `revise` names the documents and the reason. | Queue a `draft` turn for the change. |
+| drafting | debating | service | The draft validates and changes a spec. | Queue one `debate` round. |
+| drafting, debating | proposed | service | The draft validates. Debate, if any, ended. | Open `revision`. |
+| drafting, debating | drafting | manager | | Queue the `draft` turn again with the note. |
+| proposed | applied | manager | `revision` answered approve. The revision changes only plans. | Version the documents. Add, change and remove units. |
+| proposed | applied | owner | `revision` answered approve. | As above. |
+| proposed | rejected | manager | `revision` answered reject. The revision changes only plans. | |
+| proposed | rejected | owner | `revision` answered reject. | |
+| drafting, debating, proposed | withdrawn | manager | | Cancel its turns. Void its decision. |
+
+`applied`, `rejected` and `withdrawn` are terminal.
+
+## Rebase
+
+One per live feature branch at a time. Scheduled by the project's `upstream_rebase`, by the assembled entry and by the owner.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | rebasing | service | The schedule is due, or the workstream entered assembled. | Start the rebase operation. |
+| (none) | rebasing | manager | | Start the rebase operation. |
+| rebasing | done | service | The rebase was clean. | |
+| rebasing | conflicted | service | The rebase stopped on conflicts. | Queue a `resolve-conflict` turn. |
+| conflicted | reviewing | service | The resolution is recorded. | Queue a `review-conflict` turn. |
+| reviewing | done | service | The verdict is satisfactory. | Move the branch to the resolved commit. |
+| reviewing | conflicted | service | The verdict has findings. Send-back budget remains. | Queue a `resolve-conflict` turn with the findings. |
+| conflicted, reviewing | conflicted | manager | | Queue a `resolve-conflict` turn with the note. |
+| rebasing, conflicted, reviewing | skipped | manager | | Leave the branch on its current base until the next schedule. |
+
+`done` and `skipped` are terminal.
+
+## Edge
+
+A dependency of one workstream on another, in the same project or across projects.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | waiting | service | The ratified workgroup spec, or the hand-in's base, names the edge. | |
+| waiting | satisfied | service | The upstream workstream's pull request merged. | Record the merge commit on the dependent. |
+| waiting | dropped | manager | | Record the reason on the dependent. |
+
+A dependent whose upstream ended without merging gets `edge-ended`.
+
+## Design session
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | open | owner | The project is active. | |
+| open | started | owner | The brief revision and project list match what the owner saw. | Create the workgroup and its members in `handed`. |
+| open | gone | owner | | Delete. |
+
+A started session is deleted with its workgroup.
+
+## Turns and operations
+
+Turns and operations are not moved by people. They have one shared lifecycle, and their outcomes cause the `service` rows above.
+
+| Subject | States | Failure handling |
+|---|---|---|
+| turn | queued, running, done, failed, cancelled | A failed turn is retried within its retry budget. A spent budget opens `work-stuck` on the turn's subject. |
+| operation | pending, running, succeeded, failed | Before each retry the service checks what the last attempt already did. A spent budget opens `work-stuck`. |
+
+## Decisions
+
+A decision moves `open -> answered`, or `open -> void` when its subject is gone or the question no longer applies. Passing a decision changes its answerer and keeps it open.
+
+Jev is asked first only where the options are fixed. "Owner threshold" means Jev's pick must reach the separate owner threshold.
+
+| Decision | Opened when | Subject | Answerers | Options and effect |
+|---|---|---|---|---|
+| `question` | A worker calls `ask`. | The asker's unit or workstream | manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
+| `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
+| `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification: opens `ratify` with the standing objections. Redraft: sketched. Another round: in-shed. |
+| `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member to ratified. Redraft: sketched. Another round: in-shed. |
+| `revision` | A revision reached `proposed`. | Revision | Plan only: Jev, then manager. Spec or charter: Jev at owner threshold, then owner. | Approve: applied. Reject: rejected. |
+| `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
+| `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
+| `stalled` | A subject meets none of the conditions in design section 4.5. | The subject | manager, then owner after `stall_after` | Any legal move of the subject. |
+| `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
+| `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
+| `checks-missing` | No check status arrived for the current push. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
+| `budget` | A cost budget is spent. | Workstream or factory | owner | Raise the budget. Pause. Abandon. |
+| `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Project | manager | Open a flake-fix workstream. Decline with a reason. |
+| `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
+| `no-change-needed` | The architect judges a selected project needs no change. | Workgroup member | owner | Drop the member. Redraft with a note. |
+| kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
+
+## Rows a kind adds: `hill-climb`
+
+The kind replaces the unit table with one inner subject, `climb`.
+
+| From | To | Who | Requires | On entry |
+|---|---|---|---|---|
+| (none) | evaluator | service | The workstream entered building. | Build the evaluator as one unit. |
+| evaluator | calibrating | service | The evaluator unit merged. | Run the calibration measurements. |
+| calibrating | awaiting-approval | service | Calibration is within the sealed limits. | Open `climb-approval`. |
+| calibrating | evaluator | manager | | Rework the evaluator with the note. |
+| awaiting-approval | climbing | owner | `climb-approval` answered approve. | Start attempts. |
+| climbing | concluding | service | A stop rule fired. | Promote the best kept attempt, or none. |
+| climbing | concluding | manager | | As above. |
+| concluding | (build complete) | service | The promotion is recorded. | The workstream moves to assembled, or to gone when nothing was kept and the owner declines the evaluator-only pull request. |
+
+| Decision | Opened when | Answerers | Options and effect |
+|---|---|---|---|
+| `climb-approval` | Calibration finished. | owner | Approve: climbing. Rework: evaluator. |
+| `climb-metric` | Calibration found a broken or too-noisy metric. | manager, then owner | Rework the evaluator. Revise the climb spec. Abandon: owner only. |
+| `climb-extend` | A hard stop limit was reached with improvement still arriving. | owner | Extend the limit. Conclude. |
+
+## Where today's states go
+
+Every state or holding mechanism in the current factory maps to a row above.
+
+| Today | Here |
+|---|---|
+| Unit `waiting` | An open `question` on the unit. |
+| Unit `contested` | An open `unit-stuck` or `work-stuck` on the unit. |
+| Amendment states (presented, approved, rejected, resealed, unapplied, ruled) | Revision states. |
+| Workgroup change states (presenting, presented, held, failed) and the change boundary | Revision states. Cancelling a member is abandoning it. |
+| Charter proposal states | A revision of the charter. |
+| Discovery dispositions and discovery questions | `revise`, or `ask`. |
+| Final-review triage | `final-outcome` answered revise. |
+| Seal prepared, group approval pending | Workstream `ratified`, which waits on every member's seal operation. |
+| Drift states (held, carrying, replayed, skipped) and drift handback | Rebase states. |
+| Publication pushing and opened | The publish operation. |
+| Landing route held and pending | The `deliver` decision's land option and its operation. |
+| Own pull request outcome and coverage records | The pull request's observed state on the workstream row. |
+| `concluded` and `abandoned` | `gone`. |
+| Archive and cleanup states | Deletion. |
+| Loop guard pause, recovery card, stall exit, follow-up watch | `stalled`, `work-stuck` and `budget`. |
+| Dependency waiver | Edge `dropped`. |
+| Base workstream (`--base`) | An edge inside one project. |
+| Climb `held-broken-metric`, `held-too-noisy` | `climb-metric`. |
+| Checks choice | `checks-missing`. |
