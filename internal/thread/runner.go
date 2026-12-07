@@ -19,6 +19,11 @@ import (
 // by the caller; thread identity, profile and messages come from the durable queue.
 // No backend transcript is consulted. Now is required so callers control time.
 type Runner struct {
+	// PrepareTurn supplies turn-owned context before execution, including recovered requests.
+	PrepareTurn func(context.Context, *coreadapter.PreparedTurn) error
+	// ReleaseTurn discards turn-owned state on completion or preparation/execution failure.
+	// It must be idempotent. Deferred admission retains state until the request is terminal.
+	ReleaseTurn  func(coreadapter.Scope)
 	Assess       func(context.Context, trace.TurnRequest) admission.Assessment
 	Store        *trace.Repository
 	Turns        coreadapter.Turns
@@ -143,6 +148,13 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 		return q, err
 	}
 	req := q.Request
+	prepared.Scope = coreadapter.Scope{Project: string(r.Store.Project()), Workstream: string(stream), Unit: req.Unit, Thread: req.ThreadID, Turn: req.TurnID, Role: t.Identity.Role}
+	defer func() {
+		var blocked *admission.Blocked
+		if r.ReleaseTurn != nil && (!q.CompletedAt.IsZero() || err != nil && !errors.As(err, &blocked)) {
+			r.ReleaseTurn(prepared.Scope)
+		}
+	}()
 	prepared.Task = req.Task
 	beforeStart := prepared.BeforeStart
 	refresh := r.StartRefresh(req)
@@ -162,10 +174,14 @@ func (r Runner) RunNext(ctx context.Context, stream config.WorkstreamID, agent s
 		}
 		return q, err
 	}
-	prepared.Scope = coreadapter.Scope{Project: string(r.Store.Project()), Workstream: string(stream), Unit: req.Unit, Thread: req.ThreadID, Turn: req.TurnID, Role: t.Identity.Role}
 	prepared.Profile, prepared.SystemPrompt, prepared.Prompt = req.Profile, req.SystemPrompt, req.Prompt
 	if req.Context != "" {
 		prepared.Context = []string{req.Context}
+	}
+	if r.PrepareTurn != nil {
+		if err := r.PrepareTurn(ctx, &prepared); err != nil {
+			return r.settle(ctx, stream, agent, t, q, prepared.Scope, coreadapter.SessionResult{SessionDirectory: prepared.SessionDirectory, StartedAt: q.Claim.At}, err, nil, "")
+		}
 	}
 	var advice string
 	if run := execution(ctx); r.Advise != nil && stopped(run) == nil {
@@ -233,20 +249,13 @@ func (r Runner) settle(ctx context.Context, stream config.WorkstreamID, agent st
 // client returned. The turn becomes this session's, its attempt takes the
 // result, and the turn's response is recorded as for an uninterrupted turn. It
 // does not retry: a failed result is recorded as a failed turn.
-func (r Runner) Adopt(ctx context.Context, stream config.WorkstreamID, agent, turn string, result coreadapter.SessionResult, runErr error) (trace.QueuedTurn, error) {
+func (r Runner) Adopt(ctx context.Context, stream config.WorkstreamID, agent, turn string, result coreadapter.SessionResult, runErr error) (q trace.QueuedTurn, err error) {
 	if r.Store == nil || r.Now == nil {
 		return trace.QueuedTurn{}, fmt.Errorf("thread runner requires store and clock")
 	}
-	q, err := r.Store.ReclaimTurn(ctx, stream, agent, turn)
+	q, err = r.Store.ReclaimTurn(ctx, stream, agent, turn)
 	if err != nil {
 		return q, err
-	}
-	var blocked *admission.Blocked
-	if errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 {
-		if n := len(q.Attempts); n > 0 {
-			q.Attempts[n-1].Admission = &admission.Settlement{Assessment: blocked.Assessment.Normalize(r.Now()), At: r.Now()}
-		}
-		return r.settleAdmission(ctx, q, blocked.Assessment)
 	}
 	t, err := r.Store.Thread(stream, agent)
 	if err != nil {
@@ -254,6 +263,19 @@ func (r Runner) Adopt(ctx context.Context, stream config.WorkstreamID, agent, tu
 	}
 	req := q.Request
 	scope := coreadapter.Scope{Project: string(r.Store.Project()), Workstream: string(stream), Unit: req.Unit, Thread: req.ThreadID, Turn: req.TurnID, Role: t.Identity.Role}
+	defer func() {
+		var blocked *admission.Blocked
+		if r.ReleaseTurn != nil && (!q.CompletedAt.IsZero() || err != nil && !errors.As(err, &blocked)) {
+			r.ReleaseTurn(scope)
+		}
+	}()
+	var blocked *admission.Blocked
+	if errors.As(runErr, &blocked) && result.Session.ID == "" && result.Records == 0 && result.FinalResponse == "" && result.Outcome == nil && result.Usage.Turns == 0 && result.Usage.CostUSD == 0 {
+		if n := len(q.Attempts); n > 0 {
+			q.Attempts[n-1].Admission = &admission.Settlement{Assessment: blocked.Assessment.Normalize(r.Now()), At: r.Now()}
+		}
+		return r.settleAdmission(ctx, q, blocked.Assessment)
+	}
 	if result.StartedAt.IsZero() {
 		result.StartedAt = q.Claim.At
 	}

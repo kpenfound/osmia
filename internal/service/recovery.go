@@ -13,6 +13,7 @@ import (
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/execution"
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -90,6 +91,9 @@ func (s *Service) recoverThread(ctx context.Context, cfg *config.Config, reposit
 			}
 		}
 	}
+	if err := s.retireRecoveredDesignTurns(repository, stream, th); err != nil {
+		return err
+	}
 	if trace.ManagerLike(th.Identity.Role) && s.options.Threads != nil {
 		if err := s.recoverContinuations(ctx, repository, stream, th.Identity.ID, func(turn string) error {
 			return s.recoverManager(ctx, repository, stream, th.Identity.Role, th.Identity.ID, turn)
@@ -102,6 +106,30 @@ func (s *Service) recoverThread(ctx context.Context, cfg *config.Config, reposit
 			return s.recoverSession(ctx, cfg, repository, stream, th.Identity.ID, turn)
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) retireRecoveredDesignTurns(repository *trace.Repository, stream config.WorkstreamID, th trace.Thread) error {
+	if th.Identity.Role != trace.Designer && th.Identity.Role != trace.Manager {
+		return nil
+	}
+	design, err := intake.IsDesignWorkstream(repository, stream)
+	if err != nil || !design {
+		return err
+	}
+	settled, err := repository.Thread(stream, th.Identity.ID)
+	if err != nil {
+		return err
+	}
+	for _, q := range settled.Turns {
+		if q.CompletedAt.IsZero() {
+			continue
+		}
+		scope := coreadapter.Scope{Project: string(repository.Project()), Workstream: string(stream), Unit: q.Request.Unit, Thread: q.Request.ThreadID, Turn: q.Request.TurnID, Role: settled.Identity.Role}
+		if err := s.designSnapshots.retire(scope); err != nil {
+			return fmt.Errorf("retire recovered design turn %s: %w", scope.Turn, err)
 		}
 	}
 	return nil

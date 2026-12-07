@@ -32,6 +32,10 @@ func addDesignProject(t *testing.T, c *journey.Client, name string) config.Proje
 	fixturekit.Must(t, os.WriteFile(filepath.Join(clone, "README.md"), []byte(name+" source\n"), 0600))
 	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "add", "README.md")
 	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "-qm", "base")
+	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "branch", "-M", "main")
+	bare := filepath.Join(t.TempDir(), "owner", name+".git")
+	fixturekit.DemoGit(t, filepath.Dir(clone), "clone", "--quiet", "--bare", clone, bare)
+	fixturekit.DemoGit(t, filepath.Dir(clone), "-C", clone, "remote", "add", "upstream", bare)
 	added, err := c.AddProject(context.Background(), api.ProjectAddRequest{Name: name, Upstream: "owner/" + name, Clone: clone})
 	fixturekit.Must(t, err)
 	return added.Project.ID
@@ -171,11 +175,15 @@ func TestDesignTurnContextFollowsTheBriefsProjects(t *testing.T) {
 	}
 	recordDesignProjects(t, d.repo, d.stream, intakefixture.ProductionBrief, []config.ProjectID{d.other})
 	d.script(func(ctx context.Context, req agent.Request, _ *agent.Turn, tools *mcp.ClientSession) (*agent.Result, error) {
-		if !strings.Contains(req.Prompt, "Client charter rule") || !strings.Contains(req.Prompt, "Entity text for "+string(d.other)) || strings.Contains(req.Prompt, "Keep changes small") || strings.Contains(req.Prompt, "Entity text for "+string(d.home)) || req.SystemPrompt != intake.DesignRolePrompt {
+		if !strings.Contains(req.Prompt, "Client charter rule") || !strings.Contains(req.Prompt, "- repo (") || strings.Contains(req.Prompt, "Keep changes small") || strings.Contains(req.Prompt, "Entity text for "+string(d.home)) || req.SystemPrompt != intake.DesignRolePrompt {
 			return nil, fmt.Errorf("context does not follow the brief's projects: %s", req.Prompt)
 		}
 		if _, err := intakefixture.ReadTool(ctx, tools, "projects/"+string(d.home)+"/charter.md"); err != nil {
 			return nil, err
+		}
+		staged, err := intakefixture.ReadTool(ctx, tools, "projects/"+string(d.home)+"/entities.md")
+		if err != nil || !strings.Contains(staged, "Entity text for "+string(d.home)) {
+			return nil, fmt.Errorf("staged entity map: %s %v", staged, err)
 		}
 		return &agent.Result{ClaudeID: "design-projects", ResultText: "context checked"}, nil
 	})

@@ -55,6 +55,7 @@ func PrepareDesignEnforcementRoles(t *testing.T, before, roles string) DesignEnf
 	fixturekit.Must(t, os.WriteFile(filepath.Join(clone, "README.md"), []byte("hi\n"), 0600))
 	fixturekit.DemoGit(t, home, "-C", clone, "add", "README.md")
 	fixturekit.DemoGit(t, home, "-C", clone, "-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "-qm", "base")
+	intakefixture.Upstream(t, clone)
 	sessions := &fixturekit.DemoSessions{ByKey: map[string]*mcp.ClientSession{}}
 	engine := &fixturekit.DemoEngine{Sessions: sessions, Turns: map[string]fixturekit.DemoTurn{}}
 	engine.Resume = func(coreadapter.Profile, coreadapter.Profile, coreadapter.BackendSession) error {

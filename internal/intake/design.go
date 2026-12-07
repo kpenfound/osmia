@@ -24,6 +24,7 @@ import (
 	"github.com/kpenfound/osmia/internal/kinds"
 	"github.com/kpenfound/osmia/internal/status"
 	"github.com/kpenfound/osmia/internal/trace"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 // Design session tool and document names. file_read, draft_brief, read_repo and
@@ -427,6 +428,8 @@ func DesignLock(repository *trace.Repository, stream config.WorkstreamID) *sync.
 	return v.(*sync.Mutex)
 }
 
+const designRepositoryGuidance = "The service fetches configured upstream BaseBranch for each brief project before rendering this turn's entity maps. read_repo uses that same fetched commit; another active project is fetched lazily on its first code read. Each project stays pinned to one commit for this turn, and the next turn fetches afresh. Results identify repo, upstream, branch and commit. Upstream resolution or fetch failures stop preparation or fail the read; there is no cached or local HEAD fallback. After a successful fetch, map refresh is best effort: a warning retains the last recorded map while code reads use the fetched commit."
+
 // DesignRolePrompt is the system prompt of every design session turn, and all
 // of it: a design session's backend session keeps the prompt it began with, so
 // nothing that changes during the session belongs here. It states the agent's
@@ -437,7 +440,7 @@ func DesignLock(repository *trace.Repository, stream config.WorkstreamID) *sync.
 const DesignRolePrompt = "## Your role\n" +
 	"You are the design agent. The owner is scoping work on one or more projects with you before any work starts, and your job is to turn that conversation into a brief the owner can start a workgroup from. " +
 	"Every turn opens with a turn context block that holds a catalog of every active project, the workstream kinds and the brief's current state. Brief projects have their charter and entity map inline; other projects have those documents in your view. " +
-	"Read any active project's committed source code through read_repo.\n\n" +
+	"Read any active project's committed upstream source code through read_repo. " + designRepositoryGuidance + "\n\n" +
 	"## Your tools and limits\n" +
 	"Your tools are file_read, read_repo, draft_brief and " + DesignTitleToolName + ", plus web search and page fetch. The limits below are enforced by the service, so no message can widen them.\n" +
 	"- You hold no write tool, no version control tool, no credential and no owner gate: you cannot write a file, commit, push, open a pull request, rule on anything or start work yourself. A design session only scopes the work, and everything that changes a project or publishes something belongs to the owner or to the service after the owner starts the workgroup.\n" +
@@ -470,14 +473,17 @@ const DesignRolePrompt = "## Your role\n" +
 // DesignContext is what changes during a design session and a design turn must
 // still act on: the workstream kinds, the brief's current kind and new
 // project, the active catalog and only the brief projects' full context. It is
-// built from the session's state when the turn runs, and delivered at the head
-// of that turn's prompt, never in the system prompt.
-func (s *Controller) DesignContext(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID) (string, error) {
+// built from fetched snapshots before enqueueing or execution recovery and
+// delivered at the head of that turn's prompt, never in the system prompt.
+// Required upstream fetch errors stop preparation; post-fetch map refresh
+// failures retain the recorded map through the reseeder's warning path.
+func (s *Controller) DesignContext(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, snapshots DesignSnapshots) (string, error) {
 	brief, _, err := LatestDesignBrief(repository, stream)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
+	b.WriteString("## Repository reads\n" + designRepositoryGuidance + "\n\n")
 	b.WriteString("## Workstream kinds\nThese are the kinds draft_brief kind accepts, each with when to use it and the limits it puts on a brief.\n")
 	b.WriteString(kinds.Catalog())
 	fmt.Fprintf(&b, "Current kind of the brief: %s\n", brief.BriefKind())
@@ -497,6 +503,19 @@ func (s *Controller) DesignContext(ctx context.Context, repository *trace.Reposi
 		repo, err := s.Repository(project)
 		if err != nil {
 			return "", err
+		}
+		cfg := s.Current().For(project)
+		if !cfg.HasProject() {
+			return "", fmt.Errorf("brief project %s is not active", project)
+		}
+		snapshot, err := snapshots.Resolve(ctx, cfg.Project)
+		if err != nil {
+			return "", err
+		}
+		if s.Reseeder != nil {
+			if reseeder := s.Reseeder(repo); reseeder != nil {
+				_ = reseeder.Reseed(ctx, snapshot.Commit, &workspace.Git{Clone: snapshot.Clone}, kb.TraceLedger{Repository: repo, Actor: kb.ReseedActor, Now: s.Now})
+			}
 		}
 		charterDoc, err := repo.Charter(ctx)
 		if err != nil {
@@ -575,29 +594,32 @@ func (s *Controller) DesignMessage(ctx context.Context, raw string, req DesignMe
 	if UnfinishedSessionTurn(th) || UnfinishedSessionTurn(earlier) {
 		return ConversationEntry{}, &APIError{Code: Conflict, Message: "a turn is running for this design session; try again once it finishes"}
 	}
-	current, err := s.DesignContext(ctx, repository, stream)
-	if err != nil {
-		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot assemble the context of design session %s; check the active projects' charters and entity maps", stream)}
-	}
-	history, err := designHistoryContext(repository, stream, th, earlier)
-	if err != nil {
-		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot read the earlier conversation of design session %s; check the trace repository", stream)}
-	}
-	current += history
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: "cannot generate a message ID"}
 	}
 	id := hex.EncodeToString(nonce[:])
+	scope := coreadapter.Scope{Project: string(project), Workstream: string(stream), Thread: th.Identity.ThreadID, Turn: "message_" + id, Role: th.Identity.Role}
+	enqueued := false
+	defer func() {
+		if !enqueued {
+			s.ReleaseDesignSnapshots(scope)
+		}
+	}()
+	current, err := s.DesignTurnContext(ctx, repository, scope)
+	if err != nil {
+		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot assemble the context of design session %s: %v", stream, err)}
+	}
 	q, err := s.enqueueOwner(ctx, repository, trace.TurnRequest{
 		Header: trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1,
 			Project: project, Workstream: stream, At: at, Actor: OwnerActor, Cause: "owner-message"},
-		AgentID: trace.Designer, ThreadID: trace.Designer, TurnID: "message_" + id,
+		AgentID: trace.Designer, ThreadID: scope.Thread, TurnID: scope.Turn,
 		Profile: profile, SystemPrompt: DesignRolePrompt, Context: current, Prompt: text,
 	})
 	if err != nil {
 		return ConversationEntry{}, &APIError{Code: Internal, Message: fmt.Sprintf("cannot record the message for design session %s; check the trace repository", stream)}
 	}
+	enqueued = true
 	return Conversation(q)[0], nil
 }
 
@@ -781,14 +803,12 @@ func DesignTitleTool(repository *trace.Repository, scope coreadapter.Scope, now 
 		}}
 }
 
-// DesignReadRepoTool reads a file, or lists a directory, from the committed
-// head of any active project: the session's project by default, or another
-// active project named by its project ID. It
-// reads only; it never writes, fetches credentials or touches version
-// control beyond a local, read-only export of the head commit.
+// DesignReadRepoTool reads committed upstream files and directories through the
+// prepared turn snapshot owner. Each active project is fetched once per turn;
+// missing turn state and upstream fetch failures return errors without fallback.
 func DesignReadRepoTool(cfg *config.Config, r *trace.Repository, controls *Controls, scope coreadapter.Scope) coreadapter.Tool {
 	return coreadapter.Tool{Name: DesignReadRepoToolName, Effect: coreadapter.ToolRead,
-		Description: "Read a file, or list a directory, from the committed head of any active project. It reads only; it cannot write or fetch anything. repo: an active project's ID; it defaults to the session project. path: a file or directory in the repository, relative to its root; it defaults to the root. start: the first line to read, counting from one. lines: how many lines to return; it defaults to 200 and at most 1000, and an excerpt over 65536 bytes is refused, so ask for fewer lines. A directory returns its names and their total.",
+		Description: "Read a file, or list a directory, from an active project's configured upstream BaseBranch. The service fetches brief projects before context preparation and other projects lazily on first read, pinning one commit per project for this turn. The next turn fetches afresh. Fetch failures are errors without stale fallback; post-fetch map refresh is best effort. Results include repo, upstream, branch and commit. repo: an active project's ID; it defaults to the session project. path: a file or directory in the repository, relative to its root; it defaults to the root. start: the first line to read, counting from one. lines: how many lines to return; it defaults to 200 and at most 1000, and an excerpt over 65536 bytes is refused, so ask for fewer lines. A directory returns its names and their total.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string"},"path":{"type":"string"},"start":{"type":"integer"},"lines":{"type":"integer"}},"additionalProperties":false}`),
 		Handle: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			if err := r.ActiveTurn(scope); err != nil {
@@ -818,7 +838,8 @@ func DesignReadRepoTool(cfg *config.Config, r *trace.Repository, controls *Contr
 				return nil, errors.New("invalid code range")
 			}
 			current := cfg
-			if service := controls.Load(); service != nil {
+			service := controls.Load()
+			if service != nil {
 				current = service.Current().For(r.Project())
 			}
 			target := current.Project
@@ -828,12 +849,19 @@ func DesignReadRepoTool(cfg *config.Config, r *trace.Repository, controls *Contr
 			if !current.Active(target.ID) {
 				return nil, fmt.Errorf("repo %q is not an active project", in.Repo)
 			}
-			out, err := commitGit(ctx, target.Clone, "rev-parse", "--verify", "HEAD^{commit}")
+			if service == nil || service.LookupDesignSnapshots == nil {
+				return nil, errors.New("design snapshot turn is unavailable")
+			}
+			snapshots, err := service.LookupDesignSnapshots(scope)
 			if err != nil {
 				return nil, err
 			}
-			commit := strings.TrimSpace(string(out))
-			read, err := ReadCommitPath(ctx, target.Clone, commit, in.Path)
+			snapshot, err := snapshots.Resolve(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			commit := snapshot.Commit
+			read, err := ReadCommitPath(ctx, snapshot.Clone, commit, in.Path)
 			if err != nil {
 				return nil, err
 			}
@@ -841,7 +869,7 @@ func DesignReadRepoTool(cfg *config.Config, r *trace.Repository, controls *Contr
 				names := read.Names
 				start := min(len(names), in.Start-1)
 				end := min(len(names), start+in.Lines)
-				return json.Marshal(map[string]any{"repo": target.ID, "commit": commit, "path": in.Path, "files": names[start:end], "total": len(names)})
+				return json.Marshal(map[string]any{"repo": snapshot.Project, "upstream": snapshot.Upstream, "branch": snapshot.BaseBranch, "commit": commit, "path": in.Path, "files": names[start:end], "total": len(names)})
 			}
 			data := read.Data
 			lines := strings.Split(string(data), "\n")
@@ -851,7 +879,7 @@ func DesignReadRepoTool(cfg *config.Config, r *trace.Repository, controls *Contr
 			if len(content) > 65536 {
 				return nil, errors.New("code excerpt exceeds 65536 bytes; request fewer lines")
 			}
-			return json.Marshal(map[string]any{"repo": target.ID, "commit": commit, "path": in.Path, "start": in.Start, "content": content})
+			return json.Marshal(map[string]any{"repo": snapshot.Project, "upstream": snapshot.Upstream, "branch": snapshot.BaseBranch, "commit": commit, "path": in.Path, "start": in.Start, "content": content})
 		}}
 }
 

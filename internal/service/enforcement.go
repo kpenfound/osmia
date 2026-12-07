@@ -347,12 +347,13 @@ func Enforce(opts Options, e Enforcement) Options {
 		turns = memoryTurns(turns, cfg, r)
 		runner := threadRunner(cfg, r, &questions.Turns{Turns: execution.NewVerdictTurns(execution.NewReportingTurns(execution.NewRetriedTurns(turns, units.UnitWorkspaces, r), reports), verdicts), Repository: r}, now)
 		if service := controls.service.Load(); service != nil {
+			service.designTurnLifecycle(r, &runner)
 			runner.OnProviderLimit = service.recordProviderLimit
 			runner.AdmitRole = service.admitRole
 			runner.Jev = service.jev
 			runner.Assess = service.assessTurn(r)
 			if service.clients != nil {
-				service.clients.Bind(r.Project(), clientturns.Binding{Repository: r, Runner: runner, Capture: turns.Capture, Rehost: turns.Rehost})
+				service.clients.Bind(r.Project(), clientturns.Binding{Repository: r, Runner: runner, Capture: turns.Capture, Rehost: service.designToolRehost(r, turns)})
 			}
 		}
 		runner.ResumableRoles = resumableRole

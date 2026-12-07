@@ -27,14 +27,24 @@ import (
 )
 
 type Dependencies struct {
-	EnqueuePlanning  func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
-	EnqueueAnswer    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
-	EnqueueExecution func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
-	EnqueueRuling    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
-	EnqueueOwner     func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
-	BuildState       func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
-	MasonBundle      func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
-	BlockMason       func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
+	// AcquireDesignSnapshots creates turn state before preparation. Repeated
+	// acquisition of the same complete scope shares its live owner; released
+	// identities cannot be acquired again.
+	AcquireDesignSnapshots func(coreadapter.Scope) (DesignSnapshots, error)
+	// LookupDesignSnapshots returns existing turn state for scoped consumers.
+	// A missing or released turn is an error and never creates another owner.
+	LookupDesignSnapshots func(coreadapter.Scope) (DesignSnapshots, error)
+	// ReleaseDesignSnapshots idempotently closes the turn, cancels pending
+	// fetches and discards its pins. Existing handles reject further calls.
+	ReleaseDesignSnapshots func(coreadapter.Scope)
+	EnqueuePlanning        func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueAnswer          func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueExecution       func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)
+	EnqueueRuling          func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	EnqueueOwner           func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
+	BuildState             func(*trace.Repository, config.WorkstreamID) (BuildState, bool, error)
+	MasonBundle            func(context.Context, *trace.Repository, config.WorkstreamID, string) (bundle.Mason, error)
+	BlockMason             func(context.Context, *trace.Repository, config.WorkstreamID, string, string, string) error
 
 	About                func(repository *trace.Repository) *config.Config
 	ApprovalTrace        func(ctx context.Context, repo *trace.Repository, id config.WorkgroupID) (*trace.Repository, trace.Workgroup, error)

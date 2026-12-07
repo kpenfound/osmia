@@ -441,6 +441,10 @@ func TestAReattachedTurnWhoseLeaseEndsWaitsForTheViewThenIsRecoveredAsInterrupte
 	if entries, _ := trace.Read[trace.Transition](r.repo, stream); len(entries) != 0 {
 		t.Fatalf("losing a client raised a gate: %+v", entries)
 	}
+	must(t, r.repo.AbandonTurn(context.Background(), stream, "agent", "t1", r.clock.now()))
+	if th := thread1(t, r); th.Active != "" || th.Turns[0].Response == nil || th.Turns[0].Response.Result.ErrorSubtype != "interrupted" {
+		t.Fatalf("the lost turn was not settled by recovery: %+v", th)
+	}
 }
 
 func TestAReattachedTurnWhoseLeaseEndsIsRecoveredFromTheViewItReturnsInTheBoundedWait(t *testing.T) {

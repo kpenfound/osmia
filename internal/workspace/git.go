@@ -76,7 +76,8 @@ func names(url, repository string) bool {
 }
 
 // Fetch fetches one branch of a remote into the clone's remote-tracking ref
-// and returns the commit it points at. SSH runs in batch mode unless the
+// and returns the commit captured by that fetch, independently of concurrent
+// updates to the remote-tracking ref. SSH runs in batch mode unless the
 // owner configured an SSH command of their own, so a passphrase or an unknown
 // host key fails the fetch instead of waiting for a terminal.
 func (g *Git) Fetch(ctx context.Context, remote, branch string) (string, error) {
@@ -89,14 +90,24 @@ func (g *Git) Fetch(ctx context.Context, remote, branch string) (string, error) 
 	return commit, err
 }
 
-func (g *Git) fetch(ctx context.Context, remote, branch string) (string, error) {
+func (g *Git) fetch(ctx context.Context, remote, branch string) (commit string, result error) {
 	env, err := g.sshEnvironment(ctx)
 	if err != nil {
 		return "", err
 	}
 	ref := "refs/remotes/" + remote + "/" + branch
+	captured := "refs/osmia/fetch/" + rand.Text()
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := g.run(cleanup, "update-ref", "-d", captured)
+		if err != nil {
+			commit = ""
+			result = errors.Join(result, err)
+		}
+	}()
 	for attempt := 0; ; attempt++ {
-		_, err := g.runEnv(ctx, env, "fetch", "--quiet", "--no-tags", remote, "+refs/heads/"+branch+":"+ref)
+		_, err := g.runEnv(ctx, env, "fetch", "--quiet", "--no-tags", remote, "+refs/heads/"+branch+":"+ref, "+refs/heads/"+branch+":"+captured)
 		if err == nil {
 			break
 		}
@@ -111,7 +122,7 @@ func (g *Git) fetch(ctx context.Context, remote, branch string) (string, error) 
 		case <-timer.C:
 		}
 	}
-	commit, err := g.run(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	commit, err = g.run(ctx, "rev-parse", "--verify", captured+"^{commit}")
 	if err != nil {
 		return "", err
 	}
