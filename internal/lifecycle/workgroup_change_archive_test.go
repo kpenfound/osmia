@@ -310,7 +310,7 @@ func checkFollowupContinuation(t *testing.T, f *journey.ProductionDesignFixture,
 		streams, err := repo.Workstreams()
 		fixturekit.Must(t, err)
 		features := slices.DeleteFunc(slices.Clone(streams), func(stream config.WorkstreamID) bool {
-			return stream == f.Origin
+			return stream == f.Origin || stream == f.DesignSession
 		})
 		expected := []config.WorkstreamID{f.Stream1}
 		if p == f.Project2 {
@@ -396,13 +396,13 @@ func checkFollowupContinuation(t *testing.T, f *journey.ProductionDesignFixture,
 		t.Fatal("source retains an authoritative queue")
 	}
 	if f.Design.Identity.Role == trace.Designer {
-		designed, err := repo.DesignerThread(f.Origin)
+		designed, err := repo.DesignerThread(f.DesignSession)
 		fixturekit.Must(t, err)
 		if !intakefixture.EqualJSONTest(f.Design.Identity, designed.Identity) || !intakefixture.EqualJSONTest(f.Design.Turns, designed.Turns) {
 			t.Fatal("design identity, requests, responses or recovery state changed at adoption")
 		}
 	}
-	historical, err := trace.Read[trace.TurnRequest](repo, f.Origin)
+	historical, err := trace.Read[trace.TurnRequest](repo, f.DesignSession)
 	fixturekit.Must(t, err)
 	if !slices.ContainsFunc(historical, func(req trace.TurnRequest) bool { return req.ID == f.Design.Turns[0].Request.ID }) {
 		t.Fatal("historical design request was lost")

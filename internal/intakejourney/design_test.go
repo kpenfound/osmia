@@ -121,7 +121,7 @@ func TestExploratorySessionsAreNotDesignSessions(t *testing.T) {
 	}
 }
 
-func TestOrdinaryConversationRefusesADesignSessionAndDesignMessageRefusesAStartedOne(t *testing.T) {
+func TestDesignConversationStaysSeparateFromStartedWorkgroup(t *testing.T) {
 	t.Parallel()
 	s, c, project := journey.NewDesignFixture(t)
 	opened, err := c.OpenDesign(context.Background(), project)
@@ -134,14 +134,15 @@ func TestOrdinaryConversationRefusesADesignSessionAndDesignMessageRefusesAStarte
 
 	repository := s.Sole().Repository
 	fixturekit.Must(t, intakefixture.RecordDesignDraft(t, repository, stream, "Decisions: ship it.\nIntent and tradeoffs: keep it simple.\nRejected options: none.\n"))
-	if _, err := s.StartDesignWorkgroup(context.Background(), string(stream)); err != nil {
-		t.Fatalf("start: %+v", err)
+	started, refusal := s.StartDesignWorkgroup(context.Background(), string(stream))
+	if refusal != nil {
+		t.Fatalf("start: %+v", refusal)
 	}
-	if state, err := repository.Workflow(stream, trace.FeatureSubject); err != nil || state.Value != intake.HandedState {
+	if state, err := repository.Workflow(started.Workstream, trace.FeatureSubject); err != nil || state.Value != intake.HandedState {
 		t.Fatalf("feature state after start: %+v %v", state, err)
 	}
-	if _, err := c.DesignMessage(context.Background(), stream, "Still there?"); err == nil {
-		t.Fatal("the design message endpoint must refuse a workstream that has already started a workgroup")
+	if _, err := c.Design(context.Background(), stream); err != nil {
+		t.Fatalf("original design is unavailable: %v", err)
 	}
 }
 
@@ -166,11 +167,11 @@ func TestStartDesignWorkgroupHandsOffBriefToTheManagersOwnThread(t *testing.T) {
 
 	out, err := c.DesignStart(context.Background(), stream)
 	fixturekit.Must(t, err)
-	if out.Workstream != stream || out.State != intake.HandedState || out.Handed != intake.DesignBriefPath {
+	if out.Workstream == stream || out.State != intake.HandedState || out.Handed != intake.DesignBriefPath {
 		t.Fatalf("start response: %+v", out)
 	}
 
-	docs, err := trace.Read[trace.Document](repository, stream)
+	docs, err := trace.Read[trace.Document](repository, out.Workstream)
 	fixturekit.Must(t, err)
 	var handed trace.Document
 	for _, d := range docs {
@@ -188,14 +189,14 @@ func TestStartDesignWorkgroupHandsOffBriefToTheManagersOwnThread(t *testing.T) {
 		t.Fatalf("handed content has no transcript: %q", handed.Content)
 	}
 
-	after, err := repository.ManagerThread(stream)
+	after, err := repository.ManagerThread(out.Workstream)
 	fixturekit.Must(t, err)
-	if after.Identity.ID != before.Identity.ID || after.Identity.ThreadID != before.Identity.ThreadID {
+	if after.Identity.Workstream == before.Identity.Workstream || after.Identity.ThreadID != trace.Manager {
 		t.Fatalf("starting the workgroup must give the manager its own thread, not a design thread: before %+v after %+v", before.Identity, after.Identity)
 	}
-	host, err := repository.ManagerHost(stream)
+	host, err := repository.ManagerHost(out.Workstream)
 	fixturekit.Must(t, err)
-	if host != stream {
+	if host != out.Workstream {
 		t.Fatalf("the started workstream's manager should still be its own thread, got host %s", host)
 	}
 
@@ -209,8 +210,9 @@ func TestStartDesignWorkgroupHandsOffBriefToTheManagersOwnThread(t *testing.T) {
 		t.Fatal("the architect's handed() lookup would not find this input")
 	}
 
-	if _, apiErr := s.StartDesignWorkgroup(context.Background(), string(stream)); apiErr == nil {
-		t.Fatal("starting a workgroup twice must be refused")
+	retry, apiErr := s.StartDesignWorkgroup(context.Background(), string(stream))
+	if apiErr != nil || retry.Workstream != out.Workstream {
+		t.Fatalf("start retry: %+v %v", retry, apiErr)
 	}
 }
 
@@ -231,15 +233,12 @@ func TestDesignWorkgroupStartRecoversAfterRestartWithoutRewritingBrief(t *testin
 	stream := opened.Design.Workstream
 	repository := s.Sole().Repository
 	fixturekit.Must(t, intakefixture.RecordDesignDraft(t, repository, stream, "Decisions: preserve the API.\nIntent and tradeoffs: compatibility over flexibility.\nRejected options: breaking changes."))
-	before, err := repository.ManagerThread(stream)
-	fixturekit.Must(t, err)
+	target := intake.DesignWorkgroupStream(project, stream)
 	interrupted.Store(true)
 	if _, err := c.DesignStart(ctx, stream); err == nil {
 		t.Fatal("expected the injected interruption")
 	}
-	if _, err := c.DesignMessage(ctx, stream, "Revise the brief"); !intakefixture.Failed(err, api.Conflict) {
-		t.Fatalf("pending handoff allowed another turn: %v", err)
-	}
+	fixturekit.Must(t, intakefixture.RecordDesignDraftRevision(t, repository, stream, 2, "Decisions: a later brief. Intent and tradeoffs: a later goal. Rejected: alternatives."))
 	options := s.Options
 	fixturekit.Must(t, s.Close())
 	interrupted.Store(false)
@@ -253,16 +252,16 @@ func TestDesignWorkgroupStartRecoversAfterRestartWithoutRewritingBrief(t *testin
 	}
 	repository = restarted.Sole().Repository
 	restarted.Until(t, "retry or recovery to complete the handoff", func() bool {
-		state, err := repository.Workflow(stream, trace.FeatureSubject)
+		state, err := repository.Workflow(target, trace.FeatureSubject)
 		fixturekit.Must(t, err)
 		return state.Value != ""
 	})
-	after, err := repository.ManagerThread(stream)
+	after, err := repository.ManagerThread(target)
 	fixturekit.Must(t, err)
-	if before.Identity != after.Identity {
-		t.Fatal("handoff recovery replaced the manager thread")
+	if after.Identity.Role != trace.Manager {
+		t.Fatalf("handoff has no manager: %+v", after.Identity)
 	}
-	documents, err := trace.Read[trace.Document](repository, stream)
+	documents, err := trace.Read[trace.Document](repository, target)
 	fixturekit.Must(t, err)
 	count := 0
 	for _, document := range documents {
@@ -674,9 +673,11 @@ func TestDesignWorkgroupThreadCarriesALaterStatusAndEscalation(t *testing.T) {
 
 	started, err := c.DesignStart(ctx, stream)
 	fixturekit.Must(t, err)
-	if started.Workstream != stream || started.State != intake.HandedState {
+	if started.Workstream == stream || started.State != intake.HandedState {
 		t.Fatalf("owner start: %+v", started)
 	}
+	designStream := stream
+	stream = started.Workstream
 	groups, _, err := trace.Workgroups(repository)
 	fixturekit.Must(t, err)
 	group, ok := trace.WorkgroupOf(groups, stream)
@@ -769,15 +770,15 @@ func TestDesignWorkgroupThreadCarriesALaterStatusAndEscalation(t *testing.T) {
 
 	after, err := repository.ManagerThread(stream)
 	fixturekit.Must(t, err)
-	if after.Identity.ID != before.Identity.ID || after.Identity.ThreadID != before.Identity.ThreadID {
-		fatalf("the started workgroup's manager is not the design session's own thread: before %+v after %+v", before.Identity, after.Identity)
+	if after.Identity.Workstream == before.Identity.Workstream || after.Identity.Role != trace.Manager {
+		fatalf("the workgroup manager must have a separate conversation: before %+v after %+v", before.Identity, after.Identity)
 	}
 	if len(after.Turns) <= len(before.Turns) {
 		fatalf("no later turn landed on the continued thread: before %d turns, after %+v", len(before.Turns), after.Turns)
 	}
 	originalTurns, err := json.Marshal(design.Turns)
 	fixturekit.Must(t, err)
-	designAfter, err := repository.DesignerThread(stream)
+	designAfter, err := repository.DesignerThread(designStream)
 	fixturekit.Must(t, err)
 	continuedTurns, err := json.Marshal(designAfter.Turns)
 	fixturekit.Must(t, err)
@@ -798,19 +799,14 @@ func TestDesignWorkgroupThreadCarriesALaterStatusAndEscalation(t *testing.T) {
 	}
 	conversation, err := c.Conversation(ctx, stream)
 	fixturekit.Must(t, err)
-	if len(conversation.Entries) < len(designConversation.Entries) {
-		fatalf("continuation lost the design exchange: %+v", conversation.Entries)
-	}
-	originalEntries, err := json.Marshal(designConversation.Entries)
+	retainedDesign, err := c.DesignConversation(ctx, designStream)
 	fixturekit.Must(t, err)
-	continuedEntries, err := json.Marshal(conversation.Entries[:len(designConversation.Entries)])
-	fixturekit.Must(t, err)
-	if string(originalEntries) != string(continuedEntries) {
-		fatalf("continuation changed the original chat entries: %+v", conversation.Entries)
+	if !slices.Equal(retainedDesign.Entries, designConversation.Entries) {
+		fatalf("original design conversation changed: %+v", retainedDesign)
 	}
 	wantEscalation := api.ConversationEntry{Turn: inbox.Entries[0].Batch, Kind: "action", Text: "Question for you: " + escalationQuestion + "\nBlocked: The worker's work.\nOptions: Rename; Keep\nRecommendation: Keep.", At: clock.Now(), State: api.TurnDone}
-	if len(conversation.Entries) != 3 || conversation.Entries[2] != wantEscalation {
-		fatalf("continued chat: want original exchange then exactly one escalation %+v; actual %+v; manager %s", wantEscalation, conversation.Entries, turnSummary(after))
+	if len(conversation.Entries) != 1 || conversation.Entries[0] != wantEscalation {
+		fatalf("workgroup chat: want exactly one escalation %+v; actual %+v; manager %s", wantEscalation, conversation.Entries, turnSummary(after))
 	}
 	feed, apiErr := s.FeedList(string(stream))
 	if apiErr != nil {
@@ -934,7 +930,7 @@ func TestDesignWorkgroupThreadCarriesALaterStatusAndEscalation(t *testing.T) {
 	}) {
 		fatalf("relay: want ruling linked to a completed manager turn on the actual design thread; ruling %+v; manager %s", ruling, turnSummary(ruledManager))
 	}
-	ruledDesign, err := repository.DesignerThread(stream)
+	ruledDesign, err := repository.DesignerThread(designStream)
 	fixturekit.Must(t, err)
 	continuedTurns, err = json.Marshal(ruledDesign.Turns)
 	fixturekit.Must(t, err)

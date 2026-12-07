@@ -642,7 +642,9 @@ func TestDesignProductionSingleAffectedRepoKeepsOrdinaryRatification(t *testing.
 	fixturekit.Must(t, err)
 	manager, err := repo.ManagerThread(f.Origin)
 	fixturekit.Must(t, err)
-	if !intakefixture.EqualJSONTest(manager.Identity, f.Before.Identity) || !intakefixture.EqualJSONTest(manager.Turns[:len(f.Before.Turns)], f.Before.Turns) {
+	original, err := repo.ManagerThread(f.DesignSession)
+	fixturekit.Must(t, err)
+	if manager.Identity.Workstream == original.Identity.Workstream || !intakefixture.EqualJSONTest(original.Identity, f.Before.Identity) || !intakefixture.EqualJSONTest(original.Turns, f.Before.Turns) {
 		t.Fatal("single-member continuation changed")
 	}
 	groups, _, err := trace.Workgroups(repo)
@@ -694,7 +696,7 @@ func TestDesignProductionContinuedPendingTurnRecoversWithBoundedReplay(t *testin
 		t.Fatal("continued pending owner turn was not the durably claimed active request")
 	}
 	request := before.Turns[index].Request
-	if request.Prompt != message || request.Actor != intake.OwnerActor || !request.At.Equal(sent.At) || request.Workstream != f.Origin || !intakefixture.EqualJSONTest(before.Identity, f.Before.Identity) {
+	if request.Prompt != message || request.Actor != intake.OwnerActor || !request.At.Equal(sent.At) || request.Workstream != host || !intakefixture.EqualJSONTest(before.Identity, f.Before.Identity) {
 		t.Fatalf("running owner request did not retain its accepted content or original conversation identity: header=%+v thread=%+v", request.Header, before.Identity)
 	}
 	f.Stop(t)

@@ -151,7 +151,21 @@ func resolutionApprovedFixture(t *testing.T, configuration journey.ProductionDes
 	_, err := f.C.Ratify(context.Background(), f.Origin, packet.Packet.Revision.Spec, packet.Packet.Revision.Plan, packet.ProjectSpecRevision)
 	fixturekit.Must(t, err)
 	f.AwaitApproved(t)
+	prepareResolutionConversation(t, f)
 	return f
+}
+
+func prepareResolutionConversation(t *testing.T, f *journey.ProductionDesignFixture) {
+	t.Helper()
+	sent, err := f.C.Send(context.Background(), f.Origin, "Keep the workgroup conversation available through publication and cleanup.")
+	fixturekit.Must(t, err)
+	journey.LifecycleAwait(t, f, "the workgroup reply before publication", func() bool {
+		conversation, err := f.C.Conversation(context.Background(), f.Origin)
+		fixturekit.Must(t, err)
+		return slices.ContainsFunc(conversation.Entries, func(e api.ConversationEntry) bool {
+			return e.Turn == sent.Turn && e.Kind == "response" && e.State == api.TurnDone
+		})
+	})
 }
 func resolutionMembers(f *journey.ProductionDesignFixture) []struct {
 	project config.ProjectID

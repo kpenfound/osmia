@@ -202,18 +202,18 @@ func TestDesignStartRevisionConflictRecordsNothing(t *testing.T) {
 	ctx := context.Background()
 	r, err := f.S.Repository(f.Project)
 	fixturekit.Must(t, err)
-	revision := recordDesignProjects(t, r, f.Origin, intakefixture.ProductionBrief, []config.ProjectID{f.Project, f.Project2})
+	revision := recordDesignProjects(t, r, f.DesignSession, intakefixture.ProductionBrief, []config.ProjectID{f.Project, f.Project2})
 	stale := revision - 1
-	err = f.C.Do(ctx, "POST", "/v1/design/"+string(f.Origin)+"/start", api.DesignStartRequest{BriefRevision: &stale}, nil)
+	err = f.C.Do(ctx, "POST", "/v1/design/"+string(f.DesignSession)+"/start", api.DesignStartRequest{BriefRevision: &stale}, nil)
 	if !intakefixture.Failed(err, api.Conflict) {
 		t.Fatalf("stale start: %v", err)
 	}
-	open, err := intake.IsDesignWorkstream(r, f.Origin)
+	open, err := intake.IsDesignWorkstream(r, f.DesignSession)
 	fixturekit.Must(t, err)
 	if !open {
 		t.Fatal("stale start closed the session")
 	}
-	docs, err := trace.Read[trace.Document](r, f.Origin)
+	docs, err := trace.Read[trace.Document](r, f.DesignSession)
 	fixturekit.Must(t, err)
 	for _, d := range docs {
 		if d.ID == intake.HandedDocument || d.ID == intake.DesignSelectionDocument || d.ID == intake.DesignStartIntentDocument {
@@ -229,7 +229,7 @@ func TestDesignStartRevisionConflictRecordsNothing(t *testing.T) {
 			t.Fatal("stale start allocated")
 		}
 	}
-	fixturekit.Must(t, f.C.Do(ctx, "POST", "/v1/design/"+string(f.Origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil))
+	fixturekit.Must(t, f.C.Do(ctx, "POST", "/v1/design/"+string(f.DesignSession)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil))
 	f.Handed, err = trace.Get[trace.Document](r, f.Origin, intake.HandedDocument, 1)
 	fixturekit.Must(t, err)
 	f.AwaitPacket(t)
@@ -262,12 +262,12 @@ func TestDesignPinnedStartRecoversEveryDurableBoundaryWithNewerDraft(t *testing.
 			ctx := context.Background()
 			r, err := f.S.Repository(f.Project)
 			fixturekit.Must(t, err)
-			revision := recordDesignProjects(t, r, f.Origin, intakefixture.ProductionBrief, []config.ProjectID{f.Project, f.Project2})
+			revision := recordDesignProjects(t, r, f.DesignSession, intakefixture.ProductionBrief, []config.ProjectID{f.Project, f.Project2})
 			hook := &intakefixture.DesignInterruption{Step: boundary.step, Nth: boundary.nth, Reached: make(chan struct{})}
 			f.Hook.Store(hook)
 			started := make(chan error, 1)
 			go func() {
-				started <- f.C.Do(ctx, "POST", "/v1/design/"+string(f.Origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
+				started <- f.C.Do(ctx, "POST", "/v1/design/"+string(f.DesignSession)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
 			}()
 			select {
 			case <-hook.Reached:
@@ -280,7 +280,7 @@ func TestDesignPinnedStartRecoversEveryDurableBoundaryWithNewerDraft(t *testing.
 				t.Fatalf("pinned start: %+v", pinned)
 			}
 			f.Handed = pinned.Handed
-			recordDesignProjects(t, r, f.Origin, "Decisions: different. Intent and tradeoffs: new. Rejected: previous.", []config.ProjectID{f.Project2})
+			recordDesignProjects(t, r, f.DesignSession, "Decisions: different. Intent and tradeoffs: new. Rejected: previous.", []config.ProjectID{f.Project2})
 			f.Stop(t)
 			<-started
 			f.Hook.Store(nil)
@@ -324,7 +324,7 @@ func TestDesignPinnedStartRecoversEveryDurableBoundaryWithNewerDraft(t *testing.
 				streams, err := repo.Workstreams()
 				fixturekit.Must(t, err)
 				for _, other := range streams {
-					if other != stream && other != f.Origin {
+					if other != stream && other != f.Origin && other != f.DesignSession {
 						t.Fatalf("extra allocated member %s", other)
 					}
 				}
@@ -356,7 +356,9 @@ func TestDesignStartExcludesConversationHomeAndContinuesSharedManager(t *testing
 		return &agent.Result{ClaudeID: "continued-manager", ResultText: "The shared manager continues."}, nil
 	}
 	engine.Mu.Unlock()
-	fixturekit.Must(t, c.Do(ctx, "POST", "/v1/design/"+string(origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil))
+	var started api.DesignStartResponse
+	fixturekit.Must(t, c.Do(ctx, "POST", "/v1/design/"+string(origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, &started))
+	origin = started.Workstream
 	s.Until(t, "the start to complete", func() bool {
 		state, err := r.Workflow(origin, intake.DesignStartSubject)
 		fixturekit.Must(t, err)
@@ -411,9 +413,9 @@ func TestDesignStartKeepsTheSelectionRecordedBeforeHandedInput(t *testing.T) {
 	ctx := context.Background()
 	r, err := f.S.Repository(f.Project)
 	fixturekit.Must(t, err)
-	recordDesignProjects(t, r, f.Origin, intakefixture.ProductionBrief, []config.ProjectID{f.Project})
+	recordDesignProjects(t, r, f.DesignSession, intakefixture.ProductionBrief, []config.ProjectID{f.Project})
 	f.SharedDesign().RecordSelection(t, f.Project, f.Project2)
-	_, err = f.C.DesignStart(ctx, f.Origin)
+	_, err = f.C.DesignStart(ctx, f.DesignSession)
 	fixturekit.Must(t, err)
 	f.Handed, err = trace.Get[trace.Document](r, f.Origin, intake.HandedDocument, 1)
 	fixturekit.Must(t, err)

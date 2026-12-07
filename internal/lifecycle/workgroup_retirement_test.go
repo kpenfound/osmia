@@ -214,6 +214,8 @@ func testFullyRetiredWorkgroup(t *testing.T, pending bool) {
 	}) {
 		t.Fatal("design-start event was not held before archive")
 	}
+	_, err = f.C.Send(ctx, f.Origin, "Keep the workgroup conversation available after its members are archived.")
+	fixturekit.Must(t, err)
 	shared, err := f.C.Conversation(ctx, f.Origin)
 	fixturekit.Must(t, err)
 	if len(shared.Entries) == 0 {

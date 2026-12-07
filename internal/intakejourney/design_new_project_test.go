@@ -55,7 +55,7 @@ func TestDraftBriefRecordsAndValidatesANewProject(t *testing.T) {
 				turnMu.Unlock()
 			}
 		}()
-		for _, want := range []string{"initialised with only a README", "`dagger check`", "Visibility stays private unless the owner confirms public", "You create nothing and hold no credential"} {
+		for _, want := range []string{"initialised with only a README", "runnable code and checks", "Visibility stays private unless the owner confirms public", "You create nothing and hold no credential"} {
 			if !strings.Contains(req.SystemPrompt, want) {
 				return nil, fmt.Errorf("design prompt lacks %q", want)
 			}

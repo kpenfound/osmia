@@ -98,7 +98,7 @@ func TestDesignReadinessOwnerOverridesAssumptionBeforeBriefHandoff(t *testing.T)
 	}
 	_, err = c.DesignStart(ctx, stream)
 	fixturekit.Must(t, err)
-	handed, err := trace.Get[trace.Document](s.Sole().Repository, stream, intake.HandedDocument, 1)
+	handed, err := trace.Get[trace.Document](s.Sole().Repository, intake.DesignWorkgroupStream(s.Sole().Repository.Project(), stream), intake.HandedDocument, 1)
 	fixturekit.Must(t, err)
 	if !strings.HasPrefix(handed.Content, brief+"\n"+intake.DesignTranscriptHeading) {
 		t.Fatalf("handoff did not put the answered brief ahead of its reference transcript: %q", handed.Content)

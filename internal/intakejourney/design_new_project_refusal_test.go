@@ -44,14 +44,14 @@ func TestNewProjectStartRefusedAfterStartReachesTheInboxAndTheManager(t *testing
 	fixturekit.Must(t, err)
 
 	entry := f.creationEntry(t)
-	if entry.Workstream != stream || entry.Project != f.home || !strings.Contains(entry.Question, "already exists on GitHub") || !strings.Contains(entry.Question, "tries again on every pass") {
+	if entry.Workstream != intake.DesignWorkgroupStream(f.home, stream) || entry.Project != f.home || !strings.Contains(entry.Question, "already exists on GitHub") || !strings.Contains(entry.Question, "tries again on every pass") {
 		t.Fatalf("the entry: %+v", entry)
 	}
 	if entry.Answer.Path != "/v1/projects/create" || entry.Answer.Body["id"] != string(f.intent(t, stream).Creation) || entry.Answer.Body["repo"] != "gadget" || len(entry.Options) != 1 || entry.Options[0] != "retry" {
 		t.Fatalf("the entry's retry: %+v", entry)
 	}
 	refusalTurns := func() []trace.QueuedTurn {
-		th, err := f.homeRepository(t).Thread(stream, trace.Manager)
+		th, err := f.homeRepository(t).Thread(intake.DesignWorkgroupStream(f.home, stream), trace.Manager)
 		fixturekit.Must(t, err)
 		return slices.DeleteFunc(slices.Clone(th.Turns), func(q trace.QueuedTurn) bool {
 			return !strings.HasPrefix(q.Request.Cause, "design-project-refused-")
@@ -66,7 +66,7 @@ func TestNewProjectStartRefusedAfterStartReachesTheInboxAndTheManager(t *testing
 	}
 	seen := repos.reads.Load()
 	f.await(t, "more passes over the refused creation", func() bool { return repos.reads.Load() >= seen+3 })
-	transitions, err := trace.Read[trace.Transition](f.homeRepository(t), stream)
+	transitions, err := trace.Read[trace.Transition](f.homeRepository(t), intake.DesignWorkgroupStream(f.home, stream))
 	fixturekit.Must(t, err)
 	refusals := 0
 	for _, tr := range transitions {

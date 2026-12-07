@@ -1896,7 +1896,7 @@
     },
     "/v1/design/{workstream}/destroy": {
       "post": {
-        "summary": "Permanently destroy an open design session; refused while busy or already started",
+        "summary": "Permanently destroy a design session; refused while busy; accepted kitchen orders and separate workgroups remain",
         "operationId": "postDesignByWorkstreamDestroy",
         "parameters": [
           {
@@ -1927,6 +1927,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionDestroyResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/design/{workstream}/kitchen": {
+      "post": {
+        "summary": "Pin a reviewed brief revision for a kitchen without its design transcript; retries recover the accepted submission",
+        "operationId": "postDesignByWorkstreamKitchen",
+        "parameters": [
+          {
+            "name": "workstream",
+            "in": "path",
+            "description": "Workstream ID: w_ followed by 32 lowercase hexadecimal digits.",
+            "required": true,
+            "schema": {
+              "description": "Workstream ID: w_ followed by 32 lowercase hexadecimal digits.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesignKitchenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KitchenOrderResponse"
                 }
               }
             }
@@ -2666,6 +2715,83 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TransportConnectionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders": {
+      "post": {
+        "summary": "Submit direct text and ordered registry projects with a durable retry identity; optionally create a kitchen-only repository",
+        "operationId": "postKitchensOrders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KitchenOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KitchenOrderResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}": {
+      "get": {
+        "summary": "Read a kitchen order and its independently retained conversation and observations",
+        "operationId": "getKitchensOrdersById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateOrderView"
                 }
               }
             }
@@ -8268,6 +8394,20 @@
         },
         "type": "object"
       },
+      "DesignKitchenRequest": {
+        "properties": {
+          "brief_revision": {
+            "type": "integer"
+          },
+          "kitchen": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DesignMessageRequest": {
         "properties": {
           "text": {
@@ -9552,6 +9692,40 @@
           },
           "reason": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "KitchenOrderRequest": {
+        "properties": {
+          "kitchen": {
+            "type": "string"
+          },
+          "new_project": {
+            "$ref": "#/components/schemas/NewProject"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "KitchenOrderResponse": {
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/StateOrder"
           }
         },
         "type": "object"
@@ -11550,6 +11724,30 @@
         },
         "type": "object"
       },
+      "StateConversation": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "replaces": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "StateCost": {
         "properties": {
           "coverage": {
@@ -11723,6 +11921,72 @@
           },
           "reason": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateOrderView": {
+        "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "controls": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conversation": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/StateConversation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "delivery": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "order": {
+            "$ref": "#/components/schemas/StateOrder"
+          },
+          "retention": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "through": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"

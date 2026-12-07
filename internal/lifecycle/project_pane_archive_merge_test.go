@@ -58,12 +58,18 @@ func TestProjectPanePostCleanupMergeAcrossRestart(t *testing.T) {
 		}
 		list, err := f.C.Statuses(ctx)
 		fixturekit.Must(t, err)
-		if len(list.Workstreams) != 2 {
+		if len(list.Workstreams) != 3 {
 			t.Fatalf("pane membership=%+v", list.Workstreams)
 		}
 		counts := map[config.WorkstreamID]int{}
 		for _, row := range list.Workstreams {
 			counts[row.Workstream]++
+			if row.Workstream == f.DesignSession {
+				if row.Kind != "design" || row.Archived {
+					t.Fatalf("the open design changed: %+v", row)
+				}
+				continue
+			}
 			if !reflect.DeepEqual(row.Workgroup, group) {
 				t.Fatalf("group identity or conversation changed: %+v", row.Workgroup)
 			}
@@ -74,7 +80,7 @@ func TestProjectPanePostCleanupMergeAcrossRestart(t *testing.T) {
 				t.Fatalf("resolved group's pane member=%+v", row)
 			}
 		}
-		if counts[f.Stream1] != 1 || counts[f.Stream2] != 1 {
+		if counts[f.Stream1] != 1 || counts[f.Stream2] != 1 || counts[f.DesignSession] != 1 {
 			t.Fatalf("pane lost or duplicated a member: %v", counts)
 		}
 		row, err := f.C.Status(ctx, f.Stream1)

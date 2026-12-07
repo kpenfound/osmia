@@ -145,7 +145,7 @@ func TestDesignTitleToolRecordsReplacesAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("pinned start: %+v", pinned)
 	}
 	restarted.Until(t, "the started workstream to adopt the design conversation", func() bool {
-		_, err := client.Send(ctx, stream, "Where do things stand?")
+		_, err := client.Send(ctx, pinned.Workstream, "Where do things stand?")
 		if err == nil {
 			return true
 		}

@@ -215,10 +215,10 @@ func TestStartingAfterDesignGivesTheManagerANewThreadAndCarriesTheKindThrough(t 
 	if _, err := c.DesignStart(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	if kind, err := repository.Kind(stream); err != nil || kind != "hill-climb" {
+	if kind, err := repository.Kind(intake.DesignWorkgroupStream(repository.Project(), stream)); err != nil || kind != "hill-climb" {
 		t.Fatalf("the kind Start handed in: %q %v", kind, err)
 	}
-	manager, err := repository.ManagerThread(stream)
+	manager, err := repository.ManagerThread(intake.DesignWorkgroupStream(repository.Project(), stream))
 	fixturekit.Must(t, err)
 	if manager.Identity.Role != trace.Manager {
 		t.Fatalf("manager thread: %+v", manager.Identity)
@@ -299,11 +299,11 @@ func TestStartingFromASessionOpenedBeforeTheDesignerRoleNeverResumesItsBackendSe
 		t.Fatal(err)
 	}
 	s.Until(t, "the manager accepts a message once Start has settled", func() bool {
-		_, err := c.Send(ctx, stream, "What is next?")
+		_, err := c.Send(ctx, intake.DesignWorkgroupStream(repository.Project(), stream), "What is next?")
 		return err == nil
 	})
 	s.Until(t, "the manager answered after Start", func() bool {
-		manager, err := repository.ManagerThread(stream)
+		manager, err := repository.ManagerThread(intake.DesignWorkgroupStream(repository.Project(), stream))
 		fixturekit.Must(t, err)
 		return slices.ContainsFunc(manager.Turns, func(q trace.QueuedTurn) bool {
 			return q.Request.Prompt == "What is next?" && q.Response != nil && !q.CompletedAt.IsZero()
@@ -314,9 +314,9 @@ func TestStartingFromASessionOpenedBeforeTheDesignerRoleNeverResumesItsBackendSe
 	if len(resumed) > 0 || len(replayed) > 0 {
 		t.Fatalf("a manager turn after Start resumed the design session's backend session %v or replayed its conversation %v", resumed, replayed)
 	}
-	manager, err := repository.ManagerThread(stream)
+	manager, err := repository.ManagerThread(intake.DesignWorkgroupStream(repository.Project(), stream))
 	fixturekit.Must(t, err)
-	if manager.Epoch == 0 {
+	if manager.Identity.Workstream == stream || manager.Identity.Role != trace.Manager {
 		t.Fatalf("the manager's thread keeps the design conversation in its current run: %+v", manager.Identity)
 	}
 }

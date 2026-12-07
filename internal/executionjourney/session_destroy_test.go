@@ -740,7 +740,9 @@ func TestDestroyDesignRefusesWorkgroupStartInProgress(t *testing.T) {
 		t.Fatal("start did not finish")
 	}
 	_, err = c.DestroyDesign(context.Background(), opened.Design.Workstream)
-	fixturekit.AssertCode(t, err, api.Conflict)
+	fixturekit.Must(t, err)
+	_, err = c.Status(context.Background(), intake.DesignWorkgroupStream(project, opened.Design.Workstream))
+	fixturekit.Must(t, err)
 }
 
 func TestDestroySessionWaitsForDiscoverySnapshot(t *testing.T) {

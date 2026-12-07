@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
@@ -13,6 +14,11 @@ import (
 )
 
 const DesignStartSubject = "design-production-start"
+
+// DesignWorkgroupStream is the stable workgroup address separate from a design session.
+func DesignWorkgroupStream(project config.ProjectID, session config.WorkstreamID) config.WorkstreamID {
+	return HandInWorkstream(project, "workgroup-from-design-"+string(session))
+}
 
 const DesignSelectionDocument = "design-selection"
 
@@ -331,13 +337,16 @@ func (s *Controller) ReconcileDesignStart(ctx context.Context, r *trace.Reposito
 	if err != nil {
 		return err
 	}
-	if handed.Source == "design:"+string(stream) {
+	if strings.HasPrefix(handed.Source, "design:") {
 		if err := s.ResumeHandedDesign(ctx, r, stream, handed); err != nil {
 			return err
 		}
 	}
-	fromDesign := handed.Source == "design:"+string(stream)
+	fromDesign := strings.HasPrefix(handed.Source, "design:")
 	if len(selected.Members) == 1 && selected.Members[0].Workstream == stream {
+		if _, err := trace.EnsureWorkgroups(ctx, r, []config.WorkstreamID{stream}, handed.At, OwnerActor, DesignStartTransition); err != nil {
+			return err
+		}
 		if _, err := r.EnsureManager(ctx, stream, handed.At, OwnerActor); err != nil {
 			return err
 		}
@@ -572,6 +581,12 @@ func (s *Controller) ResumeHandedDesign(ctx context.Context, r *trace.Repository
 		return err
 	}
 	header := OwnerHeader(DesignStartTransition, r.Project(), stream, DesignStartTransition, handed.At)
+	if design.Value == "" {
+		if _, err := r.SetFeatureState(ctx, header, HandedState, "the owner started a workgroup from the design session's brief"); err != nil {
+			return err
+		}
+		return s.Step("design-session-handed")
+	}
 	closeHeader := OwnerHeader(DesignStartTransition+"-design-session", r.Project(), stream, DesignStartTransition, handed.At)
 	closeTx := trace.Transaction{ExpectedVersion: design.Version, Transition: trace.Transition{Header: closeHeader, Subject: DesignSessionSubject, From: DesignOpenValue, To: DesignClosedValue, Reason: "the owner started a workgroup from the design session's brief"}}
 	_, err = r.MoveFeatureStateWith(ctx, header, "", HandedState, "the owner started a workgroup from the design session's brief", closeTx)

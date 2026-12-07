@@ -517,7 +517,7 @@ func (c *changePass) requireDesignConversationUnchanged(t *testing.T) {
 	}
 	origin, err := c.f.S.Repository(c.f.Project)
 	fixturekit.Must(t, err)
-	design, err := origin.DesignerThread(c.f.Origin)
+	design, err := origin.DesignerThread(c.f.DesignSession)
 	fixturekit.Must(t, err)
 	opened := c.f.Design
 	if !intakefixture.EqualJSONTest(opened.Identity, design.Identity) || len(opened.Turns) == 0 || len(design.Turns) < len(opened.Turns) || !intakefixture.EqualJSONTest(opened.Turns, design.Turns[:len(opened.Turns)]) {

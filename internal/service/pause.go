@@ -198,8 +198,15 @@ func (s *Service) holdingCause(repository *trace.Repository) func(config.Workstr
 		} else if held && op.Boundary == coreadapter.RunnerBoundary {
 			if input, err := thread.DecodeTurn(op); err == nil {
 				t, err := repository.Thread(stream, input.Agent)
-				if err == nil && trace.ManagerLike(t.Identity.Role) {
-					return scheduler.NotHeld
+				if err == nil {
+					if trace.ManagerLike(t.Identity.Role) {
+						return scheduler.NotHeld
+					}
+					for _, q := range t.Turns {
+						if q.Request.TurnID == input.Turn && !q.CompletedAt.IsZero() {
+							return scheduler.NotHeld
+						}
+					}
 				}
 				if err == nil {
 					for _, q := range t.Turns {

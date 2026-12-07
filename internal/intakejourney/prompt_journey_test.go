@@ -189,29 +189,32 @@ func TestADesignSessionKeepsItsPromptThroughBriefChangesARestartAndStartAndTheMa
 		}
 	}
 
-	if _, err := c.DesignStart(ctx, stream); err != nil {
-		t.Fatal(err)
+	started, err := c.DesignStart(ctx, stream)
+	fixturekit.Must(t, err)
+	workstream := started.Workstream
+	if workstream == stream {
+		t.Fatal("the workgroup shares the design session address")
 	}
 	s.Until(t, "the manager to settle the hand-off turn", func() bool {
-		th, err := repo.ManagerThread(stream)
+		th, err := repo.ManagerThread(workstream)
 		fixturekit.Must(t, err)
 		return slices.ContainsFunc(th.Turns, func(q trace.QueuedTurn) bool {
 			return strings.Contains(q.Request.Prompt, intake.HandoffTitleOpening) && q.Response != nil && !q.CompletedAt.IsZero()
 		})
 	})
-	if kind, err := repo.Kind(stream); err != nil || kind != "hill-climb" {
+	if kind, err := repo.Kind(workstream); err != nil || kind != "hill-climb" {
 		t.Fatalf("the kind Start handed in: %q %v, want the one the session set", kind, err)
 	}
 	problems.check(t)
 
-	handed, err := trace.Get[trace.Document](repo, stream, intake.HandedDocument, 1)
+	handed, err := trace.Get[trace.Document](repo, workstream, intake.HandedDocument, 1)
 	fixturekit.Must(t, err)
 	for _, want := range []string{content, intake.DesignTranscriptHeading, "Owner: message 1", "Agent: Reply to message 1", "Owner: message 5", "Agent: Reply to message 5"} {
 		if !strings.Contains(handed.Content, want) {
 			t.Fatalf("the handed document lacks %q:\n%s", want, handed.Content)
 		}
 	}
-	manager, err := repo.ManagerThread(stream)
+	manager, err := repo.ManagerThread(workstream)
 	fixturekit.Must(t, err)
 	if manager.Identity.Role != trace.Manager || manager.Identity.ThreadID != trace.Manager || manager.Identity.ID == designThread.Identity.ID {
 		t.Fatalf("the manager's thread %+v is not its own, apart from the design thread %+v", manager.Identity, designThread.Identity)

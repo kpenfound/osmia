@@ -4211,14 +4211,9 @@
     });
   }
 
-  // startDesign is the one owner action that starts a workgroup from a
-  // design session's drafted brief; the same conversation continues as the
-  // workgroup's manager thread.
   function startDesign(id) {
     const revision = Number(byId('design-brief').dataset.revision);
     act(byId('design-start-result'), byId('design-start'), () => request('POST', '/design/' + id + '/start', { brief_revision: revision }), (out) => {
-      designIds.delete(id);
-      startedDesignIds.add(id);
       ui.tab = 'conversation';
       select(out.workstream);
       mark(['status', 'feed/' + out.workstream]);

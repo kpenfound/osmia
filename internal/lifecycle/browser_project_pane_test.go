@@ -6,6 +6,7 @@ import (
 	fmt "fmt"
 	os "os"
 	filepath "path/filepath"
+	"slices"
 	strings "strings"
 	atomic "sync/atomic"
 	testing "testing"
@@ -135,10 +136,10 @@ func TestBrowserProjectPaneProductionDesignStartAndCrossRepoGraph(t *testing.T) 
 	p := browsertest.OpenBrowser(t)
 	p.Run(chromedp.EmulateViewport(1280, 800), chromedp.Navigate("http://"+f.S.WebAddr()+"/"))
 	p.AwaitText(`[data-project="`+string(f.Project2)+`"] .pane-repos`, "client")
-	p.Click(`[data-drilldown="` + string(f.Origin) + `"]`)
+	p.Click(`[data-drilldown="` + string(f.DesignSession) + `"]`)
 	p.Await("the original design chat", `!document.querySelector('[data-view="design"]').hidden`)
 	f.SharedDesign().RecordBriefProjects(t, f.Project, f.Project2)
-	brief, err := f.C.Design(context.Background(), f.Origin)
+	brief, err := f.C.Design(context.Background(), f.DesignSession)
 	fixturekit.Must(t, err)
 	startState := func() string {
 		var state string
@@ -159,7 +160,9 @@ func TestBrowserProjectPaneProductionDesignStartAndCrossRepoGraph(t *testing.T) 
 		if result.Outcome == "error" || result.Outcome == "unavailable" {
 			t.Fatalf("design start %s: %s", result.Outcome, result.Text)
 		}
-		return result.Outcome == "ok"
+		var selected string
+		p.Eval(`JSON.parse(localStorage.getItem('osmia.selected'))`, &selected)
+		return selected == string(f.Origin)
 	})
 	packet := f.AwaitPacket(t)
 	originRepo, err := f.S.Repository(f.Project)
@@ -174,11 +177,13 @@ func TestBrowserProjectPaneProductionDesignStartAndCrossRepoGraph(t *testing.T) 
 	f.Wait(t, "both members have the shared goal", func() bool {
 		listed, err := f.C.Statuses(context.Background())
 		fixturekit.Must(t, err)
+		listed.Workstreams = slices.DeleteFunc(listed.Workstreams, func(w api.WorkstreamStatus) bool { return w.Kind == "design" })
 		return len(listed.Workstreams) == 2 && listed.Workstreams[0].Status != nil && listed.Workstreams[1].Status != nil &&
 			listed.Workstreams[0].Status.Goal == "Ship resumable uploads." && listed.Workstreams[1].Status.Goal == "Ship resumable uploads."
 	})
 	listed, err := f.C.Statuses(context.Background())
 	fixturekit.Must(t, err)
+	listed.Workstreams = slices.DeleteFunc(listed.Workstreams, func(w api.WorkstreamStatus) bool { return w.Kind == "design" })
 	if len(listed.Workstreams) != 2 {
 		t.Fatalf("expected two real members with no design host: %+v", listed.Workstreams)
 	}
@@ -191,7 +196,7 @@ func TestBrowserProjectPaneProductionDesignStartAndCrossRepoGraph(t *testing.T) 
 	}
 	p.Run(chromedp.Reload())
 	sidebarGroup := `#workstream-list [data-sidebar-workgroup="` + string(selected.Group) + `"]`
-	p.Await("both repo-labelled members in one sidebar workgroup", `document.querySelectorAll('#workstream-list > li').length === 1 && document.querySelectorAll(`+browsertest.Quote(sidebarGroup+` [data-select]`)+`).length === 2`)
+	p.Await("both repo-labelled members in one sidebar workgroup", `document.querySelectorAll('#workstream-list > li').length === 2 && document.querySelectorAll(`+browsertest.Quote(sidebarGroup+` [data-select]`)+`).length === 2`)
 	p.Await("the design host is absent from the sidebar", `document.querySelector('[data-select="`+string(f.Origin)+`"]') === null`)
 	for i, id := range []config.WorkstreamID{f.Stream1, f.Stream2} {
 		repoName := "dagger"
@@ -213,12 +218,12 @@ func TestBrowserProjectPaneProductionDesignStartAndCrossRepoGraph(t *testing.T) 
 		fixturekit.Must(t, f.C.Do(context.Background(), "GET", api.Prefix+"/workgroups/"+string(selected.Group)+"/feed", nil, &shared))
 		var found bool
 		for _, entry := range shared.Entries {
-			if entry.Kind == "response" && strings.Contains(entry.Text, "acknowledged offset") {
+			if entry.Kind == "response" && entry.Text == "Reported the shared goal." {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("workgroup feed lost the adopted design reply: %+v", shared.Entries)
+			t.Fatalf("workgroup feed lost its manager reply: %+v", shared.Entries)
 		}
 		p.OpenActivity()
 		p.Await("member activity excludes the shared conversation", `document.querySelector('#workstream-activity [data-kind="transition"]') !== null && !document.querySelector('#workstream-activity [data-kind="message"], #workstream-activity [data-kind="response"], #workstream-activity [data-kind="status"], #workstream-activity [data-kind="action"], #workstream-activity [data-kind="session"][data-role="manager"], #workstreams [data-kind="message"], #workstreams [data-kind="response"], #workstreams [data-kind="status"], #workstreams [data-kind="action"]')`)

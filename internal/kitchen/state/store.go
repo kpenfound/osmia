@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS conversations (
  body BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS conversations_order ON conversations(order_id, seq);
+CREATE TABLE IF NOT EXISTS submissions (
+ operation TEXT PRIMARY KEY,
+ input BLOB NOT NULL,
+ snapshot BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
  id TEXT PRIMARY KEY,
  order_id TEXT NOT NULL REFERENCES orders(id),
@@ -269,6 +274,11 @@ func (s *Store) CreateOrder(ctx context.Context, operation OperationID, kitchen 
 // Order reads the accepted snapshot without consulting design-session state.
 func (s *Store) Order(ctx context.Context, id OrderID) (Order, error) {
 	return readJSON[Order](s.db.QueryRowContext(ctx, "SELECT body FROM orders WHERE id = ?", id))
+}
+
+// OrderByOperation recovers acceptance before consulting mutable intake sources.
+func (s *Store) OrderByOperation(ctx context.Context, operation OperationID) (Order, error) {
+	return readJSON[Order](s.db.QueryRowContext(ctx, "SELECT body FROM orders WHERE operation = ?", operation))
 }
 
 // Kitchen reads the durable registration independently of worker registration.

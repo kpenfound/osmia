@@ -13,6 +13,7 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -64,7 +65,10 @@ func TestBrowserDesignReadinessAssumptionsAndStartWorkgroup(t *testing.T) {
 	const brief = "Decisions: keep the existing endpoint.\nIntent and tradeoffs: favor compatibility over flexibility.\nRejected options: a breaking replacement."
 	const readiness = "Readiness: Should the public endpoint stay compatible?\nRecommended answer: Yes.\n<details><summary>Assumptions</summary>Use existing naming conventions. Reply to override.</details>\n\n"
 	allowReply := make(chan struct{})
-	engine.Turns["*"] = func(ctx context.Context, _ agent.Request, _ *agent.Turn, tools *mcp.ClientSession) (*agent.Result, error) {
+	engine.Turns["*"] = func(ctx context.Context, req agent.Request, _ *agent.Turn, tools *mcp.ClientSession) (*agent.Result, error) {
+		if req.SystemPrompt != intake.DesignRolePrompt {
+			return &agent.Result{ClaudeID: "manager-session", ResultText: "The workgroup is open."}, nil
+		}
 		out, err := callTool(ctx, tools, draftBriefToolName, map[string]any{"content": brief})
 		if err != nil || !strings.Contains(out, `"recorded":true`) {
 			return nil, fmt.Errorf("draft: %s %v", out, err)
@@ -136,18 +140,21 @@ func TestBrowserDesignReadinessAssumptionsAndStartWorkgroup(t *testing.T) {
 	assertBrowserDesignSelection(t, p, c, stream, false)
 	awaitBrowserDesignBrief(t, p, c, stream)
 	p.Click("#design-start")
-	var started bool
-	p.Await("workgroup start", `document.getElementById('design-start-result').textContent.includes('Started a workgroup')`)
-	assertBrowserDesignSelection(t, p, c, stream, true)
-	p.AwaitText(`[data-view="workstream"]`, "Recommended answer: Yes.")
-	conversation, err := c.Conversation(context.Background(), config.WorkstreamID(stream))
+	target := intake.DesignWorkgroupStream(project, stream)
+	p.Await("the separate workgroup selected", fmt.Sprintf(`JSON.parse(localStorage.getItem('osmia.selected')) === %q`, target))
+	assertBrowserDesignSelection(t, p, c, target, true)
+	conversation, err := c.DesignConversation(context.Background(), stream)
 	must(t, err)
-	for _, entry := range conversation.Entries {
-		started = started || strings.Contains(entry.Text, "Recommended answer: Yes.")
+	if len(conversation.Entries) != 2 || !strings.Contains(conversation.Entries[1].Text, "Recommended answer: Yes.") {
+		t.Fatalf("original design conversation: %+v", conversation)
 	}
-	if !started {
-		t.Fatal("the design conversation did not continue on the workgroup thread")
-	}
+	p.Click(`[data-select="` + string(stream) + `"]`)
+	assertBrowserDesignSelection(t, p, c, stream, false)
+	p.AwaitText("#design-feed", "Recommended answer: Yes.")
+	p.TypeInto("#design-form [name=text]", "Keep discussing the design here.")
+	p.Click("#design-form [type=submit]")
+	p.AwaitText("#design-feed", "Keep discussing the design here.")
+
 }
 
 func awaitBrowserDesignBrief(t *testing.T, p *page, c *service.Client, stream config.WorkstreamID) {

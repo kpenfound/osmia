@@ -76,6 +76,7 @@ type ProductionDesign struct {
 	Project, Project2        *config.ProjectID
 	Trace                    *string
 	Origin, Stream1, Stream2 *config.WorkstreamID
+	DesignSession            *config.WorkstreamID
 	Before                   *trace.Thread
 	Design                   *trace.Thread
 	Handed                   *trace.Document
@@ -391,12 +392,12 @@ func (f *ProductionDesign) RecordBriefProjects(t *testing.T, projects ...config.
 	t.Helper()
 	repo, err := f.Repository(*f.Project)
 	fixturekit.Must(t, err)
-	brief, revision, err := intake.LatestDesignBrief(repo, *f.Origin)
+	brief, revision, err := intake.LatestDesignBrief(repo, *f.DesignSession)
 	fixturekit.Must(t, err)
 	brief.Projects = projects
 	data, err := json.Marshal(brief)
 	fixturekit.Must(t, err)
-	h := intake.OwnerHeader(intake.DesignDraftDocument, *f.Project, *f.Origin, intake.DraftBriefToolName, f.Clock.Now())
+	h := intake.OwnerHeader(intake.DesignDraftDocument, *f.Project, *f.DesignSession, intake.DraftBriefToolName, f.Clock.Now())
 	h.Schema, h.Revision = "osmia.trace.document", revision+1
 	fixturekit.Must(t, repo.RecordDocuments(context.Background(), []trace.Document{{Header: h, Path: intake.DesignDraftPath, Content: string(data)}}))
 }
@@ -408,7 +409,7 @@ func (f *ProductionDesign) StartOwner(t *testing.T) {
 		projects = projects[:1]
 	}
 	f.RecordBriefProjects(t, projects...)
-	_, err := f.Client().DesignStart(context.Background(), *f.Origin)
+	_, err := f.Client().DesignStart(context.Background(), *f.DesignSession)
 	fixturekit.Must(t, err)
 	repo, err := f.Repository(*f.Project)
 	fixturekit.Must(t, err)
@@ -470,7 +471,7 @@ func (f *ProductionDesign) CheckContinuation(t *testing.T) {
 		streams, err := repo.Workstreams()
 		fixturekit.Must(t, err)
 		features := slices.DeleteFunc(slices.Clone(streams), func(stream config.WorkstreamID) bool {
-			return stream == *f.Origin
+			return stream == *f.Origin || stream == *f.DesignSession
 		})
 		if !slices.Equal(features, []config.WorkstreamID{m}) {
 			t.Fatalf("repo has lost or duplicated its allocated member: %v", features)
@@ -546,13 +547,17 @@ func (f *ProductionDesign) CheckContinuation(t *testing.T) {
 		t.Fatal("source retains an authoritative queue")
 	}
 	if f.Design.Identity.Role == trace.Designer {
-		designed, err := repo.DesignerThread(*f.Origin)
+		designed, err := repo.DesignerThread(*f.DesignSession)
 		fixturekit.Must(t, err)
 		if !EqualJSONTest(f.Design.Identity, designed.Identity) || !EqualJSONTest(f.Design.Turns, designed.Turns) {
 			t.Fatal("design identity, requests, responses or recovery state changed at adoption")
 		}
 	}
-	historical, err := trace.Read[trace.TurnRequest](repo, *f.Origin)
+	historicalStream := *f.Origin
+	if f.Design.Identity.Role == trace.Designer {
+		historicalStream = *f.DesignSession
+	}
+	historical, err := trace.Read[trace.TurnRequest](repo, historicalStream)
 	fixturekit.Must(t, err)
 	if len(f.Design.Turns) > 0 && !slices.ContainsFunc(historical, func(req trace.TurnRequest) bool { return req.ID == f.Design.Turns[0].Request.ID }) {
 		t.Fatal("historical design request was lost")
@@ -823,10 +828,12 @@ func (f *ProductionDesign) Setup(t *testing.T, handIn bool) {
 	f.CheckRepos(t)
 	if handIn {
 		*f.Origin = intake.HandInWorkstream(*f.Project, "production-handin")
+		*f.DesignSession = *f.Origin
 	} else {
 		opened, err := f.Client().OpenDesign(ctx, *f.Project)
 		fixturekit.Must(t, err)
-		*f.Origin = opened.Design.Workstream
+		*f.DesignSession = opened.Design.Workstream
+		*f.Origin = intake.DesignWorkgroupStream(*f.Project, *f.DesignSession)
 	}
 	*f.Stream1 = intake.HandInWorkstream(*f.Project, "design-"+string(*f.Origin))
 	*f.Stream2 = intake.HandInWorkstream(*f.Project2, "design-"+string(*f.Origin))
@@ -866,18 +873,18 @@ func (f *ProductionDesign) Setup(t *testing.T, handIn bool) {
 	if handIn {
 		return
 	}
-	_, err = f.Client().DesignMessage(ctx, *f.Origin, "Build resumable uploads in both the server and client repos.")
+	_, err = f.Client().DesignMessage(ctx, *f.DesignSession, "Build resumable uploads in both the server and client repos.")
 	fixturekit.Must(t, err)
 	f.Wait(t, "design reply", func() bool {
-		conversation, err := f.Client().DesignConversation(ctx, *f.Origin)
+		conversation, err := f.Client().DesignConversation(ctx, *f.DesignSession)
 		fixturekit.Must(t, err)
 		return len(conversation.Entries) == 2 && conversation.Entries[1].State == api.TurnDone
 	})
 	repo, err := f.Repository(*f.Project)
 	fixturekit.Must(t, err)
-	*f.Before, err = repo.ManagerThread(*f.Origin)
+	*f.Before, err = repo.ManagerThread(*f.DesignSession)
 	fixturekit.Must(t, err)
-	*f.Design, err = repo.DesignerThread(*f.Origin)
+	*f.Design, err = repo.DesignerThread(*f.DesignSession)
 	fixturekit.Must(t, err)
 }
 

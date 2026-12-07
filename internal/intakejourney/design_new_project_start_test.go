@@ -158,7 +158,7 @@ func (f *newProjectStart) await(t *testing.T, what string, done func() bool) {
 
 func (f *newProjectStart) startState(t *testing.T, stream config.WorkstreamID) string {
 	t.Helper()
-	state, err := f.homeRepository(t).Workflow(stream, intake.DesignStartSubject)
+	state, err := f.homeRepository(t).Workflow(intake.DesignWorkgroupStream(f.home, stream), intake.DesignStartSubject)
 	fixturekit.Must(t, err)
 	return state.Value
 }
@@ -170,7 +170,7 @@ func (f *newProjectStart) awaitComplete(t *testing.T, stream config.WorkstreamID
 
 func (f *newProjectStart) intent(t *testing.T, stream config.WorkstreamID) intake.DesignStartIntent {
 	t.Helper()
-	intent, found, err := intake.DesignStartIntentOf(f.homeRepository(t), stream)
+	intent, found, err := intake.DesignStartIntentOf(f.homeRepository(t), intake.DesignWorkgroupStream(f.home, stream))
 	fixturekit.Must(t, err)
 	if !found {
 		t.Fatal("the start recorded no intent")
@@ -273,7 +273,7 @@ func (f *newProjectStart) assertGadgetCreated(t *testing.T, stream config.Workst
 func (f *newProjectStart) assertAllocatedOnce(t *testing.T, stream config.WorkstreamID, id config.ProjectID, members int) intake.DesignSelection {
 	t.Helper()
 	r := f.homeRepository(t)
-	selected, found, err := intake.DesignSelectionOf(r, stream)
+	selected, found, err := intake.DesignSelectionOf(r, intake.DesignWorkgroupStream(f.home, stream))
 	fixturekit.Must(t, err)
 	if !found || len(selected.Members) != members {
 		t.Fatalf("selection: %+v", selected)
@@ -343,7 +343,7 @@ func TestNewProjectStartCreatesTheProjectAndAllocatesIt(t *testing.T) {
 	}
 
 	r := f.homeRepository(t)
-	manager, host, _, release, err := f.s.ManagerRepository(ctx, r, stream)
+	manager, host, _, release, err := f.s.ManagerRepository(ctx, r, intake.DesignWorkgroupStream(f.home, stream))
 	fixturekit.Must(t, err)
 	defer release()
 	if _, shared := trace.WorkgroupProjectID(manager.Project()); !shared {
@@ -352,16 +352,16 @@ func TestNewProjectStartCreatesTheProjectAndAllocatesIt(t *testing.T) {
 	if _, err := manager.Thread(host, trace.Manager); err != nil {
 		t.Fatalf("the workgroup holds no manager thread: %v", err)
 	}
-	if _, err := r.Thread(stream, trace.Manager); !errors.Is(err, os.ErrNotExist) {
+	if _, err := r.Thread(intake.DesignWorkgroupStream(f.home, stream), trace.Manager); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the host project keeps the conversation: %v", err)
 	}
 	streams, err := r.Workstreams()
 	fixturekit.Must(t, err)
-	if !slices.Equal(streams, []config.WorkstreamID{stream}) {
+	if len(streams) != 2 || !slices.Contains(streams, stream) || !slices.Contains(streams, intake.DesignWorkgroupStream(f.home, stream)) {
 		t.Fatalf("host project workstreams: %v", streams)
 	}
-	if _, err := f.c.DesignMessage(ctx, stream, "Revise the brief"); err == nil {
-		t.Fatal("a started design accepted another brief turn")
+	if _, err := f.c.DesignMessage(ctx, stream, "Revise the brief"); err != nil {
+		t.Fatalf("original design is unavailable: %v", err)
 	}
 
 	memberRepo, err := f.s.Repository(id)
@@ -386,7 +386,7 @@ func TestNewProjectStartAllocatesBesideAnExistingProject(t *testing.T) {
 		t.Fatalf("members are not the existing project, then the new one: %+v", selected.Members)
 	}
 	r := f.homeRepository(t)
-	groupID, err := r.CrossRepoWorkgroupOf(stream)
+	groupID, err := r.CrossRepoWorkgroupOf(intake.DesignWorkgroupStream(f.home, stream))
 	fixturekit.Must(t, err)
 	if groupID != selected.Group {
 		t.Fatalf("the conversation is in %s, not %s", groupID, selected.Group)
@@ -487,7 +487,7 @@ func TestNewProjectStartCloneFailureReachesTheInboxAndRetries(t *testing.T) {
 	if !strings.Contains(entry.Question, "git credential") {
 		t.Fatalf("the entry does not name the host git credential: %s", entry.Question)
 	}
-	if entry.Workstream != stream || entry.Project != f.home || entry.Answer.Path != "/v1/projects/create" {
+	if entry.Workstream != intake.DesignWorkgroupStream(f.home, stream) || entry.Project != f.home || entry.Answer.Path != "/v1/projects/create" {
 		t.Fatalf("the entry is not the start's: %+v", entry)
 	}
 	if got := f.github.CreateCalls(); got != 1 {
@@ -637,7 +637,7 @@ func TestNewProjectStartRecoversAtEachHandoff(t *testing.T) {
 			if got := f.github.CreateCalls(); got != tc.creates {
 				t.Fatalf("%d create calls at %s, want %d", got, tc.step, tc.creates)
 			}
-			if _, found, err := intake.DesignSelectionOf(f.homeRepository(t), stream); err != nil || found {
+			if _, found, err := intake.DesignSelectionOf(f.homeRepository(t), intake.DesignWorkgroupStream(f.home, stream)); err != nil || found {
 				t.Fatalf("the selection was recorded before the project: %v %v", found, err)
 			}
 

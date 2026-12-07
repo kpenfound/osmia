@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -97,9 +98,12 @@ var Routes = []Route{
 	{Method: http.MethodPost, Path: api.Prefix + "/sessions/{workstream}/end", Summary: "End a session, releasing its worktree and stored model-session state", Response: api.SessionResponse{}},
 
 	{Method: http.MethodPost, Path: api.Prefix + "/sessions/{workstream}/destroy", Summary: "Permanently destroy an exploratory session and its local branch; refused while busy", Response: api.SessionDestroyResponse{}},
-	{Method: http.MethodPost, Path: api.Prefix + "/design/{workstream}/destroy", Summary: "Permanently destroy an open design session; refused while busy or already started", Response: api.SessionDestroyResponse{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/design/{workstream}/destroy", Summary: "Permanently destroy a design session; refused while busy; accepted kitchen orders and separate workgroups remain", Response: api.SessionDestroyResponse{}},
 
 	{Method: http.MethodPost, Path: api.Prefix + "/design", Summary: "Open a design session in a project", Request: api.DesignOpenRequest{}, Response: api.DesignResponse{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders", Summary: "Submit direct text and ordered registry projects with a durable retry identity; optionally create a kitchen-only repository", Request: api.KitchenOrderRequest{}, Response: api.KitchenOrderResponse{}},
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}", Summary: "Read a kitchen order and its independently retained conversation and observations", Response: state.OrderView{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/design/{workstream}/kitchen", Summary: "Pin a reviewed brief revision for a kitchen without its design transcript; retries recover the accepted submission", Request: api.DesignKitchenRequest{}, Response: api.KitchenOrderResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/design", Summary: "List design sessions, optionally filtered by project", Response: api.DesignsResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/design/{workstream}", Summary: "Show one design session", Response: api.DesignResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/design/{workstream}/conversation", Summary: "List a design session's conversation with its agent", Response: api.ConversationResponse{}},

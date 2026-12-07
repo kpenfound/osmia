@@ -146,7 +146,7 @@ func TestWorkgroupMembershipAcrossArchiveKindsAndRestart(t *testing.T) {
 				t.Fatalf("member %v has an independent manager: %v", member, err)
 			}
 		}
-		want := []membership{{f.Project, live}, {f.Project, retained}, {f.Project, cleaned}, {f.Project, f.Stream1}, {f.Project2, f.Stream2}}
+		want := []membership{{f.Project, f.DesignSession}, {f.Project, live}, {f.Project, retained}, {f.Project, cleaned}, {f.Project, f.Stream1}, {f.Project2, f.Stream2}}
 		if len(memberships) != len(want) {
 			t.Fatalf("unexpected memberships: %+v", memberships)
 		}

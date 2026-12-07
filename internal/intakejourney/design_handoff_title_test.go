@@ -42,6 +42,7 @@ type handoffTitleFixture struct {
 	other     config.ProjectID
 	engine    *fixturekit.DemoEngine
 	origin    config.WorkstreamID
+	session   config.WorkstreamID
 	window    string
 	interrupt atomic.Bool
 	passed    atomic.Int64
@@ -199,15 +200,16 @@ func TestDesignStartDeliversOneHandoffTitleTurnToTheThreadThatContinues(t *testi
 			projects := which.members(f.home, f.other)
 			opened, err := f.c.OpenDesign(ctx, f.home)
 			fixturekit.Must(t, err)
-			f.origin = opened.Design.Workstream
+			f.session = opened.Design.Workstream
+			f.origin = intake.DesignWorkgroupStream(f.home, f.session)
 			r, err := f.s.Repository(f.home)
 			fixturekit.Must(t, err)
-			revision := recordDesignProjects(t, r, f.origin, intakefixture.ProductionBrief, projects)
-			before, err := r.ManagerThread(f.origin)
+			revision := recordDesignProjects(t, r, f.session, intakefixture.ProductionBrief, projects)
+			before, err := r.ManagerThread(f.session)
 			fixturekit.Must(t, err)
 
 			f.interrupt.Store(true)
-			err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
+			err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.session)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
 			if err == nil {
 				t.Log("start returned before the interruption")
 			}
@@ -218,7 +220,7 @@ func TestDesignStartDeliversOneHandoffTitleTurnToTheThreadThatContinues(t *testi
 
 			r, err = f.s.Repository(f.home)
 			fixturekit.Must(t, err)
-			err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
+			err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.session)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
 			if err != nil && !intakefixture.Failed(err, api.Conflict) && !intakefixture.Failed(err, api.NotFound) {
 				t.Fatalf("retried start: %v", err)
 			}
@@ -232,7 +234,7 @@ func TestDesignStartDeliversOneHandoffTitleTurnToTheThreadThatContinues(t *testi
 				return recorded == 1 && acknowledged == 1 && len(turns) == 1 && !turns[0].CompletedAt.IsZero()
 			})
 			for i := range 2 {
-				err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.origin)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
+				err = f.c.Do(ctx, "POST", "/v1/design/"+string(f.session)+"/start", api.DesignStartRequest{BriefRevision: &revision}, nil)
 				if err != nil && !intakefixture.Failed(err, api.Conflict) && !intakefixture.Failed(err, api.NotFound) {
 					t.Fatalf("retried start %d: %v", i, err)
 				}
@@ -256,8 +258,8 @@ func TestDesignStartDeliversOneHandoffTitleTurnToTheThreadThatContinues(t *testi
 			if len(turns) != 1 || turns[0].Response == nil || turns[0].CompletedAt.IsZero() {
 				t.Fatalf("hand-off turns on the continuing thread: %+v", turns)
 			}
-			if thread.Identity.ThreadID != before.Identity.ThreadID || thread.Identity.ID != before.Identity.ID {
-				t.Fatalf("the hand-off turn is not on the design's manager thread: before %+v, after %+v", before.Identity, thread.Identity)
+			if thread.Identity.ThreadID != trace.Manager || thread.Identity.Workstream == before.Identity.Workstream {
+				t.Fatalf("the handoff must run on a separate workgroup manager thread: before %+v, after %+v", before.Identity, thread.Identity)
 			}
 
 			selected, found, err := intake.DesignSelectionOf(r, f.origin)

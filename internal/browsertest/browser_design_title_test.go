@@ -15,6 +15,7 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -148,17 +149,18 @@ func browserDesignTitles(t *testing.T, workgroup bool) {
 
 	awaitBrowserDesignBrief(t, p, c, id)
 	p.Click("#design-start")
+	started := intake.DesignWorkgroupStream(home, id)
 	if workgroup {
 		p.Await("the started workgroup view", `!document.querySelector('[data-view="workgroup"]').hidden`)
 	} else {
-		p.Await("workgroup start", `document.getElementById('design-start-result').textContent.includes('Started a workgroup')`)
-		assertBrowserDesignSelection(t, p, c, id, true)
+		p.Await("workgroup start", `!document.querySelector('[data-view="workstream"]').hidden`)
+		assertBrowserDesignSelection(t, p, c, started, true)
 	}
 
 	if workgroup {
 		var group config.WorkgroupID
 		awaitCondition(t, "the started work reporting a workgroup", func() bool {
-			w, err := c.Status(ctx, id)
+			w, err := c.Status(ctx, started)
 			must(t, err)
 			if w.Workgroup == nil || len(w.Workgroup.Members) < 2 {
 				return false
@@ -170,11 +172,11 @@ func browserDesignTitles(t *testing.T, workgroup bool) {
 		p.Click(`[data-select-workgroup="` + string(group) + `"]`)
 		p.Await("the workgroup view titled by the hand-off status", textOf("#workgroup-goal")+` === `+quote(designTitleHandoff))
 	} else {
-		p.Await("the started workstream titled by the hand-off status in the sidebar", textOf(`#workstream-list [data-select="`+string(id)+`"] [data-field=goal]`)+` === `+quote(designTitleHandoff))
+		p.Await("the started workstream titled by the hand-off status in the sidebar", textOf(`#workstream-list [data-select="`+string(started)+`"] [data-field=goal]`)+` === `+quote(designTitleHandoff))
 		p.Await("the started workstream's goal display", textOf(`#workstream-head [data-field=goal]`)+` === `+quote(designTitleHandoff))
 		p.Click("#project-home")
 		p.Await("the project pane", `!document.querySelector('[data-view="project-pane"]').hidden`)
-		p.Await("the project pane lists the started work by its goal", textOf(pane)+` === `+quote(designTitleHandoff))
+		p.Await("the project pane lists the started work by its goal", textOf(`#project-pane [data-pane-workstream="`+string(started)+`"] strong`)+` === `+quote(designTitleHandoff))
 	}
 	if got := handoffTurns.Load(); got != 1 {
 		t.Fatalf("%d hand-off turns reached the manager, want 1", got)

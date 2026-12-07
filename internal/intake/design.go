@@ -48,16 +48,8 @@ const (
 		"The decisions, intent and tradeoffs, and rejected options above are the brief. Where this transcript differs from them, the brief wins.\n\n"
 )
 
-// DesignSessionSubject is the workflow subject that marks a workstream as a
-// design session: openDesign sets it to designOpenValue in the same commit
-// that creates the workstream, and startDesignWorkgroup moves it to
-// designClosedValue in the same commit that hands its brief off. Using a
-// dedicated subject, rather than inferring "design session" from an empty
-// kind and an empty feature state, means isDesignWorkstream can never
-// misread an ordinary workstream that simply has not recorded a feature
-// state yet through some other path (for instance, a fixture, or a future
-// caller) as a design session: nothing but openDesign ever sets this
-// subject to designOpenValue.
+// DesignSessionSubject marks an open designer conversation independently of
+// workgroups or kitchen orders started from its brief.
 const DesignSessionSubject = "design-session"
 
 const DesignOpenValue = "open"
@@ -215,10 +207,7 @@ func ValidRepoName(name string) bool {
 	return true
 }
 
-// IsDesignWorkstream reports whether stream is a design session: a
-// workstream openDesign created and startDesignWorkgroup has not yet handed
-// off. Factory discovery classifies it under the trace-deletion guard so an
-// owner destroy cannot invalidate a later feature-workstream read.
+// IsDesignWorkstream reports whether stream is an open design conversation.
 func IsDesignWorkstream(repository *trace.Repository, stream config.WorkstreamID) (bool, error) {
 	state, err := repository.Workflow(stream, DesignSessionSubject)
 	if err != nil {
@@ -336,10 +325,8 @@ func (s *Controller) DesignList(rawProject string) (DesignsResponse, *APIError) 
 	return DesignsResponse{Designs: out}, nil
 }
 
-// DesignRead reports one design session, by workstream ID, across every
-// active project. A workstream that exists but is not a design session, or
-// was one and has since started a workgroup, is refused with not_found, the
-// same as an unknown one.
+// DesignRead reports one open design session across active projects.
+// Starting separate work leaves the original conversation available.
 func (s *Controller) DesignRead(raw string) (DesignView, *APIError) {
 	id, err := config.ParseWorkstreamID(raw)
 	if err != nil {
@@ -435,7 +422,7 @@ func DesignLock(repository *trace.Repository, stream config.WorkstreamID) *sync.
 // brief's state and the workstream kinds reach the agent in the current turn
 // context that DesignContext builds for every turn.
 const DesignRolePrompt = "## Your role\n" +
-	"You are the design agent. The owner is scoping work on one or more projects with you before any work starts, and your job is to turn that conversation into a brief the owner can start a workgroup from. " +
+	"You are the design agent. The owner is scoping work on one or more projects with you before any work starts, and your job is to turn that conversation into a self-contained brief the owner can give to a kitchen or start a workgroup from. " +
 	"Every turn opens with a turn context block that holds a catalog of every active project, the workstream kinds and the brief's current state. Brief projects have their charter and entity map inline; other projects have those documents in your view. " +
 	"Read any active project's committed source code through read_repo.\n\n" +
 	"## Your tools and limits\n" +
@@ -444,13 +431,13 @@ const DesignRolePrompt = "## Your role\n" +
 	"- You never start work. The owner starts the workgroup once satisfied, and nothing you say or record causes any work to begin. Starting is the owner's gate, and a brief the owner has not approved must not set work in motion.\n" +
 	"- An owner request to add or remove a project is confirmation of that list change. If you infer a project change, raise it as a readiness question with a recommendation and apply it only after the owner agrees. The project list decides which projects the workgroup may change, so the owner makes that call. " +
 	"Use draft_brief projects to record the confirmed ordered project list; omitting projects keeps the current list.\n" +
-	"- A brief may also describe a brand-new project through draft_brief new_project: its display name, repo name, visibility, description and first charter. Omitting new_project keeps the current one. The new project's repo is created at Start, initialised with only a README, so it has no code, no build and no checks yet: the new project's first unit must set up `dagger check`, and you plan the work that way. " +
+	"- A brief may also describe a brand-new project through draft_brief new_project: its display name, repo name, visibility, description and first charter. Omitting new_project keeps the current one. The new project's repo is created at Start, initialised with only a README, so it has no code, no build and no checks yet: the brief should describe a goal to establish runnable code and checks without prescribing factory roles or units. " +
 	"Visibility stays private unless the owner confirms public in this session, because a public repo is published the moment it is created; set public only after that confirmation. A new project may stand alone or sit alongside existing projects. You create nothing and hold no credential: the repo is created by the service when the owner presses Start, never by you.\n" +
 	"- Choose the workstream kind with draft_brief kind, from the kinds listed under Workstream kinds in the turn context, and name the kind you chose in your reply. Omitting kind keeps the current kind, and a brief that never sets one is handed in as feature. " +
 	"The kind is fixed once the owner presses Start and the architect never chooses it, because the kind decides how the whole workstream runs. Stay within the chosen kind's limits: draft_brief refuses a brief that breaks them, and Start checks them again.\n\n" +
 	"## Your part of the state machine\n" +
-	"A design session is open until the owner presses Start. Start hands the latest brief and this conversation's transcript to a new manager, who opens the workgroup from them; you are not resumed after that. Only your latest draft_brief call is handed in, and where the transcript differs from the brief, the brief wins. " +
-	"Until Start, the conversation continues with each owner message.\n\n" +
+	"The owner can start a workgroup, give the brief to a kitchen, or choose Both for eligible existing repositories. Each hand-in pins the reviewed brief and selected projects. A workgroup also gets this conversation's transcript for reference; a kitchen gets only the neutral brief and repository context. " +
+	"This design conversation stays open after hand-in. Later design messages and brief edits do not change accepted work; replies to an attempt must be sent explicitly to that attempt.\n\n" +
 	"## Readiness pass\n" +
 	"Run a readiness pass before handoff. Ask the owner only about choices that are expensive to undo (contracts, data " +
 	"models, migrations, public APIs), genuine forks with no clear signal in the code or the charter, or points that are in " +
@@ -969,13 +956,9 @@ func designHistoryContext(repository *trace.Repository, stream config.Workstream
 	return b.String(), nil
 }
 
-// StartDesignWorkgroup hands a design session's latest drafted brief to the
-// architect flow: it records the brief, with the conversation transcript
-// attached for reference, as the workstream's handed input, exactly as an
-// ordinary hand-in does. The workgroup's manager opens a new thread
-// from that brief and transcript and never resumes the design conversation. It is refused, recording
-// nothing, when the workstream is no longer a design session, a turn is
-// running, or the agent has not drafted a brief yet.
+// StartDesignWorkgroup pins a reviewed brief and reference transcript for a
+// separate workgroup, leaving the designer conversation open. Retrying a pinned
+// start returns its stable address and cannot rewrite its input or selection.
 func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, requests ...DesignStartRequest) (DesignStartResponse, *APIError) {
 	project, stream, repository, api := s.DesignTrace(raw)
 	if api != nil {
@@ -997,10 +980,18 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 	if err != nil {
 		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 	}
-	if UnfinishedSessionTurn(th) || UnfinishedSessionTurn(earlier) {
-		return DesignStartResponse{}, &APIError{Code: Conflict, Message: "a turn is running for this design session; try again once it finishes"}
+	origin := stream
+	stream = DesignWorkgroupStream(project, origin)
+	streams, err := repository.Workstreams()
+	if err != nil {
+		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 	}
-	intent, found, err := DesignStartIntentOf(repository, stream)
+	allocated := slices.Contains(streams, stream)
+	var intent DesignStartIntent
+	var found bool
+	if allocated {
+		intent, found, err = DesignStartIntentOf(repository, stream)
+	}
 	if err != nil {
 		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 	}
@@ -1008,8 +999,31 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 	if len(requests) > 0 {
 		revision = requests[0].BriefRevision
 	}
+	if found {
+		if revision != nil && *revision != intent.BriefRevision {
+			return DesignStartResponse{}, &APIError{Code: Conflict, Message: "a start is already pinned to another brief revision"}
+		}
+		feature, err := repository.Workflow(stream, trace.FeatureSubject)
+		if err != nil {
+			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+		}
+		if feature.Value != "" {
+			return DesignStartResponse{Project: project, Workstream: stream, State: HandedState, Handed: intent.Handed.Path, Source: intent.Handed.Source}, nil
+		}
+	}
+	targetLock := DesignLock(repository, stream)
+	if !targetLock.TryLock() {
+		return DesignStartResponse{}, &APIError{Code: Conflict, Message: "the workgroup start is being recovered; retry this start"}
+	}
+	defer targetLock.Unlock()
 	if !found {
-		docs, err := trace.DocumentsByID(repository, stream, HandedDocument)
+		if UnfinishedSessionTurn(th) || UnfinishedSessionTurn(earlier) {
+			return DesignStartResponse{}, &APIError{Code: Conflict, Message: "a turn is running for this design session; try again once it finishes"}
+		}
+		var docs []trace.Document
+		if allocated {
+			docs, err = trace.DocumentsByID(repository, stream, HandedDocument)
+		}
 		if err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
@@ -1024,7 +1038,7 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 				return DesignStartResponse{Project: project, Workstream: stream, State: HandedState, Handed: d.Path, Source: d.Source}, nil
 			}
 		}
-		brief, latest, err := LatestDesignBrief(repository, stream)
+		brief, latest, err := LatestDesignBrief(repository, origin)
 		if err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
@@ -1037,7 +1051,12 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 		if strings.TrimSpace(brief.Content) == "" {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: "cannot read the drafted brief"}
 		}
-		if selected, recorded, err := DesignSelectionOf(repository, stream); err != nil {
+		var selected DesignSelection
+		var recorded bool
+		if allocated {
+			selected, recorded, err = DesignSelectionOf(repository, stream)
+		}
+		if err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		} else if recorded {
 			brief.Projects = make([]config.ProjectID, 0, len(selected.Members))
@@ -1067,13 +1086,13 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 				return DesignStartResponse{}, &APIError{Code: Internal, Message: "cannot reserve a project identity under the root; check its permissions"}
 			}
 		}
-		transcript, err := DesignTranscript(repository, stream)
+		transcript, err := DesignTranscript(repository, origin)
 		if err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
 		now := s.Now()
 		handed := trace.Document{Header: OwnerHeader(HandedDocument, project, stream, DesignStartTransition, now), Path: DesignBriefPath,
-			Content: strings.TrimRight(brief.Content, "\n") + "\n" + DesignTranscriptHeading + transcript, Source: "design:" + string(stream)}
+			Content: strings.TrimRight(brief.Content, "\n") + "\n" + DesignTranscriptHeading + transcript, Source: "design:" + string(origin)}
 		handed.Schema = "osmia.trace.document"
 		intent = DesignStartIntent{BriefRevision: latest, Kind: kind, Projects: brief.Projects, Handed: handed}
 		if brief.NewProject != nil {
@@ -1086,17 +1105,33 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 		}
 		h := OwnerHeader(DesignStartIntentDocument, project, stream, DesignStartTransition, now)
 		h.Schema = "osmia.trace.document"
+		streams, err := repository.Workstreams()
+		if err != nil {
+			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+		}
+		if !slices.Contains(streams, stream) {
+			backend, err := s.NewWorkspaces(ctx, s.About(repository))
+			if err != nil {
+				return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+			}
+			if err := repository.CreateWorkstreamOn(ctx, stream, backend.Backend, now, OwnerActor); err != nil {
+				return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+			}
+		}
 		if err := repository.RecordDocuments(ctx, []trace.Document{{Header: h, Path: "tools/design-start.json", Content: string(data)}}); err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
 		if err := s.Step("design-start-intent-recorded"); err != nil {
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
-	} else if revision != nil && *revision != intent.BriefRevision {
-		return DesignStartResponse{}, &APIError{Code: Conflict, Message: "a start is already pinned to another brief revision"}
 	}
 	if err := s.PreparePinnedDesignStart(ctx, repository, stream, intent); err != nil {
 		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+	}
+	if intent.NewProject == nil && len(intent.Projects) == 1 && intent.Projects[0] == project {
+		if _, err := trace.EnsureWorkgroups(ctx, repository, []config.WorkstreamID{stream}, intent.Handed.At, OwnerActor, DesignStartTransition); err != nil {
+			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
+		}
 	}
 	if err := repository.BeginFreshManager(ctx, stream); err != nil {
 		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}

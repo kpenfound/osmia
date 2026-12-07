@@ -127,6 +127,7 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 					fixturekit.Must(t, err)
 					return found
 				})
+				prepareResolutionConversation(t, f)
 				repo, err := f.S.Repository(f.Project)
 				fixturekit.Must(t, err)
 				cfg := f.S.Current().For(f.Project)
@@ -315,7 +316,7 @@ func TestProjectPaneArchivedPublicationObservationAcrossRestart(t *testing.T) {
 					fixturekit.Must(t, authority.Close())
 					origin, err := f.S.Repository(f.Project)
 					fixturekit.Must(t, err)
-					design, err := origin.DesignerThread(f.Origin)
+					design, err := origin.DesignerThread(f.DesignSession)
 					fixturekit.Must(t, err)
 					designed := map[string]bool{}
 					for _, q := range design.Turns {

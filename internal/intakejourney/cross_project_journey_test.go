@@ -183,7 +183,8 @@ func TestCrossProjectDesignJourney(t *testing.T) {
 	ctx := context.Background()
 	opened, err := j.C.OpenDesign(ctx, j.Project)
 	fixturekit.Must(t, err)
-	j.Origin = opened.Design.Workstream
+	j.DesignSession = opened.Design.Workstream
+	j.Origin = intake.DesignWorkgroupStream(j.Project, j.DesignSession)
 	j.Stream1 = intake.HandInWorkstream(j.Project, "design-"+string(j.Origin))
 	j.Stream2 = intake.HandInWorkstream(j.Project2, "design-"+string(j.Origin))
 	j.Engine.Mu.Lock()
@@ -208,12 +209,12 @@ func TestCrossProjectDesignJourney(t *testing.T) {
 	j.Engine.Mu.Unlock()
 	var displayed api.DesignResponse
 	for i, message := range []string{"Draft the server upload design.", "Add Client to the brief as well."} {
-		_, err = j.C.DesignMessage(ctx, j.Origin, message)
+		_, err = j.C.DesignMessage(ctx, j.DesignSession, message)
 		fixturekit.Must(t, err)
-		awaitDesignConversation(t, j.C, j.Origin, func(c api.ConversationResponse) bool {
+		awaitDesignConversation(t, j.C, j.DesignSession, func(c api.ConversationResponse) bool {
 			return len(c.Entries) == (i+1)*2 && c.Entries[len(c.Entries)-1].State == api.TurnDone
 		})
-		view, err := j.C.Design(ctx, j.Origin)
+		view, err := j.C.Design(ctx, j.DesignSession)
 		fixturekit.Must(t, err)
 		if view.Design.BriefRevision != i+1 || view.Design.Brief != strings.TrimSpace(intakefixture.ProductionBrief) || !slices.Equal(view.Design.Projects, []config.ProjectID{j.Project, j.Project2}[:i+1]) {
 			t.Fatalf("displayed brief: %+v", view.Design)
@@ -222,13 +223,13 @@ func TestCrossProjectDesignJourney(t *testing.T) {
 			displayed = view
 		}
 	}
-	err = j.C.Do(ctx, "POST", "/v1/design/"+string(j.Origin)+"/start", api.DesignStartRequest{BriefRevision: &displayed.Design.BriefRevision}, nil)
+	err = j.C.Do(ctx, "POST", "/v1/design/"+string(j.DesignSession)+"/start", api.DesignStartRequest{BriefRevision: &displayed.Design.BriefRevision}, nil)
 	if !intakefixture.Failed(err, api.Conflict) {
 		t.Fatalf("start with earlier displayed revision: %v", err)
 	}
 	r, err := j.S.Repository(j.Project)
 	fixturekit.Must(t, err)
-	docs, err := trace.Read[trace.Document](r, j.Origin)
+	docs, err := trace.Read[trace.Document](r, j.DesignSession)
 	fixturekit.Must(t, err)
 	for _, d := range docs {
 		if d.ID == intake.HandedDocument || d.ID == intake.DesignSelectionDocument || d.ID == intake.DesignStartIntentDocument {
@@ -244,13 +245,13 @@ func TestCrossProjectDesignJourney(t *testing.T) {
 			t.Fatal("stale start allocated a member")
 		}
 	}
-	displayed, err = j.C.Design(ctx, j.Origin)
+	displayed, err = j.C.Design(ctx, j.DesignSession)
 	fixturekit.Must(t, err)
-	j.Before, err = r.ManagerThread(j.Origin)
+	j.Before, err = r.ManagerThread(j.DesignSession)
 	fixturekit.Must(t, err)
-	j.Design, err = r.DesignerThread(j.Origin)
+	j.Design, err = r.DesignerThread(j.DesignSession)
 	fixturekit.Must(t, err)
-	fixturekit.Must(t, j.C.Do(ctx, "POST", "/v1/design/"+string(j.Origin)+"/start", api.DesignStartRequest{BriefRevision: &displayed.Design.BriefRevision}, nil))
+	fixturekit.Must(t, j.C.Do(ctx, "POST", "/v1/design/"+string(j.DesignSession)+"/start", api.DesignStartRequest{BriefRevision: &displayed.Design.BriefRevision}, nil))
 	j.Handed, err = trace.Get[trace.Document](r, j.Origin, intake.HandedDocument, 1)
 	fixturekit.Must(t, err)
 	before := j.checkWorkgroup(t, p)

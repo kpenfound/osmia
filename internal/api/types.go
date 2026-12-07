@@ -326,7 +326,7 @@ type NewProject struct {
 
 // DesignView is a design session and its latest brief, revision and ordered
 // projects. BriefRevision is zero until a brief is recorded. The session stays
-// outside feature work until the owner starts a workgroup from the brief.
+// an open conversation independently of work started from its brief.
 type DesignView struct {
 	Workstream    config.WorkstreamID `json:"workstream"`
 	Project       config.ProjectID    `json:"project"`
