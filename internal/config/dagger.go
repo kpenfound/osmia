@@ -6,7 +6,7 @@ import (
 	"github.com/kpenfound/agentcore/agent"
 )
 
-// ManagedDaggerEngineName is the container shared by service checks and masons.
+// ManagedDaggerEngineName is the container shared by the service's Dagger workloads.
 const ManagedDaggerEngineName = "osmia-dagger-engine"
 
 type DaggerEngineMode string

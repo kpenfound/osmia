@@ -36,7 +36,7 @@ func unsupported(capability, reason string) error { return &UnsupportedError{cap
 type ExecutionSettings struct {
 	Mode, Image     string
 	Domains, Mounts []string
-	BrokeredReview  bool
+	DaggerAgent     *DaggerAgentSettings
 	// CPUs and Memory size an sbx turn's sandbox: a CPU count and a limit
 	// such as 4g, passed to the sandbox's creation. Zero and empty leave the
 	// size to sbx.
@@ -87,7 +87,7 @@ func DaggerCloudEnvironment(settings ExecutionSettings, getenv func(string) stri
 
 func turnSkills(settings ExecutionSettings, backend string) []string {
 	switch backend {
-	case "", agent.AgentClaude, agent.AgentCodex:
+	case "", agent.AgentClaude, agent.AgentCodex, agent.AgentDagger:
 		return settings.Skills
 	}
 	return nil
@@ -229,10 +229,10 @@ func translateTurn(t PreparedTurn) (agent.Request, error) {
 	var req agent.Request
 	p := t.Profile
 	if p.Backend == agent.AgentDagger {
-		if t.Scope.Role != "reviewer" || !t.Execution.BrokeredReview || t.Resume != nil || len(t.MCP) != 1 {
-			return req, unsupported("backend", "Dagger requires a brokered reviewer turn with one MCP endpoint and no resume")
+		if t.Scope.Role == "session" || t.Execution.DaggerAgent == nil || t.Resume != nil || len(t.MCP) != 1 {
+			return req, unsupported("backend", "Dagger requires a factory turn with one MCP endpoint and no resume")
 		}
-	} else if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode}, p.Backend) || t.Execution.BrokeredReview {
+	} else if !slices.Contains([]string{agent.AgentClaude, agent.AgentCodex, agent.AgentOpenCode}, p.Backend) || t.Execution.DaggerAgent != nil {
 		return req, unsupported("backend", p.Backend)
 	}
 	if p.CostLimitUSD < 0 || math.IsNaN(p.CostLimitUSD) || math.IsInf(p.CostLimitUSD, 0) {

@@ -739,57 +739,54 @@ An omitted `image` lets each fallback profile select its agent's default templat
 A custom template must support every agent in that role's fallback chain.
 Reload applies role settings to subsequent turns; an active turn keeps its grants.
 
-### Brokered Dagger reviewer
+### Dagger profiles
 
-To try a Dagger reviewer without changing any other role, add a reviewer-only
-profile:
+Use `agent = "dagger"` for any factory role. Dagger owns the provider login
+and reasoning effort. This example assigns a profile to the reviewer; the
+same profile can be assigned to other roles:
 
 ```toml
-[profiles.dagger_review]
+[profiles.dagger_agent]
 agent = "dagger"
 model = "openai-codex/gpt-6.2-sol"
 
 [roles.reviewer]
-profile = "dagger_review"
+profile = "dagger_agent"
 sandbox = "none"
 ```
 
-Leave out role skills, profile effort and fallback, and `budget.per_session`.
-Dagger manages provider settings. Osmia replays its stored history instead of
-resuming Dagger sessions. The review runs on the service's own machine and
-takes a local slot.
+Leave out profile effort, fallback, and `budget.per_session`. These turns take
+a local slot and replay Osmia's stored history instead of resuming a Dagger
+session. Exploratory sessions require a profile with a direct worktree and
+cannot use this mode.
 
-Run stock Dagger v1.0.0-beta.31 with a dedicated engine container and
-configure OpenAI with `dagger agent` and `/setup` as the service user. Set
-these variables in the service's environment:
+Dagger agents use the same managed engine or explicit engine address as the
+factory's checks, from `[dagger]`. Configure OpenAI with `dagger agent` and
+`/setup` as the service user. Set `OSMIA_DAGGER_MCP_IP` to a private IP on the
+service host that the configured engine can reach. Osmia listens there on a
+fresh port for each turn and authenticates the turn's calls with its MCP
+bearer token.
 
-| Variable | Value |
-| --- | --- |
-| `OSMIA_DAGGER_REVIEW_ENGINE` | The dedicated local container, for example `container+podman://osmia-review-engine`. |
-| `OSMIA_DAGGER_REVIEW_CONFIG` | Absolute path to the Dagger CLI config for the reviewer. |
-| `OSMIA_DAGGER_REVIEW_WORKSPACE` | Absolute path to an operator-owned empty directory. |
-| `OSMIA_DAGGER_REVIEW_MCP_IP` | Private IP assigned to the service and reachable from that engine on its dedicated network. Osmia listens there on a fresh port for each review. |
-
-In the Dagger CLI config, allow only the empty directory and the LLM
-credential provider:
+In the service user's Dagger CLI config, allow reads of the empty
+`dagger-agent-workspace` directory under the Osmia root and allow the LLM
+credential provider. Use the absolute path for your Osmia root:
 
 ```toml
 [host_policy]
 version = 1
 
 [host_policy.files]
-read = ["/absolute/path/to/empty-review-workspace"]
+read = ["/absolute/path/to/osmia/dagger-agent-workspace"]
 
 [host_policy.secrets]
 providers = ["llmconfig"]
 ```
 
-The dedicated engine must not mount the checkout or reach unrelated factory
-services, host credentials, or the container runtime socket. Configure the
-network outside Osmia: the engine needs the MCP broker and the configured
-model endpoint. Preload the pinned bridge image or allow its registry. Dagger's
-built-ins remain available inside the engine. Only
-Osmia's scoped tools reach the review view or record a verdict.
+Dagger's built-ins operate in the agent's client session, not the service view.
+Roles read files and role skills through `file_read`. A mason edits its view
+through `file_write` and reports through `done`; Osmia captures those edits
+and runs the candidate checks. This mode does not supply a shell on the
+service's view or a native web grant.
 
 ### Sandbox size
 

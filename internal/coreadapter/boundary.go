@@ -174,8 +174,8 @@ func (e CoreExecutor) Check(ctx context.Context, iso Isolation, settings Executi
 	if err := turnEnvironment(iso.Environment, settings); err != nil {
 		return err
 	}
-	if settings.BrokeredReview {
-		if err := e.checkDaggerReview(iso, settings); err != nil {
+	if settings.DaggerAgent != nil {
+		if err := e.checkDaggerAgent(settings); err != nil {
 			return err
 		}
 	}
@@ -302,8 +302,8 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	if req.SessionDir == "" {
 		return nil, unsupported("execution request", "session directory is required")
 	}
-	if settings.BrokeredReview {
-		result, err := e.runDaggerReview(ctx, req)
+	if settings.DaggerAgent != nil {
+		result, err := e.runDaggerAgent(ctx, req, *settings.DaggerAgent)
 		return result, refusal(err)
 	}
 	var skillDirs []string
@@ -545,7 +545,7 @@ func checkPolicy(p agent.Policy, iso Isolation, settings ExecutionSettings, gran
 // this capability selects owned-log replay.
 func (e CoreExecutor) CheckResume(ctx context.Context, previous, next Profile, session BackendSession) error {
 	if previous.Backend == agent.AgentDagger || next.Backend == agent.AgentDagger {
-		return unsupported("resume", "brokered Dagger reviews replay service-owned history")
+		return unsupported("resume", "Dagger turns replay service-owned history")
 	}
 	checker, ok := e.Runner.(ResumeChecker)
 	if !ok {

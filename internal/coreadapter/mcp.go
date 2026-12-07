@@ -44,15 +44,12 @@ func (h *MCPHost) Host(ctx context.Context, req HostRequest) (HostedMCP, error) 
 	if req.Execution.Mode == agent.SandboxSbx {
 		transport = h.Sbx
 	}
-	if req.Execution.BrokeredReview {
-		if req.Scope.Role != "reviewer" {
-			return HostedMCP{}, unsupported("Dagger reviewer", "only reviewers may use the dedicated broker")
-		}
-		broker, err := daggerReviewTransport()
+	if req.Execution.DaggerAgent != nil {
+		mcpTransport, err := daggerAgentTransport()
 		if err != nil {
 			return HostedMCP{}, err
 		}
-		transport = broker
+		transport = mcpTransport
 	}
 	if transport == nil {
 		return HostedMCP{}, unsupported("MCP transport", "no transport supplied")
