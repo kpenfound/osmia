@@ -21,6 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -139,12 +140,18 @@ func (s *Server) Run(ctx context.Context) error {
 		defer close(sending)
 		(&outbox.Sender{Store: s.Store, Hearsay: s.Config.Hearsay, Notify: s.Config.Notify, Log: s.log, Now: s.now, HTTP: s.http, Every: s.Scheduler.Tick, Backoff: s.Scheduler.Tick}).Run(ctx)
 	}()
+	exporting := make(chan struct{})
+	go func() {
+		defer close(exporting)
+		(&telemetry.Exporter{Store: s.Store, Endpoint: s.Config.Telemetry.Endpoint, HTTP: s.http, Log: s.log, Every: s.Scheduler.Tick}).Run(ctx)
+	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()
 	err := s.Scheduler.Run(ctx)
 	<-done
 	<-deciding
 	<-sending
+	<-exporting
 	return err
 }
 

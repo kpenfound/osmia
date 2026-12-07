@@ -293,3 +293,25 @@ func (r *Reader) Setting(key string) (string, error) {
 	}
 	return value, err
 }
+
+// HistoryAfter reads up to limit history rows of every scope after the row
+// numbered after, oldest first.
+func (r *Reader) HistoryAfter(after int64, limit int) ([]Event, error) {
+	rows, err := r.q.QueryContext(r.ctx, `SELECT seq, at, project, workgroup, workstream, subject, kind, actor, summary, body, blob FROM history WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var at int64
+		var body string
+		if err := rows.Scan(&e.Seq, &at, &e.Project, &e.Workgroup, &e.Workstream, &e.Subject, &e.Kind, &e.Actor, &e.Summary, &body, &e.Blob); err != nil {
+			return nil, err
+		}
+		e.At, e.Body = unstamp(at), json.RawMessage(body)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

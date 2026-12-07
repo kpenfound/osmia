@@ -212,6 +212,7 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 	}
 	down.Store(true)
 	f := newFactory(t, func(c *config.Config) {
+		c.Telemetry.Endpoint = outside.URL + "/otel"
 		c.Notify.Webhook = outside.URL + "/notify"
 		c.Hearsay = config.Hearsay{URL: outside.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner"}
 	})
@@ -222,6 +223,16 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 	f.answer(ratify, "ratify", "")
 	f.answer(f.card("deliver"), "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	f.eventually("turn spans exported to the collector", func(server.Board) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, post := range posts["/otel/v1/traces"] {
+			if data, _ := json.Marshal(post); strings.Contains(string(data), `"name":"osmia.turn"`) && strings.Contains(string(data), "implement turn ended: done") {
+				return true
+			}
+		}
+		return false
+	})
 	f.host.merge(1)
 	f.eventually("the workstream deleted", func(b server.Board) bool { _, ok := subject(b, "workstream", ""); return !ok })
 	if seen("/hooks/osmia-owner", "kind", "decision") {

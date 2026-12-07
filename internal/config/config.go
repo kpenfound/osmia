@@ -37,18 +37,19 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config is the loaded configuration file.
 type Config struct {
-	Listen   Listen             `toml:"listen" json:"listen"`
-	Capacity Capacity           `toml:"capacity" json:"capacity"`
-	Budget   Budget             `toml:"budget" json:"budget"`
-	Shed     Shed               `toml:"shed" json:"shed"`
-	Poll     Poll               `toml:"poll" json:"poll"`
-	Profiles map[string]Profile `toml:"profiles" json:"profiles"`
-	Roles    map[string]Role    `toml:"roles" json:"roles"`
-	Turns    map[string]Turn    `toml:"turns" json:"turns,omitempty"`
-	Dagger   Dagger             `toml:"dagger" json:"dagger"`
-	Jev      Jev                `toml:"jev" json:"jev"`
-	Hearsay  Hearsay            `toml:"hearsay" json:"hearsay"`
-	Notify   Notify             `toml:"notify" json:"notify"`
+	Listen    Listen             `toml:"listen" json:"listen"`
+	Capacity  Capacity           `toml:"capacity" json:"capacity"`
+	Budget    Budget             `toml:"budget" json:"budget"`
+	Shed      Shed               `toml:"shed" json:"shed"`
+	Poll      Poll               `toml:"poll" json:"poll"`
+	Profiles  map[string]Profile `toml:"profiles" json:"profiles"`
+	Roles     map[string]Role    `toml:"roles" json:"roles"`
+	Turns     map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Dagger    Dagger             `toml:"dagger" json:"dagger"`
+	Jev       Jev                `toml:"jev" json:"jev"`
+	Hearsay   Hearsay            `toml:"hearsay" json:"hearsay"`
+	Notify    Notify             `toml:"notify" json:"notify"`
+	Telemetry Telemetry          `toml:"telemetry" json:"telemetry"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -149,6 +150,12 @@ type Hearsay struct {
 	TokenEnv    string `toml:"token_env" json:"token_env,omitempty"`
 	WorkSource  string `toml:"work_source" json:"work_source,omitempty"`
 	OwnerSource string `toml:"owner_source" json:"owner_source,omitempty"`
+}
+
+// Telemetry configures the export of history as OpenTelemetry spans. Endpoint
+// is an OTLP/HTTP collector's base URL; empty exports nothing.
+type Telemetry struct {
+	Endpoint string `toml:"endpoint" json:"endpoint,omitempty"`
 }
 
 // Notify configures the webhook each new owner decision is posted to.

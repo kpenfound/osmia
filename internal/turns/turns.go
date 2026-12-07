@@ -222,7 +222,7 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 			return err
 		}
 		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "turn", Actor: current.Role,
-			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response}); err != nil {
+			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response, Body: started(current.Started)}); err != nil {
 			return err
 		}
 		if r.Ended == nil {
@@ -333,4 +333,9 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 	}
 	return result, response, nil
+}
+
+func started(at time.Time) json.RawMessage {
+	data, _ := json.Marshal(map[string]time.Time{"started": at})
+	return data
 }
