@@ -1,0 +1,263 @@
+// Package config reads the service's configuration file. The file holds what
+// the owner sets once: where the service listens, how much runs at once, the
+// budgets of the stuck policy and how each role runs. Projects are registered
+// through the API and stored with the factory's state.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Duration is a Go duration written as a string, such as "45m".
+type Duration time.Duration
+
+// UnmarshalText parses a Go duration.
+func (d *Duration) UnmarshalText(text []byte) error {
+	parsed, err := time.ParseDuration(string(text))
+	if err != nil {
+		return err
+	}
+	if parsed < 0 {
+		return fmt.Errorf("duration %s is negative", text)
+	}
+	*d = Duration(parsed)
+	return nil
+}
+
+// MarshalText writes the duration the way it is read.
+func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
+
+// D returns the duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// Config is the loaded configuration file.
+type Config struct {
+	Listen   Listen             `toml:"listen" json:"listen"`
+	Capacity Capacity           `toml:"capacity" json:"capacity"`
+	Budget   Budget             `toml:"budget" json:"budget"`
+	Shed     Shed               `toml:"shed" json:"shed"`
+	Poll     Poll               `toml:"poll" json:"poll"`
+	Profiles map[string]Profile `toml:"profiles" json:"profiles"`
+	Roles    map[string]Role    `toml:"roles" json:"roles"`
+	Turns    map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Jev      Jev                `toml:"jev" json:"jev"`
+	Hearsay  Hearsay            `toml:"hearsay" json:"hearsay"`
+	Notify   Notify             `toml:"notify" json:"notify"`
+}
+
+// Listen is where the service serves its API. Socket is a Unix socket path
+// relative to the root. Web is an optional loopback host:port and Tailnet an
+// optional tailnet hostname.
+type Listen struct {
+	Socket  string `toml:"socket" json:"socket"`
+	Web     string `toml:"web" json:"web,omitempty"`
+	Tailnet string `toml:"tailnet" json:"tailnet,omitempty"`
+}
+
+// Capacity bounds what runs at once across every project. Turns is the
+// number of agent sessions, Checks the number of check runs and
+// PerWorkstream the number of sessions one workstream may hold.
+type Capacity struct {
+	Turns         int `toml:"turns" json:"turns"`
+	Checks        int `toml:"checks" json:"checks"`
+	PerWorkstream int `toml:"per_workstream" json:"per_workstream"`
+}
+
+// Budget holds the limits of the stuck policy. Retries is how many times a
+// failed turn or operation runs again, SendBacks how many times a unit
+// returns to its mason, StallAfter how long a decision waits on the manager
+// before it moves to the owner, and PerWorkstreamUSD the cost a workstream
+// may reach; zero is no cost limit.
+type Budget struct {
+	Retries          int      `toml:"retries" json:"retries"`
+	SendBacks        int      `toml:"send_backs" json:"send_backs"`
+	StallAfter       Duration `toml:"stall_after" json:"stall_after"`
+	PerWorkstreamUSD float64  `toml:"per_workstream_usd" json:"per_workstream_usd,omitempty"`
+}
+
+// Shed configures debate: the number of committee members and the cap on
+// rounds.
+type Shed struct {
+	Committee int `toml:"committee" json:"committee"`
+	MaxRounds int `toml:"max_rounds" json:"max_rounds"`
+}
+
+// Poll holds how often the service looks at what it cannot be told about: a
+// pull request's state and checks, and the upstream base branch.
+type Poll struct {
+	PullRequest Duration `toml:"pull_request" json:"pull_request"`
+	Upstream    Duration `toml:"upstream" json:"upstream"`
+	// ChecksGrace is how long after a push the service waits for a first
+	// check status before it asks what to do.
+	ChecksGrace Duration `toml:"checks_grace" json:"checks_grace"`
+}
+
+// Profile is a named way to run an agent: the backend program, its model and
+// effort, and the profile to fall back to.
+type Profile struct {
+	Agent    string   `toml:"agent" json:"agent"`
+	Model    string   `toml:"model" json:"model,omitempty"`
+	Effort   string   `toml:"effort" json:"effort,omitempty"`
+	Fallback string   `toml:"fallback" json:"fallback,omitempty"`
+	Timeout  Duration `toml:"timeout" json:"timeout,omitempty"`
+}
+
+// Role binds a role to a profile, sizes its sandbox and names the skills
+// every turn type of the role loads.
+type Role struct {
+	Profile string   `toml:"profile" json:"profile"`
+	CPUs    int      `toml:"cpus" json:"cpus,omitempty"`
+	Memory  string   `toml:"memory" json:"memory,omitempty"`
+	Skills  []string `toml:"skills" json:"skills,omitempty"`
+}
+
+// Turn configures one turn type: the skills it loads beside its role's.
+type Turn struct {
+	Skills []string `toml:"skills" json:"skills,omitempty"`
+}
+
+// Jev configures the decision maker. An empty APIKeyEnv, or an unset
+// variable, sends every decision to the manager or the owner.
+type Jev struct {
+	URL            string  `toml:"url" json:"url,omitempty"`
+	Model          string  `toml:"model" json:"model,omitempty"`
+	APIKeyEnv      string  `toml:"api_key_env" json:"api_key_env,omitempty"`
+	Threshold      float64 `toml:"threshold" json:"threshold"`
+	OwnerThreshold float64 `toml:"owner_threshold" json:"owner_threshold"`
+}
+
+// Hearsay configures the optional decision memory. An empty URL turns it off.
+type Hearsay struct {
+	URL      string `toml:"url" json:"url,omitempty"`
+	TokenEnv string `toml:"token_env" json:"token_env,omitempty"`
+}
+
+// Notify configures the webhook each new owner decision is posted to.
+type Notify struct {
+	Webhook string `toml:"webhook" json:"webhook,omitempty"`
+}
+
+// Roles lists the roles a configuration may bind.
+var Roles = []string{"designer", "manager", "architect", "committee", "mason", "reviewer", "foreman"}
+
+// Agents lists the backends a profile may name.
+var Agents = []string{"claude", "codex", "dagger"}
+
+// Default returns the configuration of a file that sets nothing.
+func Default() *Config {
+	c := &Config{
+		Listen:   Listen{Socket: "osmia.sock"},
+		Capacity: Capacity{Turns: 4, Checks: 2, PerWorkstream: 3},
+		Budget:   Budget{Retries: 3, SendBacks: 3, StallAfter: Duration(45 * time.Minute)},
+		Shed:     Shed{Committee: 2, MaxRounds: 2},
+		Poll:     Poll{PullRequest: Duration(10 * time.Minute), Upstream: Duration(6 * time.Hour), ChecksGrace: Duration(2 * time.Minute)},
+		Profiles: map[string]Profile{"default": {Agent: "claude"}},
+		Roles:    map[string]Role{},
+		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9},
+	}
+	for _, role := range Roles {
+		c.Roles[role] = Role{Profile: "default"}
+	}
+	return c
+}
+
+// Error is a configuration file that cannot be used: the field at fault and
+// why. Its text never holds a value read from the file.
+type Error struct {
+	Path, Field, Problem string
+}
+
+func (e *Error) Error() string {
+	if e.Field == "" {
+		return fmt.Sprintf("%s: %s", e.Path, e.Problem)
+	}
+	return fmt.Sprintf("%s: %s %s", e.Path, e.Field, e.Problem)
+}
+
+// File is the name of the configuration file inside the root.
+const File = "config.toml"
+
+// Load reads the configuration file of root. A root without one gets the
+// defaults. A key the file sets that this build does not read is an error.
+func Load(root string) (*Config, error) {
+	path := filepath.Join(root, File)
+	c := Default()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	md, err := toml.Decode(string(data), c)
+	if err != nil {
+		return nil, &Error{Path: path, Problem: "is not valid TOML"}
+	}
+	if unknown := md.Undecoded(); len(unknown) != 0 {
+		return nil, &Error{Path: path, Field: unknown[0].String(), Problem: "is not a setting"}
+	}
+	for _, role := range Roles {
+		if _, ok := c.Roles[role]; !ok {
+			c.Roles[role] = Role{Profile: "default"}
+		}
+	}
+	return c, c.validate(path)
+}
+
+func (c *Config) validate(path string) error {
+	fail := func(field, problem string) error { return &Error{path, field, problem} }
+	for name, value := range map[string]int{"capacity.turns": c.Capacity.Turns, "capacity.checks": c.Capacity.Checks, "capacity.per_workstream": c.Capacity.PerWorkstream, "shed.committee": c.Shed.Committee} {
+		if value < 1 {
+			return fail(name, "must be at least 1")
+		}
+	}
+	for name, value := range map[string]int{"budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds} {
+		if value < 0 {
+			return fail(name, "must not be negative")
+		}
+	}
+	if c.Budget.PerWorkstreamUSD < 0 {
+		return fail("budget.per_workstream_usd", "must not be negative")
+	}
+	for name, value := range map[string]float64{"jev.threshold": c.Jev.Threshold, "jev.owner_threshold": c.Jev.OwnerThreshold} {
+		if value <= 0 || value > 1 {
+			return fail(name, "must be above 0 and at most 1")
+		}
+	}
+	for name, p := range c.Profiles {
+		field := "profiles." + name
+		known := false
+		for _, agent := range Agents {
+			known = known || p.Agent == agent
+		}
+		if !known {
+			return fail(field+".agent", "must be claude, codex or dagger")
+		}
+		if p.Fallback != "" {
+			if _, ok := c.Profiles[p.Fallback]; !ok {
+				return fail(field+".fallback", "names no profile")
+			}
+		}
+	}
+	for name, r := range c.Roles {
+		known := false
+		for _, role := range Roles {
+			known = known || name == role
+		}
+		if !known {
+			return fail("roles."+name, "is not a role")
+		}
+		if _, ok := c.Profiles[r.Profile]; !ok {
+			return fail("roles."+name+".profile", "names no profile")
+		}
+		if r.CPUs < 0 {
+			return fail("roles."+name+".cpus", "must not be negative")
+		}
+	}
+	return nil
+}

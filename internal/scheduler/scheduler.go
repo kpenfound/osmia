@@ -1,0 +1,375 @@
+// Package scheduler starts work: it runs queued turns and pending operations
+// when the readiness check allows, within capacity, and applies the stuck
+// policy on a timer. It is the one place that decides whether work may run
+// now.
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+// Scheduler runs the factory's work.
+type Scheduler struct {
+	Store  *store.Store
+	Core   *core.Core
+	Config *config.Config
+	Turns  *turns.Runner
+	Flow   *flow.Factory
+	Log    *slog.Logger
+	Now    func() time.Time
+	// Tick is how often the scheduler looks for work when nothing woke it,
+	// and Sweep how often it applies the stuck policy and removes the
+	// files of deleted work.
+	Tick  time.Duration
+	Sweep time.Duration
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+	wake    chan struct{}
+	done    sync.WaitGroup
+	paused  func() bool
+}
+
+// SetPaused sets the function that reports whether the factory is paused. A
+// paused factory starts no turn and no operation.
+func (s *Scheduler) SetPaused(fn func() bool) { s.paused = fn }
+
+func (s *Scheduler) defaults() {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if s.Log == nil {
+		s.Log = slog.Default()
+	}
+	if s.Tick <= 0 {
+		s.Tick = 2 * time.Second
+	}
+	if s.Sweep <= 0 {
+		s.Sweep = 30 * time.Second
+	}
+	s.running = map[string]context.CancelFunc{}
+	s.wake = make(chan struct{}, 1)
+}
+
+// Wake asks the scheduler to look for work now.
+func (s *Scheduler) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Recover returns work a stopped service left running to the queue: a
+// running turn is queued again and a running operation is pending again. An
+// operation's action finds what its earlier attempt already did.
+func (s *Scheduler) Recover(ctx context.Context) error {
+	return s.Store.Update(ctx, func(tx *store.Tx) error {
+		r := tx.Reader()
+		active, err := r.ActiveTurns()
+		if err != nil {
+			return err
+		}
+		for _, turn := range active {
+			if turn.State != store.TurnRunning {
+				continue
+			}
+			turn.State, turn.Started = store.TurnQueued, time.Time{}
+			if turn.Attempt > 0 {
+				turn.Attempt--
+			}
+			if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
+				return err
+			}
+		}
+		operations, err := r.ActiveOperations()
+		if err != nil {
+			return err
+		}
+		for _, op := range operations {
+			if op.State != store.OperationRunning {
+				continue
+			}
+			op.State = store.OperationPending
+			if op.Attempts > 0 {
+				op.Attempts--
+			}
+			if err := tx.SaveOperation(op, store.OperationRunning); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Run schedules work until the context ends, then waits for what it started.
+func (s *Scheduler) Run(ctx context.Context) error {
+	s.defaults()
+	if err := s.Recover(ctx); err != nil {
+		return err
+	}
+	s.Store.Subscribe(func(store.Change) { s.Wake() })
+	tick := time.NewTicker(s.Tick)
+	defer tick.Stop()
+	var swept time.Time
+	for {
+		if now := s.Now(); now.Sub(swept) >= s.Sweep {
+			swept = now
+			s.sweep(ctx)
+		}
+		if err := s.pass(ctx); err != nil && ctx.Err() == nil {
+			s.Log.Error("scheduling pass failed", "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			s.mu.Lock()
+			for _, cancel := range s.running {
+				cancel()
+			}
+			s.mu.Unlock()
+			s.done.Wait()
+			return nil
+		case <-s.wake:
+		case <-tick.C:
+		}
+	}
+}
+
+func (s *Scheduler) sweep(ctx context.Context) {
+	err := s.Store.Update(ctx, func(tx *store.Tx) error {
+		_, _, err := s.Core.Sweep(tx, s.Now())
+		return err
+	})
+	if err != nil && ctx.Err() == nil {
+		s.Log.Error("stuck policy sweep failed", "error", err.Error())
+	}
+	if err := s.Flow.Sweep(ctx); err != nil && ctx.Err() == nil {
+		s.Log.Error("cleanup of deleted work failed", "error", err.Error())
+	}
+}
+
+func watch(action string) bool { return strings.HasPrefix(action, "watch-") }
+
+func (s *Scheduler) pass(ctx context.Context) error {
+	var (
+		turnsNow   []store.Turn
+		operations []store.Operation
+		blocked    = map[string]bool{}
+	)
+	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
+		if turnsNow, err = r.ActiveTurns(); err != nil {
+			return err
+		}
+		if operations, err = r.ActiveOperations(); err != nil {
+			return err
+		}
+		for _, turn := range turnsNow {
+			if turn.State != store.TurnQueued || turn.Role == "manager" || turn.Role == "designer" {
+				continue
+			}
+			subject, err := r.Subject(turn.Subject)
+			if err != nil {
+				blocked[turn.ID] = true
+				continue
+			}
+			why, err := s.Core.Blocked(r, subject)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				blocked[turn.ID] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	live := map[string]bool{}
+	turnsRunning, perWorkstream, threads := 0, map[string]int{}, map[string]bool{}
+	for _, turn := range turnsNow {
+		live[turn.ID] = true
+		if turn.State == store.TurnRunning {
+			turnsRunning++
+			perWorkstream[turn.Workstream]++
+			threads[turn.Thread] = true
+		}
+	}
+	checksRunning, busy := 0, map[string]bool{}
+	for _, op := range operations {
+		live[op.ID] = true
+		if op.State != store.OperationRunning {
+			continue
+		}
+		if op.Action == "unit-checks" {
+			checksRunning++
+		}
+		if !watch(op.Action) {
+			busy[op.Workstream] = true
+		}
+	}
+	s.mu.Lock()
+	for id, cancel := range s.running {
+		if !live[id] {
+			cancel()
+		}
+	}
+	s.mu.Unlock()
+	if s.paused != nil && s.paused() {
+		return nil
+	}
+	for _, turn := range turnsNow {
+		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[turn.Thread] {
+			continue
+		}
+		if turnsRunning >= s.Config.Capacity.Turns {
+			break
+		}
+		if turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream {
+			continue
+		}
+		turnsRunning++
+		perWorkstream[turn.Workstream]++
+		threads[turn.Thread] = true
+		s.launch(ctx, turn.ID, func(ctx context.Context) {
+			if err := s.Turns.Run(ctx, turn.ID); err != nil && ctx.Err() == nil {
+				s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
+			}
+		})
+	}
+	now := s.Now()
+	for _, op := range operations {
+		if op.State != store.OperationPending || op.Retry.After(now) {
+			continue
+		}
+		if !watch(op.Action) && busy[op.Workstream] {
+			continue
+		}
+		if op.Action == "unit-checks" {
+			if checksRunning >= s.Config.Capacity.Checks {
+				continue
+			}
+			checksRunning++
+		}
+		if !watch(op.Action) {
+			busy[op.Workstream] = true
+		}
+		s.launch(ctx, op.ID, func(ctx context.Context) {
+			if err := s.operate(ctx, op.ID); err != nil && ctx.Err() == nil {
+				s.Log.Error("operation did not run", "operation", op.ID, "action", op.Action, "error", err.Error())
+			}
+		})
+	}
+	return nil
+}
+
+func (s *Scheduler) launch(ctx context.Context, id string, run func(context.Context)) {
+	s.mu.Lock()
+	if _, already := s.running[id]; already {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.running[id] = cancel
+	s.mu.Unlock()
+	s.done.Add(1)
+	go func() {
+		defer s.done.Done()
+		defer func() {
+			s.mu.Lock()
+			delete(s.running, id)
+			s.mu.Unlock()
+			cancel()
+			s.Wake()
+		}()
+		run(ctx)
+	}()
+}
+
+func (s *Scheduler) operate(ctx context.Context, id string) error {
+	var op store.Operation
+	err := s.Store.Update(ctx, func(tx *store.Tx) (err error) {
+		if op, err = tx.Reader().Operation(id); err != nil {
+			return err
+		}
+		op.State, op.Attempts = store.OperationRunning, op.Attempts+1
+		return tx.SaveOperation(op, store.OperationPending)
+	})
+	if err != nil {
+		return err
+	}
+	action, ok := s.Flow.Action(op.Action)
+	var result any
+	var runErr error
+	if !ok {
+		runErr = fmt.Errorf("no action implements %s", op.Action)
+	} else {
+		result, runErr = action(ctx, op)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return s.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+		current, err := tx.Reader().Operation(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.State != store.OperationRunning {
+			return nil
+		}
+		var later *flow.Later
+		switch {
+		case errors.As(runErr, &later):
+			current.State, current.Attempts, current.Retry, current.Error = store.OperationPending, current.Attempts-1, tx.Now().Add(later.After), later.Why
+			return tx.SaveOperation(current, store.OperationRunning)
+		case runErr == nil:
+			data, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			current.State, current.Result, current.Error, current.Ended = store.OperationSucceeded, data, "", tx.Now()
+			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+				return err
+			}
+			if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation", Actor: "service", Summary: current.Action + " succeeded", Body: data}); err != nil {
+				return err
+			}
+			return s.Flow.OperationEnded(tx, current)
+		}
+		current.Error = runErr.Error()
+		summary := fmt.Sprintf("%s failed (attempt %d): %s", current.Action, current.Attempts, current.Error)
+		if current.Attempts <= s.Config.Budget.Retries {
+			current.State, current.Retry = store.OperationPending, tx.Now().Add(time.Duration(current.Attempts)*5*time.Second)
+			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+				return err
+			}
+			return tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-retry", Actor: "service", Summary: summary})
+		}
+		current.State, current.Ended = store.OperationFailed, tx.Now()
+		if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+			return err
+		}
+		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-failed", Actor: "service", Summary: summary}); err != nil {
+			return err
+		}
+		_, err = s.Core.Open(tx, core.Ask{Kind: machine.WorkStuck, Subject: current.Subject,
+			Question: fmt.Sprintf("The %s operation failed %d times and will not run again by itself.", current.Action, current.Attempts), Detail: current.Error})
+		return err
+	})
+}

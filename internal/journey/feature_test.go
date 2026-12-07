@@ -1,0 +1,94 @@
+package journey
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/server"
+)
+
+func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+
+	handed := f.post("/handin", flow.HandIn{Key: "uploads-1", Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
+	workstream := handed["workstreams"].([]any)[0].(string)
+	workgroup := handed["workgroup"].(string)
+
+	ratify := f.card("ratify")
+	if ratify.Subject != workgroup || !strings.Contains(ratify.Recommendation, "covers both criteria") {
+		t.Fatalf("ratify card %+v", ratify)
+	}
+	if _, built := subject(f.board(), "unit", ""); built {
+		t.Fatal("units exist before the owner ratified")
+	}
+	f.answer(ratify, "ratify", "")
+
+	deliver := f.card("deliver")
+	if deliver.Subject != workstream || !strings.Contains(deliver.Recommendation, "Uploads resume after a dropped connection") {
+		t.Fatalf("deliver card %+v", deliver)
+	}
+	pr := f.host.pull(1)
+	if pr.Number != 1 || !pr.Draft || pr.Base != "main" || pr.Title != "Resumable uploads" {
+		t.Fatalf("draft pull request %+v", pr)
+	}
+	if !strings.Contains(pr.Body, "Add resume (criteria 1)") || !strings.Contains(pr.Body, "Add dedupe (criteria 2)") {
+		t.Fatalf("pull request body %q", pr.Body)
+	}
+	log := git(t, "-C", f.upstream, "log", "--format=%s", "main.."+pr.Head)
+	if log != "Add dedupe\nAdd resume" {
+		t.Fatalf("pushed commits:\n%s", log)
+	}
+	for _, file := range []string{"resume.txt", "dedupe.txt"} {
+		if out := git(t, "-C", f.upstream, "show", pr.Head+":"+file); !strings.Contains(out, "built by") {
+			t.Fatalf("%s on the pushed branch: %q", file, out)
+		}
+	}
+	if f.checks.runs != 2 {
+		t.Fatalf("%d check runs for two units", f.checks.runs)
+	}
+	reviews := f.agents.turnsOf("review-unit")
+	if len(reviews) != 2 {
+		t.Fatalf("%d unit reviews", len(reviews))
+	}
+	if diff, err := os.ReadFile(filepath.Join(reviews[0].View, "diff.patch")); err == nil {
+		t.Fatalf("a reviewer's view outlived its turn: %s", diff)
+	}
+
+	f.answer(deliver, "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	if body := f.host.pull(1).Body; !strings.Contains(body, "Nothing to configure before shipping") {
+		t.Fatalf("ready pull request body %q", body)
+	}
+
+	f.host.merge(1)
+	f.eventually("the workstream deleted after its pull request merged", func(b server.Board) bool {
+		for _, s := range b.Subjects {
+			if s.Kind != "project" {
+				return false
+			}
+		}
+		return len(b.Decisions)+len(b.Turns)+len(b.Operations) == 0
+	})
+	for _, scope := range []string{workstream, workgroup} {
+		if history := string(f.request(http.MethodGet, "/history/"+scope, nil, http.StatusOK)); !strings.Contains(history, `"events":[]`) {
+			t.Fatalf("history of %s after deletion: %s", scope, history)
+		}
+	}
+	f.eventually("the deleted workstream's files removed", func(server.Board) bool {
+		for _, dir := range []string{filepath.Join(f.root, "blobs"), filepath.Join(f.root, "workspaces", f.project), filepath.Join(f.root, "views")} {
+			entries, err := os.ReadDir(dir)
+			if err == nil && len(entries) != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	if branches := git(t, "-C", f.upstream, "branch", "--list", "osmia/*"); branches == "" {
+		t.Fatal("the owner's branch was removed from the remote")
+	}
+}

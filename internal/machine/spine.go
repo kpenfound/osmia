@@ -147,7 +147,7 @@ func Spine() *Table {
 		Row{From: states(Handed), To: Sketched, Who: Service, Entry: EnterShed},
 		Row{From: states(Handed, Sketched, InShed), To: Handed, Who: Manager, Requires: needs(Idle), Entry: EnterDraft},
 		Row{From: states(Sketched, InShed), To: InShed, Who: Service, Entry: EnterDebate},
-		Row{From: states(InShed), To: InShed, Who: Manager, Requires: needs(Idle), Entry: EnterDebate},
+		Row{From: states(Sketched, InShed), To: InShed, Who: Manager, Requires: needs(Idle), Entry: EnterDebate},
 		Row{From: states(Sketched, InShed), To: Ratified, Who: Owner, Requires: needs(Idle), Entry: EnterSeal},
 		Row{From: states(Ratified), To: Ratified, Who: Manager, Requires: needs(Idle), Entry: EnterSeal},
 		Row{From: states(Ratified), To: Building, Who: Service, Requires: needs(MembersSealed), Entry: EnterBuild},
@@ -237,7 +237,7 @@ func Spine() *Table {
 			{Name: "approve", Label: "Approve", Needs: Owner, Effect: Effect{Move: Applied}},
 			{Name: "reject", Label: "Reject", Needs: Owner, Effect: Effect{Move: Rejected}},
 		}},
-		DecisionSpec{Kind: WorkStuck, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true, Options: []Option{
+		DecisionSpec{Kind: WorkStuck, Subjects: []Kind{Workstream, Workgroup, Design, Revision, Rebase, Edge}, Chain: managed, Moves: true, Options: []Option{
 			{Name: "retry", Label: "Retry", Effect: Effect{Run: RunRetry}},
 		}},
 		DecisionSpec{Kind: Stalled, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true},

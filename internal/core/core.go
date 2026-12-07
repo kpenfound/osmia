@@ -63,6 +63,15 @@ type Core struct {
 	// StallAfter is how long a decision may wait on the manager before it
 	// moves to the owner. Zero never moves it.
 	StallAfter time.Duration
+	// Jev is true when Jev is configured. Without it a decision whose
+	// chain starts with Jev opens at the next answerer.
+	Jev bool
+	// Moved is called in the transaction of every move, after the subject
+	// has its new state and before the move's entry effect runs.
+	Moved func(tx *store.Tx, s store.Subject) error
+	// Waiting is called in the transaction that makes a decision wait on
+	// an answerer: when it opens and when it is passed.
+	Waiting func(tx *store.Tx, d store.Decision) error
 
 	effects map[machine.Entry]Effect
 	checks  map[machine.Requirement]Check
@@ -234,6 +243,11 @@ func (c *Core) transition(tx *store.Tx, id string, to machine.State, actor Actor
 	}
 	if err := c.void(tx, moved, cause, fmt.Sprintf("the %s moved to %s", moved.Kind, to)); err != nil {
 		return s, err
+	}
+	if c.Moved != nil {
+		if err := c.Moved(tx, moved); err != nil {
+			return s, err
+		}
 	}
 	summary := fmt.Sprintf("%s %s: %s to %s", moved.Kind, label(moved), from, to)
 	if err := tx.Append(event(moved, "transition", actor, summary, transitionBody{string(from), string(to), note})); err != nil {

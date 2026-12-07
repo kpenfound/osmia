@@ -74,7 +74,7 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 		}
 	}
 	answerer := spec.Chain[0]
-	if answerer == machine.AnswerJev && ask.SkipJev {
+	if answerer == machine.AnswerJev && (ask.SkipJev || !c.Jev) {
 		answerer = spec.Chain[1]
 	}
 	d, err := tx.OpenDecision(store.Decision{
@@ -84,7 +84,17 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 	if err != nil {
 		return d, err
 	}
-	return d, tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID}))
+	if err := tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID})); err != nil {
+		return d, err
+	}
+	return d, c.waiting(tx, d)
+}
+
+func (c *Core) waiting(tx *store.Tx, d store.Decision) error {
+	if c.Waiting == nil {
+		return nil
+	}
+	return c.Waiting(tx, d)
 }
 
 func option(d store.Decision, name string) (store.Option, bool) {
@@ -209,7 +219,10 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 	if err != nil {
 		return d, err
 	}
-	return d, tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]string{"decision": d.ID, "why": why}))
+	if err := tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]string{"decision": d.ID, "why": why})); err != nil {
+		return d, err
+	}
+	return d, c.waiting(tx, d)
 }
 
 // Blocked reports why a subject may not run work now: an open decision names

@@ -1,0 +1,183 @@
+// Package server composes the service: the store, the state core, the spine,
+// the kinds, the scheduler and the HTTP API listed in Routes.
+package server
+
+import (
+	"context"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/kinds/feature"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/scheduler"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+// Options is what a service is built from. Sessions, Pulls, Checks and
+// Statuses are the boundaries to the outside: the machines that run agents,
+// the repository host and the check engine.
+type Options struct {
+	Root     string
+	Config   *config.Config
+	Sessions turns.Sessions
+	Pulls    pulls.Client
+	Checks   flow.Checks
+	Statuses flow.Statuses
+	Sign     flow.Signer
+	Now      func() time.Time
+	Log      *slog.Logger
+	// Tick and Sweep override the scheduler's timers.
+	Tick  time.Duration
+	Sweep time.Duration
+}
+
+// Server is one running service.
+type Server struct {
+	Store     *store.Store
+	Core      *core.Core
+	Flow      *flow.Factory
+	Scheduler *scheduler.Scheduler
+	Config    *config.Config
+
+	now    func() time.Time
+	log    *slog.Logger
+	board  atomic.Pointer[Board]
+	dirty  chan struct{}
+	paused atomic.Bool
+	events *hub
+}
+
+// New opens the store under the root and wires the service. It fails when
+// the transition table names something nothing implements.
+func New(ctx context.Context, o Options) (*Server, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Config == nil {
+		o.Config = config.Default()
+	}
+	st, err := store.Open(ctx, o.Root, o.Now)
+	if err != nil {
+		return nil, err
+	}
+	c := core.New(machine.Spine())
+	c.StallAfter = o.Config.Budget.StallAfter.D()
+	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: o.Sessions}
+	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Now: o.Now})
+	feature.Register(f)
+	if err := c.Ready(); err != nil {
+		st.Close()
+		return nil, err
+	}
+	s := &Server{Store: st, Core: c, Flow: f, Config: o.Config, now: o.Now, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
+	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}
+	s.Scheduler.SetPaused(s.paused.Load)
+	if err := s.loadPause(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	if err := s.rebuild(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	st.Subscribe(func(store.Change) {
+		select {
+		case s.dirty <- struct{}{}:
+		default:
+		}
+	})
+	return s, nil
+}
+
+// Run runs the scheduler and keeps the board current until the context ends.
+func (s *Server) Run(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.dirty:
+				if err := s.rebuild(ctx); err != nil && ctx.Err() == nil {
+					s.log.Error("board rebuild failed", "error", err.Error())
+				}
+			}
+		}
+	}()
+	err := s.Scheduler.Run(ctx)
+	<-done
+	return err
+}
+
+// Close closes the store.
+func (s *Server) Close() error { return s.Store.Close() }
+
+// Board is the current state the API serves reads from: every subject, open
+// decision, active turn and active operation, as of one commit.
+type Board struct {
+	AsOf       time.Time         `json:"as_of"`
+	Paused     bool              `json:"paused"`
+	Subjects   []store.Subject   `json:"subjects"`
+	Decisions  []store.Decision  `json:"decisions"`
+	Turns      []store.Turn      `json:"turns"`
+	Operations []store.Operation `json:"operations"`
+}
+
+func (s *Server) rebuild(ctx context.Context) error {
+	b := &Board{AsOf: s.now().UTC(), Paused: s.paused.Load()}
+	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
+		if b.Subjects, err = r.All(); err != nil {
+			return err
+		}
+		if b.Decisions, err = r.OpenDecisions(); err != nil {
+			return err
+		}
+		if b.Turns, err = r.ActiveTurns(); err != nil {
+			return err
+		}
+		b.Operations, err = r.ActiveOperations()
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.board.Store(b)
+	s.events.publish()
+	return nil
+}
+
+// Current returns the board. It takes no lock and reads no database.
+func (s *Server) Current() *Board { return s.board.Load() }
+
+func (s *Server) loadPause(ctx context.Context) error {
+	return s.Store.View(ctx, func(r *store.Reader) error {
+		value, err := r.Setting("paused")
+		s.paused.Store(value == "true")
+		return err
+	})
+}
+
+// SetPaused pauses or resumes the factory. A paused factory starts no turn
+// and no operation; what is running finishes.
+func (s *Server) SetPaused(ctx context.Context, paused bool) error {
+	value := "false"
+	if paused {
+		value = "true"
+	}
+	if err := s.Store.Update(ctx, func(tx *store.Tx) error { return tx.SetSetting("paused", value) }); err != nil {
+		return err
+	}
+	s.paused.Store(paused)
+	s.Scheduler.Wake()
+	return s.rebuild(ctx)
+}

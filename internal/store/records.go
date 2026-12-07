@@ -276,3 +276,20 @@ func (s *Store) RemoveBlobs(scope string) error {
 	}
 	return os.RemoveAll(blobDir(s.dir, scope))
 }
+
+// SetSetting stores a named runtime setting, such as the factory's pause.
+func (t *Tx) SetSetting(key, value string) error {
+	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, "setting:"+key, value)
+	t.touch("")
+	return err
+}
+
+// Setting reads a named runtime setting; a setting never stored is empty.
+func (r *Reader) Setting(key string) (string, error) {
+	var value string
+	err := r.q.QueryRowContext(r.ctx, `SELECT value FROM meta WHERE key = ?`, "setting:"+key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}

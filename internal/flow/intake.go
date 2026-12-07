@@ -1,0 +1,826 @@
+package flow
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/kpenfound/agentcore/vcs"
+	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
+)
+
+const (
+	briefPath   = "brief.md"
+	charterPath = "charter.md"
+)
+
+// HandIn is one piece of work handed to the factory.
+type HandIn struct {
+	// Key identifies the hand-in: handing in the same key again returns the
+	// workgroup the first one made.
+	Key        string   `json:"key"`
+	Projects   []string `json:"projects"`
+	Brief      string   `json:"brief"`
+	Title      string   `json:"title,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
+	SkipDebate bool     `json:"skip_debate,omitempty"`
+}
+
+func keyed(prefix, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return prefix + "_" + hex.EncodeToString(sum[:12])
+}
+
+// HandIn creates a workgroup with one workstream per project and starts
+// drafting.
+func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subject, error) {
+	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.Brief) == "" {
+		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in needs a key and a brief"}
+	}
+	if in.Kind == "" {
+		in.Kind = "feature"
+	}
+	if _, ok := f.kinds[in.Kind]; !ok {
+		names := f.Kinds()
+		sort.Strings(names)
+		return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("kind %q is not registered; the kinds are %s", in.Kind, strings.Join(names, ", "))}
+	}
+	if len(in.Projects) == 0 {
+		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in names at least one project"}
+	}
+	r := tx.Reader()
+	id := keyed("g", in.Key)
+	if existing, err := r.Subject(id); err == nil {
+		members, err := r.Members(id)
+		return existing, members, err
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.Subject{}, nil, err
+	}
+	seen := map[string]bool{}
+	for _, project := range in.Projects {
+		p, err := r.Subject(project)
+		if err != nil || p.Kind != string(machine.Project) {
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%q is not a registered project", project)}
+		}
+		if seen[project] {
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("project %s is listed twice", p.Name)}
+		}
+		seen[project] = true
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = firstLine(in.Brief)
+	}
+	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Kind: in.Kind, SkipDebate: in.SkipDebate})
+	if err != nil {
+		return store.Subject{}, nil, err
+	}
+	if _, err := tx.PutDocument(id, briefPath, in.Brief, "owner", 0); err != nil {
+		return store.Subject{}, nil, err
+	}
+	var members []store.Subject
+	for i, project := range in.Projects {
+		wid := keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
+		member, err := f.Core.Create(tx, store.Subject{ID: wid, Kind: string(machine.Workstream), Project: project, Workgroup: id, Workstream: wid, Name: title, State: string(machine.Handed)}, WorkstreamData{Kind: in.Kind}, core.OwnerActor, "")
+		if err != nil {
+			return store.Subject{}, nil, err
+		}
+		members = append(members, member)
+	}
+	return group, members, nil
+}
+
+func firstLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(line, "# "))
+		if line != "" {
+			if len(line) > 120 {
+				line = line[:120]
+			}
+			return line
+		}
+	}
+	return "untitled"
+}
+
+func architectThread(workstream string) string { return workstream + "/architect" }
+
+func committeeThread(workstream string, member int) string {
+	return fmt.Sprintf("%s/committee-%d", workstream, member)
+}
+
+func (f *Factory) saveWorkstream(tx *store.Tx, id string, change func(*WorkstreamData)) (store.Subject, WorkstreamData, error) {
+	s, err := tx.Reader().Subject(id)
+	if err != nil {
+		return s, WorkstreamData{}, err
+	}
+	data, err := Workstream(s)
+	if err != nil {
+		return s, data, err
+	}
+	change(&data)
+	s, err = tx.SetData(s, data)
+	return s, data, err
+}
+
+// Advance steps a building workstream's kind and moves the workstream to
+// assembled when the build is complete.
+func (f *Factory) Advance(tx *store.Tx, workstream string) error {
+	s, err := tx.Reader().Subject(workstream)
+	if err != nil {
+		return err
+	}
+	if s.State != string(machine.Building) {
+		return nil
+	}
+	kind, err := f.KindOf(s)
+	if err != nil {
+		return err
+	}
+	complete, err := kind.Step(tx, s)
+	if err != nil || !complete {
+		return err
+	}
+	_, err = f.Core.Transition(tx, s.ID, machine.Assembled, core.ServiceActor("build"), "")
+	return err
+}
+
+var slugUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func branchName(s store.Subject) string {
+	slug := strings.Trim(slugUnsafe.ReplaceAllString(strings.ToLower(s.Name), "-"), "-")
+	if len(slug) > 40 {
+		slug = strings.Trim(slug[:40], "-")
+	}
+	if slug == "" {
+		slug = "work"
+	}
+	return "osmia/" + slug + "-" + s.ID[len(s.ID)-6:]
+}
+
+type draftReport struct {
+	Reply    string `json:"reply,omitempty"`
+	Question string `json:"question,omitempty"`
+}
+
+type debateReport struct {
+	Objections []Objection `json:"objections,omitempty"`
+	Conceded   string      `json:"conceded,omitempty"`
+}
+
+type sealResult struct {
+	Base   string `json:"base"`
+	Branch string `json:"branch"`
+}
+
+func schema(properties string, required ...string) json.RawMessage {
+	list, _ := json.Marshal(required)
+	return json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s},"required":%s}`, properties, list))
+}
+
+// AskTool is the tool a worker role raises a question with. The question
+// becomes a decision when the turn ends.
+func (f *Factory) AskTool(turn store.Turn) turns.Tool {
+	return turns.Tool{
+		Name:        "ask",
+		Description: "Raise a question you cannot settle from what you were given. It goes to the manager, who answers it or takes it to the owner. Your turn ends here and the answer arrives on a later turn. Ask one self-contained question and say what it blocks.",
+		Schema:      schema(`"question":{"type":"string"}`, "question"),
+		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+			var in struct{ Question string }
+			if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Question) == "" {
+				return "", &core.Refused{Reason: "ask needs a question"}
+			}
+			err := f.Store.Update(ctx, func(tx *store.Tx) error {
+				return turns.Record(tx, turn.ID, "asked", draftReport{Question: in.Question})
+			})
+			if err != nil {
+				return "", err
+			}
+			return "Your question is recorded. End your turn now; the answer arrives on a later turn.", nil
+		},
+	}
+}
+
+// Asked opens the decision of a question a turn raised. It reports whether
+// the turn ended with a question.
+func (f *Factory) Asked(tx *store.Tx, turn store.Turn) (bool, error) {
+	if turn.Outcome != "asked" {
+		return false, nil
+	}
+	var report draftReport
+	if err := json.Unmarshal(turn.Report, &report); err != nil {
+		return true, err
+	}
+	_, err := f.Core.Open(tx, core.Ask{Kind: machine.Question, Subject: turn.Subject, Question: report.Question, Asker: turn.Thread,
+		Detail: fmt.Sprintf("Asked by the %s in its %s turn.", turn.Role, turn.Type)})
+	return true, err
+}
+
+func (f *Factory) documents(r *store.Reader, scope string, paths []string) (map[string]store.Document, error) {
+	out := map[string]store.Document{}
+	for _, path := range paths {
+		d, err := r.Document(scope, path, 0)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[path] = d
+	}
+	return out, nil
+}
+
+func (f *Factory) upstreamBase(ctx context.Context, git *workspace.Git, p ProjectData) (string, error) {
+	remote, err := git.Remote(ctx, p.Upstream)
+	if err != nil {
+		return "", fmt.Errorf("find the remote of %s: %w", p.Upstream, err)
+	}
+	return git.Fetch(ctx, remote, p.BaseBranch)
+}
+
+func section(b *strings.Builder, title, body string) {
+	if strings.TrimSpace(body) == "" {
+		return
+	}
+	fmt.Fprintf(b, "## %s\n\n%s\n\n", title, strings.TrimSpace(body))
+}
+
+func (f *Factory) planningContext(ctx context.Context, turn store.Turn) (store.Subject, ProjectData, Kind, *strings.Builder, map[string]store.Document, error) {
+	var (
+		ws      store.Subject
+		project ProjectData
+		kind    Kind
+		docs    map[string]store.Document
+		b       = &strings.Builder{}
+	)
+	err := f.Store.View(ctx, func(r *store.Reader) (err error) {
+		if ws, err = r.Subject(turn.Subject); err != nil {
+			return err
+		}
+		if _, project, err = f.Project(r, ws.Project); err != nil {
+			return err
+		}
+		if kind, err = f.KindOf(ws); err != nil {
+			return err
+		}
+		brief, err := r.Document(ws.Workgroup, briefPath, 0)
+		if err != nil {
+			return err
+		}
+		section(b, "The handed brief", brief.Content)
+		if charter, err := r.Document(ws.Project, charterPath, 0); err == nil {
+			section(b, "The project's charter", charter.Content)
+		}
+		docs, err = f.documents(r, ws.ID, kind.Documents())
+		return err
+	})
+	return ws, project, kind, b, docs, err
+}
+
+func currentDocuments(b *strings.Builder, kind Kind, docs map[string]store.Document) {
+	for _, path := range kind.Documents() {
+		if d, ok := docs[path]; ok {
+			section(b, fmt.Sprintf("Current %s (revision %d)", path, d.Revision), d.Content)
+		}
+	}
+}
+
+func (f *Factory) submitDraft(turn store.Turn, ws store.Subject, kind Kind, reply bool) turns.Tool {
+	properties := `"documents":{"type":"object","additionalProperties":{"type":"string"},"description":"Each document's full text, by path."}`
+	required := []string{"documents"}
+	if reply {
+		properties += `,"reply":{"type":"string","description":"Your answer to each objection, in turn."}`
+		required = append(required, "reply")
+	}
+	return turns.Tool{
+		Name:        "submit_draft",
+		Description: "Submit the full text of every document this workstream needs: " + strings.Join(kind.Documents(), ", ") + ". The service checks them and says what is wrong when it refuses one.",
+		Schema:      schema(properties, required...),
+		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+			var in struct {
+				Documents map[string]string
+				Reply     string
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return "", &core.Refused{Reason: "submit_draft needs documents, an object of path to text"}
+			}
+			for _, path := range kind.Documents() {
+				if strings.TrimSpace(in.Documents[path]) == "" {
+					return "", &core.Refused{Reason: "the draft is missing " + path}
+				}
+			}
+			if err := kind.Validate(in.Documents); err != nil {
+				return "", &core.Refused{Reason: err.Error()}
+			}
+			err := f.Store.Update(ctx, func(tx *store.Tx) error {
+				for _, path := range kind.Documents() {
+					current, err := tx.Reader().Document(ws.ID, path, 0)
+					if err == nil && current.Content == in.Documents[path] {
+						continue
+					}
+					if _, err := tx.PutDocument(ws.ID, path, in.Documents[path], "architect", -1); err != nil {
+						return err
+					}
+				}
+				return turns.Record(tx, turn.ID, "drafted", draftReport{Reply: in.Reply})
+			})
+			if err != nil {
+				return "", err
+			}
+			return "The documents are recorded. End your turn now.", nil
+		},
+	}
+}
+
+func (f *Factory) registerIntake() {
+	c := f.Core
+
+	c.On(machine.EnterDraft, func(tx *store.Tx, in core.Entered) error {
+		if _, _, err := f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.Round, d.Debated, d.Objections, d.Reply = 0, false, nil, "" }); err != nil {
+			return err
+		}
+		_, err := f.Queue(tx, in.Subject, "draft", "architect", architectThread(in.Subject.ID), in.Note, "")
+		return err
+	})
+
+	f.Turns.Register(turns.Type{Name: "draft", Role: "architect", Web: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+		ws, project, kind, b, docs, err := f.planningContext(ctx, turn)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
+		git := f.Git(ws.Project, project)
+		base, err := f.upstreamBase(ctx, git, project)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
+		view, release, err := f.ExportView(ctx, git, turn, base, nil)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
+		section(b, "The documents to draft", kind.Guidance())
+		currentDocuments(b, kind, docs)
+		section(b, "What this turn is for", firstNonEmpty(turn.Note, "Draft the documents from the brief."))
+		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}}, nil
+	}})
+	f.WhenTurnEnds("draft", func(tx *store.Tx, turn store.Turn) error {
+		if asked, err := f.Asked(tx, turn); asked || err != nil {
+			return err
+		}
+		_, err := f.Core.Transition(tx, turn.Subject, machine.Sketched, core.ServiceActor("intake"), "")
+		return err
+	})
+
+	c.On(machine.EnterShed, func(tx *store.Tx, in core.Entered) error {
+		r := tx.Reader()
+		group, err := r.Subject(in.Subject.Workgroup)
+		if err != nil {
+			return err
+		}
+		data, err := decode[WorkgroupData](group)
+		if err != nil {
+			return err
+		}
+		members, err := r.Members(group.ID)
+		if err != nil {
+			return err
+		}
+		for _, m := range members {
+			if m.State == string(machine.Handed) {
+				return nil
+			}
+		}
+		if data.SkipDebate || f.Config.Shed.MaxRounds == 0 {
+			return f.shedOutcome(tx, group)
+		}
+		for _, m := range members {
+			if m.State != string(machine.Sketched) {
+				continue
+			}
+			if _, err := f.Core.Transition(tx, m.ID, machine.InShed, core.ServiceActor("intake"), ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	c.On(machine.EnterDebate, func(tx *store.Tx, in core.Entered) error {
+		if _, _, err := f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) {
+			d.Epoch, d.Round, d.Debated, d.Objections, d.Reply = in.Subject.Version, 0, false, nil, ""
+		}); err != nil {
+			return err
+		}
+		return f.debateRound(tx, in.Subject, in.Note)
+	})
+
+	debateType := func(name, role string) turns.Type {
+		return turns.Type{Name: name, Role: role, Web: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+			ws, project, kind, b, docs, err := f.planningContext(ctx, turn)
+			if err != nil {
+				return turns.Prepared{}, err
+			}
+			data, err := Workstream(ws)
+			if err != nil {
+				return turns.Prepared{}, err
+			}
+			git := f.Git(ws.Project, project)
+			base, err := f.upstreamBase(ctx, git, project)
+			if err != nil {
+				return turns.Prepared{}, err
+			}
+			view, release, err := f.ExportView(ctx, git, turn, base, nil)
+			if err != nil {
+				return turns.Prepared{}, err
+			}
+			currentDocuments(b, kind, docs)
+			prepared := turns.Prepared{View: view, Release: release}
+			if name == "debate" {
+				section(b, "The architect's reply to the last round", data.Reply)
+				section(b, "What this turn is for", fmt.Sprintf("This is debate round %d. %s", data.Round, turn.Note))
+				prepared.Tools = f.debateTools(turn)
+			} else {
+				section(b, "The objections of this round", renderObjections(data.Objections))
+				prepared.Tools = []turns.Tool{f.submitDraft(turn, ws, kind, true)}
+			}
+			prepared.Prompt = b.String()
+			return prepared, nil
+		}}
+	}
+	f.Turns.Register(debateType("debate", "committee"), debateType("debate-reply", "architect"))
+
+	f.WhenTurnEnds("debate", func(tx *store.Tx, turn store.Turn) error {
+		r := tx.Reader()
+		active, err := r.ActiveTurnsOn(turn.Subject)
+		if err != nil {
+			return err
+		}
+		for _, other := range active {
+			if other.Type == "debate" {
+				return nil
+			}
+		}
+		ws, err := r.Subject(turn.Subject)
+		if err != nil {
+			return err
+		}
+		data, err := Workstream(ws)
+		if err != nil {
+			return err
+		}
+		all, err := r.TurnsOn(ws.ID)
+		if err != nil {
+			return err
+		}
+		var objections []Objection
+		for _, t := range all {
+			if t.Type != "debate" || t.State != store.TurnDone || t.Cause != roundCause(data) {
+				continue
+			}
+			var report debateReport
+			if err := json.Unmarshal(t.Report, &report); err != nil {
+				return err
+			}
+			for _, o := range report.Objections {
+				o.By = t.Thread[strings.LastIndex(t.Thread, "/")+1:]
+				objections = append(objections, o)
+			}
+		}
+		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) { d.Objections = objections }); err != nil {
+			return err
+		}
+		if len(objections) == 0 {
+			return f.debated(tx, ws.ID)
+		}
+		_, err = f.Queue(tx, ws, "debate-reply", "architect", architectThread(ws.ID), "", roundCause(data))
+		return err
+	})
+
+	f.WhenTurnEnds("debate-reply", func(tx *store.Tx, turn store.Turn) error {
+		var report draftReport
+		if err := json.Unmarshal(turn.Report, &report); err != nil {
+			return err
+		}
+		ws, data, err := f.saveWorkstream(tx, turn.Subject, func(d *WorkstreamData) { d.Reply = report.Reply })
+		if err != nil {
+			return err
+		}
+		if data.Round >= f.Config.Shed.MaxRounds {
+			return f.debated(tx, ws.ID)
+		}
+		return f.debateRound(tx, ws, "")
+	})
+
+	c.On(machine.RunRatify, func(tx *store.Tx, in core.Entered) error {
+		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
+			_, err := f.Core.Transition(tx, m.ID, machine.Ratified, in.Actor, in.Note)
+			return err
+		})
+	})
+	c.On(machine.RunRedraft, func(tx *store.Tx, in core.Entered) error {
+		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
+			_, err := f.Core.Transition(tx, m.ID, machine.Handed, in.Actor, in.Note)
+			return err
+		})
+	})
+	c.On(machine.RunDebate, func(tx *store.Tx, in core.Entered) error {
+		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
+			_, err := f.Core.Transition(tx, m.ID, machine.InShed, in.Actor, in.Note)
+			return err
+		})
+	})
+
+	c.On(machine.EnterSeal, func(tx *store.Tx, in core.Entered) error {
+		_, err := f.Start(tx, in.Subject, "seal", nil)
+		return err
+	})
+	f.Act("seal", func(ctx context.Context, op store.Operation) (any, error) {
+		var ws store.Subject
+		var project ProjectData
+		if err := f.Store.View(ctx, func(r *store.Reader) (err error) {
+			if ws, err = r.Subject(op.Subject); err != nil {
+				return err
+			}
+			_, project, err = f.Project(r, ws.Project)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		git := f.Git(ws.Project, project)
+		base, err := f.upstreamBase(ctx, git, project)
+		if err != nil {
+			return nil, err
+		}
+		branch := branchName(ws)
+		if _, err := git.Acquire(ctx, vcs.Request{Name: ws.ID, Ref: base, Branch: branch}); err != nil {
+			return nil, fmt.Errorf("create the feature branch: %w", err)
+		}
+		head, _, err := git.Branch(ctx, branch)
+		if err != nil {
+			return nil, err
+		}
+		return sealResult{Base: head, Branch: branch}, nil
+	}, func(tx *store.Tx, op store.Operation) error {
+		var result sealResult
+		if err := json.Unmarshal(op.Result, &result); err != nil {
+			return err
+		}
+		r := tx.Reader()
+		ws, err := r.Subject(op.Subject)
+		if err != nil {
+			return err
+		}
+		kind, err := f.KindOf(ws)
+		if err != nil {
+			return err
+		}
+		docs, err := f.documents(r, ws.ID, kind.Documents())
+		if err != nil {
+			return err
+		}
+		pins := map[string]int{}
+		for path, d := range docs {
+			pins[path] = d.Revision
+		}
+		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
+			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins}, result.Branch, result.Base
+		}); err != nil {
+			return err
+		}
+		members, err := r.Members(ws.Workgroup)
+		if err != nil {
+			return err
+		}
+		if ok, _, err := f.membersSealed(members); err != nil || !ok {
+			return err
+		}
+		for _, m := range members {
+			if m.State != string(machine.Ratified) {
+				continue
+			}
+			if _, err := f.Core.Transition(tx, m.ID, machine.Building, core.ServiceActor("seal"), ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	c.Require(machine.MembersSealed, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		members, err := r.Members(s.Workgroup)
+		if err != nil {
+			return false, "", err
+		}
+		return f.membersSealed(members)
+	})
+
+	c.On(machine.EnterBuild, func(tx *store.Tx, in core.Entered) error {
+		return f.Advance(tx, in.Subject.ID)
+	})
+	c.Require(machine.BuildSettled, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		kind, err := f.KindOf(s)
+		if err != nil {
+			return false, "", err
+		}
+		return kind.Settled(r, s)
+	})
+	c.Require(machine.Idle, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		operations, err := r.ActiveOperationsIn(s.Workstream)
+		if err != nil {
+			return false, "", err
+		}
+		for _, op := range operations {
+			if op.State == store.OperationRunning && !strings.HasPrefix(op.Action, "watch-") {
+				return false, fmt.Sprintf("its %s operation is running; ask again when it has finished", op.Action), nil
+			}
+		}
+		return true, "", nil
+	})
+
+	c.On(machine.RunAnswerAsker, func(tx *store.Tx, in core.Entered) error {
+		d := in.Decision
+		if d == nil || d.Asker == "" {
+			return nil
+		}
+		thread, err := tx.Reader().Thread(d.Asker)
+		if err != nil || len(thread) == 0 {
+			return err
+		}
+		last := thread[len(thread)-1]
+		subject, err := tx.Reader().Subject(last.Subject)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		note := fmt.Sprintf("You asked: %s\n\nThe %s answered: %s", d.Question, in.Answer.By, in.Note)
+		_, err = f.Queue(tx, subject, last.Type, last.Role, last.Thread, note, d.ID)
+		return err
+	})
+}
+
+func roundCause(d WorkstreamData) string { return fmt.Sprintf("debate-%d-round-%d", d.Epoch, d.Round) }
+
+func renderObjections(objections []Objection) string {
+	var b strings.Builder
+	for i, o := range objections {
+		fmt.Fprintf(&b, "%d. (%s) %s", i+1, o.By, o.What)
+		if o.Cites != "" {
+			fmt.Fprintf(&b, " Cites: %s.", o.Cites)
+		}
+		if o.Change != "" {
+			fmt.Fprintf(&b, " Asked change: %s", o.Change)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func (f *Factory) debateRound(tx *store.Tx, ws store.Subject, note string) error {
+	ws, data, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) { d.Round++ })
+	if err != nil {
+		return err
+	}
+	for member := 1; member <= f.Config.Shed.Committee; member++ {
+		if _, err := f.Queue(tx, ws, "debate", "committee", committeeThread(ws.ID, member), note, roundCause(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) debated(tx *store.Tx, workstream string) error {
+	ws, _, err := f.saveWorkstream(tx, workstream, func(d *WorkstreamData) { d.Debated = true })
+	if err != nil {
+		return err
+	}
+	r := tx.Reader()
+	members, err := r.Members(ws.Workgroup)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		data, err := Workstream(m)
+		if err != nil {
+			return err
+		}
+		if m.State == string(machine.InShed) && !data.Debated {
+			return nil
+		}
+	}
+	group, err := r.Subject(ws.Workgroup)
+	if err != nil {
+		return err
+	}
+	return f.shedOutcome(tx, group)
+}
+
+func (f *Factory) shedOutcome(tx *store.Tx, group store.Subject) error {
+	members, err := tx.Reader().Members(group.ID)
+	if err != nil {
+		return err
+	}
+	var detail strings.Builder
+	standing := 0
+	for _, m := range members {
+		data, err := Workstream(m)
+		if err != nil {
+			return err
+		}
+		if len(data.Objections) == 0 {
+			continue
+		}
+		standing += len(data.Objections)
+		fmt.Fprintf(&detail, "Objections that stand on %s:\n%s", m.Name, renderObjections(data.Objections))
+		if data.Reply != "" {
+			fmt.Fprintf(&detail, "The architect replied: %s\n", data.Reply)
+		}
+	}
+	question := fmt.Sprintf("The spec and plan of %q are drafted and no objection stands. Recommend ratification?", group.Name)
+	if standing > 0 {
+		question = fmt.Sprintf("Debate on %q ended with %d objections standing. Recommend ratification, redraft or debate again?", group.Name, standing)
+	}
+	_, err = f.Core.Open(tx, core.Ask{Kind: machine.ShedOutcome, Subject: group.ID, Question: question, Detail: detail.String()})
+	return err
+}
+
+func (f *Factory) eachMember(tx *store.Tx, group store.Subject, fn func(store.Subject) error) error {
+	members, err := tx.Reader().Members(group.ID)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		if err := fn(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) membersSealed(members []store.Subject) (bool, string, error) {
+	for _, m := range members {
+		if !slices.Contains([]string{string(machine.Ratified), string(machine.Building), string(machine.Assembled), string(machine.Delivered)}, m.State) {
+			return false, fmt.Sprintf("%s is %s, not ratified", m.Name, m.State), nil
+		}
+		data, err := Workstream(m)
+		if err != nil {
+			return false, "", err
+		}
+		if data.Seal == nil {
+			return false, fmt.Sprintf("%s is not sealed yet", m.Name), nil
+		}
+	}
+	return true, "", nil
+}
+
+func (f *Factory) debateTools(turn store.Turn) []turns.Tool {
+	record := func(ctx context.Context, report debateReport) (string, error) {
+		err := f.Store.Update(ctx, func(tx *store.Tx) error {
+			return turns.Record(tx, turn.ID, "debated", report)
+		})
+		if err != nil {
+			return "", err
+		}
+		return "Recorded. End your turn now.", nil
+	}
+	return []turns.Tool{
+		{
+			Name:        "object",
+			Description: "Record every material objection you have to the spec and plan, in one call. Each says what is wrong, what it conflicts with and what change would resolve it.",
+			Schema:      schema(`"objections":{"type":"array","minItems":1,"items":{"type":"object","properties":{"what":{"type":"string"},"cites":{"type":"string"},"change":{"type":"string"}},"required":["what","cites","change"]}}`, "objections"),
+			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+				var in debateReport
+				if err := json.Unmarshal(input, &in); err != nil || len(in.Objections) == 0 {
+					return "", &core.Refused{Reason: "object needs at least one objection; call concede when you have none"}
+				}
+				for _, o := range in.Objections {
+					if strings.TrimSpace(o.What) == "" || strings.TrimSpace(o.Cites) == "" {
+						return "", &core.Refused{Reason: "each objection says what is wrong and cites what it conflicts with"}
+					}
+				}
+				return record(ctx, debateReport{Objections: in.Objections})
+			},
+		},
+		{
+			Name:        "concede",
+			Description: "Record that you have no material objection, with one line on why the documents are ready.",
+			Schema:      schema(`"reason":{"type":"string"}`, "reason"),
+			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+				var in struct{ Reason string }
+				if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Reason) == "" {
+					return "", &core.Refused{Reason: "concede needs a reason"}
+				}
+				return record(ctx, debateReport{Conceded: in.Reason})
+			},
+		},
+	}
+}
