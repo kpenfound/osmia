@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/kitchen/retry"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 )
 
@@ -62,6 +63,7 @@ type Reservation struct {
 
 // OrderStatus exposes independent holds, cost coverage and stop evidence.
 type OrderStatus struct {
+	Retry          retry.Status  `json:"retry"`
 	Order          state.OrderID `json:"order"`
 	Interrupted    bool          `json:"interrupted"`
 	CapUSD         *float64      `json:"cap_usd,omitempty"`
@@ -91,15 +93,17 @@ type Readiness struct {
 
 // AdmissionRequest identifies one invocation, never permission to replay it.
 type AdmissionRequest struct {
-	Order      state.OrderID `json:"order"`
-	Invocation string        `json:"invocation"`
-	Readiness  Readiness     `json:"readiness"`
+	RetrySchedule string        `json:"retry_schedule,omitempty"`
+	Order         state.OrderID `json:"order"`
+	Invocation    string        `json:"invocation"`
+	Readiness     Readiness     `json:"readiness"`
 }
 
 // Admission records all applicable holds. A grant reserves an active order slot.
 type Admission struct {
-	Allowed bool     `json:"allowed"`
-	Holds   []string `json:"holds"`
+	Obsolete bool     `json:"obsolete,omitempty"`
+	Allowed  bool     `json:"allowed"`
+	Holds    []string `json:"holds"`
 }
 
 // Conditions supplies current server connection, shared pause and daily budget evidence.

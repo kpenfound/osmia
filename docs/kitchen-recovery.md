@@ -110,3 +110,7 @@ The transport-only client holds dispatch when these controllers are absent.
 Tests exercise stores, journals, admission, runtime, service routes, local
 repositories and fake external CLI/PR boundaries through Dagger. They do not
 establish installed-machine login, live provider behavior or credential refresh.
+
+Provider usage limits retain this recovery path. See
+[provider retry controls](kitchen-provider-retry.md) for the durable reset and
+bounded schedule, owner wait/cancel actions and one-attempt retry.

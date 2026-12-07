@@ -76,7 +76,10 @@ func (s *Service) syncKitchen(w http.ResponseWriter, r *http.Request, ident flee
 	if !decodeLimit(w, r, &req, resultLimit) {
 		return
 	}
-	err := s.kitchenRecovery().Pump(r.Context(), transport.KitchenID(ident.ID))
+	err := s.kitchenControls.PumpRetries(r.Context(), transport.KitchenID(ident.ID))
+	if err == nil {
+		err = s.kitchenRecovery().Pump(r.Context(), transport.KitchenID(ident.ID))
+	}
 	var out transport.SyncResponse
 	if err == nil {
 		out, err = s.kitchenTransport.Sync(r.Context(), ident.ID, session, req)

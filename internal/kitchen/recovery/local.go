@@ -227,22 +227,39 @@ func (l Local) Deliver(ctx context.Context, envelope transport.Envelope, backend
 		r.Items[index].InFlight = false
 		return errors.Join(ErrHeld, f.Save(r))
 	}
+	retrySchedule := ""
+	if event.Wake != nil {
+		retrySchedule = event.Wake.RetrySchedule
+	}
+	obsolete := false
 	result, runErr := l.Runtime.ResumeAdmitted(ctx, envelope.Order, text, backend, func(ctx context.Context, order state.OrderID, attempt string) error {
 		r.Items[index].Invocation = attempt
 		if err := f.Save(r); err != nil {
 			return err
 		}
-		grant, err := l.Gateway.Admit(ctx, control.AdmissionRequest{Order: order, Invocation: attempt, Readiness: readiness})
+		grant, err := l.Gateway.Admit(ctx, control.AdmissionRequest{Order: order, Invocation: attempt, Readiness: readiness, RetrySchedule: retrySchedule})
 		if err != nil {
 			return err
 		}
 		if !grant.Allowed {
+			obsolete = grant.Obsolete
 			return control.ErrHeld
 		}
 		return nil
 	})
 	i := &r.Items[index]
 	i.InFlight = false
+	if obsolete {
+		i.Stage = state.ProvenNotSubmitted
+		receipt(&r, *i, i.Stage, "Provider retry schedule superseded; no CLI input was submitted", l.now())
+		if err := f.Save(r); err != nil {
+			return err
+		}
+		if err := l.flush(ctx, envelope.Order, r); err != nil {
+			return err
+		}
+		return l.Journal.MarkHandled(ctx, envelope.ID)
+	}
 	switch result.Acceptance {
 	case kr.Accepted:
 		i.Stage = state.Submitted

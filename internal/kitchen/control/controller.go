@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/kitchen/localstate"
+	"github.com/kpenfound/osmia/internal/kitchen/retry"
 	kruntime "github.com/kpenfound/osmia/internal/kitchen/runtime"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 )
@@ -23,7 +24,9 @@ type Controller struct {
 }
 
 type orderRecord struct {
-	Released map[string]state.EventID
+	ProviderRetry retry.Record
+	Limits        map[string]bool
+	Released      map[string]state.EventID
 	OrderStatus
 	Through int64
 	Seen    map[string]bool
@@ -191,6 +194,7 @@ func (c *Controller) refresh(ctx context.Context, r *record) error {
 			return err
 		}
 		o.Costs = []CostEntry{}
+		c.refreshRetry(o, entries)
 		for _, e := range entries {
 			if obs := e.Event.Observation; obs != nil {
 				if obs.Cost != nil {
@@ -353,6 +357,10 @@ func (c *Controller) Admit(ctx context.Context, req AdmissionRequest, conditions
 		hold(conditions.BudgetExhausted, "Daily budget reached; active work may exceed the limit")
 		hold(capReached(o), "Order cap reached; "+CapNotice)
 		hold(o.Interrupted, "Owner interruption hold")
+		if req.RetrySchedule != "" && (o.ProviderRetry.Episode == "" || req.RetrySchedule != o.ProviderRetry.Schedule) {
+			out.Obsolete = true
+			return nil
+		}
 		hold(o.RetryHold != "", "Owner or provider retry hold: "+o.RetryHold)
 		hold(o.NextEligibleAt != nil && c.now().Before(*o.NextEligibleAt), "Provider retry is not eligible yet")
 		hold(o.Seen[req.Invocation], "Invocation already admitted; reconcile before retry")
@@ -401,6 +409,8 @@ func (c *Controller) Admit(ctx context.Context, req AdmissionRequest, conditions
 		if len(out.Holds) != 0 {
 			return nil
 		}
+		o.ProviderRetry.Reserve(req.Invocation)
+		syncRetry(o)
 		o.Seen[req.Invocation] = true
 		o.Reservation = &Reservation{Invocation: req.Invocation, Status: "uncertain", Acceptance: string(kruntime.Unknown), Evidence: "Admission reserved; backend acceptance requires evidence"}
 		out.Allowed = true
@@ -432,6 +442,8 @@ func (c *Controller) Complete(ctx context.Context, outcome Outcome) error {
 		a.Acceptance, a.Evidence = outcome.Acceptance, outcome.Evidence
 		switch outcome.Acceptance {
 		case string(kruntime.NotStarted):
+			o.ProviderRetry.NotStarted(outcome.Invocation)
+			syncRetry(o)
 			a.Status = "quiet"
 		case string(kruntime.Accepted):
 			a.Status = "active"
@@ -501,6 +513,10 @@ func (c *Controller) Reconcile(ctx context.Context, proof Reconciliation) error 
 				o.Released = map[string]state.EventID{}
 			}
 			o.Released[proof.Invocation] = proof.OwnerChoice
+		}
+		if proof.Acceptance == string(kruntime.NotStarted) && proof.Status == "quiet" {
+			o.ProviderRetry.NotStarted(proof.Invocation)
+			syncRetry(o)
 		}
 		o.Seen[proof.Invocation] = true
 		o.Reservation = &Reservation{Invocation: proof.Invocation, Status: proof.Status, Acceptance: proof.Acceptance, Evidence: proof.Evidence}

@@ -3199,6 +3199,93 @@
         }
       }
     },
+    "/v1/kitchens/orders/{id}/retry": {
+      "get": {
+        "summary": "Read durable provider reset evidence, bounded retry counter, next eligible time and owner hold",
+        "operationId": "getKitchensOrdersByIdRetry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Wait, cancel automatic retries, request one retry now or restart the six bounded waits; every attempt requires current admission and recovery",
+        "operationId": "postKitchensOrdersByIdRetry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/{id}/controls": {
       "get": {
         "summary": "Read independent kitchen capacity, pauses, active reservations, cost coverage and pending stop evidence",
@@ -8215,6 +8302,9 @@
               "array",
               "null"
             ]
+          },
+          "obsolete": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -8229,6 +8319,9 @@
           },
           "readiness": {
             "$ref": "#/components/schemas/ControlReadiness"
+          },
+          "retry_schedule": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -8334,6 +8427,9 @@
           },
           "reservation": {
             "$ref": "#/components/schemas/ControlReservation"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryStatus"
           },
           "retry_hold": {
             "type": "string"
@@ -11773,6 +11869,57 @@
         },
         "type": "object"
       },
+      "RetryChange": {
+        "properties": {
+          "action": {
+            "enum": [
+              "wait",
+              "cancel",
+              "retry-now",
+              "restart-schedule"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RetryStatus": {
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "string"
+          },
+          "in_flight": {
+            "type": "string"
+          },
+          "next_eligible_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "owner_hold": {
+            "type": "string"
+          },
+          "provider_reset": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "schedule": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ReviewFinding": {
         "properties": {
           "action": {
@@ -13142,6 +13289,9 @@
             "type": "string"
           },
           "reason": {
+            "type": "string"
+          },
+          "retry_schedule": {
             "type": "string"
           }
         },

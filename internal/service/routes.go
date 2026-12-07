@@ -6,6 +6,7 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
 	"github.com/kpenfound/osmia/internal/kitchen/recovery"
+	"github.com/kpenfound/osmia/internal/kitchen/retry"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
@@ -33,6 +34,8 @@ type Route struct {
 
 // Routes lists every endpoint Service.handle serves under api.Prefix.
 var Routes = []Route{
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Read durable provider reset evidence, bounded retry counter, next eligible time and owner hold", Response: retry.Status{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Wait, cancel automatic retries, request one retry now or restart the six bounded waits; every attempt requires current admission and recovery", Request: retry.Change{}, Response: retry.Status{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Read independent kitchen capacity, pauses, active reservations, cost coverage and pending stop evidence", Response: control.KitchenStatus{}},
 	{Method: http.MethodPut, Path: api.Prefix + "/kitchens/{id}/controls", Summary: "Adjust active-order capacity or soft/hard pause; reducing capacity does not evict active chefs", Request: control.SettingsChange{}, Response: control.KitchenStatus{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/controls", Summary: "Read order interruption, optional cap, retry eligibility, spend provenance and requested versus confirmed stops", Response: control.OrderStatus{}},

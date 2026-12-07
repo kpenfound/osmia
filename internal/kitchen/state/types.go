@@ -119,9 +119,10 @@ type Message struct {
 
 // Wake retains ordinary news or a request to continue, including during a turn.
 type Wake struct {
-	Conversation ConversationID `json:"conversation"`
-	Reason       string         `json:"reason"`
-	Message      EventID        `json:"message,omitempty"`
+	RetrySchedule string         `json:"retry_schedule,omitempty"`
+	Conversation  ConversationID `json:"conversation"`
+	Reason        string         `json:"reason"`
+	Message       EventID        `json:"message,omitempty"`
 }
 
 // DeliveryStage distinguishes local persistence from CLI submission.
