@@ -13,10 +13,9 @@ base = "dag://osmia-dev/test-runtime"
 # tests' log outgrows the engine's memory.
 goflags = "-count=1 -timeout=30m"
 # Keep factory state and local agent worktrees out of module discovery,
-# including any go.mod files left in session directories. internal/_port
-# holds packages that do not build against the store yet.
-test = ["**", "!.bees", "!.claude", "!internal/_port"]
-generate = ["**", "!.bees/**", "!.claude/**", "!internal/_port/**", "!internal/_port"]
+# including any go.mod files left in session directories.
+test = ["**", "!.bees", "!.claude"]
+generate = ["**", "!.bees/**", "!.claude/**"]
 
 [modules.release]
 source = ".dagger/modules/osmia-release"
@@ -47,4 +46,4 @@ goflags = "-count=5 -timeout=30m"
 source = "dagger.io/go/staticcheck"
 
 [modules.staticcheck.settings]
-lint = ["**", "!.bees", "!.claude", "!internal/_port"]
+lint = ["**", "!.bees", "!.claude"]

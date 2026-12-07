@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 
+	corejev "github.com/kpenfound/agentcore/jev"
+	"github.com/kpenfound/osmia/internal/checkselect"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -23,55 +27,112 @@ import (
 type Dagger struct {
 	Bin    string
 	Engine config.Dagger
+	// Judge, when set, selects the checks a change can affect, and
+	// Threshold is the probability a check needs to be selected.
+	Judge     *corejev.Judge
+	Threshold float64
 }
 
 const maxOutput = 4 << 20
 
-func (d Dagger) once(ctx context.Context, dir string) (passed bool, output string, err error) {
+func (d Dagger) env() []string {
+	env := append(os.Environ(), "NO_COLOR=1")
+	if d.Engine.Engine != "" {
+		env = append(env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
+	}
+	return env
+}
+
+func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Writer, args ...string) (int, error) {
 	bin := d.Bin
 	if bin == "" {
 		bin = "dagger"
 	}
-	cmd := exec.CommandContext(ctx, bin, "check", "--progress=report")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	if d.Engine.Engine != "" {
-		cmd.Env = append(cmd.Env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, d.env(), stdout, stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && ctx.Err() == nil {
+		return exit.ExitCode(), nil
 	}
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	runErr := cmd.Run()
-	text := out.String()
+	return 0, err
+}
+
+// selectChecks asks Jev which of the project's checks the diff can affect.
+// It returns the links to run and a sentence that says what was selected. No
+// links means every check: without Jev, when Jev falls back, when the
+// project's checks cannot be listed and when nothing was selected.
+func (d Dagger) selectChecks(ctx context.Context, dir, diff string) ([]string, string) {
+	if d.Judge == nil || diff == "" {
+		return nil, ""
+	}
+	links, err := checkselect.List(ctx, true, nil, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+		return d.command(ctx, dir, stdout, stderr, args...)
+	})
+	state, ok := checkselect.State(diff)
+	if err != nil || !ok || len(links) < 2 {
+		return nil, ""
+	}
+	candidates, ok := checkselect.Narrow(links, links, checkselect.MaxQuestions)
+	if !ok {
+		return nil, ""
+	}
+	decision := d.Judge.Evaluate(ctx, checkselect.Request(state, candidates))
+	if decision.Outcome != corejev.Accepted || decision.Response == nil {
+		return nil, ""
+	}
+	threshold := d.Threshold
+	if threshold <= 0 {
+		threshold = 0.5
+	}
+	selected := checkselect.Selected(*decision.Response, candidates, threshold)
+	if len(selected) == 0 || len(selected) == len(candidates) {
+		return nil, ""
+	}
+	return selected, fmt.Sprintf("The service ran the %d of %d checks this change can affect.", checkselect.Covered(selected, links), checkselect.Leaves(links))
+}
+
+func (d Dagger) runs(ctx context.Context, dir string, links []string) (bool, string, error) {
+	var all strings.Builder
+	for _, addresses := range checkselect.Invocations(links) {
+		var out bytes.Buffer
+		exit, err := d.command(ctx, dir, &out, &out, append([]string{"check", "--progress=report"}, addresses...)...)
+		all.Write(out.Bytes())
+		if err != nil {
+			return false, all.String(), err
+		}
+		if exit != 0 {
+			return false, all.String(), nil
+		}
+	}
+	text := all.String()
 	if len(text) > maxOutput {
 		text = text[len(text)-maxOutput:]
 	}
-	var exit *exec.ExitError
-	switch {
-	case runErr == nil:
-		return true, text, nil
-	case errors.As(runErr, &exit) && ctx.Err() == nil:
-		return false, text, nil
-	}
-	return false, text, runErr
+	return true, text, nil
 }
 
-// Run runs the project's checks on the exported commit in dir.
-func (d Dagger) Run(ctx context.Context, _ flow.ProjectData, dir string, _ []string) (flow.CheckResult, string, error) {
-	passed, output, err := d.once(ctx, dir)
+// Run runs the project's checks on the exported commit in dir: the checks
+// Jev selects for the diff when a Judge is set, and every check otherwise. A
+// failing run is run once more; one that passes its rerun is recorded as a
+// flake and counts as a pass.
+func (d Dagger) Run(ctx context.Context, _ flow.ProjectData, dir, diff string) (flow.CheckResult, string, error) {
+	links, selection := d.selectChecks(ctx, dir, diff)
+	passed, output, err := d.runs(ctx, dir, links)
 	if err != nil {
 		return flow.CheckResult{}, output, err
 	}
 	if passed {
-		return flow.CheckResult{State: "passed"}, output, nil
+		return flow.CheckResult{State: "passed", Selection: selection}, output, nil
 	}
-	again, second, err := d.once(ctx, dir)
+	again, second, err := d.runs(ctx, dir, links)
 	if err != nil {
 		return flow.CheckResult{}, output, err
 	}
 	if again {
-		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}}, output + "\n\n--- rerun ---\n\n" + second, nil
+		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: selection}, output + "\n\n--- rerun ---\n\n" + second, nil
 	}
-	return flow.CheckResult{State: "failed", Failed: []string{"dagger check"}}, output, nil
+	return flow.CheckResult{State: "failed", Failed: []string{"dagger check"}, Selection: selection}, output, nil
 }
 
 // The status contexts Dagger Cloud posts on a commit: one when it loaded the
@@ -128,11 +189,7 @@ func (d Dagger) Measure(ctx context.Context, _ flow.ProjectData, dir, evaluator 
 		bin = "dagger"
 	}
 	cmd := exec.CommandContext(ctx, bin, "call", "--progress=plain", evaluator)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	if d.Engine.Engine != "" {
-		cmd.Env = append(cmd.Env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
-	}
+	cmd.Dir, cmd.Env = dir, d.env()
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {

@@ -36,14 +36,12 @@ type Decider struct {
 	wake   chan struct{}
 }
 
-// New returns a decider. Provider, when not nil, answers in place of the
-// configured API. Without a provider and without an API key the decider is
-// off and Enabled reports false.
-func New(st *store.Store, c *core.Core, cfg config.Jev, provider corejev.Provider, log *slog.Logger) *Decider {
-	d := &Decider{Store: st, Core: c, Config: cfg, Log: log, wake: make(chan struct{}, 1)}
-	enabled := provider != nil || (cfg.APIKeyEnv != "" && os.Getenv(cfg.APIKeyEnv) != "")
-	if !enabled {
-		return d
+// NewJudge returns the judge every caller of a service shares, or nil when
+// Jev is off: no provider is given and no API key is set. Provider, when not
+// nil, answers in place of the configured API.
+func NewJudge(cfg config.Jev, provider corejev.Provider) *corejev.Judge {
+	if provider == nil && (cfg.APIKeyEnv == "" || os.Getenv(cfg.APIKeyEnv) == "") {
+		return nil
 	}
 	settings := corejev.DefaultSettings()
 	settings.Enabled, settings.Timeout = true, timeout
@@ -56,13 +54,22 @@ func New(st *store.Store, c *core.Core, cfg config.Jev, provider corejev.Provide
 	if cfg.APIKeyEnv != "" {
 		settings.APIKeyEnv = cfg.APIKeyEnv
 	}
-	d.judge = &corejev.Judge{Config: func() corejev.Settings { return settings }}
+	judge := &corejev.Judge{Config: func() corejev.Settings { return settings }}
 	if provider != nil {
-		d.judge.Provider = func(corejev.Settings, string) corejev.Provider { return provider }
-		d.judge.Getenv = func(string) string { return "provided" }
+		judge.Provider = func(corejev.Settings, string) corejev.Provider { return provider }
+		judge.Getenv = func(string) string { return "provided" }
 	}
-	return d
+	return judge
 }
+
+// New returns a decider that asks through judge. A nil judge turns the
+// decider off.
+func New(st *store.Store, c *core.Core, cfg config.Jev, judge *corejev.Judge, log *slog.Logger) *Decider {
+	return &Decider{Store: st, Core: c, Config: cfg, Log: log, judge: judge, wake: make(chan struct{}, 1)}
+}
+
+// Judge returns the shared judge, or nil when Jev is off.
+func (d *Decider) Judge() *corejev.Judge { return d.judge }
 
 // Enabled reports whether Jev is asked at all.
 func (d *Decider) Enabled() bool { return d.judge != nil }

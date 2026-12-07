@@ -160,7 +160,7 @@ type checks struct {
 	runs int
 }
 
-func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir string, _ []string) (flow.CheckResult, string, error) {
+func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir, _ string) (flow.CheckResult, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.runs++

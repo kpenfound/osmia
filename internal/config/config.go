@@ -154,6 +154,12 @@ type Hearsay struct {
 	TokenEnv    string `toml:"token_env" json:"token_env,omitempty"`
 	WorkSource  string `toml:"work_source" json:"work_source,omitempty"`
 	OwnerSource string `toml:"owner_source" json:"owner_source,omitempty"`
+	// Principal is the owner's Hearsay principal, and Agent and
+	// AgentTokenEnv the agent identity roles read memory with. Without
+	// them the service publishes decisions but gives roles no memory tools.
+	Principal     string `toml:"principal" json:"principal,omitempty"`
+	Agent         string `toml:"agent" json:"agent,omitempty"`
+	AgentTokenEnv string `toml:"agent_token_env" json:"agent_token_env,omitempty"`
 }
 
 // Telemetry configures the export of history as OpenTelemetry spans. Endpoint

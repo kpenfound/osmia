@@ -23,6 +23,8 @@ import (
 
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
+	// HearsayScope is the Hearsay scope the project's memory is read from.
+	HearsayScope string `json:"hearsay_scope,omitempty"`
 	// Upstream and Fork are owner/repository names. Fork is empty for a
 	// project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
@@ -72,6 +74,8 @@ type CheckResult struct {
 	URL    string   `json:"url,omitempty"`
 	// Output is a blob reference of the run's full output.
 	Output string `json:"output,omitempty"`
+	// Selection says which checks ran and why, when fewer than all did.
+	Selection string `json:"selection,omitempty"`
 }
 
 // Objection is one objection a committee member raised in debate.
@@ -164,9 +168,11 @@ type Kind interface {
 	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
-// Checks runs a project's checks on an exported commit.
+// Checks runs a project's checks on an exported commit. Diff is the change
+// the commit makes, which a runner may use to select the checks the change
+// can affect.
 type Checks interface {
-	Run(ctx context.Context, project ProjectData, dir string, changed []string) (CheckResult, string, error)
+	Run(ctx context.Context, project ProjectData, dir, diff string) (CheckResult, string, error)
 }
 
 // Statuses reads the check statuses a repository host holds for a commit.
@@ -203,7 +209,12 @@ type Factory struct {
 	Statuses Statuses
 	Sign     Signer
 	Rerun    Rerunner
-	Now      func() time.Time
+	// Memory supplies the tools planning roles read project memory with;
+	// nil gives them none.
+	Memory interface {
+		Tools(scope string) []turns.Tool
+	}
+	Now func() time.Time
 
 	kinds     map[string]Kind
 	actions   map[string]Action

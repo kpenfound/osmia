@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -23,20 +24,23 @@ import (
 	"github.com/kpenfound/osmia/internal/buildinfo"
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/decide"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/tailnet"
 )
 
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
   osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main]
-  osmia handin <project>... --brief <file> [--skip-debate] [--kind feature]
+  osmia handin <project>... --brief <file> | --issue <url> [--skip-debate] [--kind feature]
   osmia status                              show every workstream and what it waits on
   osmia inbox                               show the decisions that wait on you
   osmia answer <decision> <option> [text]   answer a decision
@@ -45,6 +49,7 @@ const usage = `osmia runs a personal software factory.
   osmia client --server <url> [--slots n]   run sessions on this machine for a service
   osmia pause | osmia resume                stop or start scheduling work
   osmia sandbox build | osmia sandbox check build or check the sbx template
+  osmia doctor                              check what this machine needs to run the service
 
 Every command takes --root <dir>; the default is ~/.local/share/osmia.
 `
@@ -85,6 +90,7 @@ func run(args []string, out io.Writer) error {
 	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
 	slots := flags.Int("slots", 2, "the sessions this client runs at once")
+	issue := flags.String("issue", "", "a GitHub issue URL to hand in as the brief")
 	var positional []string
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
@@ -115,6 +121,9 @@ func run(args []string, out io.Writer) error {
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sessions.New(*root, cfg), Log: log}).Run(ctx)
+	}
+	if command == "doctor" {
+		return doctor(ctx, *root, out)
 	}
 	if command == "sandbox" {
 		return sandboxCommand(ctx, positional, out)
@@ -147,10 +156,20 @@ func run(args []string, out io.Writer) error {
 		}
 		var text []byte
 		var err error
-		switch *brief {
-		case "":
-			return errors.New("handin needs --brief <file>")
-		case "-":
+		switch {
+		case *issue != "":
+			ref, err := issues.Parse(*issue)
+			if err != nil {
+				return err
+			}
+			fetched, err := issues.GitHub{Token: os.Getenv("GITHUB_TOKEN")}.Fetch(ctx, ref)
+			if err != nil {
+				return err
+			}
+			text = []byte(fetched + "\nThis work closes " + ref.URL() + ".\n")
+		case *brief == "":
+			return errors.New("handin needs --brief <file> or --issue <url>")
+		case *brief == "-":
 			text, err = io.ReadAll(os.Stdin)
 		default:
 			text, err = os.ReadFile(*brief)
@@ -235,8 +254,10 @@ func serve(ctx context.Context, root string) error {
 		return err
 	}
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	judge := decide.NewJudge(cfg.Jev, nil)
+	dagger := checks.Dagger{Engine: cfg.Dagger, Judge: judge}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sessions.New(root, cfg), Pulls: github,
-		Checks: checks.Dagger{Engine: cfg.Dagger}, Measure: checks.Dagger{Engine: cfg.Dagger}, Statuses: checks.PullStatuses{Reader: github}, Log: log})
+		Checks: dagger, Measure: dagger, Judge: judge, Statuses: checks.PullStatuses{Reader: github}, Log: log})
 	if err != nil {
 		return err
 	}
@@ -256,6 +277,13 @@ func serve(ctx context.Context, root string) error {
 			return err
 		}
 		listeners = append(listeners, web)
+	}
+	if cfg.Listen.Tailnet != "" {
+		go func() {
+			if err := tailnet.Serve(ctx, root, cfg.Listen.Tailnet, srv.Handler(), log); err != nil {
+				log.Error("the tailnet listener stopped", "error", err.Error())
+			}
+		}()
 	}
 	web := &http.Server{Handler: srv.Handler()}
 	for _, l := range listeners {
@@ -395,6 +423,40 @@ func (c client) inbox(ctx context.Context, out io.Writer) error {
 			fmt.Fprintf(out, "    %s: %s\n", o.Name, o.Label)
 		}
 		fmt.Fprintln(out)
+	}
+	return nil
+}
+
+func doctor(ctx context.Context, root string, out io.Writer) error {
+	problems := 0
+	report := func(ok bool, what, fix string) {
+		mark := "ok  "
+		if !ok {
+			mark, problems = "FAIL", problems+1
+			what += ": " + fix
+		}
+		fmt.Fprintf(out, "%s %s\n", mark, what)
+	}
+	cfg, err := config.Load(root)
+	report(err == nil, "configuration in "+root, fmt.Sprint(err))
+	for _, tool := range []struct{ name, fix string }{
+		{"git", "install Git; the service owns every commit, rebase and push"},
+		{"sbx", "install Docker Sandboxes; every agent session runs in one"},
+		{"dagger", "install the Dagger CLI; the service runs each candidate's checks with it"},
+	} {
+		_, err := exec.LookPath(tool.name)
+		report(err == nil, tool.name+" on PATH", tool.fix)
+	}
+	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
+	if cfg != nil {
+		jev := cfg.Jev.APIKeyEnv != "" && os.Getenv(cfg.Jev.APIKeyEnv) != ""
+		report(jev, "Jev API key", "set jev.api_key_env and the variable it names; without it every decision goes to the manager or to you")
+		if _, err := exec.LookPath("sbx"); err == nil {
+			report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
+		}
+	}
+	if problems != 0 {
+		return fmt.Errorf("%d checks failed", problems)
 	}
 	return nil
 }

@@ -687,12 +687,12 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 		if err := c.git.Export(ctx, c.data.Candidate, dir); err != nil {
 			return nil, err
 		}
-		changed, err := c.git.ChangedPaths(ctx, c.data.Base, c.data.Candidate)
+		diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
 		if err != nil {
 			return nil, err
 		}
 		var output string
-		if result, output, err = k.f.Checks.Run(ctx, c.project, dir, changed); err != nil {
+		if result, output, err = k.f.Checks.Run(ctx, c.project, dir, diff); err != nil {
 			return nil, err
 		}
 		if output != "" {
@@ -767,6 +767,9 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	fmt.Fprintf(&b, "## The mason's summary\n\n%s\n\n", c.data.Report)
 	if c.data.Checks != nil {
 		fmt.Fprintf(&b, "## Check result\n\nThe service ran the project's checks on this exact candidate: %s.", c.data.Checks.State)
+		if c.data.Checks.Selection != "" {
+			fmt.Fprintf(&b, " %s A selection is not a finding.", c.data.Checks.Selection)
+		}
 		if len(c.data.Checks.Flaky) != 0 {
 			fmt.Fprintf(&b, " These failed once and passed their rerun: %s.", strings.Join(c.data.Checks.Flaky, ", "))
 		}

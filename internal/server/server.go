@@ -18,6 +18,7 @@ import (
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/outbox"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/scheduler"
@@ -40,6 +41,9 @@ type Options struct {
 	// Jev, when not nil, answers Jev's questions in place of the
 	// configured API.
 	Jev corejev.Provider
+	// Judge is the judge the service shares with whoever built its check
+	// runner; nil makes one from the configuration.
+	Judge *corejev.Judge
 	// Measure runs a Hill Climb's evaluator.
 	Measure hillclimb.Measurer
 	// Rerun asks the check service to run a pull request's checks again.
@@ -97,7 +101,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	placement := fleet.New(o.Sessions, slots, o.Now)
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement}
-	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Now: o.Now})
+	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
 	if err := c.Ready(); err != nil {
@@ -105,7 +109,11 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
-	s.Decider = decide.New(st, c, o.Config.Jev, o.Jev, o.Log)
+	judge := o.Judge
+	if judge == nil {
+		judge = decide.NewJudge(o.Config.Jev, o.Jev)
+	}
+	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}
 	s.Scheduler.SetPaused(s.paused.Load)

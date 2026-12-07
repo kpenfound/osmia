@@ -392,7 +392,8 @@ func (f *Factory) registerIntake() {
 		section(b, "The documents to draft", kind.Guidance())
 		currentDocuments(b, kind, docs)
 		section(b, "What this turn is for", firstNonEmpty(turn.Note, "Draft the documents from the brief."))
-		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}}, nil
+		tools := append([]turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}, f.memory(project)...)
+		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: tools}, nil
 	}})
 	f.WhenTurnEnds("draft", func(tx *store.Tx, turn store.Turn) error {
 		if asked, err := f.Asked(tx, turn); asked || err != nil {
@@ -709,6 +710,13 @@ func (f *Factory) registerIntake() {
 		_, err = f.Queue(tx, subject, last.Type, last.Role, last.Thread, note, d.ID)
 		return err
 	})
+}
+
+func (f *Factory) memory(project ProjectData) []turns.Tool {
+	if f.Memory == nil || project.HearsayScope == "" {
+		return nil
+	}
+	return f.Memory.Tools(project.HearsayScope)
 }
 
 func roundCause(d WorkstreamData) string { return fmt.Sprintf("debate-%d-round-%d", d.Epoch, d.Round) }
