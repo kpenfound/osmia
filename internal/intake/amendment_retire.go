@@ -64,8 +64,8 @@ func (s *Controller) RetireStaleAmendment(ctx context.Context, repository *trace
 }
 
 // AmendmentRetirementOutcome settles operations superseded by a service
-// retirement or by a withdrawal before the amendment was presented, even
-// when their own transition was never recorded.
+// retirement, a withdrawal before presentation or workstream abandonment,
+// even when their own transition was never recorded.
 func AmendmentRetirementOutcome(repository *trace.Repository, stream config.WorkstreamID, id string) (*coreadapter.OperationResult, error) {
 	transitions, err := trace.Read[trace.Transition](repository, stream)
 	if err != nil {
@@ -75,6 +75,13 @@ func AmendmentRetirementOutcome(repository *trace.Repository, stream config.Work
 		if t.Subject == AmendmentSubject(id) && t.To == AmendmentRejected && (t.Actor == AmendmentActor || t.From != AmendmentPresented) {
 			return &coreadapter.OperationResult{Outcome: "succeeded", Evidence: t.Reason}, nil
 		}
+	}
+	feature, err := repository.Workflow(stream, trace.FeatureSubject)
+	if err != nil {
+		return nil, err
+	}
+	if feature.Value == AbandonedState {
+		return &coreadapter.OperationResult{Outcome: "failed", Evidence: "the workstream was abandoned, so its amendment operation is cancelled"}, nil
 	}
 	return nil, nil
 }
