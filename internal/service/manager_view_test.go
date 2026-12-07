@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/kpenfound/osmia/internal/bundle"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/plan"
@@ -57,4 +60,27 @@ func TestManagerViewStagesLatestDocuments(t *testing.T) {
 			t.Fatalf("%s is staged: %v", name, err)
 		}
 	}
+	ruling := trace.Ruling{Header: trace.Header{Schema: "osmia.trace.ruling", Version: trace.Version, ID: "answer-1", Revision: 1, Project: fixturekit.Project, Workstream: fixturekit.Stream, At: fixturekit.DemoStart, Actor: trace.Actor{Kind: "agent", ID: trace.Manager}, Cause: "fixture"}, QuestionID: "1", QuestionRevision: 1, Decision: trace.DecisionAnswer, ReturnedAnswer: strings.Repeat("Recorded engineering evidence. ", 40000)}
+	fixturekit.Must(t, repo.Append(ctx, ruling))
+	paths, err = StageManagerDocuments(repo, fixturekit.Stream, workspace)
+	fixturekit.Must(t, err)
+	if !slices.Contains(paths, "questions") {
+		t.Fatal("manager cannot access recorded answers")
+	}
+	body, err := os.ReadFile(filepath.Join(workspace, "questions/1/rulings.jsonl"))
+	fixturekit.Must(t, err)
+	var saved trace.Ruling
+	fixturekit.Must(t, json.Unmarshal(body, &saved))
+	if saved.ReturnedAnswer != ruling.ReturnedAnswer {
+		t.Fatal("staged answer lost evidence")
+	}
+	b := bundle.Bundle{Decisions: []bundle.Decision{{Record: ruling.ID, QuestionID: ruling.QuestionID, Decision: ruling.Decision, ReturnedAnswer: ruling.ReturnedAnswer}, {Record: "owner-1", Decision: trace.DecisionRuling, OwnerResponse: "Do not publish", ReturnedAnswer: "Wait for owner approval"}}}
+	brief := managerBrief(b)
+	if len(brief) > 10000 || !strings.Contains(brief, "questions/1/rulings.jsonl") || !strings.Contains(brief, "Do not publish") || !strings.Contains(brief, "Wait for owner approval") {
+		t.Fatal("manager briefing must reference evidence and preserve owner rulings")
+	}
+	if b.Decisions[0].ReturnedAnswer != ruling.ReturnedAnswer {
+		t.Fatal("briefing changed the original answer")
+	}
+
 }
