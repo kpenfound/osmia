@@ -92,6 +92,8 @@ type Result struct {
 	Session string
 	Backend string
 	CostUSD float64
+	// Client is the machine the session ran on.
+	Client string
 }
 
 // Sessions runs one agent session to its end.
@@ -144,17 +146,17 @@ func Record(tx *store.Tx, id, outcome string, report any) error {
 
 const historyLimit = 48 << 10
 
-func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend, text string, err error) {
+func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend, client, text string, err error) {
 	var earlier []store.Turn
 	if err := r.Store.View(ctx, func(rd *store.Reader) (err error) { earlier, err = rd.Thread(turn.Thread); return }); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	var parts []string
 	for _, e := range earlier {
 		if e.ID == turn.ID || e.State != store.TurnDone {
 			continue
 		}
-		resume, backend = e.Session, e.Backend
+		resume, backend, client = e.Session, e.Backend, e.Client
 		var said []string
 		for _, ref := range []string{e.Request, e.Response} {
 			if ref == "" {
@@ -162,7 +164,7 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend,
 			}
 			body, err := r.Store.Blob(ref)
 			if err != nil {
-				return "", "", "", err
+				return "", "", "", "", err
 			}
 			said = append(said, string(body))
 		}
@@ -172,7 +174,7 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend,
 	if len(text) > historyLimit {
 		text = "[earlier turns left out]\n\n" + text[len(text)-historyLimit:]
 	}
-	return resume, backend, text, nil
+	return resume, backend, client, text, nil
 }
 
 func (r *Runner) skills(t Type) []string {
@@ -209,7 +211,7 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 			return nil
 		}
 		t := r.Types[current.Type]
-		current.Session, current.Backend, current.CostUSD, current.Ended = result.Session, result.Backend, current.CostUSD+result.CostUSD, tx.Now()
+		current.Session, current.Backend, current.Client, current.CostUSD, current.Ended = result.Session, result.Backend, result.Client, current.CostUSD+result.CostUSD, tx.Now()
 		current.Response = response
 		if runErr == nil && t.Outcome && current.Outcome == "" {
 			runErr = errors.New("the session ended without recording an outcome")
@@ -284,7 +286,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	if err != nil {
 		return Result{}, "", err
 	}
-	resume, backend, history, err := r.history(ctx, turn)
+	resume, backend, client, history, err := r.history(ctx, turn)
 	if err != nil {
 		return Result{}, "", err
 	}
@@ -292,6 +294,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	profile := r.Config.Profiles[role.Profile]
 	if resume != "" && backend == profile.Agent {
 		history = ""
+		turn.Client = client
 	} else {
 		resume = ""
 	}

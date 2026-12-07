@@ -68,6 +68,10 @@ type Capacity struct {
 	Turns         int `toml:"turns" json:"turns"`
 	Checks        int `toml:"checks" json:"checks"`
 	PerWorkstream int `toml:"per_workstream" json:"per_workstream"`
+	// LocalSlots is how many sessions the service's own machine runs at
+	// once. Unset, it runs up to Turns; 0 runs none there, so every session
+	// goes to a connected client.
+	LocalSlots *int `toml:"local_slots" json:"local_slots,omitempty"`
 }
 
 // Budget holds the limits of the stuck policy. Retries is how many times a

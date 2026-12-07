@@ -13,6 +13,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/decide"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
@@ -60,6 +61,7 @@ type Server struct {
 	Flow      *flow.Factory
 	Scheduler *scheduler.Scheduler
 	Decider   *decide.Decider
+	Fleet     *fleet.Fleet
 	Config    *config.Config
 
 	now    func() time.Time
@@ -89,7 +91,12 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	c := core.New(machine.Spine())
 	c.StallAfter = o.Config.Budget.StallAfter.D()
-	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: o.Sessions}
+	slots := o.Config.Capacity.Turns
+	if o.Config.Capacity.LocalSlots != nil {
+		slots = *o.Config.Capacity.LocalSlots
+	}
+	placement := fleet.New(o.Sessions, slots, o.Now)
+	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement}
 	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
@@ -97,7 +104,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
-	s := &Server{Store: st, Core: c, Flow: f, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
+	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
 	s.Decider = decide.New(st, c, o.Config.Jev, o.Jev, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}

@@ -23,6 +23,7 @@ import (
 	"github.com/kpenfound/osmia/internal/buildinfo"
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/sandbox"
@@ -41,6 +42,7 @@ const usage = `osmia runs a personal software factory.
   osmia answer <decision> <option> [text]   answer a decision
   osmia move <subject> <state> [note]       move a workstream or unit
   osmia say <workgroup> <text>              write to a workgroup's manager
+  osmia client --server <url> [--slots n]   run sessions on this machine for a service
   osmia pause | osmia resume                stop or start scheduling work
   osmia sandbox build | osmia sandbox check build or check the sbx template
 
@@ -80,6 +82,9 @@ func run(args []string, out io.Writer) error {
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	base := flags.String("base", "main", "the upstream base branch")
 	key := flags.String("key", "", "the hand-in key; handing in the same key twice makes one workgroup")
+	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
+	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
+	slots := flags.Int("slots", 2, "the sessions this client runs at once")
 	var positional []string
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
@@ -95,6 +100,21 @@ func run(args []string, out io.Writer) error {
 	defer stop()
 	if command == "serve" {
 		return serve(ctx, *root)
+	}
+	if command == "client" {
+		if *serverURL == "" {
+			return errors.New("usage: osmia client --server <url> [--name <name>] [--slots <n>]")
+		}
+		cfg, err := config.Load(*root)
+		if err != nil {
+			return err
+		}
+		host, _ := os.Hostname()
+		if *name == "" {
+			*name = host
+		}
+		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sessions.New(*root, cfg), Log: log}).Run(ctx)
 	}
 	if command == "sandbox" {
 		return sandboxCommand(ctx, positional, out)

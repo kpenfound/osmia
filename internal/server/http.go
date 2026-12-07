@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
@@ -54,6 +55,13 @@ var Routes = []Route{
 	{http.MethodGet, "/documents/{scope}/{path...}", "Read a document revision", (*Server).document},
 	{http.MethodPut, "/documents/{scope}/{path...}", "Write the next revision of a document as the owner", (*Server).putDocument},
 	{http.MethodGet, "/blobs/{scope}/{name}", "Read a stored body, such as a prompt or check output", (*Server).blob},
+	{http.MethodGet, "/clients", "List the machines that run sessions, with their slots", (*Server).clients},
+	{http.MethodPost, "/clients/connect", "Connect a machine that runs sessions for the service", (*Server).clientConnect},
+	{http.MethodPost, "/clients/{id}/claim", "Wait for a turn placed on a client", (*Server).clientClaim},
+	{http.MethodGet, "/clients/{id}/turns/{turn}/view", "Download a placed turn's view as an archive", (*Server).clientView},
+	{http.MethodPut, "/clients/{id}/turns/{turn}/view", "Return a writable turn's view as an archive", (*Server).clientReturn},
+	{http.MethodPost, "/clients/{id}/turns/{turn}/tool", "Run one tool call of a placed turn", (*Server).clientTool},
+	{http.MethodPost, "/clients/{id}/turns/{turn}/result", "Report the end of a placed turn's session", (*Server).clientResult},
 	{http.MethodPut, "/pause", "Pause the factory", (*Server).pause},
 	{http.MethodDelete, "/pause", "Resume the factory", (*Server).resume},
 }
@@ -522,5 +530,83 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	reply(w, http.StatusOK, map[string]bool{"paused": false})
+	return nil
+}
+
+func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
+	reply(w, http.StatusOK, map[string]any{"clients": s.Fleet.Clients()})
+	return nil
+}
+
+func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name  string `json:"name"`
+		Slots int    `json:"slots"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	id, err := s.Fleet.Connect(in.Name, in.Slots)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, map[string]string{"client": id})
+	return nil
+}
+
+func (s *Server) clientClaim(w http.ResponseWriter, r *http.Request) error {
+	wait, err := time.ParseDuration(r.URL.Query().Get("wait"))
+	if err != nil || wait <= 0 || wait > time.Minute {
+		wait = 25 * time.Second
+	}
+	offer, err := s.Fleet.Claim(r.Context(), r.PathValue("id"), wait)
+	if err != nil {
+		return err
+	}
+	if offer == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	reply(w, http.StatusOK, offer)
+	return nil
+}
+
+func (s *Server) clientView(w http.ResponseWriter, r *http.Request) error {
+	return s.Fleet.View(r.PathValue("id"), r.PathValue("turn"), w)
+}
+
+func (s *Server) clientReturn(w http.ResponseWriter, r *http.Request) error {
+	if err := s.Fleet.Return(r.PathValue("id"), r.PathValue("turn"), r); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) clientTool(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	text, err := s.Fleet.Tool(r.Context(), r.PathValue("id"), r.PathValue("turn"), in.Name, in.Input)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, map[string]string{"text": text})
+	return nil
+}
+
+func (s *Server) clientResult(w http.ResponseWriter, r *http.Request) error {
+	var in fleet.Outcome
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if err := s.Fleet.Finish(r.PathValue("id"), r.PathValue("turn"), in); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
