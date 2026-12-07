@@ -63,6 +63,9 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	if len(in.Projects) == 0 {
 		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in names at least one project"}
 	}
+	if single, ok := f.kinds[in.Kind].(interface{ SingleProject() bool }); ok && single.SingleProject() && (len(in.Projects) != 1 || in.Base != "") {
+		return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("a %s workstream works in exactly one project and builds on no other workstream", in.Kind)}
+	}
 	r := tx.Reader()
 	id := keyed("g", in.Key)
 	if existing, err := r.Subject(id); err == nil {

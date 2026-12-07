@@ -216,7 +216,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sessions.New(root, cfg), Pulls: github,
-		Checks: checks.Dagger{Engine: cfg.Dagger}, Statuses: checks.PullStatuses{Reader: github}, Log: log})
+		Checks: checks.Dagger{Engine: cfg.Dagger}, Measure: checks.Dagger{Engine: cfg.Dagger}, Statuses: checks.PullStatuses{Reader: github}, Log: log})
 	if err != nil {
 		return err
 	}

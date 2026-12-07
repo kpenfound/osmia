@@ -174,6 +174,22 @@ func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir string, _ []stri
 	return flow.CheckResult{State: "passed"}, "ok", nil
 }
 
+// scoreFile is an evaluator runner that reads the number in score.txt of
+// the measured commit and reports it as the metric latency.
+type scoreFile struct{}
+
+func (scoreFile) Measure(_ context.Context, _ flow.ProjectData, dir, _ string) (map[string]float64, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "score.txt"))
+	if err != nil {
+		return nil, err
+	}
+	var score float64
+	if _, err := fmt.Sscan(string(data), &score); err != nil {
+		return nil, err
+	}
+	return map[string]float64{"latency": score}, nil
+}
+
 type statuses struct{}
 
 func (statuses) Statuses(context.Context, string, string) (flow.CheckResult, error) {
@@ -252,6 +268,11 @@ func git(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func gitTry(args ...string) (string, error) {
+	out, err := exec.Command("git", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 // newFactory starts a service on a fresh root with one registered project
 // whose repository is a local upstream the service delivers through.
 func newFactory(t *testing.T, tune func(*config.Config)) *factory {
@@ -308,6 +329,7 @@ func (f *factory) start(cfg *config.Config) {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
+	options.Measure = scoreFile{}
 	srv, err := server.New(ctx, options)
 	if err != nil {
 		cancel()

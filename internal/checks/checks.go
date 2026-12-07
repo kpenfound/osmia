@@ -5,7 +5,9 @@ package checks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"sort"
@@ -116,4 +118,33 @@ func (p PullStatuses) Statuses(ctx context.Context, repository, commit string) (
 		result.State = "failed"
 	}
 	return result, nil
+}
+
+// Measure runs a Hill Climb evaluator with `dagger call` in dir and reads the
+// JSON object of metric names to numbers it prints.
+func (d Dagger) Measure(ctx context.Context, _ flow.ProjectData, dir, evaluator string) (map[string]float64, error) {
+	bin := d.Bin
+	if bin == "" {
+		bin = "dagger"
+	}
+	cmd := exec.CommandContext(ctx, bin, "call", "--progress=plain", evaluator)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	if d.Engine.Engine != "" {
+		cmd.Env = append(cmd.Env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
+	}
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		text := errs.String()
+		if len(text) > 2000 {
+			text = text[len(text)-2000:]
+		}
+		return nil, fmt.Errorf("the evaluator %s failed: %w: %s", evaluator, err, text)
+	}
+	var metrics map[string]float64
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &metrics); err != nil {
+		return nil, fmt.Errorf("the evaluator %s did not print a JSON object of metric names to numbers", evaluator)
+	}
+	return metrics, nil
 }
