@@ -489,6 +489,88 @@ supplier, consumed through approved acquisition and copy synchronization into
 the explicit shared home. The pinned agentcore dependency remains the boundary
 for reusable capabilities; no dependency internals are copied into Osmia.
 
+
+### Local execution contracts
+
+[Workspace preparation](../internal/kitchen/workspace) records one neutral lead
+name and directory per order before cloning. Each selected repository gets an
+independent `git clone --no-local`, its actual starting commit and a neutral
+work branch. Repeated preparation preserves existing branches and unpublished
+edits. An interrupted clone is inspected in its existing partial directory;
+uninspectable partial state holds preparation for repair. Bookkeeping stays
+outside execution directories and the shared home.
+
+[The local runtime](../internal/kitchen/runtime) supplies backend adapters with
+ordinary task text, repository locations and commits, the notes index, neutral
+session names and kitchen-home's effective environment. Registry/order,
+conversation and invocation identities stay in bookkeeping. Home diagnostics
+check login and memory/MCP controls before dispatch; adapters use
+`Environment.BackendCommand` again for their actual CLI arguments and launch
+directory. Before a new chef, `skills.Consumer.WithPrepared` holds synchronization
+ownership through submission. Missing or incompatible supplier content cannot
+launch a chef. Native resume retains the directory and session and does not
+replay the initial brief.
+
+The `Backend` interface separates `Start`, `Resume` and `Stop`. Its name must
+match the continuing lead. Submission is accepted, proven not started, or
+unknown independently of the returned error. A proven no-start result describes
+only that invocation, not an older unresolved attempt. An OS process can exist
+without the CLI accepting agent work. Native resume
+unavailability requires no-start evidence. The runtime persists an unknown
+submission before calling the backend and refuses another invocation until
+evidence resolves it. It provides no automatic replacement or transcript
+fallback. Admission, online eligibility, capacity, budget and pause checks belong
+to controls; recovery must reconcile local sessions, delivery and side effects
+before requesting further work.
+
+Adapters persist supplied observations through the invocation's observer with
+stable event identities and producer times. A supplied turn end makes the order
+quiet, including empty/error turns. A process exit without a turn end leaves
+execution uncertain. Older process events remain in history without changing a
+newer turn's phase. Narration enters Conversation as chef messages; costs retain
+source, observation time, known/approximate/unavailable status and helper
+coverage. Starting commits and approved skills provenance are Activity facts.
+`Flush` copies this local evidence into the transport journal idempotently and
+retains private session/directory references only in local inventory.
+
+Keep child output writable after client exit through `StartProcess`'s ordinary
+unsandboxed processes, separate sessions and file-backed output. Caller cancellation after launch
+does not interrupt the chef. Linux ownership records contain PID, kernel boot
+identity and process start ticks. Interruption opens a kernel process handle,
+verifies the recorded incarnation and sends SIGINT through that handle. It
+never signals a port, executable name or process group. `TrackChild` verifies a
+direct parent's incarnation before recording a helper or app; unknown or
+detached descendants require separate ownership evidence. A turn ending does
+not sweep up its apps. Cleanup must inspect every retained process separately.
+
+`ProcessCapability` requires readable Linux process identities and kernel
+process handles. Darwin and kernels without those handles hold execution before
+launch with an unsupported-control reason. They do not fall back to PID-only
+signalling. These checks describe supported process control, not installed CLI
+compatibility or native-resume capability. CLI adapters establish those
+capabilities through their supported interfaces.
+
+Stop commands persist before delivery and remain pending while dispatch is in
+progress. A stop received during skills preparation holds the subsequent launch.
+`DeliverStop` records possible acceptance before invoking the adapter;
+a crash requires reconciliation instead of resending. Signal delivery records
+requested, never confirmed stopped. `ConfirmStop` records external cessation
+evidence while retaining native state, and does not clear uncertain submission.
+Each stop retains its target invocation. Confirmed results are terminal; repeated
+or delayed evidence cannot change a continuing invocation. A stop without a
+recorded target cannot establish cessation of the current invocation.
+The runtime makes no claim that all helpers have stopped or their spend is
+known.
+
+The focused Dagger runtime/workspace scenarios use local repositories, fake
+external CLIs and the skills consumer's bounded supplier artifact with simulated
+approval. A launcher exits after a fake CLI commits but before acknowledging
+submission; the same live process, output, directory, native reference and
+starting commit survive, and the initial request is not repeated. These are
+component execution contracts. Production client/service assembly and connected
+owner journeys have separate coverage; no live model, real authentication,
+remote push or installed supplier delivery follows from these checks.
+
 ## Agent boundary
 
 The factory boundary is the same wherever the role session runs: a worker client builds the same view the service would build and runs the session in the role's configured sandbox mode. The service never sends it a credential, and no worker client holds a version control tool for the factory agent. The service selects a workspace and copies only approved files into a private
