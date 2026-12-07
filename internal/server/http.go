@@ -1,11 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -62,6 +67,7 @@ var Routes = []Route{
 	{http.MethodPut, "/clients/{id}/turns/{turn}/view", "Return a writable turn's view as an archive", (*Server).clientReturn},
 	{http.MethodPost, "/clients/{id}/turns/{turn}/tool", "Run one tool call of a placed turn", (*Server).clientTool},
 	{http.MethodPost, "/clients/{id}/turns/{turn}/result", "Report the end of a placed turn's session", (*Server).clientResult},
+	{http.MethodPost, "/transcribe", "Transcribe one recorded audio clip, sent as the request body with its content type", (*Server).transcribe},
 	{http.MethodPut, "/pause", "Pause the factory", (*Server).pause},
 	{http.MethodDelete, "/pause", "Resume the factory", (*Server).resume},
 }
@@ -142,7 +148,7 @@ func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) error {
 	b := s.Current()
-	reply(w, http.StatusOK, map[string]any{"api": "ok", "as_of": b.AsOf, "age_seconds": s.now().Sub(b.AsOf).Seconds(), "paused": b.Paused})
+	reply(w, http.StatusOK, map[string]any{"api": "ok", "as_of": b.AsOf, "age_seconds": s.now().Sub(b.AsOf).Seconds(), "paused": b.Paused, "dictation": s.Config.Transcribe.URL != ""})
 	return nil
 }
 
@@ -609,4 +615,68 @@ func (s *Server) clientResult(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+const maxClip = 25 << 20
+
+func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) error {
+	cfg := s.Config.Transcribe
+	if cfg.URL == "" {
+		return &core.Refused{Reason: "dictation is not configured; set [transcribe] url"}
+	}
+	clip, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxClip))
+	if err != nil || len(clip) == 0 {
+		return &badInput{"send one audio clip of at most 25 MiB as the request body"}
+	}
+	var form bytes.Buffer
+	parts := multipart.NewWriter(&form)
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", `form-data; name="file"; filename="clip.webm"`)
+	header.Set("Content-Type", firstNonEmpty(r.Header.Get("Content-Type"), "audio/webm"))
+	file, err := parts.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	file.Write(clip)
+	if cfg.Model != "" {
+		parts.WriteField("model", cfg.Model)
+	}
+	parts.WriteField("response_format", "json")
+	parts.Close()
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, &form)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", parts.FormDataContentType())
+	if key := os.Getenv(cfg.APIKeyEnv); cfg.APIKeyEnv != "" && key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	client := s.http
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return &core.Refused{Reason: "the transcription service did not answer"}
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Text string `json:"text"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) != nil {
+		return &core.Refused{Reason: fmt.Sprintf("the transcription service answered HTTP %d", resp.StatusCode)}
+	}
+	reply(w, http.StatusOK, map[string]string{"text": strings.TrimSpace(out.Text)})
+	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

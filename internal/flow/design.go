@@ -221,6 +221,6 @@ func (f *Factory) registerDesign() {
 				return fmt.Sprintf("The brief is recorded as revision %d.", revision), nil
 			},
 		}
-		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{tool}}, nil
+		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: append([]turns.Tool{tool}, f.memory(project)...)}, nil
 	}})
 }

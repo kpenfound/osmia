@@ -28,7 +28,7 @@ var paths = map[string]asset{
 	"/fonts/JetBrainsMono-Variable.woff2":  {"fonts/jetbrains-mono/JetBrainsMono-Variable.woff2", "font/woff2"},
 }
 
-const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // Serve writes the page file at r's path for a GET or HEAD request and
 // reports whether it did; it writes nothing for any other request.

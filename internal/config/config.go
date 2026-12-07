@@ -37,19 +37,20 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config is the loaded configuration file.
 type Config struct {
-	Listen    Listen             `toml:"listen" json:"listen"`
-	Capacity  Capacity           `toml:"capacity" json:"capacity"`
-	Budget    Budget             `toml:"budget" json:"budget"`
-	Shed      Shed               `toml:"shed" json:"shed"`
-	Poll      Poll               `toml:"poll" json:"poll"`
-	Profiles  map[string]Profile `toml:"profiles" json:"profiles"`
-	Roles     map[string]Role    `toml:"roles" json:"roles"`
-	Turns     map[string]Turn    `toml:"turns" json:"turns,omitempty"`
-	Dagger    Dagger             `toml:"dagger" json:"dagger"`
-	Jev       Jev                `toml:"jev" json:"jev"`
-	Hearsay   Hearsay            `toml:"hearsay" json:"hearsay"`
-	Notify    Notify             `toml:"notify" json:"notify"`
-	Telemetry Telemetry          `toml:"telemetry" json:"telemetry"`
+	Listen     Listen             `toml:"listen" json:"listen"`
+	Capacity   Capacity           `toml:"capacity" json:"capacity"`
+	Budget     Budget             `toml:"budget" json:"budget"`
+	Shed       Shed               `toml:"shed" json:"shed"`
+	Poll       Poll               `toml:"poll" json:"poll"`
+	Profiles   map[string]Profile `toml:"profiles" json:"profiles"`
+	Roles      map[string]Role    `toml:"roles" json:"roles"`
+	Turns      map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Dagger     Dagger             `toml:"dagger" json:"dagger"`
+	Jev        Jev                `toml:"jev" json:"jev"`
+	Hearsay    Hearsay            `toml:"hearsay" json:"hearsay"`
+	Notify     Notify             `toml:"notify" json:"notify"`
+	Telemetry  Telemetry          `toml:"telemetry" json:"telemetry"`
+	Transcribe Transcribe         `toml:"transcribe" json:"transcribe"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -134,6 +135,10 @@ type Turn struct {
 type Dagger struct {
 	Engine  string `toml:"engine" json:"engine,omitempty"`
 	Version string `toml:"version" json:"version,omitempty"`
+	// DockerHost is the Docker endpoint the service's Dagger CLI finds and
+	// manages its engine through. It is passed to every Dagger command as
+	// DOCKER_HOST. Empty leaves the service's own environment as it is.
+	DockerHost string `toml:"docker_host" json:"docker_host,omitempty"`
 }
 
 // Jev configures the decision maker. An empty APIKeyEnv, or an unset
@@ -168,6 +173,15 @@ type Telemetry struct {
 	Endpoint string `toml:"endpoint" json:"endpoint,omitempty"`
 }
 
+// Transcribe configures dictation: a Whisper-compatible transcription
+// endpoint the page's microphone sends recordings to. An empty URL turns it
+// off.
+type Transcribe struct {
+	URL       string `toml:"url" json:"url,omitempty"`
+	Model     string `toml:"model" json:"model,omitempty"`
+	APIKeyEnv string `toml:"api_key_env" json:"api_key_env,omitempty"`
+}
+
 // Notify configures the webhook each new owner decision is posted to.
 type Notify struct {
 	Webhook string `toml:"webhook" json:"webhook,omitempty"`
@@ -177,7 +191,7 @@ type Notify struct {
 var Roles = []string{"designer", "manager", "architect", "committee", "mason", "reviewer", "foreman"}
 
 // Agents lists the backends a profile may name.
-var Agents = []string{"claude", "codex", "dagger"}
+var Agents = []string{"claude", "codex"}
 
 // Default returns the configuration of a file that sets nothing.
 func Default() *Config {
@@ -273,7 +287,7 @@ func (c *Config) validate(path string) error {
 			known = known || p.Agent == agent
 		}
 		if !known {
-			return fail(field+".agent", "must be claude, codex or dagger")
+			return fail(field+".agent", "must be claude or codex")
 		}
 		if p.Fallback != "" {
 			if _, ok := c.Profiles[p.Fallback]; !ok {

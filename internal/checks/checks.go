@@ -40,6 +40,9 @@ func (d Dagger) env() []string {
 	if d.Engine.Engine != "" {
 		env = append(env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
 	}
+	if d.Engine.DockerHost != "" {
+		env = append(env, "DOCKER_HOST="+d.Engine.DockerHost)
+	}
 	return env
 }
 

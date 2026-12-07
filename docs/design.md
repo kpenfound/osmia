@@ -210,7 +210,7 @@ A role on a workstream is one durable conversation. A turn resumes the role's sa
 
 ### 7.1 Sandboxes and backends
 
-Every session runs in a Docker Sandbox (`sbx`) from the `osmia:latest` template. The supported backends are Claude and Codex. A Dagger agent backend runs on the service's engine with an empty workspace and reaches files only through Osmia's tools.
+Every session runs in a Docker Sandbox (`sbx`) from the `osmia:latest` template. The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
 
 A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. A mason's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds.
 
@@ -298,7 +298,7 @@ Integrations subscribe to the history stream. The state core does not call them.
 
 One long-running process owns everything. The command line, the web page and `osmia client` machines are its clients. It serves a local socket and, optionally, a loopback listener and a tailnet node. Tailnet membership is the only access control on the remote page.
 
-The web page and the command line expose the same owner actions: design, hand-in, the inbox, edits to documents, transitions, pause, priority, capacity and settings.
+The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, edits to documents, transitions, pause, priority, capacity and settings.
 
 ### 11.1 Reads always answer
 

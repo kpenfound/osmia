@@ -49,8 +49,11 @@ type Turn struct {
 	Backend string          `json:"backend,omitempty"`
 	CostUSD float64         `json:"cost_usd,omitempty"`
 	Queued  time.Time       `json:"queued"`
-	Started time.Time       `json:"started,omitzero"`
-	Ended   time.Time       `json:"ended,omitzero"`
+	// NotBefore is the earliest time a queued turn may start, set when its
+	// provider had no capacity.
+	NotBefore time.Time `json:"not_before,omitzero"`
+	Started   time.Time `json:"started,omitzero"`
+	Ended     time.Time `json:"ended,omitzero"`
 }
 
 // Scopes lists what a change to the turn touches.
@@ -60,21 +63,22 @@ func (u Turn) Scopes() []string { return []string{u.Workstream, u.Workgroup, u.P
 func (u Turn) Active() bool { return u.State == TurnQueued || u.State == TurnRunning }
 
 type turnBody struct {
-	Note     string          `json:"note,omitempty"`
-	Cause    string          `json:"cause,omitempty"`
-	Request  string          `json:"request,omitempty"`
-	Response string          `json:"response,omitempty"`
-	Outcome  string          `json:"outcome,omitempty"`
-	Report   json.RawMessage `json:"report,omitempty"`
-	Error    string          `json:"error,omitempty"`
-	Client   string          `json:"client,omitempty"`
-	Session  string          `json:"session,omitempty"`
-	Backend  string          `json:"backend,omitempty"`
-	CostUSD  float64         `json:"cost_usd,omitempty"`
+	Note      string          `json:"note,omitempty"`
+	Cause     string          `json:"cause,omitempty"`
+	Request   string          `json:"request,omitempty"`
+	Response  string          `json:"response,omitempty"`
+	Outcome   string          `json:"outcome,omitempty"`
+	Report    json.RawMessage `json:"report,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Client    string          `json:"client,omitempty"`
+	Session   string          `json:"session,omitempty"`
+	Backend   string          `json:"backend,omitempty"`
+	CostUSD   float64         `json:"cost_usd,omitempty"`
+	NotBefore time.Time       `json:"not_before,omitzero"`
 }
 
 func (u Turn) body() (string, error) {
-	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD})
+	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore})
 }
 
 // QueueTurn inserts a queued turn.
@@ -129,7 +133,7 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return u, err
 	}
-	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD
+	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore
 	u.Queued, u.Started, u.Ended = unstamp(queued), unstamp(started), unstamp(ended)
 	return u, nil
 }

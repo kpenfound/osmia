@@ -339,6 +339,13 @@ func (f *Factory) registerManager() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: f.managerTools(group, turn)}, nil
+		tools := f.managerTools(group, turn)
+		_ = f.Store.View(ctx, func(r *store.Reader) error {
+			if _, project, err := f.Project(r, group.Project); err == nil {
+				tools = append(tools, f.memory(project)...)
+			}
+			return nil
+		})
+		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: tools}, nil
 	}})
 }

@@ -16,7 +16,8 @@ import (
 )
 
 // Serve joins the tailnet as hostname, keeping the node's state under root,
-// and serves handler on port 80 until the context ends. The first run prints
+// and serves handler on ports 80 and 443 until the context ends. HTTPS uses
+// the tailnet's own certificate for the node. The first run prints
 // a login link through the logger unless TS_AUTHKEY is set.
 func Serve(ctx context.Context, root, hostname string, handler http.Handler, log *slog.Logger) error {
 	node := &tsnet.Server{Dir: filepath.Join(root, "tailnet"), Hostname: hostname, UserLogf: func(format string, args ...any) {
@@ -32,6 +33,11 @@ func Serve(ctx context.Context, root, hostname string, handler http.Handler, log
 		<-ctx.Done()
 		server.Close()
 	}()
+	if secure, err := node.ListenTLS("tcp", ":443"); err != nil {
+		log.Warn("the tailnet listener serves no HTTPS, so the page's microphone is unavailable there", "error", err.Error())
+	} else {
+		go server.Serve(secure)
+	}
 	log.Info("listening on the tailnet", "hostname", hostname)
 	if err := server.Serve(listener); err != nil && ctx.Err() == nil {
 		return err

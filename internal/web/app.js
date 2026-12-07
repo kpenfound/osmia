@@ -182,6 +182,53 @@ function workstreamBlock(ws, selectedUnit) {
   );
 }
 
+let dictation = false;
+call("GET", "/health").then((h) => (dictation = !!h.dictation)).catch(() => {});
+
+function dictate(input, error) {
+  if (!dictation || !navigator.mediaDevices || !window.MediaRecorder) return null;
+  const button = el("button", { type: "button", class: "quiet", "aria-label": "Dictate", "aria-pressed": "false", text: "Dictate" });
+  let recorder = null;
+  button.addEventListener("click", async () => {
+    if (recorder) {
+      recorder.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      recorder = new MediaRecorder(stream);
+      recorder.addEventListener("dataavailable", (e) => chunks.push(e.data));
+      recorder.addEventListener("stop", async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const type = recorder.mimeType || "audio/webm";
+        recorder = null;
+        button.setAttribute("aria-pressed", "false");
+        button.textContent = "Transcribing…";
+        button.disabled = true;
+        try {
+          const response = await fetch(api + "/transcribe", { method: "POST", headers: { "Content-Type": type }, body: new Blob(chunks, { type }) });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data?.error?.message || "The recording could not be transcribed.");
+          input.value = (input.value ? input.value.trimEnd() + " " : "") + data.text;
+          input.dispatchEvent(new Event("input"));
+          input.focus();
+        } catch (e) {
+          error.textContent = e.message;
+        }
+        button.textContent = "Dictate";
+        button.disabled = false;
+      });
+      recorder.start();
+      button.setAttribute("aria-pressed", "true");
+      button.textContent = "Stop";
+    } catch (e) {
+      error.textContent = "The microphone is not available: " + e.message;
+    }
+  });
+  return button;
+}
+
 async function conversation(path, sendPath, container) {
   const thread = el("div", { class: "thread" });
   const input = el("textarea", { "aria-label": "Message", placeholder: "Write to the manager" });
@@ -201,7 +248,7 @@ async function conversation(path, sendPath, container) {
     }
     send.disabled = false;
   });
-  container.replaceChildren(thread, el("div", { class: "composer" }, input, send), error);
+  container.replaceChildren(thread, el("div", { class: "composer" }, input, el("div", { class: "form-actions" }, dictate(input, error), send)), error);
   try {
     const data = await call("GET", path);
     if (!data.messages.length) thread.append(el("p", { class: "hint", text: "Nothing has been said yet. Write a message to start." }));

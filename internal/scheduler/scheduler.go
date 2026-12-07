@@ -242,7 +242,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		return nil
 	}
 	for _, turn := range turnsNow {
-		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[turn.Thread] {
+		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[turn.Thread] || turn.NotBefore.After(s.Now()) {
 			continue
 		}
 		if turnsRunning >= s.Config.Capacity.Turns {

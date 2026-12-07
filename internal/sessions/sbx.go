@@ -140,7 +140,7 @@ func checkPolicy(p agent.Policy, grants agent.Grants, backend, view string, writ
 func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
 	backend := req.Profile.Agent
 	if backend != agent.AgentClaude && backend != agent.AgentCodex {
-		return turns.Result{}, fmt.Errorf("profile agent %q does not run in a sandbox; use claude or codex", backend)
+		return turns.Result{}, fmt.Errorf("profile agent %q is not run yet; use claude or codex", backend)
 	}
 	view, err := filepath.EvalSymlinks(req.View)
 	if err != nil {
@@ -244,10 +244,16 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		reduced.Web = false
 		result, err = run(reduced, "Web search and page fetching are not available on this turn. Work without them, and cite no URL you did not read.\n\n"+prompt)
 	}
+	if errors.Is(err, agent.ErrRegistryRateLimited) {
+		return turns.Result{}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
+	}
 	if err != nil {
 		return turns.Result{}, err
 	}
 	out := turns.Result{Reply: result.ResultText, Session: result.ClaudeID, Backend: backend, CostUSD: result.CostUSD}
+	if until, limited := result.SessionLimited(); limited {
+		return out, &turns.Limited{Profile: req.Role.Profile, Until: until, Why: "the provider's usage limit was reached"}
+	}
 	if result.IsError {
 		return out, fmt.Errorf("the session ended in error: %s", firstNonEmpty(result.ErrorSubtype, "unknown"))
 	}

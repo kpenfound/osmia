@@ -469,7 +469,7 @@ func (f *Factory) registerIntake() {
 			if name == "debate" {
 				section(b, "The architect's reply to the last round", data.Reply)
 				section(b, "What this turn is for", fmt.Sprintf("This is debate round %d. %s", data.Round, turn.Note))
-				prepared.Tools = f.debateTools(turn)
+				prepared.Tools = append(f.debateTools(turn), f.memory(project)...)
 			} else {
 				section(b, "The objections of this round", renderObjections(data.Objections))
 				prepared.Tools = []turns.Tool{f.submitDraft(turn, ws, kind, true)}

@@ -96,6 +96,20 @@ type Result struct {
 	Client string
 }
 
+// Limited is the error of a session that could not run, or stopped, because
+// its provider has no capacity for the profile: a usage limit or a rate
+// limit. Until is when the limit is expected to lift; the zero time is
+// unknown.
+type Limited struct {
+	Profile string
+	Until   time.Time
+	Why     string
+}
+
+func (e *Limited) Error() string {
+	return fmt.Sprintf("profile %s has no capacity: %s", e.Profile, e.Why)
+}
+
 // Sessions runs one agent session to its end.
 type Sessions interface {
 	Run(ctx context.Context, req Request) (Result, error)
@@ -245,6 +259,22 @@ func firstNonEmpty(values ...string) string {
 
 func (r *Runner) failed(tx *store.Tx, turn store.Turn, cause error) error {
 	turn.Error = cause.Error()
+	var limited *Limited
+	if errors.As(cause, &limited) {
+		until := limited.Until
+		if !until.After(tx.Now()) {
+			until = tx.Now().Add(15 * time.Minute)
+		}
+		turn.State, turn.Started, turn.Ended, turn.NotBefore = store.TurnQueued, time.Time{}, time.Time{}, until
+		if turn.Attempt > 0 {
+			turn.Attempt--
+		}
+		if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
+			return err
+		}
+		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-limited", Actor: turn.Role,
+			Summary: fmt.Sprintf("%s turn waits until %s: %s", turn.Type, until.Format(time.Kitchen), turn.Error)})
+	}
 	summary := fmt.Sprintf("%s turn failed (attempt %d): %s", turn.Type, turn.Attempt, turn.Error)
 	if turn.Attempt <= r.Config.Budget.Retries {
 		turn.State, turn.Started, turn.Ended = store.TurnQueued, time.Time{}, time.Time{}
@@ -292,6 +322,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	}
 	role := r.Config.Roles[t.Role]
 	profile := r.Config.Profiles[role.Profile]
+	replay := history
 	if resume != "" && backend == profile.Agent {
 		history = ""
 		turn.Client = client
@@ -321,7 +352,22 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		tools[i] = tool
 	}
-	result, err = r.Sessions.Run(ctx, Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, Resume: resume, History: history})
+	session := Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, Resume: resume, History: history}
+	result, err = r.Sessions.Run(ctx, session)
+	var limited *Limited
+	for name, tried := profile.Fallback, map[string]bool{role.Profile: true}; errors.As(err, &limited) && name != "" && !tried[name]; {
+		tried[name] = true
+		next, ok := r.Config.Profiles[name]
+		if !ok {
+			break
+		}
+		if session.Resume != "" && next.Agent != profile.Agent {
+			session.Resume, session.History = "", replay
+		}
+		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prepared.Prompt)
+		result, err = r.Sessions.Run(ctx, session)
+		name = next.Fallback
+	}
 	if result.Reply != "" {
 		if ref, blobErr := r.Store.PutBlob(scope, []byte(result.Reply)); blobErr == nil {
 			response = ref
