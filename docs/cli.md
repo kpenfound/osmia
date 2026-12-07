@@ -149,6 +149,24 @@ review waits because `osmia serve` was started without `GITHUB_TOKEN` shows
 `waiting on owner: final review N waits for a GitHub credential: ...`: nothing
 is pushed or opened until `serve` is restarted with the token.
 
+When all unit cells are merged but necessary discoveries or pending amendments
+hold assembly, the web pane shows `blocked`, the blocking work and a manager
+attention item. The wait remains visible after the manager stops. An idle
+workstream shows its actual next phase, such as assembly or final review, even
+if an earlier manager message says units are running.
+
+If settling a necessary discovery exceeds approved intent, the manager raises
+a necessary work decision in the inbox and Conversation. Its card shows the
+discovery, affected criterion, scope conflict, blocked outcome, options with
+consequences and recommendation. Press **Use recommendation** or choose another
+option to fill your answer, or write your own, then press **Answer** to record
+your ruling. Selecting a recommendation or option alone does not submit it.
+Only your explicit answer settles this owner question.
+The manager receives your ruling and carries out the authorized disposition or
+requests the required amendment. Answering removes the card; assembly still
+waits until every blocking discovery and amendment is settled. The pane and card
+refresh as these changes happen, without a page reload.
+
 A workstream's pull request opens as a draft at assembly with no approval, and
 every later commit of an assembled workstream is pushed to it without one; each
 push is signed as the owner by the service. The owner's decision is **Mark

@@ -10,7 +10,7 @@
     resync: ['status', 'runtime', 'config', 'inbox', 'charter', 'feeds', 'activity'],
     workstream: ['status', 'feed'],
     conversation: ['feed'],
-    inbox: ['inbox', 'charter'],
+    inbox: ['inbox', 'charter', 'status', 'feed'],
     runtime: ['runtime', 'status'],
     config: ['config'],
     spend: ['status'],
@@ -1719,7 +1719,7 @@
   // state alone.
   function stateGlyph(w) {
     if (w.archived) return 'archived';
-    const state = w.state || 'handed';
+    const state = w.display_state || w.state || 'handed';
     if (state === 'delivered' || state === 'assembled') return 'done';
     if (state === 'abandoned' || state === 'failed' || state === 'cancelled' || state === 'blocked') return 'failed';
     if (state === 'building' || (w.agents && w.agents.length > 0)) return 'live';
@@ -2616,7 +2616,7 @@
       el('div', { class: 'card' },
         s.attention ? el('div', latest ? { class: 'attention', 'data-field': 'attention' } : { class: 'meta', 'data-field': 'past-attention' }, renderMarkdown(s.attention)) : null,
         el('div', { class: 'text', 'data-field': 'note' }, renderMarkdown(s.note)),
-        s.agents.length > 0 ? el('ul', { class: 'notes', 'data-field': 'status-agents' }, ...s.agents.map((a) => el('li', {}, renderMarkdown(a)))) : null));
+        s.agents?.length > 0 ? el('ul', { class: 'notes', 'data-field': 'status-agents' }, ...s.agents.map((a) => el('li', {}, renderMarkdown(a)))) : null));
   }
 
   function renderSession(e) {
@@ -2875,7 +2875,11 @@
     const name = 'feed/' + id;
     const view = feedView(id);
     const outcomes = ownerOutcomes.get(id) || [];
-    const shown = view ? conversationEntries(view.entries) : [];
+    const current = views.status?.workstreams.find(w => w.workstream === id);
+    const status = current?.display_state && current.display_state !== current.state && !isMultiMember(current) ? current.status : null;
+    const shown = view ? conversationEntries(view.entries)
+      .filter(e => e.kind !== 'status' || !status || !current.wait)
+      .map(e => e.kind === 'status' && status ? { ...e, status } : e) : [];
     const key = view ? JSON.stringify([shown, outcomes]) : (failures[name] ? 'failed' : 'reading');
     if (c.shown === key) {
       return;
@@ -3691,6 +3695,13 @@
   function renderHead(w) {
     const head = byId('workstream-head');
     const status = w.status;
+    const wait = byId('workstream-wait');
+    wait.hidden = !w.wait;
+    const reasons = w.wait ? [
+      el('p', { class: 'meta', 'data-field': 'wait' }, w.wait),
+      status?.attention ? el('p', { class: 'attention', 'data-field': 'attention' }, status.attention) : null,
+    ].filter(Boolean) : [];
+    if (wait.innerHTML !== reasons.map(node => node.outerHTML).join('')) wait.replaceChildren(...reasons);
     head.dataset.workstream = w.workstream;
     // The menu offers what the workstream's state allows: asking for a drift
     // rebase of a building, assembled or delivered branch, recording your own merge of an
@@ -3707,8 +3718,9 @@
       const action = button.dataset.workstreamAction;
       button.hidden = action in offered && !offered[action];
     }
-    const pill = w.state ? el('span', { class: 'state-pill', 'data-field': 'state', 'data-glyph': stateGlyph(w) },
-      el('span', { class: 'glyph', 'aria-hidden': 'true', 'data-glyph': stateGlyph(w) }), w.state) : null;
+    const state = w.display_state || w.state;
+    const pill = state ? el('span', { class: 'state-pill', 'data-field': 'state', 'data-glyph': stateGlyph(w) },
+      el('span', { class: 'glyph', 'aria-hidden': 'true', 'data-glyph': stateGlyph(w) }), state) : null;
     const nodes = [
       el('h2', { 'data-field': 'goal' }, isMultiMember(w) ? repoLabel(w.project) : status ? status.goal : 'No status yet'),
       el('div', { class: 'head-meta' }, pill,
@@ -3776,6 +3788,7 @@
       tab.setAttribute('aria-selected', String(tab.dataset.tab === ui.tab));
     }
     if (w === null) {
+      byId('workstream-wait').hidden = true;
       delete byId('workstream-head').dataset.workstream;
       byId('workstream-head').replaceChildren();
       renderClimbPanel(null);
@@ -4581,6 +4594,7 @@
 
   const kinds = {
     escalation: 'Question',
+    'discovery-question': 'Necessary work decision',
     ratification: 'Ratification',
     contested: 'Contested unit',
     amendment: 'Amendment',
@@ -4639,12 +4653,16 @@
     return w ? goal(w) : id;
   }
 
+  function isOwnerQuestion(entry) {
+    return entry.kind === 'escalation' || entry.kind === 'discovery-question';
+  }
+
   // pins states what an entry's answer is pinned to: the entry, unit or
   // amendment its endpoint names, and the revisions and identity its
   // request carries.
   function pins(entry) {
     const out = [];
-    if (entry.kind === 'escalation') {
+    if (isOwnerQuestion(entry)) {
       out.push('inbox entry ' + entry.number);
     } else if (entry.kind === 'contested') {
       out.push('unit ' + entry.unit);
@@ -4805,7 +4823,7 @@
     const entry = d.entry;
     const result = inboxResult;
     const body = { ...entry.answer.body };
-    if (entry.kind === 'escalation') {
+    if (isOwnerQuestion(entry)) {
       const text = d.text.value.trim();
       if (text === '') {
         show(result, 'error', 'Write an answer first.');
@@ -4921,13 +4939,13 @@
       head: el('div', { class: 'summary' }),
       detail: el('div', { 'data-field': 'detail' }),
       actions: el('div', { class: 'actions' }),
-      submit: el('button', { type: 'submit', class: 'primary' }, entry.kind === 'delivery' ? deliveryLabel(entry, null) : entry.kind === 'escalation' ? 'Answer' : 'Decide'),
+      submit: el('button', { type: 'submit', class: 'primary' }, entry.kind === 'delivery' ? deliveryLabel(entry, null) : isOwnerQuestion(entry) ? 'Answer' : 'Decide'),
       shown: null,
       opened: {},
     };
     const fields = [];
-    if (entry.kind === 'escalation') {
-      d.text = el('textarea', { name: 'text', rows: '2', 'aria-label': 'Your answer' });
+    if (isOwnerQuestion(entry)) {
+      d.text = el('textarea', { name: 'text', rows: '2', autocomplete: 'off', 'aria-label': 'Your answer' });
       d.accept = el('button', { type: 'button', 'data-field': 'accept' });
       d.accept.addEventListener('click', () => accept(d));
       fields.push(d.text);
@@ -5151,8 +5169,14 @@
     const recommended = recommendedChoice(entry);
     const variant = (option) => (option === recommended ? 'primary' : 'secondary');
     let options = null;
-    if (entry.kind === 'escalation') {
-      options = entry.options.length === 0 ? null : el('div', { class: 'choices', role: 'group', 'aria-label': 'Options', 'data-field': 'options' }, ...entry.options.map((o) => {
+    if (isOwnerQuestion(entry)) {
+      const recommendation = entry.kind === 'discovery-question' && entry.recommendation ? el('button', { type: 'button', class: 'primary', 'data-field': 'recommended-option' }, 'Use recommendation') : null;
+      if (recommendation) {
+        recommendation.addEventListener('click', () => {
+          d.text.value = entry.recommendation;
+        });
+      }
+      options = entry.options.length === 0 && !recommendation ? null : el('div', { class: 'choices', role: 'group', 'aria-label': 'Options', 'data-field': 'options' }, ...(recommendation ? [recommendation] : []), ...entry.options.map((o) => {
         const button = el('button', { type: 'button', class: 'secondary', 'data-field': 'option' }, o);
         button.addEventListener('click', () => {
           d.text.value = o;
@@ -5189,12 +5213,18 @@
         ['publication', 'checks'].includes(entry.kind) ? null : footnote('revisions',
           el('summary', {}, 'Details'),
           el('p', { class: 'mono', 'data-field': 'pins' }, 'Answers ' + pins(entry)))),
+      entry.discovery ? el('p', { class: 'meta', 'data-field': 'discovery' }, el('span', { class: 'mono' }, entry.discovery), ' serves ', el('span', { class: 'mono', 'data-field': 'criterion' }, entry.criterion)) : null,
+      entry.conflict ? el('div', { 'data-field': 'conflict' }, renderMarkdown(entry.conflict)) : null,
       entry.blocked ? el('p', { class: 'meta', 'data-field': 'blocked' }, 'Waiting on it: ' + entry.blocked) : null,
       entry.recommendation ? el('p', { class: 'recommendation', 'data-field': 'recommendation' }, (entry.kind === 'contested' ? 'Note: ' : 'Recommendation: ') + entry.recommendation) : null,
       options,
     ].filter((node) => node !== null));
     d.actions.removeAttribute('data-field');
     switch (entry.kind) {
+      case 'discovery-question':
+        d.submit.className = entry.recommendation ? 'secondary' : 'primary';
+        place(d.actions, [d.submit]);
+        break;
       case 'escalation':
         d.accept.textContent = 'Accept: ' + entry.quick_reply;
         d.accept.className = 'primary';

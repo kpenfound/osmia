@@ -913,6 +913,11 @@ button.icon.dictate-icon[aria-pressed="true"] {
   -webkit-box-orient: vertical;
 }
 
+.workstream-wait {
+  padding: 0.75rem 0;
+  overflow-wrap: anywhere;
+}
+
 .tabs {
   display: flex;
   grid-column: 1 / -1;
