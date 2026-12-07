@@ -329,6 +329,7 @@ type NewProject struct {
 // projects. BriefRevision is zero until a brief is recorded. The session stays
 // an open conversation independently of work started from its brief.
 type DesignView struct {
+	Comparison    string              `json:"comparison,omitempty"`
 	Workstream    config.WorkstreamID `json:"workstream"`
 	Project       config.ProjectID    `json:"project"`
 	CreatedAt     time.Time           `json:"created_at"`

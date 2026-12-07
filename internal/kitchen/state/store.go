@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS submissions (
  input BLOB NOT NULL,
  snapshot BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comparisons (
+ id TEXT PRIMARY KEY,
+ input BLOB NOT NULL,
+ snapshot BLOB NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS comparisons_order ON comparisons(json_extract(snapshot, '$.order'));
+CREATE TABLE IF NOT EXISTS comparison_decisions (
+ comparison TEXT NOT NULL REFERENCES comparisons(id),
+ revision INTEGER NOT NULL,
+ operation TEXT NOT NULL,
+ body BLOB NOT NULL,
+ PRIMARY KEY(comparison, revision),
+ UNIQUE(comparison, operation)
+);
 CREATE TABLE IF NOT EXISTS events (
  id TEXT PRIMARY KEY,
  order_id TEXT NOT NULL REFERENCES orders(id),
@@ -497,6 +511,9 @@ func (s *Store) View(ctx context.Context, order OrderID) (OrderView, error) {
 		default:
 			v.Activity = append(v.Activity, e)
 		}
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM comparisons WHERE json_extract(snapshot, '$.order') = ?", order).Scan(&v.Comparison); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return OrderView{}, err
 	}
 	return v, tx.Commit()
 }

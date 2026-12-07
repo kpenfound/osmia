@@ -50,6 +50,9 @@ func (s *Controller) deliveryRouteReason(ctx context.Context, repository *trace.
 // binding pick is applied, or refused by the service and handed to the owner,
 // and the card shows Jev's result.
 func (s *Controller) DeliveryRouteGate(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID) (*intake.Gate, error) {
+	if compared, err := intake.ComparedWorkstream(repository, stream); err != nil || compared {
+		return nil, err
+	}
 	cfg := s.About(repository)
 	if !cfg.HasProject() || cfg.Project.ID != repository.Project() || !cfg.Project.Lands() {
 		return nil, nil

@@ -1463,6 +1463,212 @@
         }
       }
     },
+    "/v1/comparisons": {
+      "get": {
+        "summary": "List retained comparison pins, including interrupted attempts independently of design sessions",
+        "operationId": "getComparisons",
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comparisons/{id}": {
+      "get": {
+        "summary": "Read independently observed comparison evidence and explicit owner preference or synthesis",
+        "operationId": "getComparisonsById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comparisons/{id}/decision": {
+      "post": {
+        "summary": "Record owner preference and reason or synthesis instructions without selecting or closing pull requests",
+        "operationId": "postComparisonsByIdDecision",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonDecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comparisons/{id}/retry": {
+      "post": {
+        "summary": "Recover independently retryable starts from their retained shared pin",
+        "operationId": "postComparisonsByIdRetry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comparisons/{id}/synthesis": {
+      "post": {
+        "summary": "Explicitly accept saved owner synthesis instructions in the chosen attempt's conversation, recovering retries without forwarding answers",
+        "operationId": "postComparisonsByIdSynthesis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonSynthesisRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/config": {
       "get": {
         "summary": "Show the loaded configuration, its disk drift and diagnostics",
@@ -1994,6 +2200,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DesignResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/design/{workstream}/both": {
+      "post": {
+        "summary": "Pin independent workgroup and kitchen attempts for owner-owned existing repositories with owner review before landing",
+        "operationId": "postDesignByWorkstreamBoth",
+        "parameters": [
+          {
+            "name": "workstream",
+            "in": "path",
+            "description": "Workstream ID: w_ followed by 32 lowercase hexadecimal digits.",
+            "required": true,
+            "schema": {
+              "description": "Workstream ID: w_ followed by 32 lowercase hexadecimal digits.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesignKitchenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
                 }
               }
             }
@@ -7778,6 +8033,173 @@
         },
         "type": "object"
       },
+      "ComparisonAttempt": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonEvidence"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonDecisionRequest": {
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "preference": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "synthesis": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonEvidence": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "field": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonResponse": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/StateComparisonDecision"
+          },
+          "design": {
+            "$ref": "#/components/schemas/StateDesignPin"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kitchen": {
+            "type": "string"
+          },
+          "kitchen_attempt": {
+            "$ref": "#/components/schemas/ComparisonAttempt"
+          },
+          "kitchen_conversation": {
+            "items": {
+              "$ref": "#/components/schemas/StateEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limitations": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/StateRequest"
+          },
+          "workgroup_attempt": {
+            "$ref": "#/components/schemas/ComparisonAttempt"
+          },
+          "workgroup_conversation": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonSummary": {
+        "properties": {
+          "design": {
+            "$ref": "#/components/schemas/StateDesignPin"
+          },
+          "id": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonSynthesisRequest": {
+        "properties": {
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ComparisonsResponse": {
+        "properties": {
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Config": {
         "properties": {
           "active_projects": {
@@ -9563,6 +9985,9 @@
           },
           "brief_revision": {
             "type": "integer"
+          },
+          "comparison": {
+            "type": "string"
           },
           "created_at": {
             "format": "date-time",
@@ -13224,6 +13649,33 @@
         },
         "type": "object"
       },
+      "StateComparisonDecision": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "preference": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "synthesis": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "StateControl": {
         "properties": {
           "active_slots": {
@@ -13489,6 +13941,9 @@
               "array",
               "null"
             ]
+          },
+          "comparison": {
+            "type": "string"
           },
           "controls": {
             "items": {

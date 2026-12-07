@@ -80,6 +80,7 @@ func (s *Controller) RequestHandoffTitle(ctx context.Context, r *trace.Repositor
 // that creation: the ID the new project will have, recorded before anything is
 // written on GitHub.
 type DesignStartIntent struct {
+	Comparison    string             `json:"comparison,omitempty"`
 	BriefRevision int                `json:"brief_revision"`
 	Kind          string             `json:"kind,omitempty"`
 	Projects      []config.ProjectID `json:"projects"`
@@ -132,6 +133,11 @@ func DesignStartIntentOf(r *trace.Repository, stream config.WorkstreamID) (Desig
 }
 
 func (s *Controller) PreparePinnedDesignStart(ctx context.Context, r *trace.Repository, stream config.WorkstreamID, intent DesignStartIntent) error {
+	if intent.Comparison != "" {
+		if err := RecordComparisonHold(ctx, r, stream, intent.Comparison, intent.Handed.At); err != nil {
+			return err
+		}
+	}
 	docs, err := trace.DocumentsByID(r, stream, HandedDocument)
 	if err != nil {
 		return err
@@ -408,6 +414,11 @@ func (s *Controller) ReconcileDesignStart(ctx context.Context, r *trace.Reposito
 			}
 		}
 		if !copied {
+			if intent.Comparison != "" {
+				if err := RecordComparisonHold(ctx, repo, member.Workstream, intent.Comparison, handed.At); err != nil {
+					return err
+				}
+			}
 			doc := memberHanded
 			doc.Project, doc.Workstream = member.Repo, member.Workstream
 			if err := repo.AppendWithKind(ctx, doc, kind); err != nil {

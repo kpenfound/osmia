@@ -319,6 +319,8 @@ type streamWorkspaces = intake.StreamWorkspaces
 
 func (s *Service) intake() *intake.Controller {
 	return intake.New(intake.Dependencies{
+		KitchenStore:     s.kitchenStore,
+		RepositoryOwner:  func(ctx context.Context) (string, error) { return s.options.Repositories.Login(ctx) },
 		EnqueueOwner:     s.enqueueOwnerTask,
 		EnqueuePlanning:  s.enqueuePlanning,
 		EnqueueAnswer:    s.enqueueAnswer,

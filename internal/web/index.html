@@ -103,6 +103,7 @@
 
 <div class="shell">
   <nav id="sidebar" aria-label="Workstreams">
+    <p class="sidebar-head"><a href="#comparisons">Comparisons</a></p>
     <div class="sidebar-head">
       <span>Workstreams</span>
       <button type="button" id="picker-close" class="icon" aria-label="Close workstreams">
@@ -353,9 +354,16 @@
           </section>
           <div class="side-section">
             <h3>Start</h3>
-            <p class="meta">Once the agent has drafted a brief, starting the workgroup hands it to the architect and committee. This thread then continues as the workgroup's manager thread.</p>
-            <div class="actions"><button type="button" id="design-start" class="primary">Start workgroup from brief</button></div>
+            <p class="meta">Hand in the brief revision and ordered projects shown above. This design conversation stays open.</p>
+            <div class="field">
+              <label for="design-kitchen">Kitchen</label>
+              <select id="design-kitchen" name="kitchen" autocomplete="off"><option value="">Choose a kitchen</option></select>
+              <p id="design-kitchen-hint" class="hint">Kitchens can accept work while busy or offline. Both requires existing owner-owned repositories and owner review before landing.</p>
+            </div>
+            <div class="actions"><button type="button" id="design-start" class="primary">Start workgroup</button><button type="button" id="design-give-kitchen">Give brief to kitchen</button><button type="button" id="design-both">Both</button></div>
             <p id="design-start-result" class="result" role="status"></p>
+            <p id="design-kitchen-result" class="result" role="status"></p>
+            <p id="design-comparison-link"></p>
           </div>
           <div class="side-section">
             <div class="actions"><button type="button" id="design-destroy" class="danger">Destroy</button></div>
@@ -363,6 +371,27 @@
           </div>
         </aside>
       </div>
+    </section>
+
+    <section class="view" data-view="comparison" aria-labelledby="comparison-title" hidden>
+      <div class="view-head"><h2 id="comparison-title">Compare attempts</h2></div>
+      <p><a href="#comparisons">All comparisons</a></p>
+      <div id="comparison-content"></div>
+      <div class="actions"><button type="button" id="comparison-refresh">Refresh evidence</button><button type="button" id="comparison-retry">Retry pending starts</button><button type="button" id="comparison-send-synthesis" hidden>Send recorded synthesis request</button></div>
+      <p id="comparison-result" class="result" role="status"></p>
+      <form id="comparison-form" class="form">
+        <div class="field"><label for="comparison-preference">Your preference</label><select id="comparison-preference" name="preference" autocomplete="off"><option value="">Undecided</option><option value="workgroup">Workgroup</option><option value="kitchen">Kitchen</option><option value="neither">Neither</option></select></div>
+        <div class="field"><label for="comparison-reason">Reason</label><textarea id="comparison-reason" name="reason" autocomplete="off" rows="3"></textarea></div>
+        <div class="field"><label for="comparison-target">Synthesis target</label><select id="comparison-target" name="target" autocomplete="off"><option value="">No synthesis requested</option><option value="workgroup">Workgroup</option><option value="kitchen">Kitchen</option></select></div>
+        <div class="field"><label for="comparison-synthesis">Synthesis request</label><textarea id="comparison-synthesis" name="synthesis" autocomplete="off" rows="4" aria-describedby="comparison-synthesis-hint"></textarea><p id="comparison-synthesis-hint" class="hint">Record what to combine and where. Use Send recorded synthesis request to send only these instructions to your chosen conversation. Answers are never forwarded automatically.</p></div>
+        <div class="form-actions"><button type="submit" class="primary">Record owner decision</button></div>
+        <p class="result" role="status"></p>
+      </form>
+    </section>
+
+    <section class="view" data-view="comparison-list" aria-labelledby="comparisons-title" hidden>
+      <div class="view-head"><h2 id="comparisons-title">Comparisons</h2></div>
+      <div id="comparison-list"></div>
     </section>
 
     <section class="view" data-view="handin" aria-labelledby="handin-title" hidden>

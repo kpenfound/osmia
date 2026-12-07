@@ -190,6 +190,11 @@ type LandingResult struct {
 // pushes nothing and is applied once the hold clears. The result says which
 // of landed, held, fell back, base moved, refused or pending it was.
 func (s *Controller) LandWorkstream(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, req LandRequest) (LandingResult, error) {
+	if compared, err := intake.ComparedWorkstream(repository, stream); err != nil {
+		return LandingResult{}, err
+	} else if compared && !req.Decider.Owner() {
+		return LandingResult{Outcome: LandingRefusedBeforePush, Reason: "Both requires explicit owner review before landing"}, nil
+	}
 	if !req.Decider.valid() {
 		return LandingResult{}, errors.New("a landing is decided by the owner or by Jev's decision, which names its judgment")
 	}
@@ -618,6 +623,11 @@ func (l *Lander) Apply(ctx context.Context, op coreadapter.Operation) (coreadapt
 }
 
 func (r *landingRun) apply(ctx context.Context) (coreadapter.OperationResult, error) {
+	if compared, err := intake.ComparedWorkstream(r.Repository, r.stream); err != nil {
+		return coreadapter.OperationResult{}, err
+	} else if compared && !r.in.Decider.Owner() {
+		return r.fail(ctx, "Both requires explicit owner review before landing")
+	}
 	intent, recorded, err := ReadLandingIntent(r.Repository, r.stream, r.in.Landing)
 	if err != nil {
 		return coreadapter.OperationResult{}, err

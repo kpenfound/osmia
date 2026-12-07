@@ -13,6 +13,9 @@ import (
 )
 
 func (s *Service) deliveryGate(ctx context.Context, repository *trace.Repository, stream config.WorkstreamID, e InboxEntry) (*intake.Gate, error) {
+	if compared, err := intake.ComparedWorkstream(repository, stream); err != nil || compared {
+		return nil, err
+	}
 	review, _ := e.Answer.Body["review"].(int)
 	revision, _ := e.Answer.Body["review_revision"].(int)
 	commit, _ := e.Answer.Body["commit"].(string)

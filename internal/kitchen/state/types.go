@@ -285,6 +285,7 @@ type Entry struct {
 // OrderView keeps Conversation separate from Activity and delivery evidence.
 // Acceptance is Entry.AcceptedAt; receipts never imply the model read a reply.
 type OrderView struct {
+	Comparison    string         `json:"comparison,omitempty"`
 	Order         Order          `json:"order"`
 	Conversations []Conversation `json:"conversations"`
 	Conversation  []Entry        `json:"conversation"`

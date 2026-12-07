@@ -121,11 +121,12 @@
   // workstream by the tab, the Activity unit filter and the opened
   // Activity entries as &tab=, &unit=, &open= and &entry=.
   function parseRoute(hash) {
+    if (hash === '#comparisons') return { kind: 'comparison-list', id: '' };
     const [head, ...rest] = hash.replace(/^#/, '').split('&');
     const route = { kind: '', id: '', tab: 'conversation', unit: '', open: [], entry: '' };
     const at = head.indexOf('=');
     const kind = head.slice(0, at);
-    if (at < 0 || (kind !== 'workstream' && kind !== 'workgroup')) return route;
+    if (at < 0 || !['workstream', 'workgroup', 'comparison'].includes(kind)) return route;
     const decode = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
     route.kind = kind;
     route.id = decode(head.slice(at + 1));
@@ -154,7 +155,8 @@
   const ui = {
     selected: startRoute.kind === 'workstream' ? startRoute.id : stored('selected', null),
     section: 'projects',
-    view: startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
+    view: startRoute.kind === 'comparison-list' ? 'comparison-list' : startRoute.kind === 'comparison' ? 'comparison' : startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
+    comparison: startRoute.kind === 'comparison' ? startRoute.id : null,
     aboutMember: null,
     workgroup: startRoute.kind === 'workgroup' ? startRoute.id : null,
     tab: startRoute.kind === 'workstream' ? startRoute.tab : 'conversation',
@@ -171,6 +173,8 @@
   // routeHash is the location hash for what the owner is looking at.
   function routeHash() {
     const enc = encodeURIComponent;
+    if (ui.view === 'comparison-list') return '#comparisons';
+    if (ui.view === 'comparison' && ui.comparison) return '#comparison=' + enc(ui.comparison);
     if (ui.view === 'workgroup' && ui.workgroup) return '#workgroup=' + enc(ui.workgroup);
     if (!ui.selected || !['workstream', 'session', 'design'].includes(ui.view)) return '';
     const parts = ['workstream=' + enc(ui.view === 'workstream' ? shown()?.workstream || ui.selected : ui.selected)];
@@ -619,6 +623,7 @@
               if (w.kind === 'design') {
                 dirty.add('design/' + w.workstream);
                 dirty.add('design/' + w.workstream + '/conversation');
+                dirty.add('kitchens/connections');
               }
               if (w.kind === 'session') {
                 dirty.add('sessions/' + w.workstream + '/changes');
@@ -2088,7 +2093,7 @@
       mark(['status', 'sessions/' + id + '/changes']);
     }
     if (design) {
-      mark(['status', 'design/' + id, 'design/' + id + '/conversation']);
+      mark(['status', 'design/' + id, 'design/' + id + '/conversation', 'kitchens/connections']);
     }
   }
 
@@ -2157,6 +2162,8 @@
   // an edit of the hash.
   function restoreRoute() {
     const route = parseRoute(location.hash);
+    if (route.kind === 'comparison-list') { openView('comparison-list'); mark(['comparisons']); return; }
+    if (route.kind === 'comparison') { openComparison(route.id); return; }
     if (route.kind === 'workgroup') {
       if (ui.view !== 'workgroup' || ui.workgroup !== route.id) selectWorkgroup(route.id);
       return;
@@ -4223,6 +4230,110 @@
     });
   }
 
+  function designSubmission(id, action) {
+    const revision = Number(byId('design-brief').dataset.revision);
+    const kitchen = byId('design-kitchen').value;
+    if (!kitchen) { show(byId('design-kitchen-result'), 'error', 'Choose a kitchen first.'); byId('design-kitchen').focus(); return; }
+    const key = 'design-submission.' + id + '.' + action + '.' + revision;
+    const pinned = stored(key, null) || { operation: randomRequestKey(), kitchen, brief_revision: revision };
+    if (pinned.kitchen !== kitchen) { show(byId('design-kitchen-result'), 'error', 'This preview has an unconfirmed submission to ' + pinned.kitchen + '. Choose that kitchen to recover it.'); return; }
+    store(key, pinned);
+    const button = byId(action === 'both' ? 'design-both' : 'design-give-kitchen');
+    act(byId('design-kitchen-result'), button, () => request('POST', '/design/' + id + '/' + action, pinned), out => {
+      if (action === 'both') {
+        store('comparison.' + id, out.id);
+        openComparison(out.id, out);
+        return 'Both accepted from brief revision ' + revision + '.';
+      }
+      return 'Kitchen order ' + out.order.id + ' accepted from brief revision ' + revision + '. The design conversation stays open.';
+    }, err => { if (err.code === 'conflict') mark(['design/' + id]); });
+  }
+
+  function openComparison(id, out) {
+    ui.comparison = id;
+    if (out) views['comparisons/' + id] = out;
+    openView('comparison');
+    syncRoute(true);
+    mark(['comparisons/' + id]);
+  }
+
+  function renderDesignKitchen() {
+    const select = byId('design-kitchen');
+    const kitchens = views['kitchens/connections']?.kitchens;
+    const key = JSON.stringify(kitchens);
+    if (kitchens && select.dataset.shown !== key) {
+      const selected = select.value;
+      select.replaceChildren(el('option', { value: '' }, 'Choose a kitchen'), ...kitchens.map(k => el('option', { value: k.kitchen }, k.name + (k.stale ? ' (offline)' : ''))));
+      select.value = selected;
+      select.dataset.shown = key;
+    }
+    const id = shownDesign()?.workstream;
+    const design = id && views['design/' + id]?.design;
+    for (const button of ['design-give-kitchen', 'design-both']) block(byId(button), !design || !!failures['design/' + id]);
+    byId('design-kitchen-hint').textContent = failures['kitchens/connections']
+      ? 'Kitchens could not be read. Reopen this design session to retry.'
+      : kitchens?.length === 0 ? 'Connect a kitchen to hand in a brief. Start workgroup remains available.'
+        : 'Kitchens accept work while busy or offline. Both requires existing owner-owned repositories and owner review before landing.';
+    const comparison = design?.comparison || (id && stored('comparison.' + id, null));
+    byId('design-comparison-link').replaceChildren(...(comparison ? [el('a', { href: '#comparison=' + encodeURIComponent(comparison) }, 'Compare attempts')] : []));
+  }
+
+  function comparisonCell(attempt, field) {
+    const evidence = (attempt.evidence || []).filter(e => e.field === field);
+    if (evidence.length === 0) return el('td', { class: 'meta' }, 'Unavailable');
+    return el('td', {}, ...evidence.map(e => e.value
+      ? el('div', { class: 'comparison-fact' }, el('p', {}, e.value), el('details', {}, el('summary', {}, 'Source'), el('p', { class: 'id' }, e.source), e.at ? el('time', { dateTime: e.at }, new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(e.at))) : null))
+      : el('span', { class: 'meta' }, 'Unavailable')));
+  }
+
+  function renderComparison() {
+    if (ui.view === 'comparison-list') {
+      const out = views.comparisons;
+      byId('comparison-list').replaceChildren(failures.comparisons ? stateBlock('error', 'Comparisons could not be read.', failures.comparisons, retryButton(['comparisons'])) : !out ? stateBlock('loading', 'Reading comparisons…') : out.comparisons.length === 0 ? stateBlock('empty', 'No comparisons yet.', 'Choose Both from a design brief to start independent attempts.', openButton('Open a design session', 'design-add')) : el('ul', {}, ...out.comparisons.map(pin => el('li', {}, el('a', { href: '#comparison=' + encodeURIComponent(pin.id) }, pin.text || 'Pinned brief'), el('p', { class: 'meta' }, 'Brief revision ' + pin.design.brief_revision)))));
+      return;
+    }
+    if (ui.view !== 'comparison' || !ui.comparison) return;
+    const path = 'comparisons/' + ui.comparison;
+    const out = views[path];
+    const content = byId('comparison-content');
+    byId('comparison-send-synthesis').hidden = !out?.decision.synthesis || !!failures[path];
+    byId('comparison-form').hidden = !out || !!failures[path];
+    block(byId('comparison-retry'), !out || !!failures[path]);
+    if (!out || failures[path]) {
+      content.replaceChildren(failures[path] ? stateBlock('error', 'Comparison could not be read.', failures[path], retryButton([path])) : stateBlock('loading', 'Reading comparison…'));
+      return;
+    }
+    const fields = [...new Set([...out.workgroup_attempt.evidence, ...out.kitchen_attempt.evidence].map(e => e.field))];
+    content.replaceChildren(
+      el('p', {}, 'Pinned brief revision ' + out.design.brief_revision),
+      el('ul', {}, ...out.request.projects.map(p => el('li', {}, projectName(p.project), ' ', el('code', {}, p.repository)))),
+      el('details', {}, el('summary', {}, 'Pinned brief'), renderMarkdown(out.request.text)),
+      el('div', { class: 'actions' }, el('a', { href: '#workstream=' + encodeURIComponent(out.design.session) }, 'Continue design conversation'), el('a', { href: '#workstream=' + encodeURIComponent(out.workstream) }, 'Open workgroup conversation')),
+      el('p', { class: 'meta' }, 'Kitchen order ', el('code', {}, out.order)),
+      el('p', {}, 'Workgroup: ' + out.workgroup_attempt.state + '. Kitchen: ' + out.kitchen_attempt.state + '.'),
+      ...(out.workgroup_attempt.error ? [stateBlock('error', 'Workgroup start needs a retry.', out.workgroup_attempt.error)] : []),
+      ...(out.kitchen_attempt.error ? [stateBlock('error', 'Kitchen start needs a retry.', out.kitchen_attempt.error)] : []),
+      el('p', { class: 'meta' }, out.limitations),
+      el('details', { class: 'side-section' }, el('summary', {}, 'Workgroup answers'), ...(out.workgroup_conversation || []).map(e => el('div', {}, el('p', { class: 'meta' }, e.kind), renderMarkdown(e.text)))),
+      el('details', { class: 'side-section' }, el('summary', {}, 'Kitchen answers'), ...(out.kitchen_conversation || []).map(e => {
+        const message = e.event.message;
+        const observation = e.event.observation;
+        return el('div', {}, el('p', { class: 'meta' }, message?.author || 'Observed turn end'), renderMarkdown(message?.text || observation?.text || observation?.error || 'Turn ended without supplied prose.'));
+      })),
+      el('div', { class: 'comparison-table', tabindex: '0', role: 'region', 'aria-label': 'Comparison evidence' }, el('table', {}, el('caption', {}, 'Recorded evidence by attempt'), el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Evidence'), el('th', { scope: 'col' }, 'Workgroup'), el('th', { scope: 'col' }, 'Kitchen'))), el('tbody', {}, ...fields.map(field => el('tr', {}, el('th', { scope: 'row' }, field), comparisonCell(out.workgroup_attempt, field), comparisonCell(out.kitchen_attempt, field)))))),
+      el('section', { class: 'side-section', 'aria-labelledby': 'comparison-choice-title' }, el('h3', { id: 'comparison-choice-title' }, 'Your recorded decision'), out.decision.revision ? el('div', {}, el('p', {}, 'Preference: ' + (out.decision.preference || 'Undecided')), el('p', {}, out.decision.reason), out.decision.synthesis ? el('p', {}, 'Synthesis for ' + out.decision.target + ': ' + out.decision.synthesis) : null) : el('p', { class: 'meta' }, 'No preference or synthesis request recorded.')));
+    const form = byId('comparison-form');
+    const pin = out.id + ':' + out.decision.revision;
+    if (!form.dataset.loaded?.startsWith(out.id + ':') || (form.dataset.loaded !== pin && form.dataset.dirty !== 'true')) {
+      const draft = stored('comparison-draft.' + out.id, null);
+      const value = draft || out.decision;
+      for (const field of ['preference', 'reason', 'target', 'synthesis']) form.elements[field].value = value[field] || '';
+      form.dataset.loaded = pin;
+      form.dataset.revision = value.revision;
+      form.dataset.dirty = String(!!draft);
+    }
+  }
+
   // Keep the rendered revision with the panel so Start pins exactly what
   // the owner saw, even while another read is in flight.
   function renderDesignBrief(w) {
@@ -6188,6 +6299,50 @@
 
   // setupDesignForms wires design creation, chat, workgroup start and destroy.
   function setupDesignForms() {
+    byId('design-give-kitchen').addEventListener('click', () => { const w = shownDesign(); if (w) designSubmission(w.workstream, 'kitchen'); });
+    byId('design-both').addEventListener('click', () => { const w = shownDesign(); if (w) designSubmission(w.workstream, 'both'); });
+    byId('comparison-refresh').addEventListener('click', () => mark(['comparisons/' + ui.comparison]));
+    byId('comparison-send-synthesis').addEventListener('click', () => {
+      const id = ui.comparison;
+      const out = views['comparisons/' + id];
+      if (!out) return;
+      act(byId('comparison-result'), byId('comparison-send-synthesis'), () => request('POST', '/comparisons/' + id + '/synthesis', { revision: out.decision.revision }), accepted => {
+        views['comparisons/' + id] = accepted;
+        renderComparison();
+        return 'Synthesis instructions accepted in the ' + accepted.decision.target + ' conversation.';
+      });
+    });
+    byId('comparison-retry').addEventListener('click', () => act(byId('comparison-result'), byId('comparison-retry'), () => request('POST', '/comparisons/' + ui.comparison + '/retry'), out => {
+      views['comparisons/' + out.id] = out;
+      renderComparison();
+      return 'Start progress refreshed from the pinned brief.';
+    }));
+    const comparisonForm = byId('comparison-form');
+    comparisonForm.addEventListener('input', () => {
+      comparisonForm.dataset.dirty = 'true';
+      const draft = { revision: Number(comparisonForm.dataset.revision) };
+      for (const field of ['preference', 'reason', 'target', 'synthesis']) { draft[field] = comparisonForm.elements[field].value; comparisonForm.elements[field].setCustomValidity(''); }
+      store('comparison-draft.' + ui.comparison, draft);
+    });
+    window.addEventListener('beforeunload', event => { if (comparisonForm.dataset.dirty === 'true') { event.preventDefault(); event.returnValue = ''; } });
+    comparisonForm.addEventListener('submit', event => {
+      event.preventDefault();
+      const req = { operation: randomRequestKey(), revision: Number(comparisonForm.dataset.revision) };
+      for (const field of ['preference', 'reason', 'target', 'synthesis']) req[field] = comparisonForm.elements[field].value.trim();
+      const invalid = req.preference && !req.reason ? ['reason', 'Record a reason for your preference.'] : req.synthesis && !req.target ? ['target', 'Choose the attempt for synthesis.'] : req.target && !req.synthesis ? ['synthesis', 'Write the synthesis request.'] : null;
+      if (invalid) { const field = comparisonForm.elements[invalid[0]]; field.setCustomValidity(invalid[1]); field.reportValidity(); field.focus(); return; }
+      const key = 'comparison-decision.' + ui.comparison;
+      const previous = stored(key, null);
+      if (previous && ['revision', 'preference', 'reason', 'target', 'synthesis'].every(field => previous[field] === req[field])) req.operation = previous.operation;
+      store(key, req);
+      formAction(comparisonForm, event.submitter, () => request('POST', '/comparisons/' + ui.comparison + '/decision', req), out => {
+        comparisonForm.dataset.dirty = 'false';
+        store('comparison-draft.' + out.id, null);
+        views['comparisons/' + out.id] = out;
+        renderComparison();
+        return 'Owner decision recorded. PR resolution remains with you.';
+      });
+    });
     const add = byId('design-add-form');
     // A new-project session lives in the chosen project or, with none chosen,
     // in the first active project, so the project choice is optional then.
@@ -6312,6 +6467,8 @@
     renderSessionView();
     renderSessionAddForm();
     renderDesignView();
+    renderDesignKitchen();
+    renderComparison();
     renderPauses();
     renderPauseForm();
     renderActivity();
@@ -6335,6 +6492,8 @@
     for (const composer of dictationComposers.values()) composer.stop();
   });
   render();
+  if (ui.comparison) mark(['comparisons/' + ui.comparison]);
+  if (ui.view === 'comparison-list') mark(['comparisons']);
   byId('pause-form').addEventListener('submit', pause);
   byId('priority-form').addEventListener('submit', setPriority);
   byId('priority-project').addEventListener('change', () => {

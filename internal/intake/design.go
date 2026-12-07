@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/coreadapter"
 	"github.com/kpenfound/osmia/internal/kb"
 	"github.com/kpenfound/osmia/internal/kinds"
+	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/status"
 	"github.com/kpenfound/osmia/internal/trace"
 )
@@ -356,6 +357,14 @@ func (s *Controller) DesignRead(raw string) (DesignView, *APIError) {
 			view, err := DesignBriefView(active.Repository, RenderDesignView(active.ID, w))
 			if err != nil {
 				return DesignView{}, &APIError{Code: Internal, Message: err.Error()}
+			}
+			if s.KitchenStore != nil {
+				pin, err := s.KitchenStore.Comparison(context.Background(), state.ComparisonIdentity(id))
+				if err == nil {
+					view.Comparison = pin.ID
+				} else if !errors.Is(err, state.ErrNotFound) {
+					return DesignView{}, kitchenError(err)
+				}
 			}
 			return view, nil
 		}
@@ -960,6 +969,9 @@ func designHistoryContext(repository *trace.Repository, stream config.Workstream
 // separate workgroup, leaving the designer conversation open. Retrying a pinned
 // start returns its stable address and cannot rewrite its input or selection.
 func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, requests ...DesignStartRequest) (DesignStartResponse, *APIError) {
+	if out, found, refusal := s.comparedDesignStart(ctx, raw, requests); found || refusal != nil {
+		return out, refusal
+	}
 	project, stream, repository, api := s.DesignTrace(raw)
 	if api != nil {
 		return DesignStartResponse{}, api
@@ -969,6 +981,9 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 		return DesignStartResponse{}, &APIError{Code: Conflict, Message: "a turn is running for this design session; try again once it finishes"}
 	}
 	defer mu.Unlock()
+	if out, found, refusal := s.comparedDesignStart(ctx, raw, requests); found || refusal != nil {
+		return out, refusal
+	}
 	if _, _, _, api := s.DesignTrace(raw); api != nil {
 		return DesignStartResponse{}, api
 	}
@@ -1125,6 +1140,10 @@ func (s *Controller) StartDesignWorkgroup(ctx context.Context, raw string, reque
 			return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 		}
 	}
+	return s.startPinnedWorkgroup(ctx, project, repository, stream, intent)
+}
+
+func (s *Controller) startPinnedWorkgroup(ctx context.Context, project config.ProjectID, repository *trace.Repository, stream config.WorkstreamID, intent DesignStartIntent) (DesignStartResponse, *APIError) {
 	if err := s.PreparePinnedDesignStart(ctx, repository, stream, intent); err != nil {
 		return DesignStartResponse{}, &APIError{Code: Internal, Message: err.Error()}
 	}

@@ -211,6 +211,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	if s.kitchenControlHTTP(w, r) {
 		return
 	}
+	if s.comparisonHTTP(w, r) {
+		return
+	}
 	if s.kitchenIntakeHTTP(w, r) {
 		return
 	}

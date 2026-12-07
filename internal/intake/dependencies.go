@@ -16,6 +16,7 @@ import (
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/jev"
 	"github.com/kpenfound/osmia/internal/kb"
+	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/plan"
 	"github.com/kpenfound/osmia/internal/router"
 	"github.com/kpenfound/osmia/internal/runtime"
@@ -27,6 +28,8 @@ import (
 )
 
 type Dependencies struct {
+	KitchenStore     *state.Store
+	RepositoryOwner  func(context.Context) (string, error)
 	EnqueuePlanning  func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueAnswer    func(context.Context, *trace.Repository, trace.TurnRequest) (trace.QueuedTurn, error)
 	EnqueueExecution func(context.Context, *trace.Repository, trace.TurnRequest, ...admission.Evidence) (trace.QueuedTurn, error)

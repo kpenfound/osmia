@@ -88,7 +88,7 @@ func (s *Service) resolveConversationTrace(raw string, readingManagerArchive boo
 	return "", "", nil, &APIError{Code: Validation, Message: fmt.Sprintf("workstream %s is not in an active project; list workstreams with osmia status", id)}
 }
 
-func (s *Service) send(ctx context.Context, raw string, req SendRequest) (ConversationEntry, *APIError) {
+func (s *Service) send(ctx context.Context, raw string, req SendRequest, pins ...managerMessagePin) (ConversationEntry, *APIError) {
 	_, stream, repository, api := s.conversationTrace(raw)
 	if api != nil {
 		return ConversationEntry{}, api
@@ -112,10 +112,12 @@ func (s *Service) send(ctx context.Context, raw string, req SendRequest) (Conver
 			return nil, "", "", close, apiErrAsError{Api: &APIError{Code: Internal, Message: fmt.Sprintf("cannot resolve the workgroup of workstream %s; check the trace repository", stream)}}
 		}
 		return target, host, bundle, close, nil
-	})
+	}, pins...)
 }
 
-func (s *Service) sendManager(ctx context.Context, stream config.WorkstreamID, req SendRequest, resolve func() (*trace.Repository, config.WorkstreamID, config.WorkstreamID, func(), error)) (ConversationEntry, *APIError) {
+type managerMessagePin func(trace.TurnRequest) (trace.TurnRequest, error)
+
+func (s *Service) sendManager(ctx context.Context, stream config.WorkstreamID, req SendRequest, resolve func() (*trace.Repository, config.WorkstreamID, config.WorkstreamID, func(), error), pins ...managerMessagePin) (ConversationEntry, *APIError) {
 	wholeGroup := stream == ""
 	if strings.TrimSpace(req.Text) == "" {
 		return ConversationEntry{}, &APIError{Code: Validation, Message: "text must not be empty"}
@@ -170,7 +172,7 @@ func (s *Service) sendManager(ctx context.Context, stream config.WorkstreamID, r
 		}
 		return ConversationEntry{}, failed
 	}
-	q, err := s.enqueueOwnerTask(ctx, target, trace.TurnRequest{
+	request := trace.TurnRequest{
 		Header:       trace.Header{Schema: "osmia.trace.turn-request", Version: trace.Version, ID: "request_" + id, Revision: 1, Project: target.Project(), Workstream: stream, At: at, Actor: ownerActor, Cause: "owner-message"},
 		AgentID:      trace.Manager,
 		ThreadID:     trace.Manager,
@@ -179,7 +181,23 @@ func (s *Service) sendManager(ctx context.Context, stream config.WorkstreamID, r
 		SystemPrompt: fmt.Sprintf(managerPrompt, host) + "\n\n" + managerGuidance(),
 		Context:      strings.TrimSpace(note) + "\n\n" + context,
 		Prompt:       req.Text,
-	})
+	}
+	if len(pins) > 0 {
+		request, err = pins[0](request)
+		if err != nil {
+			return ConversationEntry{}, &APIError{Code: Internal, Message: err.Error()}
+		}
+		thread, err := target.Thread(stream, trace.Manager)
+		if err != nil {
+			return ConversationEntry{}, failed
+		}
+		for _, prior := range thread.Turns {
+			if prior.Request.ID == request.ID {
+				return conversation(prior)[0], nil
+			}
+		}
+	}
+	q, err := s.enqueueOwnerTask(ctx, target, request)
 	if err != nil {
 		if wholeGroup {
 			return ConversationEntry{}, workgroupAuthorityError(err)

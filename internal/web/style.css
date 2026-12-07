@@ -3419,3 +3419,32 @@ details.footnote > :not(summary) {
     transition: none;
   }
 }
+.comparison-table {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-block: 1rem;
+}
+
+.comparison-table table {
+  width: 100%;
+  min-width: 34rem;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparison-table th, .comparison-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: .65rem;
+  overflow-wrap: anywhere;
+}
+
+.comparison-table th:first-child { width: 22%; }
+.comparison-table caption { text-align: left; color: var(--text-muted); }
+.comparison-table tbody tr:nth-child(odd) { background: var(--surface-raised); }
+.comparison-fact + .comparison-fact { margin-top: .75rem; }
+.comparison-fact p { margin-block: 0 .35rem; }
+.comparison-fact details { color: var(--text-muted); }
+#comparison-list li { content-visibility: auto; overflow-wrap: anywhere; padding-block: .5rem; }
+
