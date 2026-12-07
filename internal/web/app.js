@@ -127,7 +127,7 @@
     const route = { kind: '', id: '', tab: 'conversation', unit: '', open: [], entry: '' };
     const at = head.indexOf('=');
     const kind = head.slice(0, at);
-    if (at < 0 || !['workstream', 'workgroup', 'comparison'].includes(kind)) return route;
+    if (at < 0 || !['workstream', 'workgroup', 'comparison', 'kitchen-order'].includes(kind)) return route;
     const decode = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
     route.kind = kind;
     route.id = decode(head.slice(at + 1));
@@ -156,7 +156,9 @@
   const ui = {
     selected: startRoute.kind === 'workstream' ? startRoute.id : stored('selected', null),
     section: 'projects',
-    view: startRoute.kind === 'kitchens' ? 'kitchens' : startRoute.kind === 'comparison-list' ? 'comparison-list' : startRoute.kind === 'comparison' ? 'comparison' : startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
+    view: startRoute.kind === 'kitchen-order' ? 'kitchen-order' : startRoute.kind === 'kitchens' ? 'kitchens' : startRoute.kind === 'comparison-list' ? 'comparison-list' : startRoute.kind === 'comparison' ? 'comparison' : startRoute.kind === 'workgroup' ? 'workgroup' : startRoute.kind === 'workstream' ? 'workstream' : 'project-pane',
+    kitchenOrder: startRoute.kind === 'kitchen-order' ? startRoute.id : null,
+    kitchenTab: startRoute.kind === 'kitchen-order' && startRoute.tab === 'activity' ? 'activity' : 'conversation',
     comparison: startRoute.kind === 'comparison' ? startRoute.id : null,
     aboutMember: null,
     workgroup: startRoute.kind === 'workgroup' ? startRoute.id : null,
@@ -174,6 +176,7 @@
   // routeHash is the location hash for what the owner is looking at.
   function routeHash() {
     const enc = encodeURIComponent;
+    if (ui.view === 'kitchen-order' && ui.kitchenOrder) return '#kitchen-order=' + enc(ui.kitchenOrder) + (ui.kitchenTab === 'activity' ? '&tab=activity' : '');
     if (ui.view === 'kitchens') return '#kitchens';
     if (ui.view === 'comparison-list') return '#comparisons';
     if (ui.view === 'comparison' && ui.comparison) return '#comparison=' + enc(ui.comparison);
@@ -661,6 +664,9 @@
             dirty.add('kitchens/' + kitchen.kitchen + '/controls');
           }
         }
+        if (ui.view === 'kitchen-order' && names.includes(kitchenOrderPath())) {
+          for (const path of kitchenDetailReads()) if (!(path in views) && !(path in failures)) dirty.add(path);
+        }
         if (views.inbox) {
           const listed = listedDetails();
           for (const name of [...details.keys()]) {
@@ -721,7 +727,7 @@
 
   // expand turns an event's view names into view paths.
   function expand(name, event) {
-    if (name === 'kitchens') return ui.view === 'kitchens' ? kitchenReads() : [];
+    if (name === 'kitchens') return ui.view === 'kitchen-order' ? kitchenDetailReads() : ui.view === 'kitchens' ? kitchenReads() : [];
     if (name === 'feeds') {
       return [...listedFeeds(), ...streams().filter((w) => isDesignId(w.workstream) && !w.archived)
         .flatMap((w) => ['design/' + w.workstream, 'design/' + w.workstream + '/conversation'])];
@@ -756,6 +762,7 @@
     const label = { connecting: 'Connecting…', live: 'Live', lost: 'Connection lost, reconnecting…' }[state];
     byId('connection').title = label;
     byId('connection').querySelector('.label').textContent = label;
+    renderKitchenOrder();
   }
 
   // connect opens the event stream. A lost stream is closed and opened again
@@ -2171,6 +2178,7 @@
   // an edit of the hash.
   function restoreRoute() {
     const route = parseRoute(location.hash);
+    if (route.kind === 'kitchen-order') { openKitchenOrder(route.id, route.tab); return; }
     if (route.kind === 'kitchens') { openView('kitchens'); refreshKitchens(); return; }
     if (route.kind === 'comparison-list') { openView('comparison-list'); mark(['comparisons']); return; }
     if (route.kind === 'comparison') { openComparison(route.id); return; }
@@ -4255,7 +4263,8 @@
         openComparison(out.id, out);
         return 'Both accepted from brief revision ' + revision + '.';
       }
-      return 'Kitchen order ' + out.order.id + ' accepted from brief revision ' + revision + '. The design conversation stays open.';
+      openKitchenOrder(out.order.id);
+      return 'Kitchen order accepted from brief revision ' + revision + '. The design conversation stays open.';
     }, err => { if (err.code === 'conflict') mark(['design/' + id]); });
   }
 
@@ -4301,12 +4310,12 @@
   function refreshKitchens() { mark(kitchenReads()); }
 
   function kitchenTime(at) {
-    return at ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(at)) : 'Not reported';
+    return at && !at.startsWith('0001-') ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(at)) : 'Not reported';
   }
 
   function kitchenHolds(kitchen, status, order) {
     const holds = [];
-    if (kitchen.stale) holds.push('Kitchen disconnected; current activity unknown');
+    if (kitchen.stale) holds.push(kitchen.serverDisconnected ? 'Server contact lost; current kitchen activity unknown' : 'Kitchen disconnected; current activity unknown');
     if (!kitchen.reconciled) holds.push('Local reconciliation pending');
     for (const capability of kitchen.capabilities || []) {
       if (!capability.available) holds.push(capability.name + ': ' + (capability.repair || 'Local repair needed'));
@@ -4512,6 +4521,7 @@
       kitchenSubmission.order = out.order;
       store('kitchen-submission', kitchenSubmission);
       show(result, 'success', 'Order accepted ' + kitchenTime(out.order.accepted_at) + '. Execution waits for contact, preparation, capacity and current holds.');
+      result.append(' ', el('a', { href: '#kitchen-order=' + encodeURIComponent(out.order.id) }, 'Open conversation'));
       refreshKitchens();
     } catch (err) {
       if (err.code === 'validation') {
@@ -4575,6 +4585,421 @@
     commands();
     window.addEventListener('beforeunload', event => {
       if (!kitchenSubmission && form.elements.text.value.trim()) { event.preventDefault(); event.returnValue = ''; }
+    });
+  }
+
+
+  function kitchenOrderPath(id = ui.kitchenOrder) { return 'kitchens/orders/' + encodeURIComponent(id); }
+
+  function kitchenDetailReads() {
+    if (!ui.kitchenOrder) return [];
+    const base = kitchenOrderPath();
+    const kitchen = views[base]?.order.kitchen;
+    return [base, ...['delivery', 'attention', 'controls', 'pulls', 'retention'].map(name => base + '/' + name),
+      'kitchens/connections', 'kitchens/budget', 'runtime',
+      ...(kitchen ? ['kitchens/' + kitchen + '/controls', 'kitchens/' + kitchen + '/subscriptions'] : [])];
+  }
+
+  function openKitchenOrder(id, tab = 'conversation') {
+    ui.kitchenOrder = id;
+    ui.kitchenTab = tab === 'activity' ? 'activity' : 'conversation';
+    openView('kitchen-order');
+    syncRoute(true);
+    mark(kitchenDetailReads());
+  }
+
+  function kitchenFacts(pairs) {
+    return el('dl', { class: 'kitchen-facts' }, ...pairs.flatMap(([name, value]) => [el('dt', {}, name), el('dd', {}, value ?? 'Unavailable')]));
+  }
+
+  function kitchenEvidence(value) {
+    return el('details', {}, el('summary', {}, 'Recorded evidence'), el('pre', { class: 'kitchen-evidence' }, JSON.stringify(value, null, 2)));
+  }
+
+  function kitchenAction(label, run, attrs = {}) {
+    const button = el('button', { type: 'button', 'data-kitchen-action': label, ...attrs }, label);
+    button.addEventListener('click', run);
+    return button;
+  }
+
+  function kitchenSection(id, key, build) {
+    const node = byId(id);
+    key = JSON.stringify(key);
+    if (node.dataset.shown === key) return;
+    const opened = [...node.querySelectorAll('details')].filter(d => d.open).map(d => d.dataset.disclosure);
+    const sameOrder = node.dataset.order === ui.kitchenOrder;
+    const values = sameOrder ? [...node.querySelectorAll('input,select,textarea')].map(input => [input.id, input.value, input.checked]) : [];
+    const active = node.contains(document.activeElement) ? document.activeElement : null;
+    const focus = active?.id;
+    const action = active?.dataset.kitchenAction;
+    node.replaceChildren(...build().filter(child => child != null));
+    node.dataset.shown = key;
+    node.dataset.order = ui.kitchenOrder;
+    for (const d of node.querySelectorAll('details[data-disclosure]')) d.open = opened.includes(d.dataset.disclosure);
+    for (const [id, value, checked] of values) {
+      const input = byId(id);
+      if (input && node.contains(input)) { input.value = value; input.checked = checked; }
+    }
+    if (focus) byId(focus)?.focus({ preventScroll: true });
+    else if (action) [...node.querySelectorAll('button[data-kitchen-action]')].find(button => button.dataset.kitchenAction === action)?.focus({ preventScroll: true });
+  }
+
+  function kitchenReadView(path) { return failures[path] ? null : views[path]; }
+
+  function kitchenReadProblem(path) {
+    return failures[path] ? stateBlock('error', 'Evidence could not be read.', failures[path], retryButton([path])) : stateBlock('loading', 'Reading evidence…');
+  }
+
+  let kitchenActionBusy = false;
+
+  async function sendKitchenAction(pin = stored('kitchen-action.' + ui.kitchenOrder, null)) {
+    if (!pin || kitchenActionBusy) return;
+    const id = ui.kitchenOrder;
+    kitchenActionBusy = true;
+    renderKitchenOrder();
+    show(byId('kitchen-detail-result'), 'pending', 'Sending. Acceptance is not confirmed yet.');
+    try {
+      const out = await request(pin.method, '/' + pin.path, pin.body);
+      store('kitchen-action.' + id, null);
+      if (pin.draft && JSON.stringify(kitchenFormDrafts.get(pin.draft.key)) === JSON.stringify(pin.draft.values)) kitchenFormDrafts.delete(pin.draft.key);
+      if (pin.path.endsWith('/messages')) store('kitchen-reply.' + id, '');
+      if (ui.kitchenOrder === id) {
+        show(byId('kitchen-detail-result'), 'ok', pin.path.endsWith('/messages') ? 'Reply accepted by the server. Local receipt and CLI submission are shown separately.' : 'Decision recorded. Check the observed effects below; a request is not a confirmed stop.');
+        if (pin.path.endsWith('/messages')) byId('kitchen-reply').value = '';
+        if (pin.path.endsWith('/follow-up')) openKitchenOrder(out.id);
+      }
+      mark(kitchenDetailReads());
+    } catch (err) {
+      if (['validation', 'conflict', 'not_found'].includes(err.code)) store('kitchen-action.' + id, null);
+      if (ui.kitchenOrder === id) show(byId('kitchen-detail-result'), 'error', err.message + (stored('kitchen-action.' + id, null) ? ' Acceptance unconfirmed. Recover the same action below.' : ''));
+    } finally {
+      kitchenActionBusy = false;
+      renderKitchenOrder();
+    }
+  }
+
+  function kitchenMutate(method, path, body, consequence = '', draft = null) {
+    if (kitchenActionBusy || stored('kitchen-action.' + ui.kitchenOrder, null)) return;
+    if (consequence) {
+      confirmDanger({ title: 'Confirm owner decision', consequence: [consequence], accept: 'Confirm decision', opener: document.activeElement, run: () => kitchenMutate(method, path, body, '', draft) });
+      return;
+    }
+    const pin = { method, path, body, draft };
+    try { localStorage.setItem('osmia.kitchen-action.' + ui.kitchenOrder, JSON.stringify(pin)); }
+    catch { show(byId('kitchen-detail-result'), 'error', 'The browser cannot retain a retry identity. Enable local storage before sending.'); return; }
+    sendKitchenAction(pin);
+  }
+
+  function kitchenDecision(path, body, consequence = '', method = 'POST', form = null) {
+    const key = form?.dataset.draftKey;
+    const draft = key ? { key, values: kitchenFormDrafts.get(key) } : null;
+    kitchenMutate(method, path, { operation: randomRequestKey(), ...body }, consequence, draft);
+  }
+
+  function kitchenDeliveryLine(delivery) {
+    const labels = {
+      accepted: 'Accepted by server; awaiting local receipt',
+      'received-locally': 'Received locally; awaiting CLI submission',
+      submitted: 'Submitted to the intended CLI conversation',
+      'submission-uncertain': 'Submission uncertain; reconciliation required',
+      'resend-authorized': 'Owner authorized resend; original submission remains unresolved',
+      'proven-not-submitted': 'Proven not submitted',
+    };
+    return el('div', { class: 'kitchen-delivery', 'data-stage': delivery.stage },
+      el('p', {}, labels[delivery.stage] || delivery.stage),
+      kitchenFacts([['Accepted', kitchenTime(delivery.accepted_at)],
+        ...(delivery.received_at ? [['Received locally', kitchenTime(delivery.received_at)]] : []),
+        ...(delivery.submitted_at ? [['Submitted', kitchenTime(delivery.submitted_at)]] : []),
+        ...(delivery.uncertain_at ? [['Uncertainty observed', kitchenTime(delivery.uncertain_at)]] : []),
+        ['Accepted conversation', delivery.conversation],
+        ...(delivery.destination_conversation ? [['Observed destination', delivery.destination_conversation]] : [])]),
+      delivery.evidence ? el('p', { class: 'hint' }, delivery.evidence) : null,
+      delivery.stage === 'submission-uncertain' ? kitchenAction('Resend this input', () => kitchenDecision(kitchenOrderPath() + '/recovery', { action: 'resend', target: delivery.event }, 'This input may already have been submitted. Authorize a resend with the risk of duplicate work?')) : null);
+  }
+
+  function kitchenResponseEntry(entry, attention, delivery) {
+    const event = entry.event;
+    const message = event.message;
+    const observation = event.observation;
+    const response = attention?.responses.find(r => r.event === event.id);
+    const wrapper = el('article', { class: 'kitchen-response', id: 'kitchen-event-' + event.id, tabindex: '-1', 'data-event': event.id },
+      el('div', { class: 'kitchen-response-head' }, el('strong', {}, message ? message.author === 'owner' ? 'You' : 'Chef' : 'Observed turn end'),
+        el('time', { datetime: event.at }, kitchenTime(event.at)),
+        response ? el('span', { class: 'meta', 'data-field': 'read-state' }, response.read ? 'Read' : 'Unread') : null),
+      message?.text ? el('div', { class: 'prose' }, renderMarkdown(message.text)) : null,
+      observation?.text ? el('div', { class: 'prose' }, renderMarkdown(observation.text)) : null,
+      observation?.error ? stateBlock('error', 'Turn error', observation.error) : null,
+      observation && !observation.text ? el('p', { class: 'meta' }, 'Turn ended without supplied prose.') : null,
+      el('details', { class: 'kitchen-response-source' }, el('summary', {}, 'Conversation source'), el('code', {}, message?.conversation || observation?.conversation || views[kitchenOrderPath()]?.order.conversation)),
+      response && !response.read ? kitchenAction('Mark this response read', () => kitchenMutate('POST', kitchenOrderPath() + '/read', { events: [event.id] }), { id: 'kitchen-read-' + event.id }) : null,
+      delivery ? kitchenDeliveryLine(delivery) : null);
+    return wrapper;
+  }
+
+  function kitchenJump(event) {
+    const node = byId('kitchen-event-' + event);
+    node?.scrollIntoView({ block: 'center' });
+    node?.focus({ preventScroll: true });
+  }
+
+  function kitchenSpendDetails(control, budget) {
+    return el('details', { 'data-disclosure': 'spend' }, el('summary', {}, 'Spend and coverage'),
+      !control ? kitchenReadProblem(kitchenOrderPath() + '/controls') : control.spend.observations
+        ? kitchenFacts([['Observed order spend', '$' + control.spend.usd], ['Known portion', '$' + control.spend.known_usd], ['Approximate portion', '$' + control.spend.approximate_usd], ['Unavailable cost observations', control.spend.unknown]])
+        : el('p', {}, 'Order cost unavailable; no cost observations.'),
+      ...(control?.costs || []).map(e => kitchenFacts([['Source', e.cost.source.source], ['Observed', kitchenTime(e.cost.source.observed_at)], ['Coverage', e.cost.coverage], ['Amount', e.cost.usd == null ? 'Unavailable' : '$' + e.cost.usd], ['Helper coverage', e.cost.helpers || 'Unavailable']])),
+      budget ? kitchenFacts([['Shared daily spend', '$' + budget.spend_usd], ['Daily limit', budget.limit_usd ? '$' + budget.limit_usd : 'Off'], ['Unknown cost observations', budget.unknown_costs], ['Day begins', kitchenTime(budget.starts_at)], ['Day ends', kitchenTime(budget.ends_at)], ['Timezone', budget.timezone]]) : kitchenReadProblem('kitchens/budget'),
+      el('p', { class: 'hint' }, budget?.notice || 'Daily exhaustion holds new work; active chefs continue. Totals can exceed the limit.'),
+      el('p', { class: 'hint' }, 'Accounting may be delayed or partial, including helpers. No exact dollar ceiling is promised.'));
+  }
+
+  function kitchenField(id, label, type = 'text', value = '', constraints = {}) {
+    return el('div', { class: 'field' }, el('label', { for: id }, label), el('input', { id, name: id, type, value, required: '', ...(type === 'number' ? { min: '0', step: 'any' } : {}), ...constraints }));
+  }
+
+  const kitchenFormDrafts = new Map();
+
+  function kitchenControlForm(id, fields, label, submit) {
+    const key = ui.kitchenOrder + '.' + id;
+    const form = el('form', { class: 'form', id, 'data-draft-key': key }, ...fields, el('button', { type: 'submit' }, label));
+    for (const [id, value] of kitchenFormDrafts.get(key) || []) {
+      const input = form.querySelector('#' + id);
+      if (input) input.value = value;
+    }
+    const retain = () => kitchenFormDrafts.set(key, [...form.querySelectorAll('input,select,textarea')].map(input => [input.id, input.value]));
+    form.addEventListener('input', retain);
+    form.addEventListener('change', retain);
+    form.addEventListener('submit', event => { event.preventDefault(); submit(form); });
+    return form;
+  }
+
+  function kitchenControls(view, control, kitchen, settings, subscription, attention) {
+    const base = kitchenOrderPath();
+    const kitchenBase = 'kitchens/' + view.order.kitchen;
+    const retry = control?.retry;
+    const holds = kitchen ? kitchenHolds(kitchen, settings, control) : ['Connection evidence unavailable; current activity unknown'];
+    if (control?.cap_usd != null && Number(control.spend.usd) >= control.cap_usd) holds.push('Observed order spend reached the enabled cap');
+    if (settings && settings.active_orders >= settings.settings.active_slots) holds.push('Capacity full; new starts and wakes wait');
+    return [
+      el('details', { 'data-disclosure': 'holds' }, el('summary', {}, 'Controls and current holds'),
+        holds.length ? el('ul', {}, ...holds.map(h => el('li', {}, h))) : el('p', {}, 'No holds in the evidence read. Every start still requires current admission and reconciliation.'),
+        el('p', { class: 'hint' }, 'Quiet means no observed turn is running; apps may still use ports. Active chefs continue during server outages and buffer observations. New server-dispatched work waits for contact.'),
+        control ? el('div', {},
+          el('p', {}, control.interrupted ? 'Owner interruption is set.' : 'Owner interruption is clear.'),
+          kitchenAction('Interrupt order', () => kitchenDecision(base + '/controls', { action: 'interrupt' })),
+          kitchenAction('Clear owner interruption', () => kitchenDecision(base + '/controls', { action: 'resume' })),
+          ...(control.stops || []).map(stop => el('div', { class: 'kitchen-stop' },
+            kitchenFacts([['Stop', stop.stage], ['Reason', stop.reason], ['Requested', kitchenTime(stop.at)], ['Confirmation or receipt', kitchenTime(stop.recorded_at)], ['Invocation', stop.invocation]]),
+            el('p', { class: 'hint' }, stop.evidence || 'No cessation evidence reported.'))),
+          el('p', {}, control.cap_usd == null ? 'Order cap off.' : 'Order cap: $' + control.cap_usd),
+          el('p', { class: 'hint' }, control.cap_notice),
+          kitchenControlForm('kitchen-cap-form', [kitchenField('kitchen-cap', 'Order cap in dollars', 'number', control.cap_usd ?? '')], 'Set order cap', form => kitchenDecision(base + '/controls', { action: 'cap', cap_usd: Number(form.elements['kitchen-cap'].value) }, '', 'POST', form)),
+          kitchenAction('Turn order cap off', () => kitchenDecision(base + '/controls', { action: 'cap' }))) : kitchenReadProblem(base + '/controls'),
+        settings ? el('div', {},
+          kitchenFacts([['Kitchen pause', settings.settings.pause], ['Reserved orders', settings.active_orders], ['Active slots', settings.settings.active_slots]]),
+          el('p', { class: 'hint' }, 'Soft pause holds new work while active chefs continue. Hard pause requests resumable stops; offline delivery may be delayed. Lowering capacity holds new starts without evicting active chefs.'),
+          el('div', { class: 'actions' }, ...[['Soft pause kitchen', 'soft'], ['Hard pause kitchen', 'hard'], ['Clear kitchen pause', 'none']].map(([label, pause]) => kitchenAction(label, () => kitchenDecision(kitchenBase + '/controls', { pause }, '', 'PUT')))),
+          kitchenControlForm('kitchen-capacity-form', [kitchenField('kitchen-capacity', 'Active order slots', 'number', settings.settings.active_slots, { min: '1', step: '1' })], 'Set capacity', form => kitchenDecision(kitchenBase + '/controls', { active_slots: Number(form.elements['kitchen-capacity'].value) }, '', 'PUT', form))) : kitchenReadProblem(kitchenBase + '/controls'),
+        el('p', {}, el('a', { href: '#kitchens' }, 'Open kitchen preparation and repair instructions')),
+        el('p', { class: 'hint' }, 'Repair locally or through your existing SSH access in the designated kitchen shell. Rerun preparation after repair; retain orders, sessions and shared notes.')),
+      el('details', { 'data-disclosure': 'retry' }, el('summary', {}, 'Provider rest and retries'),
+        !retry ? kitchenReadProblem(base + '/controls') : !retry.episode ? el('p', {}, 'No provider retry episode reported.') : el('div', {},
+          kitchenFacts([['Automatic attempts', retry.attempts + ' of 6 without a known reset'], ['Owner retry hold', retry.owner_hold || 'None'], ['Provider reset', kitchenTime(retry.provider_reset)], ['Next eligible', kitchenTime(retry.next_eligible_at)], ['In flight', retry.in_flight || 'None']]),
+          el('p', { class: 'hint' }, 'Unknown, invalid or expired resets use waits of 5, 10, 20, 40, 60 and 60 minutes. Six unsuccessful retries require owner action. Delayed attempts recheck all holds without a catch-up burst. The provider and chef stay the same.'),
+          el('div', { class: 'actions' }, ...[['Wait', 'wait'], ['Cancel automatic retry', 'cancel'], ['Retry once now', 'retry-now'], ['Restart bounded schedule', 'restart-schedule']].map(([label, action]) => kitchenAction(label, () => kitchenDecision(base + '/retry', { action })))),
+          el('p', { class: 'hint' }, 'Retry choices remain subject to capacity, preparation, authentication, pause, budget, cap, owner holds and delivery uncertainty.'))),
+      kitchenSpendDetails(control, kitchenReadView('kitchens/budget')),
+      el('details', { 'data-disclosure': 'notifications' }, el('summary', {}, 'Notifications'),
+        attention ? el('div', {}, el('p', {}, attention.muted ? 'Order muted. Unread conversation and repair state remain available.' : 'Order alerts on.'),
+          kitchenAction(attention.muted ? 'Unmute order' : 'Mute order', () => kitchenMutate('PUT', base + '/mute', { muted: !attention.muted }))) : kitchenReadProblem(base + '/attention'),
+        subscription ? el('div', {},
+          el('p', {}, subscription.webhook ? 'Kitchen webhook subscription on.' : 'Kitchen webhook subscription off.'),
+          kitchenAction(subscription.webhook ? 'Disable kitchen webhook' : 'Enable kitchen webhook', () => kitchenMutate('PUT', kitchenBase + '/subscriptions', { ...subscription, webhook: !subscription.webhook })),
+          el('p', {}, subscription.pr_events ? 'Kitchen PR event alerts on.' : 'Kitchen PR events stay in Activity.'),
+          kitchenAction(subscription.pr_events ? 'Disable PR event alerts' : 'Enable PR event alerts', () => kitchenMutate('PUT', kitchenBase + '/subscriptions', { ...subscription, pr_events: !subscription.pr_events }))) : kitchenReadProblem(kitchenBase + '/subscriptions'),
+        el('p', { class: 'hint' }, 'Completed turns, including empty or error responses, and actionable blocks create in-app attention by default. Optional kitchen subscriptions affect all its orders. Webhook delivery uses the existing configured webhook. Enabling alerts or unmuting does not replay old alerts.'),
+        ...(attention?.events || []).filter(e => e.kind === 'operational-block').map(e => el('p', { class: 'hint' }, 'Block recorded at ' + kitchenTime(e.at) + ': ' + e.reason)),
+      kitchenEvidence(attention?.events || [])),
+    ];
+  }
+
+  function kitchenPulls(view, pulls) {
+    const base = kitchenOrderPath();
+    if (!pulls) return [kitchenReadProblem(base + '/pulls')];
+    const identities = pulls.pulls.map(p => ({ project: p.project, repository: p.repository, number: p.number }));
+    const projectSelect = el('select', { id: 'kitchen-pr-project', required: '' }, ...view.order.request.projects.map(p => el('option', { value: p.project }, p.repository)));
+    const replaces = el('select', { id: 'kitchen-pr-replaces' }, el('option', { value: '' }, 'Attach without replacing'), ...identities.map(p => el('option', { value: p.repository + '#' + p.number }, p.repository + '#' + p.number)));
+    return [el('details', { 'data-disclosure': 'pulls' }, el('summary', {}, 'Pull requests and associations'),
+      el('p', { class: 'hint' }, pulls.notice),
+      kitchenAction('Refresh PR observations', () => kitchenMutate('POST', base + '/pulls/poll', {})),
+      ...pulls.pulls.map(p => el('section', { class: 'kitchen-pull' },
+        el('h3', {}, p.repository + '#' + p.number),
+        kitchenFacts([['Project', p.project], ['Association', p.detached ? 'Detached' : p.confirmed ? 'Owner confirmed' : 'Suggested; ownership unverified'],
+          ['Association source', p.association.source], ['Association observed', kitchenTime(p.association.observed_at)],
+          ['Association revision', p.association.revision || 'Unavailable'], ['Branch', p.branch || 'Unavailable'], ['Head', p.head || 'Unavailable'],
+          ['State observed', p.state || 'Unavailable'], ['Remote observation', kitchenTime(p.observed_at)]]),
+        p.uncertainty ? el('p', {}, p.uncertainty) : null,
+        p.details ? kitchenEvidence(p.details) : el('p', { class: 'hint' }, 'Fresh CI and review evidence unavailable for this head.'),
+        !p.detached && !p.confirmed ? kitchenAction('Confirm association', () => kitchenDecision(base + '/pulls', { pull: { project: p.project, repository: p.repository, number: p.number }, reason: 'Owner confirmed association' })) : null,
+        !p.detached ? kitchenAction('Detach association', () => kitchenDecision(base + '/pulls', { pull: { project: p.project, repository: p.repository, number: p.number }, detach: true, reason: 'Owner detached association' }, 'Detach this association? This changes which PRs hold workspace retention. It does not close the PR.')) : null)),
+      kitchenControlForm('kitchen-pr-form', [
+        el('div', { class: 'field' }, el('label', { for: 'kitchen-pr-project' }, 'Selected project'), projectSelect),
+        kitchenField('kitchen-pr-repository', 'Repository (owner/name)'),
+        kitchenField('kitchen-pr-number', 'PR number', 'number', '', { min: '1', step: '1' }),
+        el('div', { class: 'field' }, el('label', { for: 'kitchen-pr-replaces' }, 'Association to correct'), replaces),
+        kitchenField('kitchen-pr-reason', 'Association reason'),
+      ], 'Save PR association', form => {
+        const f = form.elements;
+        const body = { pull: { project: f['kitchen-pr-project'].value, repository: f['kitchen-pr-repository'].value.trim(), number: Number(f['kitchen-pr-number'].value) }, reason: f['kitchen-pr-reason'].value.trim() };
+        if (f['kitchen-pr-replaces'].value !== '') body.replaces = identities.find(p => p.repository + '#' + p.number === f['kitchen-pr-replaces'].value);
+        kitchenDecision(base + '/pulls', body, '', 'POST', form);
+      }),
+      el('p', { class: 'hint' }, 'A URL alone does not establish ownership. Attach or correct the selected project, repository and PR number explicitly. New heads require fresh CI evidence.'),
+      ...(pulls.news || []).map(e => el('div', { class: 'kitchen-news' },
+        el('time', { datetime: e.event.at }, kitchenTime(e.event.at)),
+        el('p', {}, e.event.observation.text),
+        el('p', { class: 'meta' }, e.event.observation.kind === 'kitchen-pr-authorized-news' ? 'Authorized ordinary news; delivery still obeys current holds.' : 'Visible news; explicit forwarding available.'),
+        e.event.observation.kind === 'kitchen-pr-news' ? kitchenAction('Forward this news to chef', () => kitchenDecision(base + '/pulls/forward', { news: e.event.id })) : null)),
+    )];
+  }
+
+  function kitchenRetention(view, retention) {
+    const base = kitchenOrderPath();
+    if (!retention) return [kitchenReadProblem(base + '/retention')];
+    const localGone = ['removed', 'unavailable'].includes(retention.local_state);
+    const followKitchen = el('select', { id: 'kitchen-follow-machine', required: '' }, ...(views['kitchens/connections']?.kitchens || []).map(k => el('option', { value: k.kitchen }, k.name)));
+    return [el('details', { 'data-disclosure': 'retention' }, el('summary', {}, 'Retention and protected cleanup'),
+      kitchenFacts([['Retention', retention.state], ['Reason', retention.reason], ['Unresolved PRs', retention.unresolved], ['Eligible after', kitchenTime(retention.eligible_at)], ['Local state', retention.local_state], ['Server transcript through event sequence', retention.transcript_through]]),
+      el('p', { class: 'hint' }, 'All associated PRs must merge or close before retention begins. No-PR orders remain until dismissed. Keep a full seven days after final applicable conversation work. A wake accepted before removal cancels cleanup and restarts the week after its final turn.'),
+      el('p', { class: 'hint' }, 'Removal inspects every clone and verifies process ownership. Uncertain inspection or ownership defers removal. Only identified order workspace and processes may be removed; shared home, unrelated work and server conversation stay.'),
+      !localGone ? kitchenAction('Dismiss order', () => kitchenDecision(base + '/retention', { action: 'dismiss' }, 'Dismiss this order? Eligible workspace removal still waits for retention, all PR resolutions, safe inspection and any unpublished-work permission.')) : null,
+      ['deferred', 'permission-required', 'removing', 'cleanup-interrupted', 'removal-intent'].includes(retention.state) ? kitchenAction('Request cleanup repair', () => kitchenDecision(base + '/retention', { action: 'repair' })) : null,
+      retention.state === 'permission-required' && retention.inspection ? el('div', {},
+        el('p', {}, 'Unpublished work was found. Inspect the local files and commits in the kitchen shell before authorizing discard.'),
+        kitchenEvidence(view.retention.filter(e => e.event.id === retention.inspection)),
+        kitchenAction('Allow removal of inspected unpublished work', () => kitchenDecision(base + '/retention', { action: 'allow-unpublished', inspection: retention.inspection }, 'Permanently discard the unpublished work in this exact inspection when cleanup is otherwise eligible? Changed or uninspectable state still defers removal.'), { class: 'danger' })) : null,
+      el('p', { class: 'hint' }, retention.notice),
+      localGone ? el('div', {},
+        el('p', {}, retention.local_state === 'unavailable' ? 'Local state unavailable. This is not a successful resume. The uploaded transcript prefix and observed PR facts remain; native sessions, unpublished work, local-only notes and unuploaded conversation may be irrecoverable.' : 'Workspace removed. Follow-up work starts in an explicit linked new order.'),
+        kitchenControlForm('kitchen-follow-form', [
+          el('div', { class: 'field' }, el('label', { for: 'kitchen-follow-machine' }, 'Kitchen for linked order'), followKitchen),
+          kitchenField('kitchen-follow-text', 'Follow-up request'),
+        ], 'Create linked new order', form => kitchenDecision(base + '/follow-up', { kitchen: form.elements['kitchen-follow-machine'].value, text: form.elements['kitchen-follow-text'].value }, 'Create a linked new order? It will not restore native session state or unpublished work.', 'POST', form))) : null,
+      el('p', { class: 'hint' }, 'Shared notes are ordinary editable local files. A closing invitation is optional, consumes ordinary capacity if sent, and never gates cleanup. Skills proposals need an owner-merged PR before approved acquisition. No notes remote is configured automatically.'))];
+  }
+
+  function renderKitchenOrder() {
+    if (ui.view !== 'kitchen-order' || !ui.kitchenOrder) return;
+    const base = kitchenOrderPath();
+    const view = views[base];
+    const control = kitchenReadView(base + '/controls');
+    const attention = kitchenReadView(base + '/attention');
+    const delivery = kitchenReadView(base + '/delivery');
+    const retention = kitchenReadView(base + '/retention');
+    const pulls = kitchenReadView(base + '/pulls');
+    const reportedKitchen = kitchenReadView('kitchens/connections')?.kitchens.find(k => k.kitchen === view?.order.kitchen);
+    const serverDisconnected = document.body.dataset.connection !== 'live';
+    const kitchen = reportedKitchen ? { ...reportedKitchen, stale: reportedKitchen.stale || serverDisconnected, serverDisconnected } : null;
+    const kitchenBase = 'kitchens/' + view?.order.kitchen;
+    const settings = kitchenReadView(kitchenBase + '/controls');
+    const subscription = kitchenReadView(kitchenBase + '/subscriptions');
+    const conversation = ui.kitchenTab !== 'activity';
+    byId('kitchen-conversation').hidden = !conversation || !view;
+    byId('kitchen-order-activity').hidden = conversation || !view;
+    for (const [id, tab] of [['kitchen-conversation-tab', 'conversation'], ['kitchen-activity-tab', 'activity']]) {
+      byId(id).href = '#kitchen-order=' + encodeURIComponent(ui.kitchenOrder) + (tab === 'activity' ? '&tab=activity' : '');
+      if (ui.kitchenTab === tab) byId(id).setAttribute('aria-current', 'page');
+      else byId(id).removeAttribute('aria-current');
+    }
+    kitchenSection('kitchen-detail-status', [base, view, control, settings, kitchen, attention, failures[base]], () => !view ? [kitchenReadProblem(base)] : [
+      failures[base] ? stateBlock('error', 'Order refresh failed; showing the last received conversation.', failures[base], retryButton([base])) : null,
+      el('p', { class: 'kitchen-order-brief' }, view.order.request.text.split('\n')[0].slice(0, 160) + (view.order.request.text.split('\n')[0].length > 160 ? '…' : '')),
+      el('details', { 'data-disclosure': 'request' }, el('summary', {}, 'Pinned request and projects'), el('p', { class: 'kitchen-request-text' }, view.order.request.text), ...view.order.request.projects.map(p => kitchenFacts([['Project', p.project], ['Repository', p.repository]])), view.order.request.design ? kitchenEvidence(view.order.request.design) : null),
+      view.order.request.parent ? el('p', {}, 'Linked ' + view.order.request.parent.reason + ': ', el('a', { href: '#kitchen-order=' + encodeURIComponent(view.order.request.parent.order) }, 'Original order')) : null,
+      view.comparison ? el('p', {}, el('a', { href: '#comparison=' + encodeURIComponent(view.comparison) }, 'Compare independent attempts')) : null,
+      kitchenFacts([['Kitchen', kitchen?.name || view.order.kitchen], ['Connection', serverDisconnected ? 'Server contact lost; current kitchen activity unknown' : kitchen ? kitchen.stale ? 'Disconnected; current activity unknown' : 'Connected' : 'Unavailable; current activity unknown'], ['Last contact', kitchenTime(kitchen?.last_contact)], ['Unread responses', attention ? attention.unread : 'Unavailable']]),
+      kitchen ? el('ul', { class: 'kitchen-detail-observation' }, kitchenOrderRow(view, kitchen, settings)) : null,
+    ]);
+    const pin = stored('kitchen-action.' + ui.kitchenOrder, null);
+    kitchenSection('kitchen-detail-pending', [base, pin, kitchenActionBusy], () => pin ? [
+      el('p', {}, kitchenActionBusy ? 'Action pending; acceptance unconfirmed.' : 'Action acceptance unconfirmed. Recover the exact saved action before sending another.'),
+      kitchenEvidence(pin),
+      kitchenAction('Recover saved action', () => sendKitchenAction(), { id: 'kitchen-action-recover' }),
+    ] : []);
+    if (!view) {
+      for (const id of ['kitchen-response-access', 'kitchen-conversation-entries', 'kitchen-order-delivery', 'kitchen-order-controls', 'kitchen-order-pulls', 'kitchen-order-retention']) { byId(id).replaceChildren(); delete byId(id).dataset.shown; }
+      return;
+    }
+    kitchenSection('kitchen-response-access', [base, attention], () => {
+      const unread = attention?.responses.filter(r => !r.read) || [];
+      const latest = attention?.responses.at(-1);
+      return [latest ? kitchenAction('Last response', () => kitchenJump(latest.event)) : el('p', { class: 'hint' }, 'No chef response observed yet.'),
+        unread.length ? kitchenAction('First unread response (' + unread.length + ')', () => kitchenJump(unread[0].event)) : null,
+        !attention ? kitchenReadProblem(base + '/attention') : null];
+    });
+    kitchenSection('kitchen-conversation-entries', [base, view.conversation, attention?.responses, delivery], () => [
+      ...(view.conversation || []).map(e => kitchenResponseEntry(e, attention, delivery?.deliveries.find(d => d.event === e.event.id))),
+    ]);
+    kitchenSection('kitchen-order-activity', [base, view.activity, view.controls, view.retention, pulls], () => [
+      el('h3', {}, 'Activity'),
+      el('p', { class: 'hint' }, 'Timestamped external observations. Missing narration does not mean no work. PR opening and turn ends do not establish completion.'),
+      kitchenPreviews(view),
+      ...[...view.activity, ...view.controls, ...view.retention].sort((a, b) => a.sequence - b.sequence).map(e => el('article', { class: 'kitchen-activity-entry' },
+        el('time', { datetime: e.event.at }, kitchenTime(e.event.at)),
+        el('p', {}, e.event.observation?.kind || e.event.control?.kind || e.event.retention?.kind || 'Accepted wake'),
+        e.event.observation?.text ? el('p', {}, e.event.observation.text) : null,
+        e.event.observation?.error ? el('p', {}, e.event.observation.error) : null,
+        e.event.wake ? el('p', {}, e.event.wake.reason) : null,
+        kitchenEvidence(e))),
+    ]);
+    kitchenSection('kitchen-order-delivery', [base, delivery, view.conversations, failures[base + '/delivery']], () => !delivery ? [kitchenReadProblem(base + '/delivery')] : [
+      el('details', { 'data-disclosure': 'delivery' }, el('summary', {}, 'Delivery and conversation recovery'),
+        ...(delivery.deliveries || []).map(d => el('div', {}, el('p', { class: 'id' }, d.event), kitchenDeliveryLine(d))),
+        ...(delivery.replacement_offers || []).map(e => el('div', {},
+          el('p', {}, 'Transcript-based replacement offered after native continuation was unavailable.'),
+          el('p', { class: 'hint' }, 'Uses the same directory and prior transcript. Hidden model state is not restored. The original conversation and provenance remain. An arbitrary failure does not authorize replay.'),
+          kitchenEvidence(e),
+          kitchenAction('Choose transcript-based replacement', () => kitchenDecision(base + '/recovery', { action: 'replace', target: e.event.id }, 'Start an explicitly labelled replacement conversation using the retained directory and prior transcript? This is not native resume.')))),
+        ...view.conversations.filter(c => c.replaces).map(c => kitchenFacts([['Replacement conversation', c.id], ['Original', c.replaces], ['Reason', c.reason], ['Offer evidence', c.evidence]])),
+        el('p', { class: 'hint' }, delivery.notice)),
+    ]);
+    kitchenSection('kitchen-order-controls', [base, control, settings, subscription, attention, kitchen, views['kitchens/budget'], failures], () => kitchenControls(view, control, kitchen, settings, subscription, attention));
+    kitchenSection('kitchen-order-pulls', [base, pulls, view.order.request.projects, failures[base + '/pulls']], () => kitchenPulls(view, pulls));
+    kitchenSection('kitchen-order-retention', [base, retention, view.retention, views['kitchens/connections'], failures[base + '/retention']], () => kitchenRetention(view, retention));
+    const form = byId('kitchen-reply-form');
+    if (form.dataset.order !== ui.kitchenOrder) {
+      form.dataset.order = ui.kitchenOrder;
+      byId('kitchen-reply').value = stored('kitchen-reply.' + ui.kitchenOrder, '');
+      show(byId('kitchen-detail-result'), '', '');
+    }
+    const localGone = ['removed', 'unavailable'].includes(retention?.local_state);
+    form.hidden = localGone;
+    for (const button of document.querySelectorAll('[data-view="kitchen-order"] button')) {
+      if (button.id === 'kitchen-detail-refresh' || button.closest('#kitchen-response-access')) continue;
+      button.disabled = kitchenActionBusy || (!!pin && button.id !== 'kitchen-action-recover');
+    }
+    byId('kitchen-reply').disabled = !!pin || kitchenActionBusy;
+  }
+
+  function setupKitchenOrder() {
+    window.addEventListener('beforeunload', event => {
+      if (kitchenFormDrafts.size) { event.preventDefault(); event.returnValue = ''; }
+    });
+    byId('kitchen-detail-refresh').addEventListener('click', () => mark(kitchenDetailReads()));
+    byId('kitchen-reply').addEventListener('input', () => store('kitchen-reply.' + ui.kitchenOrder, byId('kitchen-reply').value));
+    byId('kitchen-notes-invitation').addEventListener('click', () => {
+      const text = byId('kitchen-reply');
+      text.value += (text.value ? '\n\n' : '') + 'Record useful startup or review lessons in the shared notes if warranted. Propose reusable guidance through an ordinary PR; leave merging to the owner.';
+      text.dispatchEvent(new Event('input'));
+      text.focus();
+    });
+    byId('kitchen-reply-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const view = views[kitchenOrderPath()];
+      if (!view) return;
+      kitchenDecision(kitchenOrderPath() + '/messages', {
+        kind: 'message', conversation: view.conversations.at(-1)?.id || view.order.conversation, text: byId('kitchen-reply').value,
+      });
     });
   }
 
@@ -6770,6 +7195,7 @@
     renderDesignKitchen();
     renderComparison();
     renderKitchens();
+    renderKitchenOrder();
     renderPauses();
     renderPauseForm();
     renderActivity();
@@ -6790,10 +7216,12 @@
   setupSessionForms();
   setupDesignForms();
   setupKitchens();
+  setupKitchenOrder();
   window.addEventListener('pagehide', () => {
     for (const composer of dictationComposers.values()) composer.stop();
   });
   render();
+  if (ui.view === 'kitchen-order') mark(kitchenDetailReads());
   if (ui.view === 'kitchens') refreshKitchens();
   if (ui.comparison) mark(['comparisons/' + ui.comparison]);
   if (ui.view === 'comparison-list') mark(['comparisons']);
@@ -6807,7 +7235,7 @@
   byId('reload').addEventListener('click', reload);
   setInterval(() => {
     if (document.visibilityState === 'visible' && document.body.dataset.connection === 'live') {
-      mark(['config', ... (ui.view === 'kitchens' ? kitchenReads() : [])]);
+      mark(['config', ... (ui.view === 'kitchen-order' ? kitchenDetailReads() : ui.view === 'kitchens' ? kitchenReads() : [])]);
     }
   }, configInterval);
   setInterval(expireDismissals, dismissCheckInterval);

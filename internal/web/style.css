@@ -3470,3 +3470,34 @@ details.footnote > :not(summary) {
 .skip-link:focus-visible { transform: translateY(0); }
 
 .kitchen-layout fieldset, #order-new-fields { display: grid; gap: .75rem; }
+
+.view[data-view="kitchen-order"] { max-width: 90rem; }
+.kitchen-detail-layout { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(18rem, 1fr); gap: 2rem; }
+.kitchen-detail-layout > *, .kitchen-order-aside { min-width: 0; }
+.kitchen-order-brief { font-size: var(--fs-h2); max-width: 70ch; white-space: pre-wrap; }
+.kitchen-detail-observation { list-style: none; padding: 0; }
+.kitchen-detail-observation .kitchen-order-request, .kitchen-detail-observation details { display: none; }
+.kitchen-order-aside > div > details { margin-bottom: 1rem; background: var(--surface-raised); border-radius: var(--radius-md); padding: .8rem; }
+.kitchen-order-aside details > summary { font-weight: 550; }
+.kitchen-response { padding-block: 1.2rem; scroll-margin-block: 2rem; overflow-wrap: anywhere; }
+.kitchen-response:focus-visible { outline: 2px solid var(--accent); outline-offset: .3rem; border-radius: var(--radius-sm); }
+.kitchen-response-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; }
+.kitchen-response time, .kitchen-activity-entry time { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: var(--fs-small); }
+.kitchen-response .prose { max-width: 70ch; font-size: var(--fs-prose); line-height: 1.65; }
+.kitchen-response-source { color: var(--text-muted); font-size: var(--fs-small); margin-block: .5rem; }
+.kitchen-request-text { white-space: pre-wrap; max-width: 70ch; }
+.kitchen-delivery { font-size: var(--fs-small); color: var(--text-muted); }
+.kitchen-delivery .kitchen-facts { margin-block: .5rem; }
+.kitchen-order-aside .kitchen-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+.kitchen-order-aside .form { margin-block: 1rem; }
+.kitchen-pull, .kitchen-news, .kitchen-stop, .kitchen-activity-entry { padding-block: .75rem; overflow-wrap: anywhere; }
+.kitchen-evidence { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; font-size: var(--fs-small); }
+.kitchen-detail-layout .tabs { display: flex; gap: 1rem; margin-bottom: 1rem; }
+.kitchen-detail-layout .tabs a { padding: .5rem; }
+.kitchen-detail-layout .tabs a[aria-current] { background: var(--surface-raised); border-radius: var(--radius-sm); color: var(--text); }
+[data-view="kitchen-order"] { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .kitchen-detail-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+  [data-view="kitchen-order"] input, [data-view="kitchen-order"] textarea, [data-view="kitchen-order"] select { font-size: 1rem; }
+  [data-view="kitchen-order"] button, [data-view="kitchen-order"] summary, .kitchen-detail-layout .tabs a { min-height: 2.75rem; }
+}

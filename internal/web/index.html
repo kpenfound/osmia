@@ -391,6 +391,38 @@
       </form>
     </section>
 
+
+    <section class="view" data-view="kitchen-order" aria-labelledby="kitchen-detail-title" hidden>
+      <div class="view-head"><h2 id="kitchen-detail-title">Kitchen order</h2><button type="button" id="kitchen-detail-refresh">Refresh order</button></div>
+      <p><a href="#kitchens">All kitchens</a></p>
+      <div id="kitchen-detail-status"></div>
+      <p id="kitchen-detail-result" class="result" role="status"></p>
+      <div id="kitchen-detail-pending"></div>
+      <div class="kitchen-detail-layout">
+        <div>
+          <nav class="tabs" aria-label="Order views">
+            <a id="kitchen-conversation-tab" href="#kitchens">Conversation</a>
+            <a id="kitchen-activity-tab" href="#kitchens">Activity</a>
+          </nav>
+          <section id="kitchen-conversation" aria-label="Order conversation">
+            <div id="kitchen-response-access" class="actions"></div>
+            <div id="kitchen-conversation-entries"></div>
+            <form id="kitchen-reply-form" class="form">
+              <div class="field"><label for="kitchen-reply">Reply to the chef</label><textarea id="kitchen-reply" name="text" rows="4" required aria-describedby="kitchen-reply-hint"></textarea><p id="kitchen-reply-hint" class="hint">Replies are retained during a turn and wait for current holds. Accepted, received locally and submitted are separate stages.</p></div>
+              <div class="actions"><button type="submit" class="primary" id="kitchen-reply-send">Send reply</button><button type="button" id="kitchen-notes-invitation">Add optional notes invitation</button></div>
+            </form>
+          </section>
+          <section id="kitchen-order-activity" aria-label="Order activity" hidden></section>
+        </div>
+        <aside class="kitchen-order-aside" aria-label="Order controls and retained state">
+          <div id="kitchen-order-delivery"></div>
+          <div id="kitchen-order-controls"></div>
+          <div id="kitchen-order-pulls"></div>
+          <div id="kitchen-order-retention"></div>
+        </aside>
+      </div>
+    </section>
+
     <section class="view" data-view="kitchens" aria-labelledby="kitchens-title" hidden>
       <div class="view-head"><h2 id="kitchens-title">Kitchens</h2><button type="button" id="kitchens-refresh">Refresh kitchens</button></div>
       <p class="hint">One continuing chef per order. Quiet means no observed turn is running; apps may still use ports. Disconnected activity is unknown.</p>
