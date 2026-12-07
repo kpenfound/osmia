@@ -221,13 +221,13 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 	capabilities := narrow(grant, selected.Narrow)
 	if input.Profile.Backend == agent.AgentDagger {
 		if input.Scope.Role == "session" {
-			return result, errors.New("Dagger agents are available only for factory roles")
+			return result, errors.New("only factory roles can use a Dagger agent")
 		}
 		if selected.Execution.DaggerAgent == nil {
 			selected.Execution.DaggerAgent = r.DaggerAgent
 		}
 		if selected.Execution.DaggerAgent == nil {
-			return result, errors.New("Dagger agents require the service's configured engine")
+			return result, errors.New("no service engine configured for the Dagger agent")
 		}
 		if capabilities.Web {
 			current = append(current, coreadapter.WebUnavailable)
@@ -262,7 +262,7 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 	placed = client
 	remote := client.Remote()
 	if remote && selected.Execution.DaggerAgent != nil {
-		return result, errors.New("Dagger agents require the local client")
+		return result, errors.New("cannot run a Dagger agent on a remote client")
 	}
 	if !remote {
 		cloud, err := coreadapter.DaggerCloudEnvironment(selected.Execution, os.Getenv)
