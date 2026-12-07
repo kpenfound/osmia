@@ -389,6 +389,9 @@ func refuse(code api.Code, format string, args ...any) *api.APIError {
 // reconnecting, which takes the connection over and reattaches its running
 // turns by ID.
 func (r *Registry) Connect(ctx context.Context, ident Identity, req api.ClientConnectRequest) (api.ClientConnectResponse, error) {
+	if (req.Mode != "" && req.Mode != "worker") || req.Kitchen != nil {
+		return api.ClientConnectResponse{}, refuse(api.Validation, "worker connection requires worker mode without kitchen settings")
+	}
 	if req.Version != api.ClientProtocolVersion {
 		return api.ClientConnectResponse{}, refuse(api.VersionMismatch, "the server speaks client protocol version %d and this client speaks version %d; run the same osmia release on both", api.ClientProtocolVersion, req.Version)
 	}

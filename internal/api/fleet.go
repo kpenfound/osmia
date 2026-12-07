@@ -6,6 +6,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/admission"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -54,16 +55,20 @@ type ClientIdentity struct {
 	Name string `json:"name"`
 }
 
-// ClientConnectRequest opens a client's connection. Lease and Running are
+// ClientConnectRequest opens a worker or kitchen connection under the caller's
+// tailnet identity. Kitchen carries durable inventory without worker slots.
+// Lease and Running are
 // set by a client that lost its connection and reconnects: Lease is the lease
 // it held and Running the turns its sessions are still running, which it
 // reattaches by ID.
 type ClientConnectRequest struct {
-	Version  int      `json:"version"`
-	Slots    int      `json:"slots"`
-	Draining bool     `json:"draining,omitempty"`
-	Lease    string   `json:"lease,omitempty"`
-	Running  []string `json:"running,omitempty"`
+	Mode     string           `json:"mode,omitempty" enum:"worker,kitchen"`
+	Kitchen  *transport.Hello `json:"kitchen,omitempty"`
+	Version  int              `json:"version"`
+	Slots    int              `json:"slots"`
+	Draining bool             `json:"draining,omitempty"`
+	Lease    string           `json:"lease,omitempty"`
+	Running  []string         `json:"running,omitempty"`
 }
 
 // The answers to a turn a reconnecting client still runs.
@@ -85,19 +90,23 @@ type TurnReattach struct {
 	Token  string `json:"token,omitempty"`
 }
 
-// ClientConnectResponse grants a lease. The client keeps it alive with
+// ClientConnectResponse grants a worker lease or a kitchen session. Kitchens
+// use inventory synchronization and have no lease-loss cancellation deadline.
+// A worker keeps its lease alive with
 // heartbeats at most HeartbeatSeconds apart; the lease ends GraceSeconds after
 // the server last heard from the client.
 type ClientConnectResponse struct {
-	Version          int            `json:"version"`
-	Lease            string         `json:"lease"`
-	Client           ClientIdentity `json:"client"`
-	Resumed          bool           `json:"resumed,omitempty"`
-	HeartbeatSeconds int            `json:"heartbeat_seconds"`
-	GraceSeconds     int            `json:"grace_seconds"`
-	PollSeconds      int            `json:"poll_seconds"`
-	Profiles         ProfileHandout `json:"profiles"`
-	Turns            []TurnReattach `json:"turns,omitempty"`
+	Mode             string                `json:"mode,omitempty" enum:"worker,kitchen"`
+	Kitchen          *transport.Connection `json:"kitchen,omitempty"`
+	Version          int                   `json:"version"`
+	Lease            string                `json:"lease"`
+	Client           ClientIdentity        `json:"client"`
+	Resumed          bool                  `json:"resumed,omitempty"`
+	HeartbeatSeconds int                   `json:"heartbeat_seconds"`
+	GraceSeconds     int                   `json:"grace_seconds"`
+	PollSeconds      int                   `json:"poll_seconds"`
+	Profiles         ProfileHandout        `json:"profiles"`
+	Turns            []TurnReattach        `json:"turns,omitempty"`
 }
 
 // ProfileSpec is one configured profile as a client needs it to check that it

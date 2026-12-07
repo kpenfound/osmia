@@ -13,6 +13,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/readview"
 	"github.com/kpenfound/osmia/internal/runtime"
 	"github.com/kpenfound/osmia/internal/tailnet"
@@ -208,6 +209,11 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fleetRequest(w, r) {
+		return
+	}
+	if r.URL.Path == api.Prefix+"/kitchens/connections" && r.Method == http.MethodGet {
+		connections, err := s.kitchenTransport.Connections(r.Context())
+		answerWith(w, 200)(transport.ConnectionsResponse{Kitchens: connections}, err)
 		return
 	}
 	if web.Serve(w, r) {

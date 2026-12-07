@@ -274,8 +274,15 @@ Use `project add` for each repo and hand-in project lists for coordinated work.
   refused; a provably stale socket is recovered automatically. The service
   runs the architect, committee and manager turns in each role's
   configured sandbox. A startup failure prints no detail; run `doctor`.
+- `client --server URL --mode kitchen [--capacity N] [--dir PATH]` connects a
+  kitchen through the same machine identity, with a default active-order capacity
+  of one and no worker slots. Its durable transport journals receipts and buffered
+  observations separately from chef directories. Execution recovery must be
+  attached before dispatch; this command alone does not prepare or launch a chef.
+  Connectivity loss and client interrupts preserve local work. See
+  [client machines](running.md#client-machines) for contact and receipt semantics.
 - `client --server URL --slots N [--dir PATH]` runs model sessions on this
-  machine for the server at URL, which is the server's tailnet API. It runs on
+  machine in worker mode for the server at URL, which is the server's tailnet API. It runs on
   Linux and macOS, in the foreground only, and takes flags only: it reads no
   config file, has no profile settings and has no background or detached mode,
   so `--detach`, `--background`, `--config` and the like are refused with a

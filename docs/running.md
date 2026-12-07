@@ -149,7 +149,31 @@ inside the tailnet's encrypted transport.
 
 ## Client machines
 
-The service's own machine is the built-in *local client*. Any other machine on
+The client command selects `--mode worker` (the default) or `--mode kitchen`
+through the same tailnet connection and machine identity. Kitchen transport uses
+`--capacity` instead of worker `--slots`:
+
+```sh
+osmia client --server https://osmia-1.example.ts.net --mode kitchen --capacity 1 --dir /srv/osmia-client
+```
+
+Kitchen contact, capabilities, capacity and durable receipts are available at
+`GET /v1/kitchens/connections`. Stale contact means current activity is unknown;
+it never confirms a stop. Kitchen interruptions stop connectivity and preserve
+local records. They do not cancel chefs. Keep the client directory outside the
+kitchen home and order clones; it contains private transport bookkeeping.
+
+The transport holds new dispatch until a local execution recovery controller is
+attached. It enumerates retained executions and receipts before accepting further
+envelopes. Server acceptance, local receipt and proven CLI submission remain
+separate. A missing acknowledgement leaves the command pending. Buffered
+observations survive service/client restart when their respective disks survive.
+An altered or lost local journal identity requires recovery; reconnect does not
+silently replace it. The connection command alone does not prepare a home or
+launch a chef.
+
+The following setup and drain instructions describe worker mode. The service's
+own machine is the built-in *local client*. Any other machine on
 your tailnet can run model sessions for the service too, by running
 `osmia client`. The service stays the control plane: it keeps the trace,
 scheduling, every git write, capture, delivery, its own Dagger check runs and all

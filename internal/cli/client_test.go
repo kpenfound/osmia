@@ -71,6 +71,23 @@ func TestClientPassesItsFlagsToTheClientAndLogsToStderrOnly(t *testing.T) {
 	}
 }
 
+func TestKitchenClientUsesExistingCommandWithIndependentCapacity(t *testing.T) {
+	oldRun, oldInterrupts := runClientProcess, clientInterrupts
+	t.Cleanup(func() { runClientProcess, clientInterrupts = oldRun, oldInterrupts })
+	var got client.Options
+	runClientProcess = func(_ context.Context, o client.Options) error { got = o; return nil }
+	clientInterrupts = func() (<-chan struct{}, func()) { return make(chan struct{}), func() {} }
+	code, _, errOut := runClientCommand(t, "--server", "https://machine.example.ts.net", "--mode", "kitchen", "--capacity", "3", "--dir", t.TempDir())
+	if code != 0 || got.Mode != "kitchen" || got.KitchenCapacity != 3 || got.Slots != 0 {
+		t.Fatalf("kitchen options %+v, exit %d: %s", got, code, errOut)
+	}
+	for _, flags := range [][]string{{"--mode", "kitchen", "--slots", "1"}, {"--mode", "worker", "--capacity", "2"}, {"--mode", "unknown"}, {"--mode", "kitchen", "--capacity", "0"}} {
+		if code, _, _ := runClientCommand(t, append([]string{"--server", "https://machine.example.ts.net"}, flags...)...); code != 2 {
+			t.Fatalf("accepted incompatible flags %v", flags)
+		}
+	}
+}
+
 func TestClientHelpAndUsageNameTheCommand(t *testing.T) {
 	code, out, _ := runClientCommand(t, "--help")
 	if code != 0 || !strings.Contains(out, "--server URL --slots N") || !strings.Contains(out, "foreground") {

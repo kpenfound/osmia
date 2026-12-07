@@ -601,7 +601,7 @@
     },
     "/v1/clients/connect": {
       "post": {
-        "summary": "Tailnet listener only: connect an osmia client and receive its lease and the profile handout. The client is identified by its tailnet node. Refused with client_version_mismatch, naming both versions, when the client speaks another protocol version, and with client_connected while the node's earlier connection holds a lease unless the request names that lease, which reconnects it and reattaches its running turns by ID",
+        "summary": "Tailnet listener only: connect an osmia client by tailnet node in worker (default) or kitchen mode. Workers receive a lease and profile handout and reattach running turns; kitchens persist their local inventory and capabilities and receive a session independent of worker slots, with dispatch held for reconciliation. Protocol versions must match",
         "operationId": "postClientsConnect",
         "requestBody": {
           "content": {
@@ -767,6 +767,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HeartbeatResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/clients/{lease}/kitchen/sync": {
+      "post": {
+        "summary": "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes",
+        "operationId": "postClientsByLeaseKitchenSync",
+        "parameters": [
+          {
+            "name": "lease",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransportSyncRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportSyncResponse"
                 }
               }
             }
@@ -2589,6 +2638,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/connections": {
+      "get": {
+        "summary": "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop",
+        "operationId": "getKitchensConnections",
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportConnectionsResponse"
                 }
               }
             }
@@ -5787,7 +5864,17 @@
           "draining": {
             "type": "boolean"
           },
+          "kitchen": {
+            "$ref": "#/components/schemas/TransportHello"
+          },
           "lease": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "worker",
+              "kitchen"
+            ],
             "type": "string"
           },
           "running": {
@@ -5816,7 +5903,17 @@
           "heartbeat_seconds": {
             "type": "integer"
           },
+          "kitchen": {
+            "$ref": "#/components/schemas/TransportConnection"
+          },
           "lease": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "worker",
+              "kitchen"
+            ],
             "type": "string"
           },
           "poll_seconds": {
@@ -11394,6 +11491,398 @@
         },
         "type": "object"
       },
+      "StateClientReceipt": {
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateControl": {
+        "properties": {
+          "active_slots": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "command": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "next_eligible_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "order_cap_usd": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retry_count": {
+            "type": "integer"
+          },
+          "retry_episode": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateCost": {
+        "properties": {
+          "coverage": {
+            "type": "string"
+          },
+          "helpers": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/StateProvenance"
+          },
+          "usd": {
+            "type": [
+              "null",
+              "number"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "StateDesignPin": {
+        "properties": {
+          "brief_revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateEntry": {
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event": {
+            "$ref": "#/components/schemas/StateEvent"
+          },
+          "order": {
+            "type": "string"
+          },
+          "sequence": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StateEvent": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "control": {
+            "$ref": "#/components/schemas/StateControl"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "$ref": "#/components/schemas/StateMessage"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/StateExecutionObservation"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/StateClientReceipt"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/StateRetention"
+          },
+          "wake": {
+            "$ref": "#/components/schemas/StateWake"
+          }
+        },
+        "type": "object"
+      },
+      "StateExecutionObservation": {
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/StateCost"
+          },
+          "error": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider_reset": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pull_request": {
+            "$ref": "#/components/schemas/StatePullRequestFact"
+          },
+          "skills": {
+            "$ref": "#/components/schemas/StateProvenance"
+          },
+          "source": {
+            "$ref": "#/components/schemas/StateProvenance"
+          },
+          "starting_commits": {
+            "items": {
+              "$ref": "#/components/schemas/StateStartingCommit"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateMessage": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "conversation": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateOrder": {
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "conversation": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kitchen": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/StateRequest"
+          }
+        },
+        "type": "object"
+      },
+      "StateOrderLink": {
+        "properties": {
+          "order": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateProjectSelection": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "settings_revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StateProvenance": {
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StatePullRequestFact": {
+        "properties": {
+          "association": {
+            "$ref": "#/components/schemas/StateProvenance"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateRepositoryCreation": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "StateRequest": {
+        "properties": {
+          "design": {
+            "$ref": "#/components/schemas/StateDesignPin"
+          },
+          "new_repository": {
+            "$ref": "#/components/schemas/StateRepositoryCreation"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/StateOrderLink"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/StateProjectSelection"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateRetention": {
+        "properties": {
+          "eligible_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "final_turn": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "local_state": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "unpublished_permission": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateStartingCommit": {
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateWake": {
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "StatusResponse": {
         "properties": {
           "capacity": {
@@ -12160,6 +12649,248 @@
       "TranscribeResponse": {
         "properties": {
           "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransportCapability": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repair": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransportConnection": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/TransportCapability"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "capacity": {
+            "type": "integer"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/TransportDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/TransportInventory"
+          },
+          "kitchen": {
+            "type": "string"
+          },
+          "last_contact": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "TransportConnectionsResponse": {
+        "properties": {
+          "kitchens": {
+            "items": {
+              "$ref": "#/components/schemas/TransportConnection"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TransportDelivery": {
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "envelope": {
+            "$ref": "#/components/schemas/TransportEnvelope"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TransportEnvelope": {
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/StateEntry"
+          },
+          "id": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/StateOrder"
+          }
+        },
+        "type": "object"
+      },
+      "TransportExecution": {
+        "properties": {
+          "conversation": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "order": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransportHello": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/TransportCapability"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "capacity": {
+            "type": "integer"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/TransportInventory"
+          }
+        },
+        "type": "object"
+      },
+      "TransportInventory": {
+        "properties": {
+          "executions": {
+            "items": {
+              "$ref": "#/components/schemas/TransportExecution"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "receipts": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TransportSyncRequest": {
+        "properties": {
+          "inventory": {
+            "$ref": "#/components/schemas/TransportInventory"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "uploads": {
+            "items": {
+              "$ref": "#/components/schemas/TransportUpload"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TransportSyncResponse": {
+        "properties": {
+          "envelopes": {
+            "items": {
+              "$ref": "#/components/schemas/TransportEnvelope"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "missing_receipts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "uploaded": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TransportUpload": {
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/StateEvent"
+          },
+          "order": {
             "type": "string"
           }
         },

@@ -39,6 +39,8 @@ import (
 	"github.com/kpenfound/osmia/internal/intake"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/jev"
+	"github.com/kpenfound/osmia/internal/kitchen/state"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/lifecycle"
 	"github.com/kpenfound/osmia/internal/projectstore"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -224,6 +226,8 @@ type Service struct {
 	tailnetDone           chan struct{}
 	transfers             *filetransport.Registry
 	fleet                 *fleet.Registry
+	kitchenTransport      *transport.Server
+	kitchenStore          *state.Store
 	clients               *clientturns.Dispatcher
 	placement             *fleet.Placement
 	socketInfo            os.FileInfo
@@ -326,10 +330,14 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 	s.spans = newFactorySpans(s.telemetry, ledgerPath(root), s.now, logger)
 	defer func() {
 		if err != nil {
+			s.closeKitchenTransport()
 			s.slots.Close()
 			s.telemetry.Close()
 		}
 	}()
+	if err := s.openKitchenTransport(ctx, root); err != nil {
+		return nil, err
+	}
 	if err := s.ensureEngine(ctx, cfg); err != nil {
 		return nil, err
 	}
@@ -606,6 +614,7 @@ func Start(ctx context.Context, opts Options) (_ *Service, err error) {
 		}
 		s.cleanupSocket()
 		s.store.Close()
+		s.closeKitchenTransport()
 		unlock(s.lock)
 		reason := "stopped"
 		if s.err != nil {

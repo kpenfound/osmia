@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/kpenfound/osmia/internal/api"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -29,6 +30,8 @@ type Route struct {
 
 // Routes lists every endpoint Service.handle serves under api.Prefix.
 var Routes = []Route{
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/connections", Summary: "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop", Response: transport.ConnectionsResponse{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/sync", Summary: "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes", Request: transport.SyncRequest{}, Response: transport.SyncResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/images/{workstream}/{image}", Summary: "Read a live PNG or JPEG attachment with nosniff", Response: "", Binary: true},
 	{Method: http.MethodGet, Path: api.Prefix + "/git/{project}/info/refs", Summary: "Tailnet listener only: advertise a registered project's clone for git fetch and clone over smart HTTP (query service=git-upload-pack); service=git-receive-pack is refused", Response: "", ResponseType: api.GitAdvertisementType},
 	{Method: http.MethodPost, Path: api.Prefix + "/git/{project}/git-upload-pack", Summary: "Tailnet listener only: serve a git fetch or clone of a registered project's clone, including any commit it holds that no branch points at; the request is not JSON, it carries Content-Type " + api.GitUploadPackRequestType, Response: "", RequestType: api.GitUploadPackRequestType, ResponseType: api.GitUploadPackResultType},
@@ -38,7 +41,7 @@ var Routes = []Route{
 	{Method: http.MethodPost, Path: api.Prefix + "/turns/{turn}/mcp", Summary: "Tailnet listener only: relay a remote turn's MCP request (a client's local listener forwards each tool call its sandbox makes) to the turn's own MCP endpoint on the service, which handles and audits it. Only a request that carries the turn's bearer token is relayed; any other is refused. Paths below /mcp are relayed as they are", Response: "", RequestType: "application/json", ResponseType: "application/json"},
 	{Method: http.MethodGet, Path: api.Prefix + "/turns/{turn}/mcp", Summary: "Tailnet listener only: relay a remote turn's MCP event stream to the turn's own MCP endpoint, for the turn's bearer token alone", Response: "", ResponseType: "text/event-stream"},
 	{Method: http.MethodDelete, Path: api.Prefix + "/turns/{turn}/mcp", Summary: "Tailnet listener only: relay the end of a remote turn's MCP session to the turn's own MCP endpoint, for the turn's bearer token alone", Response: "", ResponseType: "application/json"},
-	{Method: http.MethodPost, Path: api.Prefix + "/clients/connect", Summary: "Tailnet listener only: connect an osmia client and receive its lease and the profile handout. The client is identified by its tailnet node. Refused with client_version_mismatch, naming both versions, when the client speaks another protocol version, and with client_connected while the node's earlier connection holds a lease unless the request names that lease, which reconnects it and reattaches its running turns by ID", Request: api.ClientConnectRequest{}, Response: api.ClientConnectResponse{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/connect", Summary: "Tailnet listener only: connect an osmia client by tailnet node in worker (default) or kitchen mode. Workers receive a lease and profile handout and reattach running turns; kitchens persist their local inventory and capabilities and receive a session independent of worker slots, with dispatch held for reconciliation. Protocol versions must match", Request: api.ClientConnectRequest{}, Response: api.ClientConnectResponse{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/heartbeat", Summary: "Tailnet listener only: keep a client's lease alive and report each running turn's progress; the lease ends about 2 minutes after the server last hears from the client", Request: api.HeartbeatRequest{}, Response: api.HeartbeatResponse{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/capabilities", Summary: "Tailnet listener only: report which profiles of the handout the client can and cannot run, with the fix for each missing item", Request: api.CapabilityReport{}, Response: api.CapabilityResponse{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/drain", Summary: "Tailnet listener only: mark the client draining, so it is offered no new turns and keeps its lease while its running turns finish", Request: api.DrainRequest{}, Response: api.DrainResponse{}},

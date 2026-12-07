@@ -1,8 +1,8 @@
-// Package client is `osmia client`: a process that connects out to an Osmia
-// server over the tailnet, takes model-session turns and runs them on its own
-// machine.
+// Package client connects worker or kitchen machines to Osmia over the tailnet.
+// Kitchen mode journals receipts and observations independently of worker leases;
+// execution and recovery controllers own chef launch and submission evidence.
 //
-// The server stays the control plane. A client holds a lease kept alive by
+// The server stays the control plane. A worker holds a lease kept alive by
 // heartbeats, checks which of the server's profiles its machine can run, builds
 // each turn's view from a cached clone it fetches over the server's read-only
 // git route, runs the session with the machine's own provider login and Dagger
@@ -30,12 +30,24 @@ import (
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/coreadapter"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/skills"
 )
 
 // Options configure a client. Server, Slots and Dir are its flags; the rest
 // are boundaries a test replaces and the host's own are used when they are nil.
 type Options struct {
+	// Mode selects worker (the default) or kitchen connectivity.
+	Mode string
+	// KitchenCapacity is independent of worker Slots and defaults to one.
+	KitchenCapacity int
+	// KitchenCapabilities supplies redacted tool and preparation diagnostics.
+	KitchenCapabilities func(context.Context) ([]transport.Capability, error)
+	// KitchenReconcile inspects retained execution and receipt state before dispatch.
+	// Without it the transport buffers uploads but holds new dispatch.
+	KitchenReconcile func(context.Context, *transport.Journal) error
+	// KitchenReceived signals durable local envelopes; execution remains controller-owned.
+	KitchenReceived func(*transport.Journal)
 	// Server is the base URL of the server's tailnet API.
 	Server string
 	// Slots is how many turns the client runs at once.
@@ -108,6 +120,12 @@ type Client struct {
 // a drain, and an error when it cannot run at all, such as when the server
 // speaks another protocol version.
 func Run(ctx context.Context, o Options) error {
+	if o.Mode == "kitchen" {
+		return runKitchen(ctx, o)
+	}
+	if o.Mode != "" && o.Mode != "worker" {
+		return fmt.Errorf("unknown client mode %q", o.Mode)
+	}
 	c, err := newClient(o)
 	if err != nil {
 		return err

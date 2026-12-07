@@ -17,6 +17,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/kitchen/transport"
 	"github.com/kpenfound/osmia/internal/trace"
 )
 
@@ -199,6 +200,13 @@ func (c *Client) Activity(ctx context.Context) (api.ActivityResponse, error) {
 func (c *Client) Configuration(ctx context.Context) (api.ConfigResponse, error) {
 	var v api.ConfigResponse
 	err := c.Do(ctx, "GET", api.Prefix+"/config", nil, &v)
+	return v, err
+}
+
+// KitchenConnections reads contact and receipt state independently of worker placement.
+func (c *Client) KitchenConnections(ctx context.Context) (transport.ConnectionsResponse, error) {
+	var v transport.ConnectionsResponse
+	err := c.Do(ctx, http.MethodGet, api.Prefix+"/kitchens/connections", nil, &v)
 	return v, err
 }
 func (c *Client) Reload(ctx context.Context) (api.ReloadResponse, error) {

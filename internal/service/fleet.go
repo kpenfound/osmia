@@ -74,12 +74,18 @@ func (s *Service) fleetRequest(w http.ResponseWriter, r *http.Request) bool {
 	if lease == "connect" && rest == "" {
 		var req api.ClientConnectRequest
 		if decode(w, r, &req) {
+			if req.Mode == "kitchen" {
+				s.connectKitchen(w, r, ident, req)
+				return true
+			}
 			answerWith(w, 200)(s.fleet.Connect(r.Context(), ident, req))
 		}
 		return true
 	}
 	parts := strings.Split(rest, "/")
 	switch {
+	case rest == "kitchen/sync":
+		s.syncKitchen(w, r, ident, lease)
 	case len(parts) == 1 && parts[0] == "heartbeat":
 		var req api.HeartbeatRequest
 		if decode(w, r, &req) {

@@ -21,17 +21,24 @@ const clientUsage = `Kitchen preparation and repair: osmia client kitchen --help
 Usage: osmia client --server URL --slots N [--dir PATH]
   --server URL  the server's tailnet API, such as https://osmia.example.ts.net
   --slots N     how many turns this machine runs at once
+  --mode MODE   worker (default) or kitchen, using the same server connection
+  --capacity N  kitchen active-order capacity (default: 1); independent of slots
   --dir PATH    where the client keeps its clones, sessions and unsent files
                 (default: osmia-client under the machine's user data directory)
 osmia client runs in the foreground and takes flags only: it reads no config file
 and has no background mode. Keep it running with the machine's own tools.
 The first Ctrl+C or SIGTERM drains it: it takes no new turns and exits once its
 running turns are sent. A second cancels them and still sends their files.
+Kitchen example: osmia client --server URL --mode kitchen --capacity 1 --dir PATH
+Kitchen transport holds dispatch until execution recovery is attached. Its
+interrupts stop connectivity while retaining local work and unsent observations.
 `
 
 type clientOptions struct {
 	server, dir string
 	slots       int
+	mode        string
+	capacity    int
 	help        bool
 }
 
@@ -56,7 +63,7 @@ func parseClient(args []string) (clientOptions, error) {
 		case "--help", "-h":
 			o.help = true
 			continue
-		case "--server", "--slots", "--dir":
+		case "--server", "--slots", "--dir", "--mode", "--capacity":
 		default:
 			return o, fmt.Errorf("unknown flag %s", key)
 		}
@@ -79,6 +86,17 @@ func parseClient(args []string) (clientOptions, error) {
 			o.server = value
 		case "--dir":
 			o.dir = value
+		case "--mode":
+			if value != "kitchen" && value != "worker" {
+				return o, errors.New("--mode must be worker or kitchen")
+			}
+			o.mode = value
+		case "--capacity":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return o, errors.New("--capacity must be a whole number of at least 1")
+			}
+			o.capacity = n
 		case "--slots":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
@@ -86,6 +104,12 @@ func parseClient(args []string) (clientOptions, error) {
 			}
 			o.slots = n
 		}
+	}
+	if o.mode == "kitchen" && seen["--slots"] {
+		return o, errors.New("kitchen mode uses --capacity instead of worker --slots")
+	}
+	if o.mode != "kitchen" && seen["--capacity"] {
+		return o, errors.New("--capacity requires kitchen mode")
 	}
 	return o, nil
 }
@@ -153,7 +177,7 @@ func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		fmt.Fprint(stdout, clientUsage)
 		return 0
 	}
-	if o.server == "" || o.slots == 0 {
+	if o.server == "" || (o.mode != "kitchen" && o.slots == 0) {
 		fmt.Fprintln(stderr, "osmia client needs --server and --slots; use osmia client --help")
 		return 2
 	}
@@ -166,7 +190,7 @@ func runClient(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	interrupts, stop := clientInterrupts()
 	defer stop()
 	logger := newServiceLogger(stderr)
-	err = runClientProcess(context.WithoutCancel(ctx), client.Options{Server: o.server, Slots: o.slots, Dir: o.dir, Interrupts: interrupts, Logger: logger})
+	err = runClientProcess(context.WithoutCancel(ctx), client.Options{Server: o.server, Mode: o.mode, KitchenCapacity: o.capacity, Slots: o.slots, Dir: o.dir, Interrupts: interrupts, Logger: logger})
 	if err != nil {
 		logger.Error("the client stopped", "error", err.Error())
 		return 1

@@ -468,6 +468,21 @@ resume IDs/files, process handles, clones and pending uploads stay on the kitche
 machine; the server retains only the uploaded transcript prefix and observed
 facts when local disk is lost. No automatic migration or replay follows.
 
+[Kitchen transport](../internal/kitchen/transport) uses the client's authenticated
+connect route with kitchen mode. Its server journal is `kitchens/transport.db`;
+the client keeps a server-specific journal under its private client directory,
+outside chef homes and clones. It sends only redacted capability and execution
+summaries; native session and clone references remain local. A fresh server
+session first accepts inventory and buffered evidence, then permits delivery
+after local recovery reports reconciliation. Stable envelope/event identities
+make retries idempotent. Uploads drain in bounded batches before dispatch becomes
+eligible. Local receipt never establishes CLI submission or a confirmed stop.
+`KitchenReconcile` and `KitchenReceived` connect recovery and consumption to the
+client loop; without recovery, connectivity and uploads run while dispatch waits.
+Control controllers own enqueue authorization. Kitchen contact has no worker
+lease or lease-loss cancellation hook. The owner connection endpoint preserves
+last contact and observed activity separately and marks stale contact explicitly.
+
 Kitchen CLI launches do not use factory prompts/tools, service credentials,
 reporting instructions or orchestration identifiers. Skills remains an external
 supplier, consumed through approved acquisition and copy synchronization into
