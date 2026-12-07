@@ -1,0 +1,168 @@
+package journey
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+func (f *factory) handIn(key string) (workgroup, workstream string) {
+	f.t.Helper()
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
+	return handed["workgroup"].(string), handed["workstreams"].([]any)[0].(string)
+}
+
+func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersIt(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var asked atomic.Bool
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		if name == "resume" && asked.CompareAndSwap(false, true) {
+			call(t, req, "ask", map[string]string{"question": "Should a resumed upload keep its original chunk size?"})
+			return "Asked.", nil
+		}
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + ".txt."})
+		return "Done.", nil
+	})
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "question":
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The brief does not say.", "recommendation": "Keep the original chunk size."}})
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-question")
+	f.answer(f.card("ratify"), "ratify", "")
+
+	question := f.card("question")
+	if question.Question != "Should a resumed upload keep its original chunk size?" || question.Recommendation != "Keep the original chunk size." {
+		t.Fatalf("question card %+v", question)
+	}
+	board := f.eventually("the other unit merged while the question is open", func(b server.Board) bool {
+		other, _ := subject(b, "unit", "dedupe")
+		return other.State == "merged"
+	})
+	blocked, _ := subject(board, "unit", "resume")
+	if blocked.ID != question.Subject || blocked.State != "implementing" {
+		t.Fatalf("the asking unit is %+v and the card names %s", blocked, question.Subject)
+	}
+	for _, turn := range board.Turns {
+		if turn.Subject == blocked.ID {
+			t.Fatalf("a %s turn is %s on a unit that waits on the owner", turn.Type, turn.State)
+		}
+	}
+
+	f.answer(question, "answer", "Keep the original chunk size.")
+	f.card("deliver")
+	masons := f.agents.turnsOf("implement")
+	last := masons[len(masons)-1]
+	if !strings.Contains(last.Prompt, "The owner answered: Keep the original chunk size.") {
+		t.Fatalf("the mason's turn after the answer was told:\n%s", last.Prompt)
+	}
+}
+
+func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 1 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	f.checks.fail = 1
+	var reviews atomic.Int32
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if reviews.Add(1) == 1 {
+			call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.", "findings": []map[string]string{{"what": "The file does not say which upload it resumes.", "where": "resume.txt", "action": "Name the upload."}}})
+			return "Findings.", nil
+		}
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists in the candidate."})
+		return "Approved.", nil
+	})
+	var stuck atomic.Int32
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "unit-stuck":
+				stuck.Add(1)
+				if !strings.Contains(req.Prompt, "`move:implementing`") || !strings.Contains(req.Prompt, "The file does not say which upload it resumes.") {
+					t.Errorf("the stuck unit's decision does not offer its moves or show why it was sent back:\n%s", req.Prompt)
+				}
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:implementing", "text": "Name the upload in the first line."})
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-sendback")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+
+	if stuck.Load() != 1 {
+		t.Fatalf("the manager was asked about a stuck unit %d times", stuck.Load())
+	}
+	var told []string
+	for _, req := range f.agents.turnsOf("implement") {
+		if strings.HasSuffix(req.Turn.Thread, "/resume") {
+			told = append(told, req.Turn.Note)
+		}
+	}
+	if len(told) != 3 || !strings.Contains(told[1], "checks failed on your candidate: go:test") || told[2] != "Name the upload in the first line." {
+		t.Fatalf("the mason of the sent-back unit was told %q", told)
+	}
+	for _, d := range f.inbox() {
+		if d.Kind != "deliver" {
+			t.Fatalf("a %s decision reached the owner although the manager could decide it", d.Kind)
+		}
+	}
+}
+
+func TestTheManagerIsRefusedAnOwnerMoveAndToldWhatItMayDo(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var refusal atomic.Value
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			if m[2] != "shed-outcome" {
+				continue
+			}
+			status, err := os.ReadFile(filepath.Join(req.View, "status.md"))
+			if err != nil {
+				return "", err
+			}
+			workstream := regexpWorkstream.FindStringSubmatch(string(status))
+			if workstream == nil {
+				t.Errorf("status.md names no workstream:\n%s", status)
+				continue
+			}
+			refusal.Store(call(t, req, "transition", map[string]string{"subject": workstream[1], "to": "ratified", "note": "It is ready."}))
+			call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+		}
+		return "Handled.", nil
+	})
+	_, workstream := f.handIn("uploads-refused")
+	f.card("ratify")
+	got, _ := refusal.Load().(string)
+	if !strings.HasPrefix(got, "Refused: ") || !strings.Contains(got, "not open to the manager") {
+		t.Fatalf("the manager's ratification returned %q", got)
+	}
+	if s, _ := subject(f.board(), "workstream", ""); s.ID != workstream || s.State != "in-shed" {
+		t.Fatalf("after the refused move the workstream is %+v", s)
+	}
+}

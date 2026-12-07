@@ -227,6 +227,13 @@ func (s *Scheduler) pass(ctx context.Context) error {
 			cancel()
 		}
 	}
+	for _, turn := range turnsNow {
+		if _, launched := s.running[turn.ID]; launched && turn.State == store.TurnQueued {
+			turnsRunning++
+			perWorkstream[turn.Workstream]++
+			threads[turn.Thread] = true
+		}
+	}
 	s.mu.Unlock()
 	if s.paused != nil && s.paused() {
 		return nil
