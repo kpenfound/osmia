@@ -253,6 +253,8 @@ type Control struct {
 // Retention records eligibility, deferral or removal evidence without deleting
 // server conversation. The retention controller owns policy and cleanup.
 type Retention struct {
+	Inspection            string     `json:"inspection,omitempty"`
+	Target                EventID    `json:"target,omitempty"`
 	Kind                  string     `json:"kind"`
 	Reason                string     `json:"reason,omitempty"`
 	EligibleAt            *time.Time `json:"eligible_at,omitempty"`

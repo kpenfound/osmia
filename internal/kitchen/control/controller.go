@@ -372,6 +372,19 @@ func (c *Controller) Admit(ctx context.Context, req AdmissionRequest, conditions
 		if err != nil {
 			return err
 		}
+		unavailable := false
+		lost := false
+		for _, entry := range entries {
+			if retention := entry.Event.Retention; retention != nil {
+				if retention.Kind == "removal-intent" || retention.Kind == "removed" || retention.Kind == "cleanup-interrupted" {
+					unavailable = true
+				}
+				if retention.Kind == "local-state" {
+					lost = retention.LocalState == "unavailable"
+				}
+			}
+		}
+		hold(unavailable || lost, "Local workspace unavailable or cleanup started; inspect cleanup or create a linked order")
 		receipts := map[state.EventID]state.DeliveryStage{}
 		for _, e := range entries {
 			receipt := e.Event.Receipt

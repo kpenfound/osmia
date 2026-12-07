@@ -149,6 +149,9 @@ func (r *Runtime) invoke(ctx context.Context, order state.OrderID, request skill
 	noStart := func(reason string) (Submission, error) {
 		return Submission{Acceptance: NotStarted, Evidence: reason}, errors.New(reason)
 	}
+	if record.RemovalStarted || record.Removed {
+		return noStart("workspace removal has begun; reconcile cleanup or create a linked order")
+	}
 	if backend == nil || backend.Name() != record.Backend {
 		return noStart("backend unavailable")
 	}

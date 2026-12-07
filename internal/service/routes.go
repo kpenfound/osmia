@@ -7,6 +7,7 @@ import (
 	"github.com/kpenfound/osmia/internal/kitchen/control"
 	kgithub "github.com/kpenfound/osmia/internal/kitchen/github"
 	"github.com/kpenfound/osmia/internal/kitchen/recovery"
+	"github.com/kpenfound/osmia/internal/kitchen/retention"
 	"github.com/kpenfound/osmia/internal/kitchen/retry"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
@@ -35,6 +36,10 @@ type Route struct {
 
 // Routes lists every endpoint Service.handle serves under api.Prefix.
 var Routes = []Route{
+
+	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/retention", Summary: "Read final-turn retention timing, protected cleanup permission, repair and local loss limits", Response: retention.Status{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/retention", Summary: "Dismiss a no-PR order, request cleanup repair or explicitly permit discard of inspected unpublished work", Request: retention.Change{}, Response: retention.Status{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/follow-up", Summary: "Explicitly create a linked new order after removal or irrecoverable local loss; unpublished work and native sessions cannot be recovered", Request: retention.FollowUp{}, Response: state.Order{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Read durable provider reset evidence, bounded retry counter, next eligible time and owner hold", Response: retry.Status{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/retry", Summary: "Wait, cancel automatic retries, request one retry now or restart the six bounded waits; every attempt requires current admission and recovery", Request: retry.Change{}, Response: retry.Status{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/orders/{id}/pulls", Summary: "Read PR identity, association provenance, uncertainty, current head evidence and resolution facts", Response: kgithub.View{}},
@@ -53,6 +58,7 @@ var Routes = []Route{
 	{Method: http.MethodPost, Path: api.Prefix + "/kitchens/orders/{id}/recovery", Summary: "Explicitly resend uncertain input as a new delivery or choose an offered labelled replacement retaining original conversation provenance", Request: recovery.Choice{}, Response: recovery.Result{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/outcome", Summary: "Tailnet listener only: retain backend submission evidence for the admitted invocation without assuming cessation", Request: control.Outcome{}, Response: api.MutationResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/kitchens/connections", Summary: "List durable kitchen contact, capability, capacity, execution inventory and receipt observations independently of worker leases; stale contact never confirms a stop", Response: transport.ConnectionsResponse{}},
+	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/cleanup", Summary: "Tailnet listener only: full-duplex protected cleanup; server interlock spans local removal and its acknowledgement, with lost acknowledgement requiring repair", Request: retention.CleanupRequest{}, Response: retention.CleanupFrame{}},
 	{Method: http.MethodPost, Path: api.Prefix + "/clients/{lease}/kitchen/sync", Summary: "Tailnet listener only: persist kitchen inventory, local receipts and buffered observations; enumerate local state before further dispatch; acknowledgements never establish CLI execution or stopped processes", Request: transport.SyncRequest{}, Response: transport.SyncResponse{}},
 	{Method: http.MethodGet, Path: api.Prefix + "/images/{workstream}/{image}", Summary: "Read a live PNG or JPEG attachment with nosniff", Response: "", Binary: true},
 	{Method: http.MethodGet, Path: api.Prefix + "/git/{project}/info/refs", Summary: "Tailnet listener only: advertise a registered project's clone for git fetch and clone over smart HTTP (query service=git-upload-pack); service=git-receive-pack is refused", Response: "", ResponseType: api.GitAdvertisementType},

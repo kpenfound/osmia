@@ -15,6 +15,8 @@ import (
 
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
+	"github.com/kpenfound/osmia/internal/kitchen/retention"
+	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 )
 
@@ -167,4 +169,8 @@ func (g kitchenAdmissionGateway) Complete(ctx context.Context, outcome control.O
 
 func (g kitchenAdmissionGateway) Reconcile(ctx context.Context, proof control.Reconciliation) error {
 	return g.client.post(ctx, api.ClientRoute(g.session, "kitchen/reconcile"), proof, &api.MutationResponse{}, callTimeout)
+}
+
+func (g kitchenAdmissionGateway) Cleanup(ctx context.Context, id state.OrderID, cleaner retention.Cleaner) (retention.Status, error) {
+	return retention.RemoteCleanup(ctx, g.client.http, g.client.base+api.ClientRoute(g.session, "kitchen/cleanup"), id, cleaner)
 }

@@ -86,6 +86,8 @@ func (s *Service) fleetRequest(w http.ResponseWriter, r *http.Request) bool {
 	switch {
 	case rest == "kitchen/admit" || rest == "kitchen/outcome" || rest == "kitchen/reconcile":
 		s.kitchenAdmissionHTTP(w, r, ident, lease, rest)
+	case rest == "kitchen/cleanup":
+		s.kitchenCleanupHTTP(w, r, ident, lease)
 	case rest == "kitchen/sync":
 		s.syncKitchen(w, r, ident, lease)
 	case len(parts) == 1 && parts[0] == "heartbeat":

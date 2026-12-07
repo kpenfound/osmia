@@ -10,6 +10,7 @@ import (
 	"github.com/kpenfound/osmia/internal/api"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/kitchen/control"
+	"github.com/kpenfound/osmia/internal/kitchen/retention"
 	"github.com/kpenfound/osmia/internal/kitchen/state"
 	"github.com/kpenfound/osmia/internal/kitchen/transport"
 )
@@ -25,9 +26,9 @@ func kitchenControlError(err error) error {
 	switch {
 	case errors.Is(err, state.ErrNotFound):
 		code = api.NotFound
-	case errors.Is(err, state.ErrConflict), errors.Is(err, control.ErrHeld):
+	case errors.Is(err, state.ErrConflict), errors.Is(err, control.ErrHeld), errors.Is(err, state.ErrLocalUnavailable), errors.Is(err, retention.ErrHeld):
 		code = api.Conflict
-	case errors.Is(err, control.ErrValidation):
+	case errors.Is(err, control.ErrValidation), errors.Is(err, retention.ErrValidation):
 		code = api.Validation
 	case errors.Is(err, transport.ErrSession):
 		code = api.LeaseEnded

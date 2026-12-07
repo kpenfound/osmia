@@ -439,6 +439,9 @@ Go still owns dispatch, observation, capacity and control transitions.
 Kitchen admission, capacity, spend and resumable owner controls are described
 in [Kitchen capacity and controls](kitchen-controls.md).
 
+Kitchen retention, inspection-specific discard permission and the client/server
+removal interlock are described in [Keeping or removing kitchen work](kitchen-retention.md).
+
 Kitchen message delivery, native output reconciliation and explicit
 resend/replacement contracts are described in
 [Kitchen recovery](kitchen-recovery.md). Native session files and input/output

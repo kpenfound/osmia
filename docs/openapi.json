@@ -823,6 +823,55 @@
         }
       }
     },
+    "/v1/clients/{lease}/kitchen/cleanup": {
+      "post": {
+        "summary": "Tailnet listener only: full-duplex protected cleanup; server interlock spans local removal and its acknowledgement, with lost acknowledgement requiring repair",
+        "operationId": "postClientsByLeaseKitchenCleanup",
+        "parameters": [
+          {
+            "name": "lease",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionCleanupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionCleanupFrame"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/clients/{lease}/kitchen/outcome": {
       "post": {
         "summary": "Tailnet listener only: retain backend submission evidence for the admitted invocation without assuming cessation",
@@ -3356,6 +3405,55 @@
         }
       }
     },
+    "/v1/kitchens/orders/{id}/follow-up": {
+      "post": {
+        "summary": "Explicitly create a linked new order after removal or irrecoverable local loss; unpublished work and native sessions cannot be recovered",
+        "operationId": "postKitchensOrdersByIdFollowUp",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionFollowUp"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateOrder"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/kitchens/orders/{id}/messages": {
       "post": {
         "summary": "Accept an ordinary owner message or wake durably, including while the kitchen is busy or offline",
@@ -3623,6 +3721,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecoveryResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kitchens/orders/{id}/retention": {
+      "get": {
+        "summary": "Read final-turn retention timing, protected cleanup permission, repair and local loss limits",
+        "operationId": "getKitchensOrdersByIdRetention",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Dismiss a no-PR order, request cleanup repair or explicitly permit discard of inspected unpublished work",
+        "operationId": "postKitchensOrdersByIdRetention",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "",
+            "required": true,
+            "schema": {
+              "description": "",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The request failed; the error names its code and reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionStatus"
                 }
               }
             }
@@ -12701,6 +12886,113 @@
         },
         "type": "object"
       },
+      "RetentionChange": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "inspection": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RetentionCleanupFrame": {
+        "properties": {
+          "allow_unpublished": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RetentionStatus"
+          }
+        },
+        "type": "object"
+      },
+      "RetentionCleanupRequest": {
+        "properties": {
+          "inspection": {
+            "$ref": "#/components/schemas/WorkspaceInspection"
+          },
+          "order": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/RetentionCleanupResult"
+          }
+        },
+        "type": "object"
+      },
+      "RetentionCleanupResult": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RetentionFollowUp": {
+        "properties": {
+          "kitchen": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RetentionStatus": {
+        "properties": {
+          "eligible_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "final_turn": {
+            "type": "string"
+          },
+          "inspection": {
+            "type": "string"
+          },
+          "local_state": {
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "transcript_through": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unresolved": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "RetryChange": {
         "properties": {
           "action": {
@@ -14135,6 +14427,9 @@
           "final_turn": {
             "type": "string"
           },
+          "inspection": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },
@@ -14142,6 +14437,9 @@
             "type": "string"
           },
           "reason": {
+            "type": "string"
+          },
+          "target": {
             "type": "string"
           },
           "unpublished_permission": {
@@ -15835,6 +16133,20 @@
         },
         "type": "object"
       },
+      "WorkspaceCloneInspection": {
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "unpushed": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "WorkspaceDeliveryMessage": {
         "properties": {
           "commit": {
@@ -15842,6 +16154,29 @@
           },
           "message": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkspaceInspection": {
+        "properties": {
+          "clones": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCloneInspection"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "unpublished": {
+            "type": "boolean"
           }
         },
         "type": "object"

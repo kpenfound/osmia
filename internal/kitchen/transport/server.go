@@ -210,7 +210,7 @@ func (s *Server) Sync(ctx context.Context, node, session string, req SyncRequest
 		}
 		if e.Retention != nil {
 			r := e.Retention
-			if r.Kind != "local-state" || (r.LocalState != "unavailable" && r.LocalState != "retained") || r.Reason == "" || r.EligibleAt != nil || r.FinalTurn != "" || r.UnpublishedPermission != "" {
+			if r.Kind != "local-state" || (r.LocalState != "unavailable" && r.LocalState != "retained") || r.Reason == "" || r.EligibleAt != nil || r.FinalTurn != "" || r.UnpublishedPermission != "" || r.Inspection != "" || r.Target != "" {
 				return SyncResponse{}, fmt.Errorf("client availability evidence cannot authorize retention or cleanup")
 			}
 		}

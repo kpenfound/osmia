@@ -27,7 +27,8 @@ var ErrNotFound = errors.New("kitchen record not found")
 
 // Store owns the separate server database under Root.Kitchens.
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	directory string
 }
 
 const schema = `
@@ -119,7 +120,7 @@ func Open(ctx context.Context, root config.Root) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, directory: filepath.Join(dir, "order-locks")}
 	if err := s.initialize(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -389,6 +390,16 @@ func eventIn(ctx context.Context, tx *sql.Tx, order OrderID, id EventID) (Event,
 // Append atomically accepts one event. Same-identity retries return the stored
 // entry; conflicting content or order reuse cannot overwrite it.
 func (s *Store) Append(ctx context.Context, order OrderID, event Event) (Entry, error) {
+	var out Entry
+	err := s.WithOrder(ctx, order, func(locked *LockedOrder) error {
+		var err error
+		out, err = locked.Append(event)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) append(ctx context.Context, order OrderID, event Event) (Entry, error) {
 	if err := validateEvent(event); err != nil {
 		return Entry{}, err
 	}

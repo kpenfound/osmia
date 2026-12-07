@@ -150,6 +150,8 @@ type Stop struct {
 
 // Record preserves one lead, directory, native session, observations and stop requests.
 type Record struct {
+	RemovalStarted       bool
+	Removed              bool
 	Admission            string
 	UnsubmittedAdmission *Attempt
 	Resends              []ResendAuthorization
