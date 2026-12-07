@@ -1626,3 +1626,9 @@ performed by repository tests. The memory and MCP controls are described in
 [Claude memory](https://code.claude.com/docs/en/memory),
 [Claude CLI reference](https://code.claude.com/docs/en/cli-reference) and the
 [Codex configuration reference](https://developers.openai.com/codex/config-reference/).
+
+[Codex kitchen conversations](kitchen-codex.md) describes supported backend
+releases, native continuation, observation and accounting limits, and the
+installed-machine capability walkthrough. Codex leads and PATH helpers use a
+shell policy that preserves prepared home/tool paths and clears startup
+redirects even when CLI configuration tables contain older override entries.

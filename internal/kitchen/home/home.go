@@ -319,7 +319,7 @@ func (e *Environment) BackendCommand(ctx context.Context, backend, dir string, a
 	case "claude":
 		args = append([]string{"--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--settings", "{\"autoMemoryEnabled\":false}"}, args...)
 	case "codex":
-		args = append([]string{"--config", "mcp_servers={}"}, args...)
+		args = append([]string{"--config", "mcp_servers={}", "--config", codexShellPolicy(e.vars)}, args...)
 	}
 	cmd := e.Command(ctx, executable, args...)
 	cmd.Dir = dir

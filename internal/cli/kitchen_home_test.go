@@ -96,6 +96,9 @@ if [ "$backend" = claude ]; then
 else
   [ "$1" = --config ] && [ "$2" = 'mcp_servers={}' ] || exit 82
   shift 2
+  [ "$1" = --config ] || exit 83
+  case "$2" in shell_environment_policy=*) ;; *) exit 84;; esac
+  shift 2
 fi
 case "$1" in
 to-claude) claude helper;;
