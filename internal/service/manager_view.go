@@ -23,6 +23,17 @@ func StageManagerDocuments(r *trace.Repository, stream config.WorkstreamID, work
 	if err != nil {
 		return nil, err
 	}
+	rulings, err := trace.Read[trace.Ruling](r, stream)
+	if err != nil {
+		return nil, err
+	}
+	for _, ruling := range rulings {
+		data, err := json.Marshal(ruling)
+		if err != nil {
+			return nil, err
+		}
+		docs = append(docs, trace.Document{Header: ruling.Header, Path: "questions/" + ruling.QuestionID + "/rulings.jsonl", Content: string(data) + "\n"})
+	}
 	active, err := trace.MemberDocumentsActive(r, stream)
 	if err != nil {
 		return nil, err

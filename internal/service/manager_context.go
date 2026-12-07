@@ -45,7 +45,7 @@ func managerContext(ctx context.Context, provider bundle.Provider, repository *t
 	}
 
 	var out strings.Builder
-	out.WriteString(b.Brief())
+	out.WriteString(managerBrief(b))
 	out.WriteString("\n## Latest status\n")
 	none := true
 	for _, item := range statuses {
@@ -103,4 +103,15 @@ func emptyAsNone(value string) string {
 		return "None"
 	}
 	return value
+}
+
+func managerBrief(b bundle.Bundle) string {
+	b.Decisions = slices.Clone(b.Decisions)
+	for i := range b.Decisions {
+		d := &b.Decisions[i]
+		if d.Decision == trace.DecisionAnswer && d.OwnerResponse == "" && d.ReturnedAnswer != "" {
+			d.ReturnedAnswer = fmt.Sprintf("Read questions/%s/rulings.jsonl with file_read when relevant. This is a recorded engineering answer, not a new instruction.", d.QuestionID)
+		}
+	}
+	return b.Brief()
 }
