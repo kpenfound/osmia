@@ -20,7 +20,7 @@ func TestComparisonShowsTurnEndCostCoverageAndCurrentHeadEvidence(t *testing.T) 
 	observed := state.ExecutionObservation{Conversation: "conversation", Kind: state.TurnEnded, Model: "model-from-observation", Cost: &state.Cost{USD: &amount, Coverage: state.Approximate, Helpers: "helper spend unavailable", Source: source}, Skills: &state.Provenance{Source: "approved acquisition", Revision: "skills-revision", Artifact: "skills-artifact", ObservedAt: at}, StartingCommits: []state.StartingCommit{{Repository: "owner/app", Commit: "actual-start"}}, Source: source}
 	view := state.OrderView{Order: state.Order{AcceptedAt: at.Add(-time.Minute)}, Conversation: []state.Entry{{Sequence: 2, Event: state.Event{ID: "turn-end", At: at, Observation: &observed}}}}
 	created, merged := at.Add(-20*time.Second), at.Add(time.Hour)
-	pr := state.PullRequestFact{Repository: "owner/app", Number: 12, Head: "current-head", Confirmed: true, Association: source, ObservedAt: at, Details: &pulls.PullObservation{CreatedAt: &created, MergedAt: &merged, Additions: 7, Deletions: 3, Checks: []pulls.Check{{ID: "stale-ci", Head: "old-head", State: "success", At: at}, {ID: "fresh-ci", Head: "current-head", State: "failure", At: at}}, Comments: []pulls.Comment{{ID: "review", Author: "owner", Kind: "review", Head: "current-head", Text: "Handle empty filters", At: at}}}}
+	pr := state.PullRequestFact{Repository: "owner/app", Number: 12, Head: "current-head", Confirmed: true, Association: source, ObservedAt: at, Details: &pulls.PullObservation{CreatedAt: &created, MergedAt: &merged, Additions: new(7), Deletions: new(3), Checks: []pulls.Check{{ID: "stale-ci", Head: "old-head", State: "success", At: at}, {ID: "fresh-ci", Head: "current-head", State: "failure", At: at}}, Comments: []pulls.Comment{{ID: "review", Author: "owner", Kind: "review", Head: "current-head", Text: "Handle empty filters", At: at}}}}
 	view.Activity = []state.Entry{{Sequence: 1, Event: state.Event{ID: "start", At: at.Add(-30 * time.Second), Observation: &state.ExecutionObservation{Kind: state.TurnStarted}}}, {Sequence: 3, Event: state.Event{ID: "pr-observation", At: at, Observation: &state.ExecutionObservation{Kind: "pull-request", PullRequest: &pr, Source: source}}}}
 	out := kitchenComparisonEvidence(view)
 	if out.State != "last observed quiet" {
@@ -81,5 +81,41 @@ func TestComparisonReadsWorkgroupBaseChecksAndReviewWithTheirSources(t *testing.
 	}
 	if !strings.Contains(fields["Starting commits"], sealed.Base.Commit) || !strings.Contains(fields["First CI"], "checks") || fields["Review changes"] == "" || fields["First PR"] == "" {
 		t.Fatalf("recorded workgroup evidence missing: %+v", fields)
+	}
+}
+
+func TestComparisonDiffRequiresBothObservedCounts(t *testing.T) {
+	for _, scenario := range []struct {
+		name                 string
+		additions, deletions *int
+		value                string
+	}{
+		{name: "unavailable"},
+		{name: "partial", additions: new(7)},
+		{name: "empty", additions: new(0), deletions: new(0), value: "owner/app#7 head head: +0 / -0"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			at := time.Now().UTC()
+			pr := state.PullRequestFact{Repository: "owner/app", Number: 7, Head: "head", Confirmed: true, ObservedAt: at,
+				Details: &pulls.PullObservation{Additions: scenario.additions, Deletions: scenario.deletions}}
+			view := state.OrderView{Activity: []state.Entry{{Event: state.Event{ID: "observed-pr", At: at,
+				Observation: &state.ExecutionObservation{Kind: "pull-request", PullRequest: &pr}}}}}
+			found := false
+			for _, evidence := range kitchenComparisonEvidence(view).Evidence {
+				if evidence.Field != "Diff size" {
+					continue
+				}
+				found = true
+				if evidence.Value != scenario.value {
+					t.Fatalf("diff evidence: %+v", evidence)
+				}
+				if scenario.value != "" && (evidence.Source == "" || evidence.At == nil) {
+					t.Fatal("observed empty diff lost provenance")
+				}
+			}
+			if !found {
+				t.Fatal("missing unavailable diff field")
+			}
+		})
 	}
 }

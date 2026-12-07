@@ -12862,7 +12862,10 @@
       "PullsPullObservation": {
         "properties": {
           "additions": {
-            "type": "integer"
+            "type": [
+              "null",
+              "integer"
+            ]
           },
           "checks": {
             "items": {
@@ -12903,7 +12906,10 @@
             ]
           },
           "deletions": {
-            "type": "integer"
+            "type": [
+              "null",
+              "integer"
+            ]
           },
           "merged_at": {
             "format": "date-time",

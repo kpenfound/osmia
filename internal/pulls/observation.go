@@ -34,6 +34,7 @@ type Comment struct {
 }
 
 // PullObservation holds remote PR facts and evidence for its current head.
+// Nil additions or deletions mean those statistics were not supplied.
 type PullObservation struct {
 	Pull        PullRequest `json:"pull"`
 	Conflicting *bool       `json:"conflicting,omitempty"`
@@ -42,8 +43,8 @@ type PullObservation struct {
 	CreatedAt   *time.Time  `json:"created_at,omitempty"`
 	MergedAt    *time.Time  `json:"merged_at,omitempty"`
 	ClosedAt    *time.Time  `json:"closed_at,omitempty"`
-	Additions   int         `json:"additions"`
-	Deletions   int         `json:"deletions"`
+	Additions   *int        `json:"additions,omitempty"`
+	Deletions   *int        `json:"deletions,omitempty"`
 }
 
 // Observer reads kitchen PR evidence without publication or resolution authority.
@@ -100,8 +101,8 @@ func (g GitHub) ObservePull(ctx context.Context, repository string, number int) 
 		CreatedAt    *time.Time `json:"created_at"`
 		MergedAtTime *time.Time `json:"merged_at"`
 		ClosedAt     *time.Time `json:"closed_at"`
-		Additions    int        `json:"additions"`
-		Deletions    int        `json:"deletions"`
+		Additions    *int       `json:"additions"`
+		Deletions    *int       `json:"deletions"`
 	}
 	if err := g.doStatusRead(ctx, "pulls.observe", repository, path, &raw); err != nil {
 		return PullObservation{}, err

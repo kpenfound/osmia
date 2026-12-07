@@ -144,7 +144,9 @@ func kitchenComparisonEvidence(view state.OrderView) api.ComparisonAttempt {
 		if detail.MergedAt != nil {
 			comparisonFact(&out, "Merge", key+" "+comparisonTiming(*detail.MergedAt, view.Order.AcceptedAt), provenance, pr.ObservedAt)
 		}
-		comparisonFact(&out, "Diff size", fmt.Sprintf("%s head %s: +%d / -%d", key, pr.Head, detail.Additions, detail.Deletions), provenance, pr.ObservedAt)
+		if detail.Additions != nil && detail.Deletions != nil {
+			comparisonFact(&out, "Diff size", fmt.Sprintf("%s head %s: +%d / -%d", key, pr.Head, *detail.Additions, *detail.Deletions), provenance, pr.ObservedAt)
+		}
 		for _, check := range detail.Checks {
 			if check.Head == pr.Head && !check.At.IsZero() && (firstCIAt.IsZero() || check.At.Before(firstCIAt)) {
 				firstCIAt = check.At

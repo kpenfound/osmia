@@ -56,7 +56,7 @@ func TestGitHubObservesHeadChecksPaginatedReviewsAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Pull.Merged || got.Pull.HeadCommit != "abc" || got.MergedAt == nil || got.Conflicting == nil || !*got.Conflicting || got.Additions != 8 {
+	if !got.Pull.Merged || got.Pull.HeadCommit != "abc" || got.MergedAt == nil || got.Conflicting == nil || !*got.Conflicting || got.Additions == nil || *got.Additions != 8 {
 		t.Fatalf("lost identity or resolution: %+v", got)
 	}
 	if len(got.Checks) != 2 || got.Checks[0].Head != "abc" || got.Checks[1].State != "failure" || !strings.HasPrefix(got.Checks[1].ID, "check:6:") {
@@ -74,5 +74,44 @@ func TestGitHubObservesHeadChecksPaginatedReviewsAndPermissions(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatal(login, got, err)
 		}
+	}
+}
+
+func TestGitHubPreservesUnavailableDiffStatistics(t *testing.T) {
+	for _, scenario := range []struct {
+		name, stats          string
+		additions, deletions *int
+	}{
+		{name: "unavailable"},
+		{name: "empty", stats: `,"additions":0,"deletions":0`, additions: new(0), deletions: new(0)},
+		{name: "partial", stats: `,"additions":9`, additions: new(9)},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/owner/app/pulls/7":
+					fmt.Fprint(w, `{"number":7,"state":"open","head":{"sha":"head","repo":{"full_name":"owner/app"}}`+scenario.stats+`}`)
+				case "/repos/owner/app/commits/head/status":
+					fmt.Fprint(w, `{"total_count":0,"statuses":[]}`)
+				case "/repos/owner/app/commits/head/check-runs":
+					fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+				case "/repos/owner/app/pulls/7/reviews", "/repos/owner/app/pulls/7/comments", "/repos/owner/app/issues/7/comments":
+					fmt.Fprint(w, "[]")
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			got, err := (GitHub{BaseURL: server.URL, HTTP: server.Client()}).ObservePull(context.Background(), "owner/app", 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, pair := range map[string][2]*int{"additions": {got.Additions, scenario.additions}, "deletions": {got.Deletions, scenario.deletions}} {
+				if (pair[0] == nil) != (pair[1] == nil) || pair[0] != nil && *pair[0] != *pair[1] {
+					t.Fatalf("%s lost unavailable versus observed statistics: %+v", name, got)
+				}
+			}
+		})
 	}
 }
