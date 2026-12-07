@@ -300,6 +300,17 @@ func (e *Environment) BackendCommand(ctx context.Context, backend, dir string, a
 			return nil, err
 		}
 	}
+	if backend == "claude" {
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			key, _, _ := strings.Cut(arg, "=")
+			if slices.Contains([]string{"--settings", "--mcp-config", "--strict-mcp-config", "--bare", "--safe-mode", "--restricted"}, key) {
+				return nil, errors.New("the Claude configuration overrides or minimal modes cannot preserve inspected memory, MCP and instruction discovery; omit these switches, configure ordinary defaults in the kitchen repair shell and rerun preparation")
+			}
+		}
+	}
 	status := e.CheckBackend(ctx, backend, executable, dir)
 	if !status.Controls || !status.Authenticated {
 		return nil, fmt.Errorf("%s; %s", status.Reason, status.Repair)
