@@ -1,0 +1,321 @@
+package core
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/store"
+)
+
+// Ask describes a decision to open.
+type Ask struct {
+	Kind     machine.DecisionKind
+	Subject  string
+	Question string
+	// Detail is what the card shows beneath the question.
+	Detail string
+	// Recommendation is the option the opener recommends, with its reason.
+	Recommendation string
+	// Asker is the thread that asked, for a question an agent raised.
+	Asker string
+	// SkipJev opens the decision at the first answerer after Jev.
+	SkipJev bool
+}
+
+const movePrefix = "move:"
+
+func (c *Core) options(spec machine.DecisionSpec, s store.Subject) []store.Option {
+	var out []store.Option
+	for _, o := range spec.Options {
+		out = append(out, store.Option{Name: o.Name, Label: o.Label, Needs: string(o.Needs), Text: o.Text})
+	}
+	if !spec.Moves {
+		return out
+	}
+	kind, from := machine.Kind(s.Kind), machine.State(s.State)
+	manager := c.Table.Targets(kind, from, machine.Manager)
+	for _, to := range c.Table.Targets(kind, from, machine.Owner) {
+		o := store.Option{Name: movePrefix + string(to), Label: "Move to " + string(to), Text: true, Move: string(to)}
+		if to == from {
+			o.Label = "Restart " + string(to)
+		}
+		if !slices.Contains(manager, to) {
+			o.Needs = string(machine.Owner)
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// Open opens a decision that blocks a subject. Opening a decision of a kind
+// the same asker already has open on the subject returns that decision.
+func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
+	spec, ok := c.Table.Decision(ask.Kind)
+	if !ok {
+		return store.Decision{}, fmt.Errorf("unknown decision kind %s", ask.Kind)
+	}
+	r := tx.Reader()
+	s, err := r.Subject(ask.Subject)
+	if err != nil {
+		return store.Decision{}, err
+	}
+	if !slices.Contains(spec.Subjects, machine.Kind(s.Kind)) {
+		return store.Decision{}, fmt.Errorf("a %s decision cannot block a %s", ask.Kind, s.Kind)
+	}
+	open, err := r.OpenDecisionsOn(s.ID)
+	if err != nil {
+		return store.Decision{}, err
+	}
+	for _, d := range open {
+		if d.Kind == string(ask.Kind) && d.Asker == ask.Asker {
+			return d, nil
+		}
+	}
+	answerer := spec.Chain[0]
+	if answerer == machine.AnswerJev && ask.SkipJev {
+		answerer = spec.Chain[1]
+	}
+	d, err := tx.OpenDecision(store.Decision{
+		ID: NewID("d"), Kind: string(ask.Kind), Subject: s.ID, Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream,
+		Answerer: string(answerer), Question: ask.Question, Detail: ask.Detail, Options: c.options(spec, s), Recommendation: ask.Recommendation, Asker: ask.Asker,
+	})
+	if err != nil {
+		return d, err
+	}
+	return d, tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID}))
+}
+
+func option(d store.Decision, name string) (store.Option, bool) {
+	for _, o := range d.Options {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return store.Option{}, false
+}
+
+// Answer answers an open decision. The answerer must be the one the decision
+// waits on, or the owner, who may answer any decision. Answering runs the
+// option's effect in the same transaction, and it is the only way a subject
+// blocked on the decision resumes.
+func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text string, confidence float64) error {
+	r := tx.Reader()
+	d, err := r.Decision(id)
+	if err != nil {
+		return err
+	}
+	if d.State != store.DecisionOpen {
+		return refuse("decision %s is already %s", d.ID, d.State)
+	}
+	spec, ok := c.Table.Decision(machine.DecisionKind(d.Kind))
+	if !ok {
+		return fmt.Errorf("unknown decision kind %s", d.Kind)
+	}
+	if string(by) != d.Answerer && by != machine.AnswerOwner {
+		return refuse("the %s decision waits on the %s, not the %s", d.Kind, d.Answerer, by)
+	}
+	chosen, ok := option(d, name)
+	if !ok {
+		var names []string
+		for _, o := range d.Options {
+			names = append(names, o.Name)
+		}
+		return refuse("the %s decision has no option %q; its options are %v", d.Kind, name, names)
+	}
+	authority := spec.AuthorityOf(by)
+	need := machine.Authority(chosen.Needs)
+	if need == "" {
+		need = machine.Manager
+	}
+	if !authority.Covers(need) {
+		return refuse("option %q of the %s decision is the %s's to pick", name, d.Kind, need)
+	}
+	if by == machine.AnswerJev && chosen.Text {
+		return refuse("option %q needs written words, which Jev never supplies", name)
+	}
+	answer := &store.Answer{Option: name, Text: text, By: string(by), Confidence: confidence}
+	d.State, d.Answer, d.Closed = store.DecisionAnswered, answer, tx.Now()
+	if err := tx.SaveDecision(d); err != nil {
+		return err
+	}
+	s, err := r.Subject(d.Subject)
+	if err != nil {
+		return err
+	}
+	actor := Actor{authority, string(by)}
+	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "option": name, "text": text})); err != nil {
+		return err
+	}
+	if chosen.Move != "" {
+		_, err := c.transition(tx, s.ID, machine.State(chosen.Move), actor, text, &d, answer)
+		return err
+	}
+	declared, _ := spec.Option(name)
+	effect := declared.Effect
+	if effect.Move != machine.None {
+		if _, err := c.transition(tx, s.ID, effect.Move, actor, text, &d, answer); err != nil {
+			return err
+		}
+	}
+	if effect.Open != "" {
+		recommendation := d.Recommendation
+		if text != "" {
+			recommendation = text
+		}
+		if _, err := c.Open(tx, Ask{Kind: effect.Open, Subject: s.ID, Question: d.Question, Detail: d.Detail, Recommendation: recommendation}); err != nil {
+			return err
+		}
+	}
+	if effect.Run != "" {
+		run := c.effects[effect.Run]
+		if run == nil {
+			return fmt.Errorf("effect %s is not implemented", effect.Run)
+		}
+		return run(tx, Entered{Subject: s, From: machine.State(s.State), Actor: actor, Note: text, Decision: &d, Answer: answer})
+	}
+	return nil
+}
+
+// Pass hands an open decision to the next answerer in its chain. The current
+// answerer passes it, as does service code when the answerer did not answer
+// in time. Recommendation, when not empty, replaces the card's recommendation.
+func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommendation string) (store.Decision, error) {
+	d, err := tx.Reader().Decision(id)
+	if err != nil {
+		return d, err
+	}
+	if d.State != store.DecisionOpen {
+		return d, refuse("decision %s is already %s", d.ID, d.State)
+	}
+	if string(by) != d.Answerer {
+		return d, refuse("the %s decision waits on the %s, not the %s", d.Kind, d.Answerer, by)
+	}
+	spec, _ := c.Table.Decision(machine.DecisionKind(d.Kind))
+	next, ok := spec.Next(by)
+	if !ok {
+		return d, refuse("the %s decision has nobody after the %s", d.Kind, by)
+	}
+	d.Passed = append(d.Passed, store.Pass{By: string(by), Why: why, At: tx.Now()})
+	d.Answerer, d.Held = string(next), tx.Now()
+	if recommendation != "" {
+		d.Recommendation = recommendation
+	}
+	if err := tx.SaveDecision(d); err != nil {
+		return d, err
+	}
+	s, err := tx.Reader().Subject(d.Subject)
+	if err != nil {
+		return d, err
+	}
+	return d, tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]string{"decision": d.ID, "why": why}))
+}
+
+// Blocked reports why a subject may not run work now: an open decision names
+// it, or a decision that holds its whole workstream or project is open. An
+// empty reason means nothing blocks it.
+func (c *Core) Blocked(r *store.Reader, s store.Subject) (string, error) {
+	for _, id := range []string{s.ID, s.Workstream, s.Project} {
+		if id == "" {
+			continue
+		}
+		open, err := r.OpenDecisionsOn(id)
+		if err != nil {
+			return "", err
+		}
+		for _, d := range open {
+			spec, _ := c.Table.Decision(machine.DecisionKind(d.Kind))
+			if id == s.ID || spec.Holds {
+				return fmt.Sprintf("waits on the %s to answer a %s decision", d.Answerer, d.Kind), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// Sweep finds what the stuck policy acts on. It opens a stalled decision for
+// every non-terminal subject that has no work, no open decision, no live
+// dependency and no running wait, and it passes to the owner every decision
+// that has waited on the manager longer than StallAfter. It returns how many
+// of each it did.
+func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err error) {
+	r := tx.Reader()
+	subjects, err := r.All()
+	if err != nil {
+		return 0, 0, err
+	}
+	turns, err := r.ActiveTurns()
+	if err != nil {
+		return 0, 0, err
+	}
+	operations, err := r.ActiveOperations()
+	if err != nil {
+		return 0, 0, err
+	}
+	decisions, err := r.OpenDecisions()
+	if err != nil {
+		return 0, 0, err
+	}
+	work, waiting, children := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, u := range turns {
+		work[u.Subject]++
+	}
+	for _, o := range operations {
+		work[o.Subject]++
+	}
+	for _, d := range decisions {
+		waiting[d.Subject]++
+	}
+	kinds := c.Table.Kinds()
+	tracked := func(s store.Subject) bool {
+		kind := machine.Kind(s.Kind)
+		return slices.Contains(kinds, kind) && !c.Table.IsTerminal(kind, machine.State(s.State)) && !c.Table.IsOwnerDriven(kind)
+	}
+	for _, s := range subjects {
+		if tracked(s) && s.Workstream != "" && s.Workstream != s.ID {
+			children[s.Workstream]++
+		}
+	}
+	for _, s := range subjects {
+		if !tracked(s) {
+			continue
+		}
+		live := machine.Liveness{Work: work[s.ID], Decisions: waiting[s.ID], Until: s.Wait}
+		if s.Kind == string(machine.Workstream) {
+			live.Decisions += waiting[s.Workgroup]
+			live.Dependency = children[s.ID] > 0
+		}
+		if extra := c.live[machine.Kind(s.Kind)]; extra != nil {
+			more, err := extra(r, s)
+			if err != nil {
+				return stalled, passed, err
+			}
+			live.Work += more.Work
+			live.Dependency = live.Dependency || more.Dependency
+			if more.Until.After(live.Until) {
+				live.Until = more.Until
+			}
+		}
+		if !live.Stalled(now) {
+			continue
+		}
+		if _, err := c.Open(tx, Ask{Kind: machine.Stalled, Subject: s.ID, Question: fmt.Sprintf("%s %s is %s and nothing is moving it. What should happen?", s.Kind, label(s), s.State)}); err != nil {
+			return stalled, passed, err
+		}
+		stalled++
+	}
+	if c.StallAfter <= 0 {
+		return stalled, passed, nil
+	}
+	for _, d := range decisions {
+		if d.Answerer != string(machine.AnswerManager) || now.Sub(d.Held) < c.StallAfter {
+			continue
+		}
+		if _, err := c.Pass(tx, d.ID, machine.AnswerManager, fmt.Sprintf("the manager did not answer within %s", c.StallAfter), ""); err != nil {
+			return stalled, passed, err
+		}
+		passed++
+	}
+	return stalled, passed, nil
+}

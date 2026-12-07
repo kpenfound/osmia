@@ -1,6 +1,6 @@
 # Transition table
 
-This page lists every subject, its states, the legal moves between them and the decisions that block them. It is the data behind [design section 4](design.md#4-the-state-core). The Go table is generated from the same rows, and the build fails when a non-terminal state lacks a manager exit or an owner exit.
+This page lists every subject, its states, the legal moves between them and the decisions that block them. It is the data behind [design section 4](design.md#4-the-state-core). `internal/machine` holds the same rows, and its checks fail when a non-terminal state lacks an exit the manager may take. The owner may take every manager move.
 
 ## How to read a row
 
@@ -24,11 +24,12 @@ All moves require that no operation of the workstream is running, except the mov
 | (none) | handed | owner | Projects are active. Kind is registered. | Queue a `draft` turn. |
 | handed | sketched | service | The architect's documents validate for the kind. | Queue the first `debate` round, or open `shed-outcome` when debate is skipped. |
 | sketched | in-shed | service | A debate round is queued. | Run `debate` and `debate-reply` turns up to the round cap, then open `shed-outcome`. |
-| sketched, in-shed | sketched | manager | | Queue a `draft` turn with the note. |
+| handed, sketched, in-shed | handed | manager | | Queue a `draft` turn with the note. |
 | in-shed | in-shed | manager | | Queue one more debate round. |
 | sketched, in-shed | ratified | owner | `ratify` decision answered ratify, for every member of the workgroup. | Start the seal operation: record the seal, resolve footprints, create the feature branch. |
 | ratified | ratified | manager | | Start the seal operation again. |
 | ratified | building | service | Every member's seal operation succeeded. | Hand the workstream to its kind's step function. |
+| building | building | manager | | Hand the workstream to its kind's step function again. |
 | building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for check statuses. Queue `review-final`. |
 | building | assembled | manager | The kind reports nothing left in flight. | As above. |
 | assembled | assembled | manager | | Run the assembled entry again on the current branch. |
@@ -36,8 +37,7 @@ All moves require that no operation of the workstream is running, except the mov
 | assembled, delivered | building | manager | The pull request is open. | As above. |
 | assembled | delivered | owner | `deliver` decision answered for the current final review, pushed commit and text. | Put the approved text on the pull request and mark it ready. |
 | delivered | assembled | manager | The pull request is open. | Run the assembled entry again. |
-| building, assembled, delivered | gone | service | The pull request merged or closed, or the kind ended the work. | Delete (design section 8.4). |
-| assembled, delivered | gone | owner | Upstream holds the branch's changes (owner-recorded merge). | Delete. |
+| building, assembled, delivered | gone | service | The pull request merged or closed, upstream already holds the branch's changes, or the kind ended the work. | Delete (design section 8.4). |
 | `*` | gone | owner | | Cancel turns, release capacity, delete. |
 
 The manager's exit from every state is one of the manager rows above or `ask`, which opens an owner decision. Abandoning is owner-only: the manager asks for it.
@@ -138,7 +138,7 @@ Turns and operations are not moved by people. They have one shared lifecycle, an
 
 ## Decisions
 
-A decision moves `open -> answered`, or `open -> void` when its subject is gone or the question no longer applies. Passing a decision changes its answerer and keeps it open.
+A decision moves `open -> answered`, or `open -> void` when its subject moves or is gone. `owner-question`, `budget` and `flake` stay open through a move of their subject. `budget` blocks every subject of the workstream or project it names; every other decision blocks only its own subject. Passing a decision changes its answerer and keeps it open. Every chain ends with the owner, who may answer any open decision.
 
 Jev is asked first only where the options are fixed. "Owner threshold" means Jev's pick must reach the separate owner threshold.
 
@@ -146,9 +146,10 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 |---|---|---|---|---|
 | `question` | A worker calls `ask`. | The asker's unit or workstream | manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
 | `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
-| `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification: opens `ratify` with the standing objections. Redraft: sketched. Another round: in-shed. |
-| `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member to ratified. Redraft: sketched. Another round: in-shed. |
-| `revision` | A revision reached `proposed`. | Revision | Plan only: Jev, then manager. Spec or charter: Jev at owner threshold, then owner. | Approve: applied. Reject: rejected. |
+| `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification: opens `ratify` with the standing objections. Redraft: handed. Another round: in-shed. |
+| `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member to ratified. Redraft: handed. Another round: in-shed. |
+| `revision` | A plan-only revision reached `proposed`. | Revision | Jev, then manager | Approve: applied. Reject: rejected. |
+| `intent-revision` | A revision of a spec or a charter reached `proposed`. | Revision | Jev at owner threshold, then owner | Approve: applied. Reject: rejected. |
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
 | `stalled` | A subject meets none of the conditions in design section 4.5. | The subject | manager, then owner after `stall_after` | Any legal move of the subject. |

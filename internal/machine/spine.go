@@ -1,0 +1,278 @@
+package machine
+
+// The subject kinds every workstream has, whatever its kind.
+const (
+	Workstream Kind = "workstream"
+	Revision   Kind = "revision"
+	Rebase     Kind = "rebase"
+	Edge       Kind = "edge"
+	Design     Kind = "design"
+	// Workgroup and Project hold decisions and have no moves of their own.
+	Workgroup Kind = "workgroup"
+	Project   Kind = "project"
+)
+
+// Workstream states.
+const (
+	Handed    State = "handed"
+	Sketched  State = "sketched"
+	InShed    State = "in-shed"
+	Ratified  State = "ratified"
+	Building  State = "building"
+	Assembled State = "assembled"
+	Delivered State = "delivered"
+	Gone      State = "gone"
+)
+
+// Revision states.
+const (
+	Drafting  State = "drafting"
+	Debating  State = "debating"
+	Proposed  State = "proposed"
+	Applied   State = "applied"
+	Rejected  State = "rejected"
+	Withdrawn State = "withdrawn"
+)
+
+// Rebase states.
+const (
+	Rebasing        State = "rebasing"
+	Conflicted      State = "conflicted"
+	ReviewingRebase State = "reviewing"
+	Rebased         State = "done"
+	Skipped         State = "skipped"
+)
+
+// Edge states.
+const (
+	Waiting   State = "waiting"
+	Satisfied State = "satisfied"
+	Dropped   State = "dropped"
+)
+
+// Design session states.
+const (
+	Open    State = "open"
+	Started State = "started"
+)
+
+// Requirements of spine moves.
+const (
+	// Idle holds when no operation of the subject's workstream is running.
+	Idle Requirement = "idle"
+	// MembersSealed holds when every member of the workgroup has a
+	// succeeded seal operation.
+	MembersSealed Requirement = "members-sealed"
+	// BuildSettled holds when the workstream's kind reports nothing in
+	// flight.
+	BuildSettled Requirement = "build-settled"
+	// PullRequestOpen holds while the workstream's pull request is open.
+	PullRequestOpen Requirement = "pull-request-open"
+	// ReviewCurrent holds when the latest final review read the pushed
+	// commit and the pull request text is the reviewed text.
+	ReviewCurrent Requirement = "review-current"
+	// PlanOnly holds for a revision that changes no spec and no charter.
+	PlanOnly Requirement = "plan-only"
+)
+
+// Entry effects of spine moves and decision options.
+const (
+	EnterDraft        Entry = "draft"
+	EnterShed         Entry = "start-shed"
+	EnterDebate       Entry = "debate"
+	EnterSeal         Entry = "seal"
+	EnterBuild        Entry = "build"
+	EnterAssemble     Entry = "assemble"
+	EnterMarkReady    Entry = "mark-ready"
+	EnterDelete       Entry = "delete"
+	EnterReviseDraft  Entry = "draft-revision"
+	EnterReviseDebate Entry = "debate-revision"
+	EnterPropose      Entry = "propose-revision"
+	EnterApply        Entry = "apply-revision"
+	EnterWithdraw     Entry = "withdraw-revision"
+	EnterRebase       Entry = "rebase"
+	EnterResolve      Entry = "resolve-conflict"
+	EnterReviewRebase Entry = "review-conflict"
+	EnterRebased      Entry = "finish-rebase"
+	EnterSatisfied    Entry = "satisfy-edge"
+	EnterStart        Entry = "start-workgroup"
+
+	RunAnswerAsker  Entry = "answer-asker"
+	RunRatify       Entry = "ratify-members"
+	RunRedraft      Entry = "redraft-members"
+	RunDebate       Entry = "debate-members"
+	RunRetry        Entry = "retry-work"
+	RunKeepWaiting  Entry = "keep-waiting"
+	RunRerunChecks  Entry = "rerun-checks"
+	RunSkipChecks   Entry = "continue-without-checks"
+	RunRaiseBudget  Entry = "raise-budget"
+	RunPause        Entry = "pause"
+	RunOpenFlakeFix Entry = "open-flake-fix"
+	RunDeclineFlake Entry = "decline-flake"
+	RunLand         Entry = "land"
+)
+
+// Decision kinds of the spine.
+const (
+	Question       DecisionKind = "question"
+	OwnerQuestion  DecisionKind = "owner-question"
+	ShedOutcome    DecisionKind = "shed-outcome"
+	Ratify         DecisionKind = "ratify"
+	PlanRevision   DecisionKind = "revision"
+	IntentRevision DecisionKind = "intent-revision"
+	WorkStuck      DecisionKind = "work-stuck"
+	Stalled        DecisionKind = "stalled"
+	FinalOutcome   DecisionKind = "final-outcome"
+	Deliver        DecisionKind = "deliver"
+	ChecksMissing  DecisionKind = "checks-missing"
+	Budget         DecisionKind = "budget"
+	Flake          DecisionKind = "flake"
+	EdgeEnded      DecisionKind = "edge-ended"
+	NoChangeNeeded DecisionKind = "no-change-needed"
+)
+
+func states(s ...State) []State { return s }
+
+func needs(r ...Requirement) []Requirement { return r }
+
+// Spine returns the table of the subjects every workstream has: the
+// workstream itself, revisions, rebases, edges and design sessions, with the
+// spine's decisions. A kind adds its own rows and decisions to it.
+func Spine() *Table {
+	t := &Table{}
+	live := states(Handed, Sketched, InShed, Ratified, Building, Assembled, Delivered)
+
+	t.Add(Workstream,
+		Row{From: states(None), To: Handed, Who: Owner, Entry: EnterDraft},
+		Row{From: states(Handed), To: Sketched, Who: Service, Entry: EnterShed},
+		Row{From: states(Handed, Sketched, InShed), To: Handed, Who: Manager, Requires: needs(Idle), Entry: EnterDraft},
+		Row{From: states(Sketched, InShed), To: InShed, Who: Service, Entry: EnterDebate},
+		Row{From: states(InShed), To: InShed, Who: Manager, Requires: needs(Idle), Entry: EnterDebate},
+		Row{From: states(Sketched, InShed), To: Ratified, Who: Owner, Requires: needs(Idle), Entry: EnterSeal},
+		Row{From: states(Ratified), To: Ratified, Who: Manager, Requires: needs(Idle), Entry: EnterSeal},
+		Row{From: states(Ratified), To: Building, Who: Service, Requires: needs(MembersSealed), Entry: EnterBuild},
+		Row{From: states(Building), To: Building, Who: Manager, Requires: needs(Idle), Entry: EnterBuild},
+		Row{From: states(Building), To: Assembled, Who: Service, Entry: EnterAssemble},
+		Row{From: states(Building), To: Assembled, Who: Manager, Requires: needs(Idle, BuildSettled), Entry: EnterAssemble},
+		Row{From: states(Assembled), To: Assembled, Who: Manager, Requires: needs(Idle), Entry: EnterAssemble},
+		Row{From: states(Assembled, Delivered), To: Building, Who: Service, Entry: EnterBuild},
+		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterBuild},
+		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent), Entry: EnterMarkReady},
+		Row{From: states(Delivered), To: Assembled, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterAssemble},
+		Row{From: states(Building, Assembled, Delivered), To: Gone, Who: Service, Entry: EnterDelete},
+		Row{From: live, To: Gone, Who: Owner, Entry: EnterDelete},
+	)
+	t.Terminal(Workstream, Gone)
+
+	t.Add(Revision,
+		Row{From: states(None), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
+		Row{From: states(Drafting), To: Debating, Who: Service, Entry: EnterReviseDebate},
+		Row{From: states(Drafting, Debating), To: Proposed, Who: Service, Entry: EnterPropose},
+		Row{From: states(Drafting, Debating), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
+		Row{From: states(Proposed), To: Applied, Who: Manager, Requires: needs(PlanOnly), Entry: EnterApply},
+		Row{From: states(Proposed), To: Applied, Who: Owner, Entry: EnterApply},
+		Row{From: states(Proposed), To: Rejected, Who: Manager, Requires: needs(PlanOnly)},
+		Row{From: states(Proposed), To: Rejected, Who: Owner},
+		Row{From: states(Drafting, Debating, Proposed), To: Withdrawn, Who: Manager, Entry: EnterWithdraw},
+	)
+	t.Terminal(Revision, Applied, Rejected, Withdrawn)
+
+	t.Add(Rebase,
+		Row{From: states(None), To: Rebasing, Who: Service, Entry: EnterRebase},
+		Row{From: states(None), To: Rebasing, Who: Manager, Entry: EnterRebase},
+		Row{From: states(Rebasing), To: Rebased, Who: Service, Entry: EnterRebased},
+		Row{From: states(Rebasing), To: Conflicted, Who: Service, Entry: EnterResolve},
+		Row{From: states(Conflicted), To: ReviewingRebase, Who: Service, Entry: EnterReviewRebase},
+		Row{From: states(ReviewingRebase), To: Rebased, Who: Service, Entry: EnterRebased},
+		Row{From: states(ReviewingRebase), To: Conflicted, Who: Service, Entry: EnterResolve},
+		Row{From: states(Conflicted, ReviewingRebase), To: Conflicted, Who: Manager, Entry: EnterResolve},
+		Row{From: states(Rebasing), To: Rebasing, Who: Manager, Entry: EnterRebase},
+		Row{From: states(Rebasing, Conflicted, ReviewingRebase), To: Skipped, Who: Manager},
+	)
+	t.Terminal(Rebase, Rebased, Skipped)
+
+	t.Add(Edge,
+		Row{From: states(None), To: Waiting, Who: Service},
+		Row{From: states(Waiting), To: Satisfied, Who: Service, Entry: EnterSatisfied},
+		Row{From: states(Waiting), To: Dropped, Who: Manager, Entry: EnterSatisfied},
+	)
+	t.Terminal(Edge, Satisfied, Dropped)
+
+	t.Add(Design,
+		Row{From: states(None), To: Open, Who: Owner},
+		Row{From: states(Open), To: Started, Who: Owner, Entry: EnterStart},
+		Row{From: states(Open, Started), To: Gone, Who: Owner, Entry: EnterDelete},
+		Row{From: states(Started), To: Gone, Who: Service, Entry: EnterDelete},
+	)
+	t.Terminal(Design, Gone)
+	t.OwnerDriven(Design)
+
+	toOwner := []Answerer{AnswerOwner}
+	managed := []Answerer{AnswerManager, AnswerOwner}
+	judged := []Answerer{AnswerJev, AnswerManager, AnswerOwner}
+	owned := []Answerer{AnswerJev, AnswerOwner}
+
+	t.Decide(
+		DecisionSpec{Kind: Question, Subjects: []Kind{Workstream, Workgroup, Revision, Rebase}, Chain: managed, Options: []Option{
+			{Name: "answer", Label: "Answer", Text: true, Effect: Effect{Run: RunAnswerAsker}},
+		}},
+		DecisionSpec{Kind: OwnerQuestion, Subjects: []Kind{Workstream, Workgroup}, Chain: toOwner, Survives: true, Options: []Option{
+			{Name: "answer", Label: "Answer", Needs: Owner, Text: true, Effect: Effect{Run: RunAnswerAsker}},
+		}},
+		DecisionSpec{Kind: ShedOutcome, Subjects: []Kind{Workgroup}, Chain: managed, Options: []Option{
+			{Name: "recommend", Label: "Recommend ratification", Effect: Effect{Open: Ratify}},
+			{Name: "redraft", Label: "Redraft", Text: true, Effect: Effect{Run: RunRedraft}},
+			{Name: "debate", Label: "Another round", Effect: Effect{Run: RunDebate}},
+		}},
+		DecisionSpec{Kind: Ratify, Subjects: []Kind{Workgroup}, Chain: owned, OwnerThreshold: true, Options: []Option{
+			{Name: "ratify", Label: "Ratify", Needs: Owner, Effect: Effect{Run: RunRatify}},
+			{Name: "redraft", Label: "Redraft", Text: true, Effect: Effect{Run: RunRedraft}},
+			{Name: "debate", Label: "Another round", Effect: Effect{Run: RunDebate}},
+		}},
+		DecisionSpec{Kind: PlanRevision, Subjects: []Kind{Revision}, Chain: judged, Options: []Option{
+			{Name: "approve", Label: "Approve", Effect: Effect{Move: Applied}},
+			{Name: "reject", Label: "Reject", Effect: Effect{Move: Rejected}},
+		}},
+		DecisionSpec{Kind: IntentRevision, Subjects: []Kind{Revision}, Chain: owned, OwnerThreshold: true, Options: []Option{
+			{Name: "approve", Label: "Approve", Needs: Owner, Effect: Effect{Move: Applied}},
+			{Name: "reject", Label: "Reject", Needs: Owner, Effect: Effect{Move: Rejected}},
+		}},
+		DecisionSpec{Kind: WorkStuck, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true, Options: []Option{
+			{Name: "retry", Label: "Retry", Effect: Effect{Run: RunRetry}},
+		}},
+		DecisionSpec{Kind: Stalled, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true},
+		DecisionSpec{Kind: FinalOutcome, Subjects: []Kind{Workstream}, Chain: judged, Options: []Option{
+			{Name: "deliver", Label: "Deliver", Effect: Effect{Open: Deliver}},
+			{Name: "review", Label: "Review again", Effect: Effect{Move: Assembled}},
+			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+		}},
+		DecisionSpec{Kind: Deliver, Subjects: []Kind{Workstream}, Chain: owned, OwnerThreshold: true, Options: []Option{
+			{Name: "ready", Label: "Mark ready for review", Needs: Owner, Effect: Effect{Move: Delivered}},
+			{Name: "land", Label: "Approve and land", Needs: Owner, Effect: Effect{Run: RunLand}},
+			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+		}},
+		DecisionSpec{Kind: ChecksMissing, Subjects: []Kind{Workstream}, Chain: managed, Options: []Option{
+			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},
+			{Name: "rerun", Label: "Rerun the checks", Effect: Effect{Run: RunRerunChecks}},
+			{Name: "continue", Label: "Continue without check results", Needs: Owner, Effect: Effect{Run: RunSkipChecks}},
+		}},
+		DecisionSpec{Kind: Budget, Subjects: []Kind{Workstream, Project}, Chain: toOwner, Survives: true, Holds: true, Options: []Option{
+			{Name: "raise", Label: "Raise the budget", Needs: Owner, Text: true, Effect: Effect{Run: RunRaiseBudget}},
+			{Name: "pause", Label: "Pause", Needs: Owner, Effect: Effect{Run: RunPause}},
+			{Name: "abandon", Label: "Abandon", Needs: Owner, Effect: Effect{Move: Gone}},
+		}},
+		DecisionSpec{Kind: Flake, Subjects: []Kind{Project}, Chain: managed, Survives: true, Options: []Option{
+			{Name: "open", Label: "Open a flake-fix workstream", Effect: Effect{Run: RunOpenFlakeFix}},
+			{Name: "decline", Label: "Decline", Text: true, Effect: Effect{Run: RunDeclineFlake}},
+		}},
+		DecisionSpec{Kind: EdgeEnded, Subjects: []Kind{Edge}, Chain: judged, Options: []Option{
+			{Name: "drop", Label: "Drop the dependency", Effect: Effect{Move: Dropped}},
+			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},
+		}},
+		DecisionSpec{Kind: NoChangeNeeded, Subjects: []Kind{Workstream}, Chain: toOwner, Options: []Option{
+			{Name: "drop", Label: "Drop the project from this work", Needs: Owner, Effect: Effect{Move: Gone}},
+			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Effect: Effect{Move: Handed}},
+		}},
+	)
+	return t
+}

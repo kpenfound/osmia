@@ -58,9 +58,10 @@ type Move struct {
 
 // Table is the set of moves, the terminal states and the decision kinds.
 type Table struct {
-	moves     []Move
-	terminal  map[Kind][]State
-	decisions map[DecisionKind]DecisionSpec
+	moves       []Move
+	terminal    map[Kind][]State
+	ownerDriven []Kind
+	decisions   map[DecisionKind]DecisionSpec
 }
 
 // ErrIllegal is the error of a move the table does not hold for the asker.
@@ -92,6 +93,13 @@ func (t *Table) Terminal(subject Kind, states ...State) {
 	}
 	t.terminal[subject] = append(t.terminal[subject], states...)
 }
+
+// OwnerDriven declares a subject kind that has no manager, such as a design
+// session: its states need an owner exit only.
+func (t *Table) OwnerDriven(subject Kind) { t.ownerDriven = append(t.ownerDriven, subject) }
+
+// IsOwnerDriven reports whether subject was declared owner-driven.
+func (t *Table) IsOwnerDriven(subject Kind) bool { return slices.Contains(t.ownerDriven, subject) }
 
 // IsTerminal reports whether state is terminal for subject.
 func (t *Table) IsTerminal(subject Kind, state State) bool {
@@ -192,8 +200,8 @@ func (t *Table) Kinds() []Kind {
 func (t *Table) Moves() []Move { return slices.Clone(t.moves) }
 
 // Validate checks the rule that keeps work from getting stuck: every
-// non-terminal state of every subject has a move the manager may ask for and
-// a move the owner may ask for. It also checks that every decision option
+// non-terminal state of every subject has a move the manager may ask for,
+// which the owner may ask for too. It also checks that every decision option
 // names a move the table holds. It reports every fault it finds.
 func (t *Table) Validate() error {
 	var faults []string
@@ -202,8 +210,12 @@ func (t *Table) Validate() error {
 			if t.IsTerminal(kind, state) {
 				continue
 			}
-			if len(t.Targets(kind, state, Manager)) == 0 {
-				faults = append(faults, fmt.Sprintf("%s state %s has no move the manager may take", kind, state))
+			who := Manager
+			if t.IsOwnerDriven(kind) {
+				who = Owner
+			}
+			if len(t.Targets(kind, state, who)) == 0 {
+				faults = append(faults, fmt.Sprintf("%s state %s has no move the %s may take", kind, state, who))
 			}
 		}
 	}

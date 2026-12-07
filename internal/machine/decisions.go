@@ -42,7 +42,10 @@ type Option struct {
 // answers in what order, and its options. Chain always ends with the owner.
 // OwnerThreshold holds a Jev pick to the owner threshold and gives it the
 // owner's authority. Moves adds every move the answerer may ask of the subject
-// to the options.
+// to the options. Survives keeps the decision open when its subject moves;
+// every other decision is voided by a move of its subject. Holds blocks every
+// subject of the workstream or project the decision names, where another
+// decision blocks only its own subject.
 type DecisionSpec struct {
 	Kind           DecisionKind
 	Subjects       []Kind
@@ -50,6 +53,8 @@ type DecisionSpec struct {
 	OwnerThreshold bool
 	Options        []Option
 	Moves          bool
+	Survives       bool
+	Holds          bool
 }
 
 // Decide registers decision kinds.
@@ -60,6 +65,14 @@ func (t *Table) Decide(specs ...DecisionSpec) {
 	for _, s := range specs {
 		t.decisions[s.Kind] = s
 	}
+}
+
+// Blocks adds subject kinds to the kinds a registered decision can block. A
+// workstream kind uses it to let the spine's decisions name its own subjects.
+func (t *Table) Blocks(kind DecisionKind, subjects ...Kind) {
+	s := t.decisions[kind]
+	s.Subjects = append(slices.Clone(s.Subjects), subjects...)
+	t.decisions[kind] = s
 }
 
 // Decision returns the spec of a decision kind.
