@@ -355,6 +355,14 @@ open PRs are closed or left as drafts. Merged work is never reverted.
 
 ## Prepare a trusted kitchen machine
 
+Kitchens delivers the Osmia consumer and controlled connected evidence. The
+real skills supplier and executable installer are absent, so Kitchens is not
+yet end-to-end operationally ready. Every new chef remains held until compatible
+approved supplier preparation completes and is validated. Real supplier delivery
+and live installed-machine proof belong to the
+[deferred follow-up](kitchen-skills-supplier.md#deferred-delivery-and-ownership).
+The commands below prepare the home; they do not supply the missing installer.
+
 Kitchen chefs use ordinary local tools and credentials, with merging left to the
 owner. Choose a persistent separate home and run local preparation:
 

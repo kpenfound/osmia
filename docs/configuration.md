@@ -2496,7 +2496,11 @@ root are outside this cleanup.
 
 See [the kitchen quickstart](kitchens.md) for service/client commands, local
 preparation and repair, supplier configuration, pending preparation and the
-owner conversation/PR journey.
+owner conversation/PR journey. The implemented consumer and controlled connected
+journeys do not establish end-to-end operational readiness. The real supplier
+and executable installer are absent; live installed-machine proof is deferred.
+See [deferred delivery and ownership](kitchen-skills-supplier.md#deferred-delivery-and-ownership)
+for the follow-up's responsibilities and missing evidence.
 
 ## Kitchen skills and local notes
 

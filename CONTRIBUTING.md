@@ -4,6 +4,27 @@ Read [the design](docs/design.md) before proposing or changing behavior. It is
 the source of truth for product scope and feature dependencies. Keep changes focused,
 and keep target-project factory state outside the repository Osmia works on.
 
+## Kitchens scope and delivery
+
+The implemented Kitchens scope is the Osmia consumer and controlled connected
+journeys. The real skills supplier and executable installer are absent, and
+live installed-machine proof is deferred. Kitchens is not yet end-to-end
+operationally ready: every new chef remains held until compatible approved
+supplier preparation completes and the installation is validated. Fixtures and
+simulated approvals cannot establish production readiness or real supplier
+delivery.
+
+[The supplier handoff](docs/kitchen-skills-supplier.md#deferred-delivery-and-ownership)
+assigns the deferred payload/synchronizer, consumer-v1 adapter, necessary Osmia
+integration, apiary distribution/configuration and connected validation to
+`w_804a530c90480c5a2c622f23b4fb0605` (Osmia, skills, apiary), using this
+implementation as its Osmia base. This consumer scope can complete without real
+supplier delivery or live installed-machine proof. Service-owned checks,
+independent reviews, final review and separate owner delivery approval remain
+required. Carry the [readiness disclosure](docs/kitchens.md#reusable-delivery-and-pr-summary)
+into delivery and PR text. Kitchen chef permissions do not extend to factory
+agents.
+
 ## Check a change
 
 Run focused checks for what you changed. The check service runs the full suite on

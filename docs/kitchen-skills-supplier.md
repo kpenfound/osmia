@@ -6,6 +6,45 @@ verifier, preparation is pending and cannot start a new chef. This document is
 Osmia's **requested consumer contract**, not an externally agreed protocol,
 a delivered supplier implementation or approval of any source or artifact.
 
+## Deferred delivery and ownership
+
+The delivered scope is Osmia's consumer and controlled production-path connected
+evidence. The real skills supplier and executable installer are absent; this
+scope does not establish end-to-end operational readiness. Every new chef
+remains visibly held for missing, incompatible, unsafe, failed, interrupted or
+incomplete preparation. Admission requires validated complete installation bound
+to the intended approved source/artifact, home and preparation attempt.
+Fixtures, simulated approval, stale ready results and process exit alone cannot
+satisfy production readiness, approve a real artifact or establish supplier
+delivery.
+
+Follow-up `w_804a530c90480c5a2c622f23b4fb0605` selects Osmia, skills and
+apiary and uses this workstream, `w_cf6faa077517b6b1480592c1b2fee8a6`, as
+its Osmia base. It owns:
+
+- The real skills payload and synchronizer, including curated content, mapping,
+  independent copies, managed refresh/drop, preservation and recovery.
+- The real supplier's `consumer-v1` adapter and any necessary Osmia integration.
+- Apiary distribution and configuration.
+- Genuine handoff evidence and connected end-to-end validation, including the
+  deferred [intended-machine capability walkthrough](kitchens.md#connected-evidence-and-machine-capabilities).
+
+The reusable skills design/content is at
+[44abbfa03ff76a7b027bef8bedf68f3910918ade](https://github.com/kpenfound/skills/tree/44abbfa03ff76a7b027bef8bedf68f3910918ade),
+[skills PR #10](https://github.com/kpenfound/skills/pull/10). These are catalog
+and drafts, not an executable installer, delivered payload/synchronizer or real
+adapter. The supplier README and historical symlink installer do not establish
+the synchronization capability requested here.
+
+Under the ratified deferral and recorded scope transfer, real supplier delivery
+and live installed-machine proof are not prerequisites for this workstream's
+assembly, final review or owner-approved delivery of its implemented consumer
+scope. This workstream's selected projects remain unchanged. Service-owned
+checks, independent reviews, final review and separate owner delivery approval
+remain required. The manager/service owns those gates and actual delivery/PR
+text; [reusable disclosure text](kitchens.md#reusable-delivery-and-pr-summary)
+is supplied for that handoff.
+
 ## Supply the configuration evidence
 
 The following evidence is required before configuring a real supplier. No row
@@ -21,14 +60,17 @@ in this table is satisfied by the controlled fixtures.
 | Inspectable evidence for explicit-home behavior, neutral content, independent copies, refresh/drop, redirect/collision refusal and preservation | Missing. Consumer fixture conformance establishes only the modeled boundary. |
 | Supplier agreement to a protocol, or an adapter translating a documented delivered protocol into the consumer boundary | Missing. `consumer-v1` is an Osmia engineering interface. |
 
-The necessary external coordination remains open as
-`discovery-ec8dbb4ca4e4f1112cc58539391dabf816559702a7bd9d8c86907db701805fe5`.
-Only genuine delivery or coordination evidence can support its disposition.
-The design dossier at Osmia revision
-`22970fa512ee844b78498a51ebd8c61341975d9e` and supplier README at
-`44abbfa03ff76a7b027bef8bedf68f3910918ade` are source inspection evidence.
-They supply neither a compatible synchronizer nor approval of an artifact.
-No supplier repository or selected project membership is changed here.
+The manager recorded
+`discovery-ec8dbb4ca4e4f1112cc58539391dabf816559702a7bd9d8c86907db701805fe5`
+as declined from this workstream's necessary scope under owner ruling 25 and
+ratified amendment 2, explicitly deferred/transferred to
+`w_804a530c90480c5a2c622f23b4fb0605`. It is neither fulfilled nor optional.
+This recorded disposition removes the supplier dependency from assembly;
+supplier delivery remains required for operational readiness in the follow-up.
+It supersedes inherited discovery-open-until-delivery language in
+kitchen-skills-notes, kitchen-connected-journey and kitchen-connected-skills-refresh.
+Their merged assignments and historical reports remain evidence of consumer
+work, not genuine supplier delivery.
 
 Keep source inspection, supplier agreement/delivery, controlled consumer
 conformance and installed lead/helper discovery as separate evidence categories.

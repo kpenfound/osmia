@@ -1550,6 +1550,15 @@ design transcript, Osmia system prompts, tools, MCP servers, API discovery,
 service credentials, orchestration identities or reporting formats. These
 permissions do not apply to factory agents.
 
+The implemented Osmia consumer and controlled connected journeys do not
+establish end-to-end operational readiness. The real skills supplier and
+executable installer are absent; real supplier delivery and live installed-machine
+proof belong to [the deferred follow-up](kitchen-skills-supplier.md#deferred-delivery-and-ownership).
+Every new chef remains held until compatible approved supplier preparation
+completes and is validated. Completion of this consumer scope does not require
+that deferred evidence, while service-owned checks, independent reviews, final
+review and separate owner delivery approval remain required.
+
 ### Requests and retained history
 
 Design offers Start workgroup, Give brief to kitchen and Both, while keeping

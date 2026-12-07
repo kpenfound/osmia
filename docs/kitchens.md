@@ -6,6 +6,26 @@ push and maintain PRs with the machine's normal credentials; only the owner
 merges. Factory agents retain their restricted tools and service-owned
 publication.
 
+## Delivered scope and readiness
+
+Osmia's Kitchens consumer and controlled connected journeys are implemented.
+The real skills supplier and executable installer are absent. Kitchens is not
+yet end-to-end operationally ready. Every new chef remains visibly held until
+compatible approved supplier preparation completes and Osmia validates the full
+installation for the intended source/artifact, home and preparation attempt.
+
+Missing, incompatible, unsafe, failed, interrupted or incomplete preparation
+holds every new chef, including when an older revision was ready. No fixture,
+simulated approval, stale ready result or process exit alone supplies production
+readiness, approves a real artifact or establishes real supplier delivery.
+There is no fixture fallback in ordinary operation.
+
+Real supplier delivery and live installed-machine proof are deferred to
+`w_804a530c90480c5a2c622f23b4fb0605` (Osmia, skills, apiary), using this
+workstream, `w_cf6faa077517b6b1480592c1b2fee8a6`, as its Osmia base.
+See [the deferred supplier handoff](kitchen-skills-supplier.md#deferred-delivery-and-ownership)
+for responsibilities, missing evidence and the completion boundary.
+
 ## Start the service and client
 
 Configure the service's existing web and tailnet listeners as described in
@@ -25,6 +45,11 @@ osmia client --server https://osmia.example.ts.net --mode kitchen \
   --home /srv/kitchen-home --backend claude --capacity 1 \
   --dir /srv/kitchen-client --skills-config /srv/kitchen-supplier.json
 ```
+
+The client command's `--skills-config` path requires a genuine supplier handoff;
+no working supplier configuration is supplied here. Omit that flag to connect
+with preparation pending. The configuration example below describes the contract
+for a future handoff.
 
 Use `--backend codex` for new Codex chefs. Keep the foreground client running
 with the machine's normal process manager. Stop it with Ctrl+C to disconnect;
@@ -170,7 +195,8 @@ For interrupted synchronization:
    managed entries permit current launch admission.
 
 Repair preserves notes, credentials, caches, native sessions and unmanaged
-content. Supplier recovery is a delivery prerequisite; an arbitrary installer
+content. Documented supplier recovery is required for real supplier configuration
+and operational readiness; an arbitrary installer
 rerun is not a supported recovery procedure. See the
 [supplier handoff request](kitchen-skills-supplier.md) for the exact missing
 real configuration evidence.
@@ -220,22 +246,54 @@ dagger check --progress=report --env=race --go-package=internal/kitchenjourney -
 ```
 
 These results establish connected consumer behavior. They do not establish
-external supplier agreement or availability, approve a real artifact, or settle
-the outstanding supplier handoff discovery. They do not establish installed
-machine authentication or refresh, signing/publication access, actual lead or
+external supplier agreement or delivery, production availability or approval of
+a real artifact. The supplier scope transfer is an owner decision, separate
+from this evidence. They do not establish installed-machine authentication or refresh, signing/publication access, actual lead or
 same/cross-backend helper instruction discovery, CLI compatibility beyond the
 advertised interfaces, or live model behavior.
 
-An authorized walkthrough on the intended machine must record installed CLI
+The intended-machine capability walkthrough is deferred to the follow-up and
+has not been performed here. An authorized walkthrough must record installed CLI
 versions, effective home and supported memory/MCP controls, unavoidable
 repository/ancestor/admin instruction sources, lead/helper discovery of copied
 catalog/index/support resources, local login reuse or repair and refresh, and
 git/GitHub/signing access without exposing secrets. Then exercise an ordinary
-order, reply and PR observation under that machine's permissions. No such live
-walkthrough is claimed by the automated checks.
+order, reply and PR observation under that machine's permissions. Neither the
+live walkthrough nor the genuine handoff checklist is satisfied by the automated
+checks.
 
 Connected tests can reuse `internal/servicetest/kitchenfixture` to restart the
 foreground client, retain its journal/runtime paths, inspect recorded evidence,
 control the external supplier gate and replace external time/network/GitHub
 observations. Runtime, preparation, admission and delivery remain production
 code.
+
+Connected evidence also covers [uncertain submission, outage and native resume](kitchen-recovery.md),
+[provider retry holds](kitchen-provider-retry.md),
+[final resolution and protected cleanup](kitchen-retention.md) and
+[independent Both attempts](kitchen-comparison.md). These journeys use the
+production service/client path with controlled external boundaries; their
+results carry the same supplier and installed-machine limits.
+
+## Reusable delivery and PR summary
+
+The manager/service carries this disclosure into actual delivery and PR text
+through the normal owner delivery gate:
+
+> Delivers Osmia's Kitchens consumer and controlled connected evidence for
+> preparation, pinned multi-project work, question/reply, PR review, recovery,
+> learning and protected cleanup. The real skills supplier/executable installer
+> and live installed-machine proof remain deferred to
+> w_804a530c90480c5a2c622f23b4fb0605 (Osmia, skills, apiary), using
+> w_cf6faa077517b6b1480592c1b2fee8a6 as its Osmia base. That follow-up owns the
+> real payload/synchronizer, consumer-v1 adapter, necessary Osmia integration,
+> apiary distribution/configuration and connected end-to-end validation.
+> Kitchens is not yet end-to-end operationally ready. Every new chef remains
+> held until compatible approved supplier preparation completes and is
+> validated. Missing, incompatible, unsafe, failed, interrupted or incomplete
+> preparation cannot reuse stale readiness. Fixtures, simulated approval and
+> process exit alone do not approve real artifacts, satisfy production readiness
+> or establish supplier delivery. Completion of this implemented consumer scope
+> does not require real supplier delivery or live installed-machine proof.
+> Service-owned checks, independent reviews, final review and separate owner
+> delivery approval remain required.

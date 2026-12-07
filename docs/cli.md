@@ -1624,6 +1624,13 @@ instruction a CLI may load. Configuration separation is not filesystem or OS
 isolation. Absolute executable paths, explicit overrides and login shells can
 bypass the PATH wrappers. Keep ordinary helper launches on the supplied PATH.
 
+The real skills supplier and executable installer are absent. The implemented
+consumer and controlled connected journeys do not establish end-to-end
+operational readiness. Supplier delivery and the installed-machine walkthrough
+are deferred to the [supplier follow-up](kitchen-skills-supplier.md#deferred-delivery-and-ownership);
+every new chef remains held until compatible approved preparation completes
+and is validated.
+
 A successful home diagnostic is neither skills synchronization nor a stored
 readiness certificate. Before a new chef, the runtime must use this environment,
 check the actual launch directory, apply current admission controls and require
