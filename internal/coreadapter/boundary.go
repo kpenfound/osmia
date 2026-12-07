@@ -367,7 +367,7 @@ func (e CoreExecutor) Run(ctx context.Context, req agent.Request, settings Execu
 	session, fallback, err := e.prepare(ctx, engine, full, reduced, settings)
 	if fallback {
 		full = *reduced
-		req.Prompt = webUnavailable + "\n\n" + req.Prompt
+		req.Prompt = WebUnavailable + "\n\n" + req.Prompt
 		session, _, err = e.prepare(ctx, engine, full, nil, settings)
 	}
 	if err != nil {
@@ -394,7 +394,7 @@ func refusal(err error) error {
 	return err
 }
 
-const webUnavailable = "Web search and page fetching are not available on this turn: the execution environment could not keep it to its granted tools with them. Work without them, and cite no URL you did not read."
+const WebUnavailable = "Web search and page fetching are not available on this turn: the execution environment could not keep it to its granted tools with them. Work without them, and cite no URL you did not read."
 
 type attempt struct {
 	iso    Isolation

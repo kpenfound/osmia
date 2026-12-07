@@ -651,13 +651,13 @@ landing of a workstream on its base branch are posted to it once
 
 Profiles use lowercase names starting with a letter and containing letters,
 digits, `_` or `-`, at most 64 characters. Each profile requires `agent` (`claude`,
-`codex` or `opencode`) and a nonblank `model`. Model availability is checked by the
+`codex`, `opencode` or `dagger`) and a nonblank `model`. Model availability is checked by the
 provider at execution time, not through network access during loading.
 
 | Profile key | Default | Validation/meaning |
 | --- | --- | --- |
-| `effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max`; provider interpretation remains backend-specific |
-| `fallback` | empty | Another named profile; unknown references and cycles are rejected, including unused profiles |
+| `effort` | `medium` except for Dagger | `low`, `medium`, `high`, `xhigh`, `max`. Omit for Dagger; its provider configuration sets effort. |
+| `fallback` | empty | Another named profile. Omit for Dagger. Unknown references and cycles are rejected, including unused profiles |
 | `timeout` | `45m` | Positive Go duration; explicit empty values are invalid |
 | `max_turns` | `0` | Nonnegative; zero means no turn limit; only Claude supports a nonzero value through the pinned adapter |
 

@@ -229,7 +229,10 @@ func (r *Turns) Run(ctx context.Context, input coreadapter.PreparedTurn) (result
 		if selected.Execution.DaggerAgent == nil {
 			return result, errors.New("Dagger agents require the service's configured engine")
 		}
-		capabilities.Web = false
+		if capabilities.Web {
+			current = append(current, coreadapter.WebUnavailable)
+			capabilities.Web = false
+		}
 	} else {
 		selected.Execution.DaggerAgent = nil
 	}
