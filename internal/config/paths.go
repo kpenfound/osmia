@@ -152,6 +152,9 @@ func (r Root) Config() (string, error) {
 func (r Root) Runtime() (string, error) { return r.managed("runtime.json") }
 func (r Root) Socket() (string, error)  { return r.managed("osmia.sock") }
 
+// Kitchens is the server kitchen store, separate from factory traces and clones.
+func (r Root) Kitchens() (string, error) { return r.managed("kitchens") }
+
 // Tailnet is the embedded Tailscale node's state directory.
 func (r Root) Tailnet() (string, error) { return r.managed("tailnet") }
 

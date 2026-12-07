@@ -9,7 +9,8 @@ This file holds the rules for changing this repository. Each rule says why it ex
 ## Architecture guardrails
 
 - Go owns state transitions, scheduling, capacity and owner gates. Models run inside turns and never on the scheduling path, so the factory behaves the same whatever a model says.
-- The service owns version control and delivery credentials. Runtime agents receive scoped files and tools and never commit, rebase or push, so no agent can publish or rewrite history. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
+- The service owns factory version control and delivery credentials. Factory runtime agents receive scoped files and tools and never commit, rebase or push, so no factory agent can publish or rewrite history. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
+- Kitchens is a separate trusted-chef execution model. Only kitchen chefs use ordinary local Claude or Codex CLIs, unrestricted local tools and local git/GitHub credentials to commit, rebase, push and maintain PRs. Only the owner merges kitchen PRs, as a house rule. Repository instructions still apply. Kitchen orders have no factory roles, plans, units, scheduler, Jev routing, charter approval, mandatory verifier, reflection gate, reporting tools or completion schema. These exceptions grant no publishing authority to factory agents.
 - Target-project factory state lives under the Osmia root, outside the target repository, so the factory never writes into the project it works on.
 - The trace, durable threads and explicit owner decisions survive restarts and retries. Reconcile side effects before retrying them, so a retry does not repeat what already happened.
 - `github.com/kpenfound/agentcore` is a pinned dependency, with no sibling checkout and no copy of its internals, so Osmia builds from one known version of it.

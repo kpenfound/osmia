@@ -4,6 +4,10 @@ A personal software factory for long-running feature work on repositories you ow
 
 Status: design v0.3, 2026-10-15. This document is the source of truth for feature proposals and implementation; an issue does not override the design. Osmia uses `github.com/kpenfound/agentcore` as a Go dependency and defines an optional Hearsay memory integration. Section 17 defines those boundaries and section 18 summarizes the feature guarantees.
 
+Sections 1 through 18 describe the factory. [Kitchens](#19-kitchens) defines a
+separate trusted-chef model; its local-tool and publication permissions apply
+only to kitchen chefs. Factory agent restrictions remain in force.
+
 ---
 
 ## 1. Purpose
@@ -1523,6 +1527,175 @@ The workflow builds on durable local state, planning and owner ratification befo
 | Jujutsu workspaces | Jujutsu provider; rebase and interruption recovery. | The complete lifecycle works with either workspace backend. |
 | Projects and workgroups | One-repo projects, per-project charters, cross-project workgroups, read-only design intake, briefs, shared manager, workgroup specs and protected slices; merge-only edges, amendments, cancel and two-level retention. | One owner start and ratification cover cross-repo work; each PR has its own delivery approval, and shared context lasts until all members resolve. |
 | Project memory through Hearsay | Reconciled decision publishing; scoped memory bundles; ruling reconciliation and watches. | Memory enriches the workflow while outages lose no decisions and local operation remains supported. |
+
+---
+
+## 19. Kitchens
+
+Kitchens is a separate section for owner-submitted orders on persistent
+machines. A trusted chef uses an ordinary local Claude or Codex CLI, chooses
+its approach, helpers, checks and PR readiness, and continues one conversation
+and directory through review. Go owns dispatch, external observation, capacity
+and controls. Kitchen state and active-order capacity are distinct from
+workstream traces, worker leases and factory slots.
+
+Kitchen chefs use unrestricted local tools and normal local git/GitHub
+credentials. They may commit, rebase, push and maintain draft or ready PRs.
+Only the owner merges, as a house rule rather than a credential barrier.
+Repository instructions apply. Orders have no factory roles, plans, units,
+Jev routing, workgroup scheduler, charter approval gate, mandatory verifier,
+reflection gate, reporting tool or completion schema. Chef launches receive a
+neutral self-contained request and ordinary repository context, without the
+design transcript, Osmia system prompts, tools, MCP servers, API discovery,
+service credentials, orchestration identities or reporting formats. These
+permissions do not apply to factory agents.
+
+### Requests and retained history
+
+Design offers Start workgroup, Give brief to kitchen and Both, while keeping
+the design conversation open. Hand-in pins the brief text, revision and ordered
+registry selection before either attempt starts. Stale previews are refused;
+retries of an uncertain response recover the accepted submission. Direct
+plain-text orders accept issue/PR links and multiple registry projects.
+Kitchen-only repository creation follows existing creation semantics with a
+neutral goal to establish runnable code and checks. Design edits and deletion
+cannot rewrite or remove an accepted order; replies are explicit messages.
+
+Both is restricted to owner-owned existing repositories. It links independent
+attempts from the same pinned brief and lets the workgroup start while the
+kitchen is offline or busy. Its workgroup requires explicit owner review before
+landing even on Jev projects. Answers never cross automatically. Comparison
+shows available timing, costs and coverage, interactions, PR/CI/review/diff
+facts, model, skills provenance and starting commits. Missing facts remain
+unavailable; equal starting commits and isolation are not promised. The owner
+records preference, reason or synthesis and resolves each PR. No score merges
+or selects a winner.
+
+Server kitchen records live under the Osmia root, outside all target clones and
+factory traces. They preserve immutable requests/projects, accepted messages
+and wakes, uploaded conversations, receipt/control identities and timestamped
+observations independently of design sessions. Credentials, native session
+identifiers/files, unuploaded transcripts, process handles and clones stay on
+the kitchen machine. Disk survival permits local recovery; server transcript
+prefixes and PR facts alone do not recover unpublished work or native state.
+
+### Home and ordinary work
+
+An owner-selected persistent home separates configuration from the personal
+home, not operating-system or filesystem access. Rerunnable preparation and an
+ordinary local/SSH repair shell share the actual lead/helper environment,
+preserve useful tools and PATH, control configuration/startup redirects and
+refuse unsafe destinations. Diagnostics report installed versions and
+capabilities without secret values, and disclose unavoidable repository,
+ancestor, administrator and bundled instruction sources. Supported controls
+disable automatic Claude memory and default MCP loading; unsupported required
+controls visibly block preparation. Prefer demonstrated supported same-machine
+login reuse, otherwise normal CLI login under the kitchen environment. Never
+copy the personal home wholesale or distribute credentials from the server.
+Missing auth permits hand-in while holding execution for repair.
+
+Before each new chef, Osmia acquires an intended owner-approved skills revision,
+records source/artifact provenance and invokes the external supplier's copy
+synchronizer with the explicit kitchen home. The supplier owns the full curated
+catalog, destination mapping and ordinary index for both CLIs. Independent
+copies include resources and attribution, preserve unmanaged content and shared
+state, and do not write through into source. Missing, incompatible, unsafe,
+failed or interrupted synchronization holds execution for repair. This
+contract does not establish availability of an installed supplier. Factory,
+hill-climb evaluation and spoken-reply mechanics are excluded; verification
+approach and readiness belong to the chef. Quiet chefs may encounter refreshed
+approved content on resume.
+
+Shared project/general notes are ordinary editable files with a short index,
+without a service approval queue or automatic remote. Optional closing guidance
+can invite lessons and reusable PR proposals; it creates no paid reflection
+role, mandatory turn or cleanup gate. Only owner-merged skills/catalog/index
+changes are acquired for approved refresh. An editable, skippable app setup
+order consumes normal capacity and budget and is never a readiness gate.
+Previews use actual output or supplied URLs through existing connectivity;
+Osmia does not publish ports automatically or promise owner reachability.
+
+### Conversation, delivery and controls
+
+Conversation centers supplied narration and every observed turn end, including
+empty/error turns. Activity holds process/tool, preview, change and PR facts.
+Server acceptance, durable local receipt, proven submission to the intended
+conversation and uncertain submission are distinct. Stable identities dedupe
+reconnects. Reconciliation precedes resubmission or redispatch; unresolved
+uncertainty leaves resend to the owner. Native resume is preferred. Only proof
+that native continuation is unavailable before any work begins permits an
+explicitly labelled replacement using the same directory and prior transcript;
+the original conversation and provenance remain. Runtime failure never
+authorizes blind replay.
+
+Default capacity is one actively cooking order per kitchen, owner-adjustable.
+Quiet means no observed agent turn; apps may remain running. Quiet orders use
+no active slot. Lower capacity holds new work without evicting active chefs.
+Wakes during a turn persist without a duplicate concurrent lead. Connectivity
+and last contact are separate from activity; disconnection makes activity
+unknown, never stopped or replaceable. Active chefs continue through service
+outages and buffer observations; no new server-dispatched work starts offline.
+Worker lease-loss cancellation and arbitrary turn deadlines do not apply.
+
+Durable in-app attention defaults on for every completed turn and newly
+actionable operational block. Reading marks only responses actually read.
+Kitchen webhook subscriptions and a PR-event group are optional; raw PR news
+is Activity by default. Per-order mute suppresses alerts while preserving
+unread content and repair state. Event identities dedupe attention; enabling
+or unmuting does not replay old alerts. There is no question detection or
+inferred readiness/blocking verdict. Costs disclose source, timestamp,
+known/approximate/unavailable status and helper coverage.
+
+Kitchen spend contributes to the shared daily budget. Daily exhaustion and soft
+pause hold starts/wakes while active work continues; the daily boundary and
+possible overshoot are visible. Hard pause, interruption and an optional
+off-by-default order cap request resumable stops. Requested and confirmed stops,
+offline delivery delay and helper/accounting limits remain distinct. Every
+start, resume and retry checks current capacity, preparation/auth, pause,
+budget, cap, owner-retry and delivery-uncertainty holds.
+
+Provider limits rest the same chef/provider. Valid future reset evidence
+schedules that time; absent, invalid or expired reset evidence permits at most
+six automatic retries, waiting 5, 10, 20, 40, 60 and 60 minutes after successive
+limit observations. Persist the counter and next eligible time. Delayed retries
+reconcile and recheck holds before one attempt, without catch-up bursts or
+counting blocked attempts. Six unsuccessful unknown-reset retries require owner
+action; a completed non-limited turn ends the episode. Owner wait/cancel,
+retry-once and explicit schedule restart never bypass other holds.
+
+### Review and protected removal
+
+External PR observations retain repository/project, number, branch/head,
+timestamp and association provenance; owners can attach or correct missed
+associations. A URL alone proves no ownership. Relevant failed CI, conflicts,
+owner messages and owner/write-authorized reviews can wake the continuing chef.
+Other comments remain available for explicit forwarding. Deduplicate news and
+require fresh CI for each new head. PR opening or resolution is ordinary news,
+never an agent completion report.
+
+All associated PRs must merge or close before retention starts, with resolution
+news and final conversation work allowed. No-PR orders stay until dismissed.
+Retain workspace seven days after the final post-resolution turn, or dismissal
+when no later turn occurs. A wake accepted before removal cancels cleanup and
+continues the same chef; the week restarts after its final post-resolution
+turn. Reopened/new unresolved PRs prevent cleanup.
+
+Inspect every clone for uncommitted/unpushed work and verify ownership of
+remaining processes before any removal, including dismissal. Ask the owner
+before deleting unpublished work. Uncertain inspection or ownership defers
+cleanup with an explanation. Recheck concurrent wakes before destructive work;
+remove only identified order workspace/processes, preserving shared home,
+unrelated processes, other orders and server history. A port, executable name
+or reused PID alone proves no ownership. After removal or irrecoverable local
+disk loss, follow-up/replacement is an explicit linked new order, with recovery
+limits visible. There is no automatic migration or replacement.
+
+Kitchens excludes scheduled/mined orders, automatic merge/winner selection,
+container/VM rooms, a standing executive chef and Hearsay integration. The
+pinned agentcore boundary remains in force. Automated checks use fake external
+CLIs/providers/GitHub and local repositories through Dagger; connected evidence
+must traverse production entry points and wiring. It does not establish
+installed-machine credentials, CLI compatibility or live-model success.
 
 ---
 

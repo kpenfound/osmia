@@ -424,9 +424,59 @@ record ([archive_cleanup.go](../internal/lifecycle/archive_cleanup.go)). The
 [design](design.md#101-one-process) document defines the exact guarantees;
 this page only locates the code.
 
+## Kitchen records and trust
+
+The factory sections of this page describe restricted role execution and
+service-owned publication. [Kitchens](design.md#19-kitchens) is a separate
+trusted-chef model. Kitchen chefs run ordinary local Claude/Codex CLIs with
+unrestricted tools and local git/GitHub credentials, including commit, rebase,
+push and PR maintenance. Only the owner merges kitchen PRs, as a house rule.
+Repository instructions apply. No factory agent receives these permissions.
+Kitchen orders have no workstream roles, gates, plans, units, Jev routing,
+factory scheduler, mandatory verifier, reflection gate or reporting schema.
+Go still owns dispatch, observation, capacity and control transitions.
+
+[Kitchen state](../internal/kitchen/state) stores server records in
+`kitchens/kitchen.db` under the Osmia root. It neither opens factory trace
+databases nor registers orders as workstreams. Its own application identity
+and schema version prevent initialization over an unrelated database. Schema
+creation and its marker commit together; an interrupted transaction can be
+reopened safely. Existing registry, runtime and trace stores remain intact.
+Managed paths reject symlink redirects and database files reject hardlink
+aliases. Keep the Osmia root separate from target clones, as for factory state.
+
+Order operation identities recover the same accepted snapshot and initial
+conversation, with conflicts rejected. Requests own their neutral text, ordered
+registry/repository/settings pins, optional design origin and explicit parent
+order link. No live design-session dependency or cascading deletion exists.
+Events have immutable identities, producer timestamps, server acceptance times
+and monotonically ordered per-order sequences. Concurrent retries serialize in
+SQLite transactions and cannot append duplicate messages/wakes. Same-order
+references bind receipts, conversations and control confirmations. Replacement
+conversations preserve originals and evidence; linked follow-up/lost-machine
+orders preserve provenance without implying native continuity.
+
+`ClientReceipt`, `ExecutionObservation` and `OrderView` are shared typed
+contracts. Receipt stages distinguish durable local receipt, proven submission,
+proven non-submission and unresolved uncertainty. The read model separates
+conversation from Activity, receipt, control and retention histories; records
+are evidence, not admission or cleanup decisions. Intake owns stale-preview
+checks and neutral brief assembly; client transport owns local journaling;
+execution/recovery, controls and retention own their respective transitions.
+Server records exclude credentials and private native session material. Native
+resume IDs/files, process handles, clones and pending uploads stay on the kitchen
+machine; the server retains only the uploaded transcript prefix and observed
+facts when local disk is lost. No automatic migration or replay follows.
+
+Kitchen CLI launches do not use factory prompts/tools, service credentials,
+reporting instructions or orchestration identifiers. Skills remains an external
+supplier, consumed through approved acquisition and copy synchronization into
+the explicit shared home. The pinned agentcore dependency remains the boundary
+for reusable capabilities; no dependency internals are copied into Osmia.
+
 ## Agent boundary
 
-The boundary is the same wherever the session runs: a client builds the same view the service would build and runs the session in the role's configured sandbox mode. The service never sends it a credential, and no client holds a version control tool for the agent. The service selects a workspace and copies only approved files into a private
+The factory boundary is the same wherever the role session runs: a worker client builds the same view the service would build and runs the session in the role's configured sandbox mode. The service never sends it a credential, and no worker client holds a version control tool for the factory agent. The service selects a workspace and copies only approved files into a private
 turn view. It chooses the role's tools and environment and checks the prepared
 execution policy before the agent runs. Agents receive no VCS tool or delivery
 credential. Writable output is captured by service code before the turn view is
