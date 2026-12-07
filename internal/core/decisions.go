@@ -158,6 +158,11 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "option": name, "text": text})); err != nil {
 		return err
 	}
+	if c.Answered != nil {
+		if err := c.Answered(tx, d); err != nil {
+			return err
+		}
+	}
 	if chosen.Move != "" {
 		_, err := c.transition(tx, s.ID, machine.State(chosen.Move), actor, text, &d, answer)
 		return err

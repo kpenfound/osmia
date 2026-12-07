@@ -126,6 +126,12 @@ type WorkstreamData struct {
 	// abandoned or the word its kind gave.
 	Outcome string  `json:"outcome,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
+	// BudgetUSD is the cost limit the owner raised this workstream to.
+	BudgetUSD float64 `json:"budget_usd,omitempty"`
+	// Base is the workstream this one was handed in on top of.
+	Base string `json:"base,omitempty"`
+	// Rebased is when the feature branch was last rebased onto upstream.
+	Rebased time.Time `json:"rebased,omitzero"`
 }
 
 // Kind is the code that runs a workstream while it is building.
@@ -147,6 +153,15 @@ type Kind interface {
 	// Summary lists what landed, for the final review and the pull
 	// request.
 	Summary(r *store.Reader, workstream store.Subject) (string, error)
+	// PlanPath is the path of the document a revision may change without
+	// changing what the owner approved; empty when the kind has none.
+	PlanPath() string
+	// Revised brings the build in line with the workstream's documents
+	// after a revision changed them.
+	Revised(tx *store.Tx, workstream store.Subject) error
+	// After names the projects whose member of the workgroup must merge
+	// before this workstream is delivered, read from its documents.
+	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
 // Checks runs a project's checks on an exported commit.
@@ -187,18 +202,22 @@ type Factory struct {
 	Checks   Checks
 	Statuses Statuses
 	Sign     Signer
+	Rerun    Rerunner
 	Now      func() time.Time
 
 	kinds     map[string]Kind
 	actions   map[string]Action
 	finished  map[string]func(tx *store.Tx, op store.Operation) error
 	turnEnded map[string]func(tx *store.Tx, turn store.Turn) error
+
+	requirements map[machine.Requirement]core.Check
 }
 
 // New wires the spine onto a core: its effects, requirement checks, turn
 // types and operations.
 func New(f *Factory) *Factory {
 	f.kinds, f.actions = map[string]Kind{}, map[string]Action{}
+	f.requirements = map[machine.Requirement]core.Check{}
 	f.finished, f.turnEnded = map[string]func(*store.Tx, store.Operation) error{}, map[string]func(*store.Tx, store.Turn) error{}
 	if f.Now == nil {
 		f.Now = time.Now
@@ -211,10 +230,15 @@ func New(f *Factory) *Factory {
 	f.Turns.Ended = f.turnEnd
 	f.Core.Moved = f.moved
 	f.Core.Waiting = f.waiting
+	f.Core.Answered = func(tx *store.Tx, d store.Decision) error { f.decided(tx, d); return nil }
 	f.registerIntake()
 	f.registerDelivery()
 	f.registerManager()
 	f.registerDesign()
+	f.registerRevision()
+	f.registerEdges()
+	f.registerRebase()
+	f.registerEffects()
 	f.registerStuck()
 	return f
 }
@@ -365,6 +389,9 @@ func (f *Factory) spend(tx *store.Tx, turn store.Turn) error {
 		return err
 	}
 	limit := f.Config.Budget.PerWorkstreamUSD
+	if data.BudgetUSD > 0 {
+		limit = data.BudgetUSD
+	}
 	if limit > 0 && data.CostUSD >= limit {
 		_, err := f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
 			Question: fmt.Sprintf("This workstream has cost %.2f USD, which reaches its budget of %.2f USD.", data.CostUSD, limit)})

@@ -71,6 +71,9 @@ const (
 	// ReviewCurrent holds when the latest final review read the pushed
 	// commit and the pull request text is the reviewed text.
 	ReviewCurrent Requirement = "review-current"
+	// EdgesSettled holds when no dependency edge of the workstream is
+	// waiting.
+	EdgesSettled Requirement = "edges-settled"
 	// PlanOnly holds for a revision that changes no spec and no charter.
 	PlanOnly Requirement = "plan-only"
 )
@@ -94,6 +97,7 @@ const (
 	EnterResolve      Entry = "resolve-conflict"
 	EnterReviewRebase Entry = "review-conflict"
 	EnterRebased      Entry = "finish-rebase"
+	EnterSkipRebase   Entry = "skip-rebase"
 	EnterSatisfied    Entry = "satisfy-edge"
 	EnterStart        Entry = "start-workgroup"
 
@@ -155,9 +159,10 @@ func Spine() *Table {
 		Row{From: states(Building), To: Assembled, Who: Service, Entry: EnterAssemble},
 		Row{From: states(Building), To: Assembled, Who: Manager, Requires: needs(Idle, BuildSettled), Entry: EnterAssemble},
 		Row{From: states(Assembled), To: Assembled, Who: Manager, Requires: needs(Idle), Entry: EnterAssemble},
+		Row{From: states(Assembled), To: Assembled, Who: Service, Entry: EnterAssemble},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Service, Entry: EnterBuild},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterBuild},
-		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent), Entry: EnterMarkReady},
+		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent, EdgesSettled), Entry: EnterMarkReady},
 		Row{From: states(Delivered), To: Assembled, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterAssemble},
 		Row{From: states(Building, Assembled, Delivered), To: Gone, Who: Service, Entry: EnterDelete},
 		Row{From: live, To: Gone, Who: Owner, Entry: EnterDelete},
@@ -186,8 +191,9 @@ func Spine() *Table {
 		Row{From: states(ReviewingRebase), To: Rebased, Who: Service, Entry: EnterRebased},
 		Row{From: states(ReviewingRebase), To: Conflicted, Who: Service, Entry: EnterResolve},
 		Row{From: states(Conflicted, ReviewingRebase), To: Conflicted, Who: Manager, Entry: EnterResolve},
+		Row{From: states(Conflicted), To: Conflicted, Who: Service, Entry: EnterResolve},
 		Row{From: states(Rebasing), To: Rebasing, Who: Manager, Entry: EnterRebase},
-		Row{From: states(Rebasing, Conflicted, ReviewingRebase), To: Skipped, Who: Manager},
+		Row{From: states(Rebasing, Conflicted, ReviewingRebase), To: Skipped, Who: Manager, Entry: EnterSkipRebase},
 	)
 	t.Terminal(Rebase, Rebased, Skipped)
 
@@ -261,7 +267,7 @@ func Spine() *Table {
 			{Name: "pause", Label: "Pause", Needs: Owner, Effect: Effect{Run: RunPause}},
 			{Name: "abandon", Label: "Abandon", Needs: Owner, Effect: Effect{Move: Gone}},
 		}},
-		DecisionSpec{Kind: Flake, Subjects: []Kind{Project}, Chain: managed, Survives: true, Options: []Option{
+		DecisionSpec{Kind: Flake, Subjects: []Kind{Project, Workstream}, Chain: managed, Survives: true, Options: []Option{
 			{Name: "open", Label: "Open a flake-fix workstream", Effect: Effect{Run: RunOpenFlakeFix}},
 			{Name: "decline", Label: "Decline", Text: true, Effect: Effect{Run: RunDeclineFlake}},
 		}},

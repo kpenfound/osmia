@@ -150,6 +150,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 func (s *Scheduler) sweep(ctx context.Context) {
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
+		if err := s.Flow.Drift(tx, s.Now()); err != nil {
+			return err
+		}
 		_, _, err := s.Core.Sweep(tx, s.Now())
 		return err
 	})

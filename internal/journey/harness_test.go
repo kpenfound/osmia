@@ -224,6 +224,21 @@ type factory struct {
 	checks   *checks
 	project  string
 	stop     func()
+	scratch  string
+	http     *http.Client
+}
+
+// upstreamCommit commits a file to the upstream base branch, as someone
+// else's merged work would.
+func (f *factory) upstreamCommit(name, content string) {
+	f.t.Helper()
+	git(f.t, "-C", f.scratch, "pull", "--quiet", "origin", "main")
+	if err := os.WriteFile(filepath.Join(f.scratch, name), []byte(content), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+	git(f.t, "-C", f.scratch, "add", name)
+	git(f.t, "-C", f.scratch, "commit", "--quiet", "-m", "upstream: "+name)
+	git(f.t, "-C", f.scratch, "push", "--quiet", "origin", "main")
 }
 
 func git(t *testing.T, args ...string) string {
@@ -256,6 +271,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
 		agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
 	scratch := filepath.Join(home, "scratch")
+	f.scratch = scratch
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +282,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "-C", scratch, "add", "README")
 	git(t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(t, "clone", "--quiet", "--bare", scratch, f.upstream)
+	git(t, "-C", scratch, "remote", "add", "origin", f.upstream)
 	git(t, "clone", "--quiet", "--origin", "upstream", f.upstream, f.clone)
 
 	cfg := config.Default()
@@ -290,6 +307,7 @@ func (f *factory) start(cfg *config.Config) {
 	if f.jev != nil {
 		options.Jev = f.jev
 	}
+	options.HTTP = f.http
 	srv, err := server.New(ctx, options)
 	if err != nil {
 		cancel()

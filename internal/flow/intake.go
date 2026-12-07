@@ -35,6 +35,10 @@ type HandIn struct {
 	Title      string   `json:"title,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
 	SkipDebate bool     `json:"skip_debate,omitempty"`
+	// Base is a workstream of the first project this work builds on. The
+	// new workstream starts from its branch and is delivered after it
+	// merges.
+	Base string `json:"base,omitempty"`
 }
 
 func keyed(prefix, key string) string {
@@ -89,16 +93,29 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	if _, err := tx.PutDocument(id, briefPath, in.Brief, "owner", 0); err != nil {
 		return store.Subject{}, nil, err
 	}
+	if in.Base != "" {
+		base, err := r.Subject(in.Base)
+		if err != nil || base.Kind != string(machine.Workstream) || base.Project != in.Projects[0] {
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%q is not a workstream of the first project", in.Base)}
+		}
+	}
 	var members []store.Subject
 	for i, project := range in.Projects {
 		wid := keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
-		member, err := f.Core.Create(tx, store.Subject{ID: wid, Kind: string(machine.Workstream), Project: project, Workgroup: id, Workstream: wid, Name: title, State: string(machine.Handed)}, WorkstreamData{Kind: in.Kind}, core.OwnerActor, "")
+		member, err := f.Core.Create(tx, store.Subject{ID: wid, Kind: string(machine.Workstream), Project: project, Workgroup: id, Workstream: wid, Name: title, State: string(machine.Handed)}, WorkstreamData{Kind: in.Kind, Base: base(in, i)}, core.OwnerActor, "")
 		if err != nil {
 			return store.Subject{}, nil, err
 		}
 		members = append(members, member)
 	}
 	return group, members, nil
+}
+
+func base(in HandIn, member int) string {
+	if member == 0 {
+		return in.Base
+	}
+	return ""
 }
 
 func firstLine(text string) string {
@@ -561,6 +578,21 @@ func (f *Factory) registerIntake() {
 		if err != nil {
 			return nil, err
 		}
+		if data, err := Workstream(ws); err != nil {
+			return nil, err
+		} else if data.Base != "" {
+			var on WorkstreamData
+			err := f.Store.View(ctx, func(r *store.Reader) error {
+				upstream, err := r.Subject(data.Base)
+				if err == nil {
+					on, err = Workstream(upstream)
+				}
+				return err
+			})
+			if err == nil && on.Head != "" {
+				base = on.Head
+			}
+		}
 		branch := branchName(ws)
 		if _, err := git.Acquire(ctx, vcs.Request{Name: ws.ID, Ref: base, Branch: branch}); err != nil {
 			return nil, fmt.Errorf("create the feature branch: %w", err)
@@ -597,6 +629,11 @@ func (f *Factory) registerIntake() {
 		}); err != nil {
 			return err
 		}
+		for path, d := range docs {
+			if path != kind.PlanPath() {
+				f.remember(tx, ws, path, "Ratified "+path+" of "+ws.Name, d.Content)
+			}
+		}
 		members, err := r.Members(ws.Workgroup)
 		if err != nil {
 			return err
@@ -623,6 +660,9 @@ func (f *Factory) registerIntake() {
 	})
 
 	c.On(machine.EnterBuild, func(tx *store.Tx, in core.Entered) error {
+		if err := f.ensureEdges(tx, in.Subject); err != nil {
+			return err
+		}
 		return f.Advance(tx, in.Subject.ID)
 	})
 	c.Require(machine.BuildSettled, func(r *store.Reader, s store.Subject) (bool, string, error) {

@@ -72,6 +72,9 @@ type Core struct {
 	// Waiting is called in the transaction that makes a decision wait on
 	// an answerer: when it opens and when it is passed.
 	Waiting func(tx *store.Tx, d store.Decision) error
+	// Answered is called in the transaction that answers a decision,
+	// before the answer's effect runs.
+	Answered func(tx *store.Tx, d store.Decision) error
 
 	effects map[machine.Entry]Effect
 	checks  map[machine.Requirement]Check

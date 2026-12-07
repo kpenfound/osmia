@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/outbox"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/store"
@@ -35,8 +37,13 @@ type Options struct {
 	// Jev, when not nil, answers Jev's questions in place of the
 	// configured API.
 	Jev corejev.Provider
-	Now func() time.Time
-	Log *slog.Logger
+	// Rerun asks the check service to run a pull request's checks again.
+	Rerun flow.Rerunner
+	// HTTP sends notifications and Hearsay posts; nil uses the default
+	// client.
+	HTTP *http.Client
+	Now  func() time.Time
+	Log  *slog.Logger
 	// Tick and Sweep override the scheduler's timers.
 	Tick  time.Duration
 	Sweep time.Duration
@@ -52,6 +59,7 @@ type Server struct {
 	Config    *config.Config
 
 	now    func() time.Time
+	http   *http.Client
 	log    *slog.Logger
 	board  atomic.Pointer[Board]
 	dirty  chan struct{}
@@ -78,13 +86,13 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	c := core.New(machine.Spine())
 	c.StallAfter = o.Config.Budget.StallAfter.D()
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: o.Sessions}
-	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Now: o.Now})
+	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Now: o.Now})
 	feature.Register(f)
 	if err := c.Ready(); err != nil {
 		st.Close()
 		return nil, err
 	}
-	s := &Server{Store: st, Core: c, Flow: f, Config: o.Config, now: o.Now, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
+	s := &Server{Store: st, Core: c, Flow: f, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
 	s.Decider = decide.New(st, c, o.Config.Jev, o.Jev, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}
@@ -122,11 +130,17 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	sending := make(chan struct{})
+	go func() {
+		defer close(sending)
+		(&outbox.Sender{Store: s.Store, Hearsay: s.Config.Hearsay, Notify: s.Config.Notify, Log: s.log, Now: s.now, HTTP: s.http, Every: s.Scheduler.Tick, Backoff: s.Scheduler.Tick}).Run(ctx)
+	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()
 	err := s.Scheduler.Run(ctx)
 	<-done
 	<-deciding
+	<-sending
 	return err
 }
 
@@ -145,8 +159,14 @@ type Board struct {
 }
 
 func (s *Server) rebuild(ctx context.Context) error {
-	b := &Board{AsOf: s.now().UTC(), Paused: s.paused.Load()}
+	b := &Board{AsOf: s.now().UTC()}
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
+		paused, err := r.Setting(flow.PausedSetting)
+		if err != nil {
+			return err
+		}
+		s.paused.Store(paused == "true")
+		b.Paused = paused == "true"
 		if b.Subjects, err = r.All(); err != nil {
 			return err
 		}
@@ -172,7 +192,7 @@ func (s *Server) Current() *Board { return s.board.Load() }
 
 func (s *Server) loadPause(ctx context.Context) error {
 	return s.Store.View(ctx, func(r *store.Reader) error {
-		value, err := r.Setting("paused")
+		value, err := r.Setting(flow.PausedSetting)
 		s.paused.Store(value == "true")
 		return err
 	})
@@ -185,7 +205,7 @@ func (s *Server) SetPaused(ctx context.Context, paused bool) error {
 	if paused {
 		value = "true"
 	}
-	if err := s.Store.Update(ctx, func(tx *store.Tx) error { return tx.SetSetting("paused", value) }); err != nil {
+	if err := s.Store.Update(ctx, func(tx *store.Tx) error { return tx.SetSetting(flow.PausedSetting, value) }); err != nil {
 		return err
 	}
 	s.paused.Store(paused)

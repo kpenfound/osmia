@@ -1,0 +1,241 @@
+package journey
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var finals atomic.Int32
+	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
+		if finals.Add(1) == 1 {
+			call(t, req, "final_report", map[string]any{"summary": "Uploads resume, but nothing reports progress.", "findings": []map[string]any{{"blocking": true, "what": "A resumed upload reports no progress.", "action": "Report progress after a resume.", "criteria": []int{1}}}})
+			return "Blocking.", nil
+		}
+		if !strings.Contains(req.Prompt, "Add progress (criteria 1)") {
+			t.Errorf("the second final review does not list the revision's unit:\n%s", req.Prompt)
+		}
+		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and report progress."})
+		return "Clean.", nil
+	})
+	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
+		if !strings.Contains(req.Prompt, "A resumed upload reports no progress.") {
+			t.Errorf("the architect was not given the reason for the revision:\n%s", req.Prompt)
+		}
+		revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("progress", 1, "progress.txt"))
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Added a progress unit."})
+		return "Revised.", nil
+	})
+	var revised atomic.Bool
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				if revised.CompareAndSwap(false, true) {
+					status, _ := os.ReadFile(filepath.Join(req.View, "status.md"))
+					workstream := regexpWorkstream.FindStringSubmatch(string(status))[1]
+					call(t, req, "revise", map[string]string{"workstream": workstream, "reason": "The final review found: A resumed upload reports no progress."})
+					call(t, req, "answer", map[string]string{"decision": m[1], "option": "rework", "text": "A revision adds progress reporting."})
+					continue
+				}
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume and report progress."})
+			case "revision":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve", "text": "It only adds a unit."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-revision")
+	f.answer(f.card("ratify"), "ratify", "")
+	deliver := f.card("deliver")
+	if finals.Load() != 2 {
+		t.Fatalf("%d final reviews", finals.Load())
+	}
+	for _, d := range f.inbox() {
+		if d.Kind == "intent-revision" {
+			t.Fatal("a plan-only revision reached the owner")
+		}
+	}
+	pr := f.host.pull(1)
+	if out := git(t, "-C", f.upstream, "show", pr.Head+":progress.txt"); !strings.Contains(out, "built by") {
+		t.Fatalf("the revision's unit is not on the pushed branch: %q", out)
+	}
+	f.answer(deliver, "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+}
+
+func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	var once sync.Once
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		if name == "dedupe" {
+			once.Do(func() { f.upstreamCommit("resume.txt", "upstream's own resume\n") })
+		}
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("the feature's "+name+"\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + ".txt."})
+		return "Done.", nil
+	})
+	f.agents.on("resolve-conflict", func(t *testing.T, req turns.Request) (string, error) {
+		if !strings.Contains(req.Prompt, "resume.txt") {
+			t.Errorf("the foreman was not told which file conflicts:\n%s", req.Prompt)
+		}
+		marked, err := os.ReadFile(filepath.Join(req.View, "resume.txt"))
+		if err != nil || !strings.Contains(string(marked), "<<<<<<<") {
+			t.Errorf("the foreman's view holds no conflict markers: %q %v", marked, err)
+		}
+		if err := os.WriteFile(filepath.Join(req.View, "resume.txt"), []byte("upstream's own resume\nthe feature's resume\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"notes": "resume.txt: kept both lines."})
+		return "Resolved.", nil
+	})
+	f.agents.on("review-conflict", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "Both lines stand and no marker remains."})
+		return "Sound.", nil
+	})
+	f.handIn("uploads-conflict")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+	pr := f.host.pull(1)
+	if out := git(t, "-C", f.upstream, "show", pr.Head+":resume.txt"); out != "upstream's own resume\nthe feature's resume" {
+		t.Fatalf("resume.txt on the pushed branch: %q", out)
+	}
+	if base := git(t, "-C", f.upstream, "merge-base", "main", pr.Head); base != git(t, "-C", f.upstream, "rev-parse", "main") {
+		t.Fatal("the pushed branch is not on top of the moved upstream")
+	}
+}
+
+func TestAWorkstreamBuiltOnAnotherIsDeliveredOnlyAfterThatOneMerges(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	_, first := f.handIn("uploads-base")
+	f.answer(f.card("ratify"), "ratify", "")
+	firstDeliver := f.card("deliver")
+
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		if _, err := os.Stat(filepath.Join(req.View, "resume.txt")); err != nil {
+			t.Errorf("the second workstream does not start from the first one's branch: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(req.View, "second-"+name+".txt"), []byte("built\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote a file."})
+		return "Done.", nil
+	})
+	handed := f.post("/handin", flow.HandIn{Key: "uploads-on-top", Projects: []string{f.project}, Brief: "# Upload progress\n\nShow progress.", Base: first}, http.StatusAccepted)
+	second := handed["workstreams"].([]any)[0].(string)
+	var ratify, secondDeliver string
+	f.eventually("the second workstream's ratify card", func(server.Board) bool {
+		for _, d := range f.inbox() {
+			if d.Kind == "ratify" {
+				ratify = d.ID
+			}
+		}
+		return ratify != ""
+	})
+	f.post("/decisions/"+ratify+"/answer", server.AnswerRequest{Option: "ratify"}, http.StatusOK)
+	f.eventually("the second workstream's deliver card", func(server.Board) bool {
+		for _, d := range f.inbox() {
+			if d.Kind == "deliver" && d.Subject == second {
+				secondDeliver = d.ID
+			}
+		}
+		return secondDeliver != ""
+	})
+	refused := string(f.request(http.MethodPost, "/decisions/"+secondDeliver+"/answer", server.AnswerRequest{Option: "ready"}, http.StatusConflict))
+	if !strings.Contains(refused, "that has not merged yet") {
+		t.Fatalf("delivering before the base merged: %s", refused)
+	}
+
+	f.answer(firstDeliver, "ready", "")
+	f.eventually("the first pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	f.host.merge(1)
+	f.eventually("the edge satisfied after the base merged and was deleted", func(b server.Board) bool {
+		_, gone := subject(b, "workstream", "Resumable uploads")
+		edge, _ := subject(b, "edge", "")
+		return !gone && edge.State == "satisfied"
+	})
+	f.post("/decisions/"+secondDeliver+"/answer", server.AnswerRequest{Option: "ready"}, http.StatusOK)
+	f.eventually("the second pull request marked ready", func(server.Board) bool { return !f.host.pull(2).Draft && f.host.pull(2).Number == 2 })
+}
+
+func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.T) {
+	var mu sync.Mutex
+	var down atomic.Bool
+	posts := map[string][]map[string]any{}
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() && strings.HasPrefix(r.URL.Path, "/hooks/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var post map[string]any
+		json.Unmarshal(body, &post)
+		mu.Lock()
+		posts[r.URL.Path] = append(posts[r.URL.Path], post)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer outside.Close()
+	t.Setenv("JOURNEY_HEARSAY_TOKEN", "token")
+	seen := func(path, field, value string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, post := range posts[path] {
+			if text, _ := post[field].(string); strings.Contains(text, value) {
+				return true
+			}
+		}
+		return false
+	}
+	down.Store(true)
+	f := newFactory(t, func(c *config.Config) {
+		c.Notify.Webhook = outside.URL + "/notify"
+		c.Hearsay = config.Hearsay{URL: outside.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner"}
+	})
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.handIn("uploads-memory")
+	ratify := f.card("ratify")
+	f.eventually("the webhook told of the ratify card", func(server.Board) bool { return seen("/notify", "decision", ratify.ID) })
+	f.answer(ratify, "ratify", "")
+	f.answer(f.card("deliver"), "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	f.host.merge(1)
+	f.eventually("the workstream deleted", func(b server.Board) bool { _, ok := subject(b, "workstream", ""); return !ok })
+	if seen("/hooks/osmia-owner", "kind", "decision") {
+		t.Fatal("a post was accepted while Hearsay was down")
+	}
+
+	down.Store(false)
+	f.eventually("the owner's ratification posted to Hearsay after the workstream was deleted", func(server.Board) bool {
+		return seen("/hooks/osmia-owner", "outcome", "Ratify") && seen("/hooks/osmia-owner", "document", "spec.md")
+	})
+	if !seen("/hooks/osmia-owner", "outcome", "Mark ready for review") {
+		t.Fatal("the owner's delivery approval was not posted")
+	}
+	if seen("/hooks/osmia-work", "kind", "decision") {
+		t.Fatal("a decision about process was posted as project memory")
+	}
+}

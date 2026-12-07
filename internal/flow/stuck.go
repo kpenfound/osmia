@@ -46,35 +46,6 @@ func (f *Factory) registerStuck() {
 		}
 		return err
 	})
-
-	pending := func(what string) core.Effect {
-		return func(*store.Tx, core.Entered) error {
-			return &core.Refused{Reason: what + " is not available in this build"}
-		}
-	}
-	for entry, what := range map[machine.Entry]string{
-		machine.RunRerunChecks:    "rerunning the pull request's checks",
-		machine.RunRaiseBudget:    "raising a budget",
-		machine.RunPause:          "pausing from a decision",
-		machine.RunOpenFlakeFix:   "opening a flake-fix workstream",
-		machine.RunDeclineFlake:   "declining a flake",
-		machine.RunLand:           "landing on the base branch",
-		machine.EnterReviseDraft:  "a revision",
-		machine.EnterReviseDebate: "a revision",
-		machine.EnterPropose:      "a revision",
-		machine.EnterApply:        "a revision",
-		machine.EnterWithdraw:     "a revision",
-		machine.EnterRebase:       "a scheduled rebase",
-		machine.EnterResolve:      "a scheduled rebase",
-		machine.EnterReviewRebase: "a scheduled rebase",
-		machine.EnterRebased:      "a scheduled rebase",
-		machine.EnterSatisfied:    "a dependency edge",
-	} {
-		c.On(entry, pending(what))
-	}
-	c.Require(machine.PlanOnly, func(*store.Reader, store.Subject) (bool, string, error) {
-		return false, "revisions are not available in this build", nil
-	})
 }
 
 // Sweep removes the files of workstreams, workgroups and turns the store no

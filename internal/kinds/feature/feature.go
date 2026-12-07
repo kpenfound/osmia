@@ -318,6 +318,82 @@ func (k *Kind) Step(tx *store.Tx, ws store.Subject) (bool, error) {
 	return complete && len(units) > 0, nil
 }
 
+// PlanPath is the plan document.
+func (k *Kind) PlanPath() string { return PlanPath }
+
+func (k *Kind) plan(r *store.Reader, ws store.Subject) (Plan, error) {
+	data, err := flow.Workstream(ws)
+	if err != nil {
+		return Plan{}, err
+	}
+	revision := 0
+	if data.Seal != nil {
+		revision = data.Seal.Pins[PlanPath]
+	}
+	doc, err := r.Document(ws.ID, PlanPath, revision)
+	if err != nil {
+		return Plan{}, err
+	}
+	return ParsePlan(doc.Content)
+}
+
+// After reads the projects the plan says must merge first.
+func (k *Kind) After(r *store.Reader, ws store.Subject) ([]string, error) {
+	plan, err := k.plan(r, ws)
+	return plan.After, err
+}
+
+// Revised brings the units in line with the plan a revision pinned: it adds
+// the plan's new units, updates units that have not started, removes
+// unstarted units the plan dropped and returns removed units the plan names
+// again. A unit that has started keeps its task and its work.
+func (k *Kind) Revised(tx *store.Tx, ws store.Subject) error {
+	r := tx.Reader()
+	plan, err := k.plan(r, ws)
+	if err != nil {
+		return err
+	}
+	units, err := k.units(r, ws.ID)
+	if err != nil {
+		return err
+	}
+	service := core.ServiceActor("feature")
+	existing := map[string]store.Subject{}
+	for _, u := range units {
+		existing[u.Name] = u
+	}
+	planned := map[string]bool{}
+	for _, p := range plan.Units {
+		planned[p.ID] = true
+		u, ok := existing[p.ID]
+		switch {
+		case !ok:
+			if _, err := k.f.Core.Create(tx, store.Subject{ID: core.NewID("u"), Kind: string(Unit), Project: ws.Project, Workgroup: ws.Workgroup, Workstream: ws.ID, Name: p.ID, State: string(Planned)}, UnitData{PlanUnit: p}, service, ""); err != nil {
+				return err
+			}
+		case u.State == string(Removed):
+			if u, err = tx.SetData(u, UnitData{PlanUnit: p}); err != nil {
+				return err
+			}
+			if _, err := k.f.Core.Transition(tx, u.ID, Planned, service, ""); err != nil {
+				return err
+			}
+		case u.State == string(Planned) || u.State == string(Ready):
+			if _, err := tx.SetData(u, UnitData{PlanUnit: p}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, u := range units {
+		if !planned[u.Name] && (u.State == string(Planned) || u.State == string(Ready)) {
+			if _, err := k.f.Core.Transition(tx, u.ID, Removed, service, "an applied revision dropped the unit"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Settled reports whether no unit is in flight.
 func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) {
 	units, err := k.units(r, ws.ID)
@@ -654,6 +730,13 @@ func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
 	data.Checks, data.CheckedCandidate = &out.Result, out.Candidate
 	if out.Result.State == "passed" {
 		if _, err := tx.SetData(s, data); err != nil {
+			return err
+		}
+		ws, err := tx.Reader().Subject(s.Workstream)
+		if err != nil {
+			return err
+		}
+		if err := k.f.FlakeNotice(tx, ws, out.Result.Flaky, out.Result.Output); err != nil {
 			return err
 		}
 		_, err = k.f.Core.Transition(tx, s.ID, Reviewing, core.ServiceActor("feature"), "")

@@ -46,6 +46,8 @@ var Routes = []Route{
 	{http.MethodPost, "/design/{id}/message", "Send a design session's designer a message", (*Server).designMessage},
 	{http.MethodGet, "/design/{id}/conversation", "Read the owner's conversation with a design session's designer", (*Server).designConversation},
 	{http.MethodPost, "/design/{id}/start", "Start the work a design session's brief describes", (*Server).startDesign},
+	{http.MethodPost, "/workstreams/{id}/rebase", "Rebase a workstream's feature branch onto upstream", (*Server).rebase},
+	{http.MethodPost, "/workstreams/{id}/revise", "Open a revision of a workstream's plan or spec, or of its project's charter", (*Server).revise},
 	{http.MethodGet, "/history/{scope}", "Read one page of a workstream's or workgroup's history", (*Server).history},
 	{http.MethodGet, "/documents/{scope}", "List a scope's documents", (*Server).documents},
 	{http.MethodGet, "/documents/{scope}/{path...}", "Read a document revision", (*Server).document},
@@ -342,6 +344,33 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, name, role strin
 		out = append(out, Message{Turn: turn.ID, From: role, Text: string(body), At: turn.Ended})
 	}
 	reply(w, http.StatusOK, map[string]any{"messages": out})
+	return nil
+}
+
+func (s *Server) rebase(w http.ResponseWriter, r *http.Request) error {
+	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartRebase(tx, r.PathValue("id"), core.OwnerActor, "") }); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, map[string]string{"workstream": r.PathValue("id")})
+	return nil
+}
+
+func (s *Server) revise(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason  string `json:"reason"`
+		Charter bool   `json:"charter,omitempty"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var revision store.Subject
+	if err := s.write(r, func(tx *store.Tx) (err error) {
+		revision, err = s.Flow.Revise(tx, r.PathValue("id"), in.Reason, in.Charter, core.OwnerActor)
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, revision)
 	return nil
 }
 

@@ -16,6 +16,9 @@ import (
 func ManagerThread(workgroup string) string { return workgroup + "/manager" }
 
 func (f *Factory) waiting(tx *store.Tx, d store.Decision) error {
+	if d.Answerer == string(machine.AnswerOwner) {
+		f.notify(tx, d)
+	}
 	if d.Answerer != string(machine.AnswerManager) || d.Workgroup == "" {
 		return nil
 	}
@@ -222,6 +225,43 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 					}
 					return "The owner has the question. Their answer arrives on a later turn.", nil
 				})
+			},
+		},
+		{
+			Name:        "revise",
+			Description: "Propose a revision to a workstream's plan or spec, or to its project's charter, with the reason. The architect drafts the change. You decide a revision that changes only the plan; one that changes the spec or the charter is the owner's to decide.",
+			Schema:      schema(`"workstream":{"type":"string"},"reason":{"type":"string"},"charter":{"type":"boolean"}`, "workstream", "reason"),
+			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+				var in struct {
+					Workstream, Reason string
+					Charter            bool
+				}
+				if err := json.Unmarshal(input, &in); err != nil {
+					return "", &core.Refused{Reason: "revise needs workstream and reason"}
+				}
+				return update(ctx, func(tx *store.Tx) (string, error) {
+					s, err := f.inGroup(tx.Reader(), group, in.Workstream)
+					if err != nil {
+						return "", err
+					}
+					revision, err := f.Revise(tx, s.ID, in.Reason, in.Charter, core.ManagerActor)
+					if err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("Revision %s is being drafted. Its decision arrives when the draft is ready.", revision.ID), nil
+				})
+			},
+		},
+		{
+			Name:        "read_code",
+			Description: "Read a file or list a directory of a workstream's code: its feature branch, or a unit's candidate when you name the unit. Before the workstream is ratified it reads the upstream base.",
+			Schema:      schema(`"workstream":{"type":"string"},"unit":{"type":"string"},"path":{"type":"string"}`, "workstream", "path"),
+			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+				var in struct{ Workstream, Unit, Path string }
+				if err := json.Unmarshal(input, &in); err != nil {
+					return "", &core.Refused{Reason: "read_code needs workstream and path"}
+				}
+				return f.readCode(ctx, group, in.Workstream, in.Unit, in.Path)
 			},
 		},
 		{

@@ -142,9 +142,13 @@ type Jev struct {
 }
 
 // Hearsay configures the optional decision memory. An empty URL turns it off.
+// WorkSource is the hooks source the factory's own decisions are posted to
+// and OwnerSource the one the owner's decisions are posted to.
 type Hearsay struct {
-	URL      string `toml:"url" json:"url,omitempty"`
-	TokenEnv string `toml:"token_env" json:"token_env,omitempty"`
+	URL         string `toml:"url" json:"url,omitempty"`
+	TokenEnv    string `toml:"token_env" json:"token_env,omitempty"`
+	WorkSource  string `toml:"work_source" json:"work_source,omitempty"`
+	OwnerSource string `toml:"owner_source" json:"owner_source,omitempty"`
 }
 
 // Notify configures the webhook each new owner decision is posted to.
@@ -241,6 +245,9 @@ func (c *Config) validate(path string) error {
 	}
 	if c.Dagger.Engine != "" && c.Dagger.Version == "" {
 		return fail("dagger.version", "is required with dagger.engine: a mason's sandbox installs this Dagger CLI release")
+	}
+	if c.Hearsay.URL != "" && (c.Hearsay.WorkSource == "" || c.Hearsay.OwnerSource == "" || c.Hearsay.TokenEnv == "") {
+		return fail("hearsay", "needs token_env, work_source and owner_source with url")
 	}
 	for name, p := range c.Profiles {
 		field := "profiles." + name

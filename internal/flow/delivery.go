@@ -18,6 +18,9 @@ import (
 type publishResult struct {
 	PullRequest PullRequest `json:"pull_request"`
 	Head        string      `json:"head"`
+	// Conflicts are the files in which the feature branch conflicts with
+	// upstream. A publish that finds any pushes nothing.
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 type watchInput struct {
@@ -100,7 +103,7 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 		return nil, err
 	}
 	if len(conflicts) != 0 {
-		return nil, fmt.Errorf("the feature branch conflicts with upstream in %s", strings.Join(conflicts, ", "))
+		return publishResult{Conflicts: conflicts}, nil
 	}
 	if rebased != head {
 		w, found, err := git.Workspace(ctx, ws.ID)
@@ -240,9 +243,12 @@ func (f *Factory) registerDelivery() {
 		if err := json.Unmarshal(op.Result, &result); err != nil {
 			return err
 		}
+		if len(result.Conflicts) != 0 {
+			return f.StartRebase(tx, op.Subject, core.ServiceActor("delivery"), "")
+		}
 		ws, _, err := f.saveWorkstream(tx, op.Subject, func(d *WorkstreamData) {
 			pr := result.PullRequest
-			d.PullRequest, d.Head = &pr, result.Head
+			d.PullRequest, d.Head, d.Rebased = &pr, result.Head, tx.Now()
 		})
 		if err != nil {
 			return err
@@ -406,7 +412,7 @@ func (f *Factory) registerDelivery() {
 		return err
 	})
 
-	c.Require(machine.ReviewCurrent, func(r *store.Reader, s store.Subject) (bool, string, error) {
+	f.Require(machine.ReviewCurrent, func(r *store.Reader, s store.Subject) (bool, string, error) {
 		data, err := Workstream(s)
 		if err != nil {
 			return false, "", err
@@ -530,6 +536,15 @@ func (f *Factory) registerDelivery() {
 
 	c.On(machine.EnterDelete, func(tx *store.Tx, in core.Entered) error {
 		s := in.Subject
+		if s.Kind == string(machine.Workstream) {
+			data, err := Workstream(s)
+			if err != nil {
+				return err
+			}
+			if err := f.releaseEdges(tx, s, firstNonEmpty(data.Outcome, "abandoned")); err != nil {
+				return err
+			}
+		}
 		if err := tx.Forget(s.ID); err != nil {
 			return err
 		}

@@ -22,6 +22,9 @@ const (
 // Plan is the plan document: the units that realise the spec.
 type Plan struct {
 	Units []PlanUnit `json:"units"`
+	// After names the projects whose workstream of the same workgroup must
+	// merge before this one is delivered.
+	After []string `json:"after,omitempty"`
 }
 
 // PlanUnit is one unit of a plan.
