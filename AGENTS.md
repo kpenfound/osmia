@@ -4,7 +4,7 @@ This file holds the rules for changing this repository. Each rule says why it ex
 
 ## Design
 
-[docs/design.md](docs/design.md) is the source of truth, and [docs/transitions.md](docs/transitions.md) lists every state, move and decision. Issues describe outcomes and never override it, because product scope is decided in one place. Follow its feature dependencies. When a change conflicts with the design, raise the conflict instead of silently changing product scope.
+[docs/design.md](docs/design.md) is the source of truth, and [docs/transitions.md](docs/transitions.md) lists every state, move and decision. Issues describe outcomes and never override the design, because product scope is decided in one place. When a change conflicts with the design, raise the conflict instead of silently changing product scope. When a change adds or removes a state, move or decision, update `docs/transitions.md` with it.
 
 ## Architecture guardrails
 
@@ -13,11 +13,11 @@ This file holds the rules for changing this repository. Each rule says why it ex
 - The scheduler's readiness check is the one place that decides whether work may run now. Do not re-derive it elsewhere.
 - Scheduling, readiness, inbox and status reads use current state rows only. History is written for people and telemetry and is never read on those paths, so the service's speed does not depend on a workstream's age.
 - Go owns state transitions, scheduling and capacity. Models run inside turns and never on the scheduling path, so the factory behaves the same whatever a model says.
-- The service owns version control and delivery credentials. Runtime agents receive scoped files and tools and never commit, rebase or push. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
-- Factory state lives under the Osmia root, outside the target repository.
+- The service owns version control and delivery credentials. Runtime agents receive scoped files and tools and never commit, rebase or push, so no agent can publish or rewrite history. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
+- Factory state lives under the Osmia root, outside the target repository, so the factory never writes into the project it works on.
 - An operation's action may run more than once. It finds what an earlier attempt already did before it acts, so a retry does not repeat a push or a landing.
 - A turn's built-in prompt carries protocol only: what the turn is, its tools and how it ends. Method belongs in skills. [docs/prompting.md](docs/prompting.md) covers the text Osmia gives its agents.
-- `github.com/kpenfound/agentcore` is a pinned dependency, with no sibling checkout and no copy of its internals.
+- `github.com/kpenfound/agentcore` is a pinned dependency, with no sibling checkout and no copy of its internals, so Osmia builds from one known version of it.
 
 ## Web page design
 
@@ -31,7 +31,8 @@ When you change or review `internal/web`, read these guides first. They are repo
 
 - Run focused checks for what you changed. The check service runs the full suite, so you need not get the whole suite passing before you finish. [docs/testing.md](docs/testing.md#run-the-checks) covers how to select and run checks.
 - Never run `go test` on the host, in any role and for any purpose. Tests start processes that leak onto the machine they run on, so they run only inside Dagger. `gofmt`, `go build` and `go vet` are fine on the host because they start no tests.
-- Fakes live only in tests, and tests use only fake agents, GitHub clients, providers and container engines. They never launch real model sessions, the live factory, remote pushes or pull requests, because a test must not spend money or publish anything.
+- Fakes live only in tests, and tests use only fake agents, GitHub clients, providers and check engines. They never launch real model sessions, the live factory, remote pushes or pull requests, because a test must not spend money or publish anything.
+- Test a behaviour of the spine with a journey in `internal/journey`, through the built service. Add a focused test only for logic with many cases that a journey cannot reach economically, because a journey keeps passing when the code behind the API is rewritten.
 - List every API endpoint in `server.Routes`, so the route list stays the one description of the API.
 - Report the checks you ran and their results. If validation is blocked, state the exact blocker, so a reader knows what was and was not verified.
 
