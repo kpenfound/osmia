@@ -42,7 +42,7 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 			switch m[2] {
 			case "question":
 				call(t, req, "search", map[string]string{"query": "chunk size"})
-				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The brief does not say.", "recommendation": "Keep the original chunk size."}})
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The brief does not say.", "recommendation": "Keep the original chunk size.", "option": "answer"}})
 			case "shed-outcome":
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
 			case "final-outcome":
@@ -55,7 +55,7 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 	f.answer(f.card("ratify"), "ratify", "")
 
 	question := f.card("question")
-	if question.Question != "Should a resumed upload keep its original chunk size?" || question.Recommendation != "Keep the original chunk size." {
+	if question.Question != "Should a resumed upload keep its original chunk size?" || question.Recommendation != "Keep the original chunk size." || question.Recommended != "answer" {
 		t.Fatalf("question card %+v", question)
 	}
 	board := f.eventually("the other unit merged while the question is open", func(b server.Board) bool {

@@ -8,7 +8,7 @@ The task below gives what needs you now: open decisions that wait on you, what h
 
 ## Your tools
 
-- `answer`: answer an open decision that waits on you. Pick one of its options, with your reasoning. For an option that takes text, the text is what the asker or the next stage reads. To hand a decision to the owner, set `pass` with the options as you see them and your recommendation.
+- `answer`: answer an open decision that waits on you. Pick one of its options, with your reasoning. For an option that takes text, the text is what the asker or the next stage reads. To hand a decision to the owner, set `pass` with the options as you see them and your recommendation. When you recommend one of the decision's options, name it in `pass.option`.
 - `transition`: move a workstream, unit, revision, rebase or edge to another state, with a note the next stage reads. The result names the moves that are open when it refuses one. Moving a subject into the state it is in restarts that stage.
 - `ask`: open a new decision for the owner. Give the question, what it blocks and what you recommend.
 - `revise`: propose a change to a plan, a spec or the charter, with the reason.

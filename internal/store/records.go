@@ -111,10 +111,16 @@ func (t *Tx) Append(e Event) error {
 // History reads up to limit history rows of a workstream or workgroup after
 // the row numbered after, oldest first.
 func (r *Reader) History(scope string, after int64, limit int) ([]Event, error) {
+	return r.HistoryOf(scope, "", after, limit)
+}
+
+// HistoryOf reads like History and keeps only rows of one kind. An empty
+// kind keeps every row.
+func (r *Reader) HistoryOf(scope, kind string, after int64, limit int) ([]Event, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	rows, err := r.q.QueryContext(r.ctx, `SELECT seq, at, project, workgroup, workstream, subject, kind, actor, summary, body, blob FROM history WHERE (workstream = ? OR workgroup = ?) AND seq > ? ORDER BY seq LIMIT ?`, scope, scope, after, limit)
+	rows, err := r.q.QueryContext(r.ctx, `SELECT seq, at, project, workgroup, workstream, subject, kind, actor, summary, body, blob FROM history WHERE (workstream = ? OR workgroup = ?) AND (? = '' OR kind = ?) AND seq > ? ORDER BY seq LIMIT ?`, scope, scope, kind, kind, after, limit)
 	if err != nil {
 		return nil, err
 	}

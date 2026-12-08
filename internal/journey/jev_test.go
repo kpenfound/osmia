@@ -37,6 +37,9 @@ func TestAPickBelowTheThresholdReachesTheOwnerWithJevsView(t *testing.T) {
 	if len(ratify.Passed) != 1 || ratify.Passed[0].By != "jev" || !strings.Contains(ratify.Passed[0].Why, `Jev recommends "Ratify" with confidence 0.62, below the 0.90`) {
 		t.Fatalf("ratify card after an unsure Jev: %+v", ratify.Passed)
 	}
+	if ratify.Recommended != "ratify" {
+		t.Fatalf("the card marks %q as recommended, want Jev's pick", ratify.Recommended)
+	}
 	if _, built := subject(f.board(), "unit", ""); built {
 		t.Fatal("work started on a pick below the threshold")
 	}

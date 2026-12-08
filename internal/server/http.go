@@ -56,7 +56,7 @@ var Routes = []Route{
 	{http.MethodPost, "/design/{id}/start", "Start the work a design session's brief describes", (*Server).startDesign},
 	{http.MethodPost, "/workstreams/{id}/rebase", "Rebase a workstream's feature branch onto upstream", (*Server).rebase},
 	{http.MethodPost, "/workstreams/{id}/revise", "Open a revision of a workstream's plan or spec, or of its project's charter", (*Server).revise},
-	{http.MethodGet, "/history/{scope}", "Read one page of a workstream's or workgroup's history", (*Server).history},
+	{http.MethodGet, "/history/{scope}", "Read one page of a workstream's or workgroup's history, of one kind when kind is given", (*Server).history},
 	{http.MethodGet, "/documents/{scope}", "List a scope's documents", (*Server).documents},
 	{http.MethodGet, "/documents/{scope}/{path...}", "Read a document revision", (*Server).document},
 	{http.MethodPut, "/documents/{scope}/{path...}", "Write the next revision of a document as the owner", (*Server).putDocument},
@@ -457,7 +457,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) error {
 	}
 	var page []store.Event
 	if err := s.Store.View(r.Context(), func(rd *store.Reader) (err error) {
-		page, err = rd.History(r.PathValue("scope"), after, limit)
+		page, err = rd.HistoryOf(r.PathValue("scope"), r.URL.Query().Get("kind"), after, limit)
 		return
 	}); err != nil {
 		return err
