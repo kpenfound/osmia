@@ -145,8 +145,9 @@ type Dagger struct {
 	DockerHost string `toml:"docker_host" json:"docker_host,omitempty"`
 }
 
-// Jev configures the decision maker. An empty APIKeyEnv, or an unset
-// variable, sends every decision to the manager or the owner.
+// Jev configures the decision maker. APIKeyEnv names the variable that
+// holds its API key; empty names the provider's default variable. With that
+// variable unset, every decision goes to the manager or the owner.
 type Jev struct {
 	URL            string  `toml:"url" json:"url,omitempty"`
 	Model          string  `toml:"model" json:"model,omitempty"`
@@ -164,10 +165,15 @@ type Jev struct {
 // WorkSource is the hooks source the factory's own decisions are posted to
 // and OwnerSource the one the owner's decisions are posted to.
 type Hearsay struct {
-	URL         string `toml:"url" json:"url,omitempty"`
-	TokenEnv    string `toml:"token_env" json:"token_env,omitempty"`
-	WorkSource  string `toml:"work_source" json:"work_source,omitempty"`
-	OwnerSource string `toml:"owner_source" json:"owner_source,omitempty"`
+	URL      string `toml:"url" json:"url,omitempty"`
+	TokenEnv string `toml:"token_env" json:"token_env,omitempty"`
+	// HooksURL is the base URL decisions are posted to, and
+	// PublishTokenEnv the variable holding the publisher's token. Empty,
+	// they are URL and TokenEnv.
+	HooksURL        string `toml:"hooks_url" json:"hooks_url,omitempty"`
+	PublishTokenEnv string `toml:"publish_token_env" json:"publish_token_env,omitempty"`
+	WorkSource      string `toml:"work_source" json:"work_source,omitempty"`
+	OwnerSource     string `toml:"owner_source" json:"owner_source,omitempty"`
 	// Principal is the owner's Hearsay principal, and Agent and
 	// AgentTokenEnv the agent identity roles read memory with. Without
 	// them the service publishes decisions but gives roles no memory tools.
@@ -256,10 +262,26 @@ func (e *Error) Error() string {
 // File is the name of the configuration file inside the root.
 const File = "config.toml"
 
-// Load reads the configuration file of root. A root without one gets the
-// defaults. A key the file sets that this build does not read is an error.
-func Load(root string) (*Config, error) {
+// Locate returns the configuration file a service on root reads: the file in
+// the root when there is one, and otherwise osmia/config.toml under the
+// user's configuration directory.
+func Locate(root string) string {
 	path := filepath.Join(root, File)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(dir, "osmia", File)
+	}
+	return path
+}
+
+// Load reads the configuration a service on root uses.
+func Load(root string) (*Config, error) { return LoadFile(Locate(root)) }
+
+// LoadFile reads a configuration file. A file that does not exist gives the
+// defaults. A key the file sets that this build does not read is an error.
+func LoadFile(path string) (*Config, error) {
 	c := Default()
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

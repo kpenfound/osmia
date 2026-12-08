@@ -37,22 +37,23 @@ type Decider struct {
 }
 
 // NewJudge returns the judge every caller of a service shares, or nil when
-// Jev is off: no provider is given and no API key is set. Provider, when not
+// Jev is off: no provider is given and the API key's variable is unset. An
+// empty api_key_env names the provider's default variable. Provider, when not
 // nil, answers in place of the configured API.
 func NewJudge(cfg config.Jev, provider corejev.Provider) *corejev.Judge {
-	if provider == nil && (cfg.APIKeyEnv == "" || os.Getenv(cfg.APIKeyEnv) == "") {
+	settings := corejev.DefaultSettings()
+	if cfg.APIKeyEnv != "" {
+		settings.APIKeyEnv = cfg.APIKeyEnv
+	}
+	if provider == nil && os.Getenv(settings.APIKeyEnv) == "" {
 		return nil
 	}
-	settings := corejev.DefaultSettings()
 	settings.Enabled, settings.Timeout = true, timeout
 	if cfg.URL != "" {
 		settings.URL = cfg.URL
 	}
 	if cfg.Model != "" {
 		settings.Model = cfg.Model
-	}
-	if cfg.APIKeyEnv != "" {
-		settings.APIKeyEnv = cfg.APIKeyEnv
 	}
 	judge := &corejev.Judge{Config: func() corejev.Settings { return settings }}
 	if provider != nil {

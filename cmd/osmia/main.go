@@ -50,6 +50,7 @@ const usage = `osmia runs a personal software factory.
   osmia pause | osmia resume                stop or start scheduling work
   osmia sandbox build | osmia sandbox check build or check the sbx template
   osmia doctor                              check what this machine needs to run the service
+  osmia config validate [--config <file>]   check a configuration file without starting anything
 
 Every command takes --root <dir>; the default is ~/.local/share/osmia.
 `
@@ -90,6 +91,7 @@ func run(args []string, out io.Writer) error {
 	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
 	slots := flags.Int("slots", 2, "the sessions this client runs at once")
+	configFile := flags.String("config", "", "the configuration file to validate")
 	issue := flags.String("issue", "", "a GitHub issue URL to hand in as the brief")
 	var positional []string
 	for len(args) > 0 {
@@ -125,6 +127,23 @@ func run(args []string, out io.Writer) error {
 			log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
 		}
 		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sandboxes, Log: log}).Run(ctx)
+	}
+	if command == "config" {
+		if len(positional) != 1 || positional[0] != "validate" {
+			return errors.New("usage: osmia config validate [--config <file>]")
+		}
+		path := *configFile
+		if path == "" {
+			path = config.Locate(*root)
+		}
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if _, err := config.LoadFile(path); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s is valid.\n", path)
+		return nil
 	}
 	if command == "doctor" {
 		return doctor(ctx, *root, out)
@@ -457,8 +476,8 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	}
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
 	if cfg != nil {
-		jev := cfg.Jev.APIKeyEnv != "" && os.Getenv(cfg.Jev.APIKeyEnv) != ""
-		report(jev, "Jev API key", "set jev.api_key_env and the variable it names; without it every decision goes to the manager or to you")
+		jev := decide.NewJudge(cfg.Jev, nil) != nil
+		report(jev, "Jev API key", "set Jev's API key variable; without it every decision goes to the manager or to you")
 		if _, err := exec.LookPath("sbx"); err == nil {
 			report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
 		}

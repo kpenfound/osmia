@@ -85,8 +85,15 @@ func (s *Sender) send(ctx context.Context, p store.Post) error {
 			return &permanent{"Hearsay is not configured"}
 		}
 		source := strings.TrimPrefix(p.Target, HearsayPrefix)
-		header := http.Header{"Authorization": {"Bearer " + os.Getenv(s.Hearsay.TokenEnv)}}
-		return s.post(ctx, strings.TrimRight(s.Hearsay.URL, "/")+"/hooks/"+url.PathEscape(source), header, p.Payload)
+		base, token := s.Hearsay.URL, s.Hearsay.TokenEnv
+		if s.Hearsay.HooksURL != "" {
+			base = s.Hearsay.HooksURL
+		}
+		if s.Hearsay.PublishTokenEnv != "" {
+			token = s.Hearsay.PublishTokenEnv
+		}
+		header := http.Header{"Authorization": {"Bearer " + os.Getenv(token)}}
+		return s.post(ctx, strings.TrimRight(base, "/")+"/hooks/"+url.PathEscape(source), header, p.Payload)
 	}
 	return &permanent{"unknown target " + p.Target}
 }

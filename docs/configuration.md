@@ -1,8 +1,10 @@
 # Configuration
 
-The service reads `config.toml` in its root. The root defaults to
-`~/.local/share/osmia`; every command takes `--root <dir>`. A root without the
-file runs with the defaults below. A key the file sets that the service does
+The service reads `config.toml` in its root when the root holds one, and
+otherwise `~/.config/osmia/config.toml`. The root defaults to
+`~/.local/share/osmia`; every command takes `--root <dir>`. With neither file
+the service runs with the defaults below. `osmia config validate --config
+<file>` checks a file without starting anything. A key the file sets that the service does
 not read is an error, so a typing mistake never passes silently.
 
 Projects are not in the file. Register one with `osmia project add`; it is
@@ -60,7 +62,8 @@ skills = []                # loaded beside the role's skills
 [jev]
 url = ""
 model = ""
-api_key_env = ""           # unset, or naming an unset variable, turns Jev off
+api_key_env = ""           # the variable holding the key; empty is the provider's default.
+                           # Jev is off while that variable is unset
 threshold = 0.9            # confidence a pick needs to decide
 owner_threshold = 0.9      # the same for the owner's own decisions
 check_threshold = 0.5      # probability a check needs to be selected for a change
@@ -69,6 +72,8 @@ check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 run
 [hearsay]
 url = ""
 token_env = ""             # the owner's token; required with url
+hooks_url = ""             # where decisions are posted; empty is url
+publish_token_env = ""     # the publisher's token; empty is token_env
 work_source = ""           # hooks source for the manager's and Jev's decisions
 owner_source = ""          # hooks source for your decisions
 principal = ""             # with agent and agent_token_env, gives planning
