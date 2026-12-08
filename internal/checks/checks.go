@@ -42,7 +42,7 @@ const maxOutput = 4 << 20
 func (d Dagger) env() []string {
 	env := append(os.Environ(), "NO_COLOR=1")
 	if d.Engine.Engine != "" {
-		env = append(env, "DAGGER_ENGINE="+d.Engine.Engine, "_EXPERIMENTAL_DAGGER_RUNNER_HOST="+d.Engine.Engine)
+		env = append(env, "DAGGER_ENGINE="+d.Engine.Engine)
 	}
 	if d.Engine.DockerHost != "" {
 		env = append(env, "DOCKER_HOST="+d.Engine.DockerHost)

@@ -77,3 +77,4 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 | Capability | Stand-in |
 | --- | --- |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
+| Pointing a sandbox's Dagger CLI at its engine with `DAGGER_ENGINE` | agentcore sets the deprecated `_EXPERIMENTAL_DAGGER_RUNNER_HOST`, which the CLI still reads. The address is a port agentcore opens for the session, so Osmia cannot set the variable itself. |
