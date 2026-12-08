@@ -553,24 +553,21 @@ func (f *Factory) registerIntake() {
 		return f.debateRound(tx, ws, "")
 	})
 
-	c.On(machine.RunRatify, func(tx *store.Tx, in core.Entered) error {
-		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
-			_, err := f.Core.Transition(tx, m.ID, machine.Ratified, in.Actor, in.Note)
-			return err
-		})
-	})
-	c.On(machine.RunRedraft, func(tx *store.Tx, in core.Entered) error {
-		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
-			_, err := f.Core.Transition(tx, m.ID, machine.Handed, in.Actor, in.Note)
-			return err
-		})
-	})
-	c.On(machine.RunDebate, func(tx *store.Tx, in core.Entered) error {
-		return f.eachMember(tx, in.Subject, func(m store.Subject) error {
-			_, err := f.Core.Transition(tx, m.ID, machine.InShed, in.Actor, in.Note)
-			return err
-		})
-	})
+	planning := func(to machine.State, from ...machine.State) core.Effect {
+		return func(tx *store.Tx, in core.Entered) error {
+			return f.eachMember(tx, in.Subject, func(m store.Subject) error {
+				if !slices.Contains(from, machine.State(m.State)) {
+					return nil
+				}
+				_, err := f.Core.Transition(tx, m.ID, to, in.Actor, in.Note)
+				return err
+			})
+		}
+	}
+	c.On(machine.RunRatify, planning(machine.Ratified, machine.Sketched, machine.InShed))
+	c.On(machine.RunRedraft, planning(machine.Handed, machine.Handed, machine.Sketched, machine.InShed))
+	c.On(machine.RunDebate, planning(machine.InShed, machine.Sketched, machine.InShed))
+	c.Liveness(machine.Workstream, awaitsSibling)
 
 	c.On(machine.EnterSeal, func(tx *store.Tx, in core.Entered) error {
 		_, err := f.Start(tx, in.Subject, "seal", nil)
@@ -774,12 +771,9 @@ func (f *Factory) debated(tx *store.Tx, workstream string) error {
 		return err
 	}
 	for _, m := range members {
-		data, err := Workstream(m)
-		if err != nil {
+		behind, err := beforeOutcome(m)
+		if err != nil || behind {
 			return err
-		}
-		if m.State == string(machine.InShed) && !data.Debated {
-			return nil
 		}
 	}
 	group, err := r.Subject(ws.Workgroup)
@@ -787,6 +781,63 @@ func (f *Factory) debated(tx *store.Tx, workstream string) error {
 		return err
 	}
 	return f.shedOutcome(tx, group)
+}
+
+// beforeOutcome reports whether a member has not reached the point where its
+// workgroup's shed outcome is decided: it is still being drafted, or its
+// debate has not ended.
+func beforeOutcome(m store.Subject) (bool, error) {
+	switch machine.State(m.State) {
+	case machine.Handed, machine.Sketched:
+		return true, nil
+	case machine.InShed:
+		data, err := Workstream(m)
+		return !data.Debated, err
+	}
+	return false, nil
+}
+
+// awaitsSibling reports whether a member waits for another member of its
+// workgroup: a drafted one for a sibling still being drafted, a debated one
+// for a sibling that has not reached the shed outcome, and a sealed one for
+// a sibling that is not sealed. The sibling's own work, decisions or stall
+// account for the sibling; this only says that the member itself is not
+// stalled while it waits.
+func awaitsSibling(r *store.Reader, s store.Subject) (machine.Liveness, error) {
+	members, err := r.Members(s.Workgroup)
+	if err != nil || len(members) < 2 {
+		return machine.Liveness{}, err
+	}
+	data, err := Workstream(s)
+	if err != nil {
+		return machine.Liveness{}, err
+	}
+	for _, m := range members {
+		if m.ID == s.ID {
+			continue
+		}
+		sibling, err := Workstream(m)
+		if err != nil {
+			return machine.Liveness{}, err
+		}
+		behind, err := beforeOutcome(m)
+		if err != nil {
+			return machine.Liveness{}, err
+		}
+		waits := false
+		switch machine.State(s.State) {
+		case machine.Sketched:
+			waits = m.State == string(machine.Handed)
+		case machine.InShed:
+			waits = data.Debated && behind
+		case machine.Ratified:
+			waits = data.Seal != nil && (behind || m.State == string(machine.InShed) || (m.State == string(machine.Ratified) && sibling.Seal == nil))
+		}
+		if waits {
+			return machine.Liveness{Dependency: true}, nil
+		}
+	}
+	return machine.Liveness{}, nil
 }
 
 func (f *Factory) shedOutcome(tx *store.Tx, group store.Subject) error {

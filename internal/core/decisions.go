@@ -37,10 +37,7 @@ func (c *Core) options(spec machine.DecisionSpec, s store.Subject) []store.Optio
 	kind, from := machine.Kind(s.Kind), machine.State(s.State)
 	manager := c.Table.Targets(kind, from, machine.Manager)
 	for _, to := range c.Table.Targets(kind, from, machine.Owner) {
-		o := store.Option{Name: movePrefix + string(to), Label: "Move to " + string(to), Text: true, Move: string(to)}
-		if to == from {
-			o.Label = "Restart " + string(to)
-		}
+		o := store.Option{Name: movePrefix + string(to), Label: c.Table.MoveLabel(kind, from, to), Text: true, Move: string(to)}
 		if !slices.Contains(manager, to) {
 			o.Needs = string(machine.Owner)
 		}
@@ -261,9 +258,11 @@ func (c *Core) Blocked(r *store.Reader, s store.Subject) (string, error) {
 
 // Sweep finds what the stuck policy acts on. It opens a stalled decision for
 // every non-terminal subject that has no work, no open decision, no live
-// dependency and no running wait, and it passes to the owner every decision
-// that has waited on the manager longer than StallAfter. It returns how many
-// of each it did.
+// dependency and no running wait. It voids a stalled decision whose subject
+// has something moving it again, so a recovery question never stands beside
+// the work or the decision that made it moot. It passes to the owner every
+// decision that has waited on the manager longer than StallAfter. It returns
+// how many it opened and how many it passed.
 func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err error) {
 	r := tx.Reader()
 	subjects, err := r.All()
@@ -283,6 +282,7 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		return 0, 0, err
 	}
 	work, waiting, children := map[string]int{}, map[string]int{}, map[string]int{}
+	recovery, void := map[string][]store.Decision{}, map[string]bool{}
 	for _, u := range turns {
 		work[u.Subject]++
 	}
@@ -290,6 +290,10 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		work[o.Subject]++
 	}
 	for _, d := range decisions {
+		if d.Kind == string(machine.Stalled) {
+			recovery[d.Subject] = append(recovery[d.Subject], d)
+			continue
+		}
 		waiting[d.Subject]++
 	}
 	kinds := c.Table.Kinds()
@@ -323,6 +327,19 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 			}
 		}
 		if !live.Stalled(now) {
+			for _, d := range recovery[s.ID] {
+				d.State, d.Closed = store.DecisionVoid, tx.Now()
+				if err := tx.SaveDecision(d); err != nil {
+					return stalled, passed, err
+				}
+				if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("stalled decision void: the %s is moving again", s.Kind), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
+					return stalled, passed, err
+				}
+				void[d.ID] = true
+			}
+			continue
+		}
+		if len(recovery[s.ID]) != 0 {
 			continue
 		}
 		if _, err := c.Open(tx, Ask{Kind: machine.Stalled, Subject: s.ID, Question: fmt.Sprintf("%s %s is %s and nothing is moving it. What should happen?", s.Kind, label(s), s.State)}); err != nil {
@@ -334,7 +351,7 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		return stalled, passed, nil
 	}
 	for _, d := range decisions {
-		if d.Answerer != string(machine.AnswerManager) || now.Sub(d.Held) < c.StallAfter {
+		if void[d.ID] || d.Answerer != string(machine.AnswerManager) || now.Sub(d.Held) < c.StallAfter {
 			continue
 		}
 		if _, err := c.Pass(tx, d.ID, machine.AnswerManager, fmt.Sprintf("the manager did not answer within %s", c.StallAfter), "", ""); err != nil {

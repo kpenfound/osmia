@@ -167,6 +167,17 @@ func Spine() *Table {
 		Row{From: live, To: Gone, Who: Owner, Entry: EnterDelete},
 	)
 	t.Terminal(Workstream, Gone)
+	t.Describe(Workstream, None, Handed, "Draft again: the architect redrafts the spec and plan from the brief")
+	t.Describe(Workstream, None, InShed, "Debate: the committee reviews the current draft")
+	t.Describe(Workstream, InShed, InShed, "Debate again: the committee reviews the current draft from the first round")
+	t.Describe(Workstream, None, Ratified, "Ratify this workstream alone, apart from the rest of its workgroup")
+	t.Describe(Workstream, Ratified, Ratified, "Seal again: fetch upstream and create the branch again")
+	t.Describe(Workstream, None, Building, "Build: return to building the plan's units")
+	t.Describe(Workstream, Building, Building, "Build again: start whatever the plan says is ready")
+	t.Describe(Workstream, None, Assembled, "Assemble: publish the branch and run final review")
+	t.Describe(Workstream, Assembled, Assembled, "Review again: run final review on the current branch")
+	t.Describe(Workstream, None, Delivered, "Mark the pull request ready for review")
+	t.Describe(Workstream, None, Gone, "Abandon: delete this workstream and everything recorded for it")
 
 	t.Add(Revision,
 		Row{From: states(None), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
