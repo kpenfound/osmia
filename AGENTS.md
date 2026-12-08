@@ -9,6 +9,8 @@ This file holds the rules for changing this repository that the code cannot tell
 ## Architecture guardrails
 
 - One table decides which state changes are legal, and one entry point makes them. Add a state or a move as a row, never as a branch elsewhere, because a second path brings back states that nothing can move.
+- One store holds the factory's state. Anything the service needs after a restart is written there, and a copy kept elsewhere for speed is rebuilt from it and is never the truth. Two places that hold the same fact disagree after a crash.
+- Every workstream follows the one spine in the design, from hand-in to pull request. Work that builds differently is a kind, which plugs in at the building stage, and the spine never names a kind. A stage added for one kind of work, or a branch on a kind in the spine, makes every other workstream carry it.
 - Anything that blocks work opens a decision. Do not add another way to wait on a person, because the inbox shows open decisions and nothing else.
 - One readiness check decides whether work may run now. Do not re-derive it elsewhere, because two answers to that question disagree.
 - Scheduling, readiness, inbox and status reads use current state only and never read history, so the service's speed does not depend on a workstream's age.
