@@ -164,7 +164,13 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `--fork owner/repo` when you deliver through a fork and `--base` for a base
 branch other than `main`. The API's `POST /v1/projects` also takes
 `delivery` (`"jev"` lets a workstream land on the base branch of a project
-without a fork), `flake_fixes` and `hearsay_scope`.
+without a fork) and `flake_fixes`.
+
+`--id` registers the project under an identifier it already has. Hearsay
+holds a project's memory under its identifier, so a project registered again
+on a fresh root keeps its memory only when it keeps its identifier. Planning
+turns read the entity `work:<work_source>:<project id>`, and the agent named in
+`[hearsay]` must be allowed that entity in Hearsay's configuration.
 
 ## Clients
 

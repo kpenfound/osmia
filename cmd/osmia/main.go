@@ -86,6 +86,7 @@ func run(args []string, out io.Writer) error {
 	kind := flags.String("kind", "", "the workstream kind")
 	skipDebate := flags.Bool("skip-debate", false, "go straight to ratification")
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
+	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
 	key := flags.String("key", "", "the hand-in key; handing in the same key twice makes one workgroup")
 	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
@@ -160,7 +161,7 @@ func run(args []string, out io.Writer) error {
 	}
 	switch command {
 	case "project":
-		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main]"); err != nil || positional[0] != "add" {
+		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]"); err != nil || positional[0] != "add" {
 			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone>"))
 		}
 		clone, err := filepath.Abs(positional[3])
@@ -168,7 +169,7 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)

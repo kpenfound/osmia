@@ -403,7 +403,7 @@ func (f *Factory) registerIntake() {
 		section(b, "The documents to draft", kind.Guidance())
 		currentDocuments(b, kind, docs)
 		section(b, "What this turn is for", firstNonEmpty(turn.Note, "Draft the documents from the brief."))
-		tools := append([]turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}, f.memory(project)...)
+		tools := append([]turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}, f.memory(ws.Project)...)
 		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: tools}, nil
 	}})
 	f.WhenTurnEnds("draft", func(tx *store.Tx, turn store.Turn) error {
@@ -480,7 +480,7 @@ func (f *Factory) registerIntake() {
 			if name == "debate" {
 				section(b, "The architect's reply to the last round", data.Reply)
 				section(b, "What this turn is for", fmt.Sprintf("This is debate round %d. %s", data.Round, turn.Note))
-				prepared.Tools = append(f.debateTools(turn), f.memory(project)...)
+				prepared.Tools = append(f.debateTools(turn), f.memory(ws.Project)...)
 			} else {
 				section(b, "The objections of this round", renderObjections(data.Objections))
 				prepared.Tools = []turns.Tool{f.submitDraft(turn, ws, kind, true)}
@@ -723,11 +723,14 @@ func (f *Factory) registerIntake() {
 	})
 }
 
-func (f *Factory) memory(project ProjectData) []turns.Tool {
-	if f.Memory == nil || project.HearsayScope == "" {
+// memory returns the tools a planning turn reads project memory with. They
+// read the project's entity in the work source, which is where its records
+// are posted.
+func (f *Factory) memory(project string) []turns.Tool {
+	if f.Memory == nil || project == "" {
 		return nil
 	}
-	return f.Memory.Tools(project.HearsayScope)
+	return f.Memory.Tools("work:" + f.Config.Hearsay.WorkSource + ":" + project)
 }
 
 func roundCause(d WorkstreamData) string { return fmt.Sprintf("debate-%d-round-%d", d.Epoch, d.Round) }

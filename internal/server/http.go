@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -202,6 +203,9 @@ func (s *Server) follow(w http.ResponseWriter, r *http.Request) error {
 // ProjectRequest registers a project.
 type ProjectRequest struct {
 	Name string `json:"name"`
+	// ID keeps an identifier the project already has elsewhere, such as in
+	// Hearsay, where its memory is held under it. Empty assigns a new one.
+	ID string `json:"id,omitempty"`
 	flow.ProjectData
 }
 
@@ -213,6 +217,9 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	if strings.TrimSpace(in.Name) == "" || in.Upstream == "" || in.Clone == "" || in.BaseBranch == "" {
 		return &badInput{"a project needs name, upstream, clone and base_branch"}
 	}
+	if in.ID != "" && !projectID.MatchString(in.ID) {
+		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
+	}
 	var project store.Subject
 	err := s.write(r, func(tx *store.Tx) error {
 		existing, err := tx.Reader().ByKind(string(machine.Project))
@@ -220,11 +227,14 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		for _, p := range existing {
-			if p.Name == in.Name {
-				return &core.Refused{Reason: fmt.Sprintf("a project named %s is already registered", in.Name)}
+			if p.Name == in.Name || p.ID == in.ID {
+				return &core.Refused{Reason: fmt.Sprintf("project %s is already registered as %s", p.Name, p.ID)}
 			}
 		}
-		id := core.NewID("p")
+		id := in.ID
+		if id == "" {
+			id = core.NewID("p")
+		}
 		project, err = tx.Create(store.Subject{ID: id, Kind: string(machine.Project), Project: id, Name: in.Name, State: "active"}, in.ProjectData)
 		return err
 	})
@@ -234,6 +244,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	reply(w, http.StatusCreated, project)
 	return nil
 }
+
+var projectID = regexp.MustCompile(`^p_[a-z0-9]{1,64}$`)
 
 // HandInResponse names what a hand-in created.
 type HandInResponse struct {

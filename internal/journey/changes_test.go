@@ -257,18 +257,29 @@ func newOutside(t *testing.T) *outside {
 				return
 			}
 		}
+		read := strings.HasPrefix(r.URL.Path, "/v1/") && r.Header.Get("Hearsay-Agent") != ""
+		if read {
+			post["caller"] = strings.Join([]string{r.Header.Get("Authorization"), r.Header.Get("Hearsay-Principal"), r.Header.Get("Hearsay-Agent"), r.Header.Get("Hearsay-Agent-Token")}, " ")
+		}
 		w.mu.Lock()
 		w.posts[r.URL.Path] = append(w.posts[r.URL.Path], post)
 		w.mu.Unlock()
+		if read {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.Write([]byte(`{"documents":[]}`))
+			return
+		}
 		rw.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(w.server.Close)
 	t.Setenv("JOURNEY_HEARSAY_TOKEN", "token")
+	t.Setenv("JOURNEY_HEARSAY_AGENT_TOKEN", "agent-token")
 	return w
 }
 
 func (w *outside) hearsay() config.Hearsay {
-	return config.Hearsay{URL: w.server.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner"}
+	return config.Hearsay{URL: w.server.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner",
+		Principal: "owner", Agent: "worker", AgentTokenEnv: "JOURNEY_HEARSAY_AGENT_TOKEN"}
 }
 
 func (w *outside) seen(path, field, value string) bool {

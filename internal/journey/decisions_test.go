@@ -41,6 +41,7 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
 			switch m[2] {
 			case "question":
+				call(t, req, "search", map[string]string{"query": "chunk size"})
 				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The brief does not say.", "recommendation": "Keep the original chunk size."}})
 			case "shed-outcome":
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
@@ -77,6 +78,9 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 	last := builders[len(builders)-1]
 	if !strings.Contains(last.Prompt, "The owner answered: Keep the original chunk size.") {
 		t.Fatalf("the builder's turn after the answer was told:\n%s", last.Prompt)
+	}
+	if !memory.seen("/v1/search", "scope", "work:osmia-work:"+blocked.Project) || !memory.seen("/v1/search", "caller", "Bearer token owner worker agent-token") {
+		t.Fatal("the manager's search did not read the project's memory as the configured agent")
 	}
 	f.eventually("the owner's answer posted to Hearsay as the owner's decision", func(server.Board) bool {
 		return memory.seen("/hooks/osmia-owner", "context", "Should a resumed upload keep its original chunk size?") &&

@@ -341,9 +341,7 @@ func (f *Factory) registerManager() {
 		}
 		tools := f.managerTools(group, turn)
 		_ = f.Store.View(ctx, func(r *store.Reader) error {
-			if _, project, err := f.Project(r, group.Project); err == nil {
-				tools = append(tools, f.memory(project)...)
-			}
+			tools = append(tools, f.memory(group.Project)...)
 			return nil
 		})
 		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: tools}, nil

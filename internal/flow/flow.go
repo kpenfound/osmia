@@ -23,8 +23,6 @@ import (
 
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
-	// HearsayScope is the Hearsay scope the project's memory is read from.
-	HearsayScope string `json:"hearsay_scope,omitempty"`
 	// Upstream and Fork are owner/repository names. Fork is empty for a
 	// project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
