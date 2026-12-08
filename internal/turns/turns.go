@@ -80,9 +80,9 @@ type Request struct {
 	Tools   []Tool
 	Profile config.Profile
 	Role    config.Role
-	// Resume is the saved session to continue. History is the thread's
-	// earlier turns as text, for a session that starts fresh.
-	Resume  string
+	// History is the thread's earlier turns as text. Every session starts
+	// fresh in a sandbox of its own, so the service's record is the only
+	// memory a later turn of a thread has.
 	History string
 }
 
@@ -163,17 +163,16 @@ func Record(tx *store.Tx, id, outcome string, report any) error {
 
 const historyLimit = 48 << 10
 
-func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend, client, text string, err error) {
+func (r *Runner) history(ctx context.Context, turn store.Turn) (text string, err error) {
 	var earlier []store.Turn
 	if err := r.Store.View(ctx, func(rd *store.Reader) (err error) { earlier, err = rd.Thread(turn.Thread); return }); err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
 	var parts []string
 	for _, e := range earlier {
 		if e.ID == turn.ID || e.State != store.TurnDone {
 			continue
 		}
-		resume, backend, client = e.Session, e.Backend, e.Client
 		var said []string
 		for _, ref := range []string{e.Request, e.Response} {
 			if ref == "" {
@@ -181,7 +180,7 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend,
 			}
 			body, err := r.Store.Blob(ref)
 			if err != nil {
-				return "", "", "", "", err
+				return "", err
 			}
 			said = append(said, string(body))
 		}
@@ -191,7 +190,7 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (resume, backend,
 	if len(text) > historyLimit {
 		text = "[earlier turns left out]\n\n" + text[len(text)-historyLimit:]
 	}
-	return resume, backend, client, text, nil
+	return text, nil
 }
 
 func (r *Runner) skills(t Type) []string {
@@ -320,19 +319,12 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	if err != nil {
 		return Result{}, "", err
 	}
-	resume, backend, client, history, err := r.history(ctx, turn)
+	history, err := r.history(ctx, turn)
 	if err != nil {
 		return Result{}, "", err
 	}
 	role := r.Config.Roles[t.Role]
 	profile := r.Config.Profiles[role.Profile]
-	replay := history
-	if resume != "" && backend == profile.Agent {
-		history = ""
-		turn.Client = client
-	} else {
-		resume = ""
-	}
 	if err := r.Store.Update(ctx, func(tx *store.Tx) error {
 		current, err := tx.Reader().Turn(turn.ID)
 		if err != nil {
@@ -369,7 +361,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		return out, err
 	}
-	session := Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, Resume: resume, History: history}
+	session := Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, History: history}
 	used := role.Profile
 	result, err = run(session)
 	var limited *Limited
@@ -378,9 +370,6 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		next, ok := r.Config.Profiles[name]
 		if !ok {
 			break
-		}
-		if session.Resume != "" && next.Agent != profile.Agent {
-			session.Resume, session.History = "", replay
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prepared.Prompt)
 		used = name

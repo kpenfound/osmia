@@ -42,7 +42,6 @@ type Offer struct {
 	Skills   []string       `json:"skills,omitempty"`
 	Profile  config.Profile `json:"profile"`
 	Settings config.Role    `json:"settings"`
-	Resume   string         `json:"resume,omitempty"`
 	History  string         `json:"history,omitempty"`
 	Tools    []OfferedTool  `json:"tools"`
 }
@@ -209,7 +208,7 @@ func (f *Fleet) Run(ctx context.Context, req turns.Request) (turns.Result, error
 	}
 	p := &placed{req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
 		Turn: req.Turn.ID, Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
-		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, Resume: req.Resume, History: req.History,
+		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
 	for _, tool := range req.Tools {
 		p.offer.Tools = append(p.offer.Tools, OfferedTool{tool.Name, tool.Description, tool.Schema})

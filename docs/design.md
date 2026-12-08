@@ -204,7 +204,7 @@ Worker roles have `ask`, which opens a decision for the manager, `done`, and the
 
 ### 6.4 Threads
 
-A role on a workstream is one durable conversation. A turn resumes the role's saved session when the backend allows it and replays the thread's own log into a new session otherwise.
+A role on a workstream is one durable conversation. Every session starts fresh in a sandbox of its own, so nothing a backend saves outlives its turn. A later turn of the thread is given the thread's own log, which the service keeps: what each earlier turn was asked and what it replied.
 
 ## 7. Execution
 
