@@ -642,7 +642,7 @@ function workgroupView(r) {
   };
   const body = r.tab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
   return {
-    node: el("div", { class: "view" }, head.node, blocks.node, tabs, r.tab === "activity" && decisions.node, body.node),
+    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node, blocks.node, tabs), r.tab === "activity" && decisions.node, body.node),
     update: () => {
       if (!byID(group.id)) return render(true);
       head.update();
@@ -687,7 +687,7 @@ function designView(r) {
   });
   const talk = conversation({ path: `/design/${session.id}/conversation`, sendPath: `/design/${session.id}/message`, to: "designer", above: brief });
   return {
-    node: el("div", { class: "view" }, head.node, talk.node),
+    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node), talk.node),
     update: () => {
       if (!byID(session.id)) return render(true);
       head.update();

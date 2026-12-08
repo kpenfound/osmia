@@ -414,6 +414,18 @@ main {
   max-width: 54rem;
 }
 
+.overview {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  gap: 1rem;
+  margin-top: -1.25rem;
+  padding: 1.25rem 0 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
 .view-head {
   display: grid;
   gap: 0.4rem;
@@ -813,6 +825,14 @@ dialog {
 
 dialog::backdrop {
   background: var(--scrim);
+}
+
+@media (max-width: 720px), (max-height: 640px) {
+  .overview {
+    max-height: 45vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 @media (max-width: 720px) {
