@@ -404,10 +404,6 @@ main {
   padding: 1.25rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)) max(3rem, env(safe-area-inset-bottom)) clamp(1rem, 4vw, 2.5rem);
 }
 
-main:focus {
-  outline: none;
-}
-
 .region:empty {
   display: none;
 }

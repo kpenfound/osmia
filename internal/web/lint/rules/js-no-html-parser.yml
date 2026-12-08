@@ -1,0 +1,12 @@
+id: js-no-html-parser
+language: JavaScript
+severity: error
+message: Build the page from elements and text. Text from an agent or the service must never reach an HTML parser.
+rule:
+  any:
+    - pattern: $A.innerHTML
+    - pattern: $A.outerHTML
+    - pattern: $A.insertAdjacentHTML($$$B)
+    - pattern: document.write($$$B)
+    - pattern: new DOMParser($$$B)
+    - pattern: $A.setHTMLUnsafe($$$B)

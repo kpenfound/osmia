@@ -1,0 +1,6 @@
+id: css-no-transition-all
+valid:
+  - "button { transition: background-color var(--motion); }"
+invalid:
+  - "button { transition: all 0.2s; }"
+  - "button { transition-property: all; }"

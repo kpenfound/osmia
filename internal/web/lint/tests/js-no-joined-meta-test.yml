@@ -1,0 +1,7 @@
+id: js-no-joined-meta
+valid:
+  - "el(\"span\", { text: name });"
+  - "const label = `${name}, ${state}`;"
+invalid:
+  - "const label = `${kind} \u00b7 ${state}`;"
+  - "el(\"span\", { text: \"draft | open\" });"

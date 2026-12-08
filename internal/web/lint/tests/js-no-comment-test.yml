@@ -1,0 +1,6 @@
+id: js-no-comment
+valid:
+  - "const api = \"/v1\";"
+invalid:
+  - "// read the board"
+  - "/* later */ const api = 1;"

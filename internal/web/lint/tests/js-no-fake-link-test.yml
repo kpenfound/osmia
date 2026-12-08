@@ -1,0 +1,7 @@
+id: js-no-fake-link
+valid:
+  - "el(\"a\", { href: link({ view: \"home\" }), text: \"Home\" });"
+  - "el(\"a\", { href: \"#view=home\", text: \"Home\" });"
+invalid:
+  - "el(\"a\", { href: \"#\", text: \"Show everything\" });"
+  - "el(\"a\", { href: \"javascript:void(0)\", text: \"Open\" });"

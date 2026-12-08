@@ -1,0 +1,7 @@
+id: css-no-transition-all
+language: Css
+severity: error
+message: Name the properties a transition animates.
+rule:
+  kind: declaration
+  regex: ^transition(-property)?\s*:\s*all\b

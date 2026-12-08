@@ -1,0 +1,6 @@
+id: html-no-inline-script-or-style
+valid:
+  - "<button type=\"button\" id=\"pause-button\" class=\"quiet\">Pause</button>"
+invalid:
+  - "<button type=\"button\" onclick=\"pause()\">Pause</button>"
+  - "<p style=\"color: red\">Lost</p>"

@@ -1,0 +1,6 @@
+id: css-no-comment
+language: Css
+severity: error
+message: Say it in the rule. The page's stylesheet carries no comments.
+rule:
+  kind: comment

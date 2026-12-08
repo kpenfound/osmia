@@ -1,0 +1,7 @@
+id: js-no-typed-ellipsis
+valid:
+  - "button.textContent = \"Transcribing\u2026\";"
+  - "const all = [...a, ...b];"
+invalid:
+  - "button.textContent = \"Loading...\";"
+  - "const label = `Saving ${name}...`;"

@@ -1,0 +1,14 @@
+id: css-colour-is-a-token
+language: Css
+severity: error
+message: Name a token from the palette in :root. A component rule holds no literal colour.
+rule:
+  kind: declaration
+  regex: (\b(oklch|oklab|rgba?|hsla?|hwb|lab|lch|color)\(|#[0-9a-fA-F]{3,8}\b|:\s*(black|white)\b)
+  not:
+    inside:
+      kind: rule_set
+      stopBy: end
+      has:
+        kind: selectors
+        regex: ^:root$

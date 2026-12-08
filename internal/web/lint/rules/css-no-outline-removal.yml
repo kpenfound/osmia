@@ -1,0 +1,7 @@
+id: css-no-outline-removal
+language: Css
+severity: error
+message: Do not remove a focus outline. Restyle it under :focus-visible instead.
+rule:
+  kind: declaration
+  regex: ^outline(-style|-width)?\s*:\s*(none|0)\b

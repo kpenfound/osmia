@@ -1,0 +1,6 @@
+id: css-no-outline-removal
+valid:
+  - ":focus-visible { outline: 2px solid var(--accent); }"
+invalid:
+  - "button:focus { outline: none; }"
+  - "a { outline: 0; }"

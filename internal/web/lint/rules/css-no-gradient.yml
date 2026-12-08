@@ -1,0 +1,7 @@
+id: css-no-gradient
+language: Css
+severity: error
+message: No gradient washes. Depth is a ladder of surface steps.
+rule:
+  kind: declaration
+  regex: gradient\(

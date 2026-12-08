@@ -1,0 +1,8 @@
+id: js-field-needs-name
+valid:
+  - "el(\"textarea\", { name: \"message\", \"aria-label\": \"Message\" });"
+  - "el(\"input\", { type: \"text\", id, name: id });"
+invalid:
+  - "el(\"textarea\", { \"aria-label\": \"Message\" });"
+  - "el(\"select\", { id: \"project\" });"
+  - "el(\"input\", { type: \"checkbox\", id: \"skip\" });"

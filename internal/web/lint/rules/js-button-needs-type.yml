@@ -1,0 +1,26 @@
+id: js-button-needs-type
+language: JavaScript
+severity: error
+message: Give the button a type. A button without one submits the form it is in.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: ^el$
+    - has:
+        field: arguments
+        all:
+          - has:
+              nthChild: 1
+              kind: string
+              regex: ^["'`](button)["'`]$
+          - has:
+              nthChild: 2
+              kind: object
+              not:
+                has:
+                  kind: pair
+                  has:
+                    field: key
+                    regex: ^["']?type["']?$
