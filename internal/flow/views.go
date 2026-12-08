@@ -1,0 +1,189 @@
+package flow
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/workspace"
+)
+
+func (f *Factory) viewDir(turn store.Turn) string {
+	return filepath.Join(f.Root, "views", turn.ID)
+}
+
+// ExportView makes a read-only view of a commit for a turn, with extra files
+// written at its root. It returns the directory and a function that removes
+// it.
+func (f *Factory) ExportView(ctx context.Context, git *workspace.Git, turn store.Turn, commit string, extra map[string]string) (string, func(), error) {
+	dir := f.viewDir(turn)
+	release := func() { os.RemoveAll(dir) }
+	release()
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return "", nil, err
+	}
+	if err := git.Export(ctx, commit, dir); err != nil {
+		release()
+		return "", nil, fmt.Errorf("export %s: %w", commit, err)
+	}
+	if err := writeFiles(dir, extra); err != nil {
+		release()
+		return "", nil, err
+	}
+	return dir, release, nil
+}
+
+// FilesView makes a view that holds only the given files.
+func (f *Factory) FilesView(turn store.Turn, files map[string]string) (string, func(), error) {
+	dir := f.viewDir(turn)
+	release := func() { os.RemoveAll(dir) }
+	release()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", nil, err
+	}
+	if err := writeFiles(dir, files); err != nil {
+		release()
+		return "", nil, err
+	}
+	return dir, release, nil
+}
+
+func writeFiles(dir string, files map[string]string) error {
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WritableView copies a worktree's files, without its version control
+// metadata, into a view a session may change. The returned capture makes the
+// worktree's files those of the view.
+func (f *Factory) WritableView(turn store.Turn, w workspace.Worktree) (dir string, capture func() error, release func(), err error) {
+	dir = f.viewDir(turn)
+	release = func() { os.RemoveAll(dir) }
+	release()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", nil, nil, err
+	}
+	if err := mirror(w.Path, dir); err != nil {
+		release()
+		return "", nil, nil, err
+	}
+	return dir, func() error { return mirror(dir, w.Path) }, release, nil
+}
+
+func metadata(name string) bool { return name == ".git" }
+
+func mirror(from, to string) error {
+	kept := map[string]bool{}
+	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		if metadata(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		kept[rel] = true
+		target := filepath.Join(to, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(target, 0700)
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			os.Remove(target)
+			return os.Symlink(link, target)
+		case info.Mode().IsRegular():
+			return copyFile(path, target, info.Mode().Perm())
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var stale []string
+	err = filepath.WalkDir(to, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(to, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		if metadata(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !kept[rel] {
+			stale = append(stale, path)
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, path := range stale {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyFile(from, to string, mode fs.FileMode) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(to), 0700); err != nil {
+		return err
+	}
+	os.Remove(to)
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

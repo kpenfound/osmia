@@ -5,64 +5,53 @@ contribute to. You give it a feature description and make the decisions that
 need your judgement. It plans, builds and reviews the work, then delivers an
 approved feature branch and pull request in your repository or from your fork.
 
-One service manages workstreams, agent capacity and the durable record. It keeps
-its configuration in `~/.config/osmia` and factory state in
-`~/.local/share/osmia` by default, outside the repositories it works on. Agents receive scoped files and tools; the service
-owns version control and delivery credentials.
+One service manages workstreams and agent capacity. It keeps its configuration
+and state in `~/.local/share/osmia` by default, outside the repositories it
+works on. Agents receive scoped files and tools; the service owns version
+control and delivery credentials.
 
 ## Start here
 
-The [getting started guide](docs/getting-started.md) covers installation,
-configuration, project registration, hand-in, owner decisions and delivery. It
-uses one project, local file context and the web page on a tailnet. A local
-session starts with:
-
 ```sh
-osmia serve
+osmia sandbox build          # build the osmia:latest sandbox template once
+osmia serve                  # run the service
 # In another terminal:
+osmia project add widgets acme/widgets ~/src/widgets
+osmia handin widgets --brief brief.md    # or --issue <url>
 osmia status
 osmia inbox
+osmia answer <decision> <option>
 ```
 
-Osmia is under construction. The [design](docs/design.md) defines the intended
-behavior and feature dependencies; the guides describe implemented behavior.
+`GITHUB_TOKEN` lets the service push the feature branch and open the pull
+request. Without it nothing is pushed. `osmia doctor` checks what the machine
+needs, and setting `listen.web` or `listen.tailnet` serves the page.
 
 ## How it works
 
-1. Register a project, optionally with a charter of guidance for its agents.
-   Osmia maps the clone's directories and CODEOWNERS into an entity map.
-2. Hand in a feature. An architect drafts a numbered specification and a plan
-   of units, each a task with acceptance; reviewers challenge them before you
-   ratify them.
-3. Masons do each unit's task in scoped workspaces. Reviewers check each
-   candidate against its unit's acceptance, and the service lands approved
-   units in dependency order.
-4. A high-level final review reads the assembled branch against the spec's
-   intent and reports blocking and advisory findings. The service pushes the
-   branch and opens the pull request as a draft when the work is assembled,
-   Dagger Cloud's checks run on it, and you mark it ready for review.
+1. Hand in a brief. An architect drafts a numbered spec and a plan of units;
+   a committee argues against them and the manager recommends what to do.
+2. You ratify. The service records the seal and creates the feature branch.
+3. A builder builds each unit in a sandbox. The service runs the project's
+   checks on the exact candidate, a reviewer reads it, and the service lands
+   it as one commit.
+4. The service rebases, signs and pushes the branch and opens a draft pull
+   request. A final review reads the whole branch, and you mark the pull
+   request ready.
+5. When the pull request merges or closes, the workstream is deleted.
 
-The manager answers what it can, resolves contested units it is
-confident about and moves units the state machine leaves stuck; the
-intent questions, spec amendments and explicitly escalated blockers come to one owner inbox. The factory revises engineering assignments and tracks necessary discovered work within your approved intent. The trace
-keeps the documents, decisions and turns through restarts. See the
-[architecture guide](docs/architecture.md) for the components and boundaries.
+Anything that blocks work is a decision. A decision waits on Jev, then the
+manager, then you, and answering it is the only way the work resumes.
 
 ## Documentation
 
 | Need | Read |
 | --- | --- |
-| Install and complete a first workstream | [Getting started](docs/getting-started.md) |
-| Commands and settings | [CLI](docs/cli.md), [configuration](docs/configuration.md) |
-| Run the service, web page and notifications | [Running the service](docs/running.md) |
-| Write a project's charter | [Charter](docs/charter.md) |
-| Understand the components | [Architecture](docs/architecture.md) |
-| Configure optional memory | [Hearsay integration](docs/hearsay.md) |
-| Understand Jev-selected checks | [Smart checks](docs/smart-checks.md) |
-| Send traces to a collector and query them | [Telemetry](docs/telemetry.md) |
-| Run and understand the checks | [Testing](docs/testing.md) |
-| Write or change the text agents read | [Writing prompts](docs/prompting.md) |
-| Contribute a change | [Contributing](CONTRIBUTING.md) |
-| Build or install a release | [Release](docs/release.md) |
-
-The [design](docs/design.md) is the source of truth for product scope.
+| What the factory does and why | [Design](docs/design.md) |
+| Every state, move and decision | [Transition table](docs/transitions.md) |
+| Where the code lives | [Architecture](docs/architecture.md) |
+| Settings | [Configuration](docs/configuration.md) |
+| Running the checks | [Testing](docs/testing.md) |
+| Spans the service exports | [Telemetry](docs/telemetry.md) |
+| Writing agent prompts | [Prompting](docs/prompting.md) |
+| Cutting a release | [Release](docs/release.md) |

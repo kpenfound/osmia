@@ -1,0 +1,123 @@
+package journey
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+func TestATurnWhoseProfileHasNoCapacityRunsOnItsFallback(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) {
+		c.Profiles["default"] = config.Profile{Agent: "claude", Model: "primary", Fallback: "backup"}
+		c.Profiles["backup"] = config.Profile{Agent: "claude", Model: "backup"}
+	})
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var refused, onBackup atomic.Int32
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		if req.Profile.Model == "primary" {
+			refused.Add(1)
+			return "", &turns.Limited{Profile: "default", Until: time.Now().Add(time.Hour), Why: "the usage limit was reached"}
+		}
+		onBackup.Add(1)
+		if !strings.Contains(req.Prompt, "fallback profile backup") {
+			t.Errorf("the fallback session was not told why it runs:\n%.300s", req.Prompt)
+		}
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built by "+req.Turn.Thread+"\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote a file."})
+		return "Done.", nil
+	})
+	f.handIn("uploads-fallback")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+	if refused.Load() != 2 || onBackup.Load() != 2 {
+		t.Fatalf("the primary profile was tried %d times and the fallback ran %d sessions for two units", refused.Load(), onBackup.Load())
+	}
+}
+
+func TestATurnWithNoFallbackWaitsForTheLimitWithoutSpendingRetries(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.Retries = 0 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		return "", &turns.Limited{Profile: "default", Until: time.Now().Add(time.Hour), Why: "the usage limit was reached"}
+	})
+	f.handIn("uploads-limited")
+	board := f.eventually("the draft turn waiting for the limit to lift", func(b server.Board) bool {
+		return len(b.Turns) == 1 && b.Turns[0].State == "queued" && !b.Turns[0].NotBefore.IsZero()
+	})
+	if wait := time.Until(board.Turns[0].NotBefore); wait < 50*time.Minute {
+		t.Fatalf("the turn waits %s for a limit that lifts in an hour", wait)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if ran := len(f.agents.turnsOf("draft")); ran != 1 {
+		t.Fatalf("the limited turn started %d times before its limit lifted", ran)
+	}
+	if open := f.board().Decisions; len(open) != 0 {
+		t.Fatalf("a limit opened a %s decision although the turn only has to wait", open[0].Kind)
+	}
+}
+
+func TestASessionThatRunsPastItsTimeoutIsStoppedAndRetried(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) {
+		c.Profiles["default"] = config.Profile{Agent: "claude", Timeout: config.Duration(100 * time.Millisecond)}
+	})
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var drafts atomic.Int32
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		if drafts.Add(1) == 1 {
+			<-hung
+			return "", nil
+		}
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))}})
+		return "Drafted.", nil
+	})
+	workgroup, workstream := f.handIn("uploads-timeout")
+	_ = workgroup
+	f.card("ratify")
+	history := string(f.request(http.MethodGet, "/history/"+workstream, nil, http.StatusOK))
+	if drafts.Load() != 2 || !strings.Contains(history, "ran past its 100ms timeout and was stopped") {
+		t.Fatalf("%d draft sessions; history: %.1500s", drafts.Load(), history)
+	}
+}
+
+func TestADictatedClipComesBackAsText(t *testing.T) {
+	whisper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file, _, err := r.FormFile("file")
+		if err != nil || r.FormValue("model") != "large-v3" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		clip, _ := io.ReadAll(file)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"text": " heard ` + string(clip) + ` "}`))
+	}))
+	defer whisper.Close()
+	f := newFactory(t, func(c *config.Config) { c.Transcribe = config.Transcribe{URL: whisper.URL, Model: "large-v3"} })
+	resp, err := http.Post(f.url+server.Prefix+"/transcribe", "audio/webm", bytes.NewReader([]byte("ship it")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"text":"heard ship it"`) {
+		t.Fatalf("transcribe = %d %s", resp.StatusCode, body)
+	}
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"dictation":true`) {
+		t.Fatalf("health does not say dictation is on: %s", health)
+	}
+}

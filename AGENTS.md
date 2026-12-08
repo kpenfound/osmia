@@ -1,40 +1,42 @@
 # Working on Osmia
 
-This file holds the rules for changing this repository. Each rule says why it exists, so you can tell where it stops applying. [docs/prompting.md](docs/prompting.md) covers the text Osmia gives its own agents.
+This file holds the rules for changing this repository that the code cannot tell you. Each rule says why it exists, so you can tell where it stops applying.
 
 ## Design
 
-[docs/design.md](docs/design.md) is the source of truth. Issues describe outcomes and never override it, because product scope is decided in one place. Follow its feature dependencies. When a change conflicts with the design, raise the conflict instead of silently changing product scope.
+[docs/design.md](docs/design.md) is the source of truth. Issues describe outcomes and never override the design, because product scope is decided in one place. When a change conflicts with the design, raise the conflict instead of silently changing product scope.
 
 ## Architecture guardrails
 
-- Go owns state transitions, scheduling, capacity and owner gates. Models run inside turns and never on the scheduling path, so the factory behaves the same whatever a model says.
-- The service owns version control and delivery credentials. Runtime agents receive scoped files and tools and never commit, rebase or push, so no agent can publish or rewrite history. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
-- Target-project factory state lives under the Osmia root, outside the target repository, so the factory never writes into the project it works on.
-- The trace, durable threads and explicit owner decisions survive restarts and retries. Reconcile side effects before retrying them, so a retry does not repeat what already happened.
-- `github.com/kpenfound/agentcore` is a pinned dependency, with no sibling checkout and no copy of its internals, so Osmia builds from one known version of it.
+- One table decides which state changes are legal, and one entry point makes them. Add a state or a move as a row, never as a branch elsewhere, because a second path brings back states that nothing can move.
+- One store holds the factory's state. Anything the service needs after a restart is written there, and a copy kept elsewhere for speed is rebuilt from it and is never the truth. Two places that hold the same fact disagree after a crash.
+- Every workstream follows the one spine in the design, from hand-in to pull request. Work that builds differently is a kind, which plugs in at the building stage, and the spine never names a kind. A stage added for one kind of work, or a branch on a kind in the spine, makes every other workstream carry it.
+- Anything that blocks work opens a decision. Do not add another way to wait on a person, because the inbox shows open decisions and nothing else.
+- One readiness check decides whether work may run now. Do not re-derive it elsewhere, because two answers to that question disagree.
+- Scheduling, readiness, inbox and status reads use current state only and never read history, so the service's speed does not depend on a workstream's age.
+- Models run inside turns and never on the scheduling path, so the factory behaves the same whatever a model says.
+- The service owns version control and delivery credentials. Runtime agents never commit, rebase or push, so no agent can publish or rewrite history. This is a product requirement. It does not restrict the branch and pull-request workflow used to develop Osmia.
+- The factory never writes into the project it works on.
+- Before you add a state, a decision kind or a periodic sweep, find the existing one closest to it and say in the pull request why it cannot carry the new case. This covers those three things only, and a stated reason is enough. Each of them is cheap to add alone, and several of them for one problem is how the factory becomes impossible to reason about.
+- When a change fixes work that got stuck or a question the owner never saw, make the fix in the mechanism that should have handled it: the transition table, the stuck policy or the readiness check. If the fix has to go somewhere else, say why in the pull request. A guard added beside those mechanisms hides the gap in them, and the next incident adds another.
+- An operation may run more than once. It finds what an earlier attempt already did before it acts, so a retry does not repeat a push or a landing.
+- A turn's built-in prompt carries protocol only. Method belongs in skills, so it can change without a release. [docs/prompting.md](docs/prompting.md) covers the text Osmia gives its agents.
+- Osmia does not modify or copy agentcore. When a feature needs something agentcore lacks, say so in your report and add it to the agentcore gaps in [docs/architecture.md](docs/architecture.md), because that list is how agentcore's owners learn what to add.
 
 ## Web page design
 
-When you change or review `internal/web`, read these guides first. They are repository files, and the first two are vendored.
-
-- Build with [.agents/skills/frontend-design/SKILL.md](.agents/skills/frontend-design/SKILL.md): plan, check the plan for generic defaults, build, then critique. It keeps the page from settling on a generic design.
-- Review with [.agents/skills/web-design-guidelines/SKILL.md](.agents/skills/web-design-guidelines/SKILL.md): the interface checklist and its output format, so every review reads the same.
-- Build and review with [.agents/skills/osmia-design-language/SKILL.md](.agents/skills/osmia-design-language/SKILL.md): the page's tokens, type, components, nest tube, Conversation and Activity split, banned defaults and the quieter, distill and polish passes. It also records the chosen fonts and colours, so the page stays one design.
+Before you change or review the web page, read the three skills under [.agents/skills](.agents/skills), so the page stays one design and every review reads the same.
 
 ## Checks
 
-- Run focused checks for what you changed. The check service runs the full suite, so you need not get the whole suite passing before you finish. [docs/testing.md](docs/testing.md#validate-as-a-mason) covers how to select and run checks.
-- Never run `go test` on the host, in any role and for any purpose. Tests start processes that leak onto the machine they run on, so they run only inside Dagger. `gofmt`, `go build` and `go vet` are fine on the host because they start no tests.
-- Fakes live only in tests, and tests use only fake agents, GitHub clients, providers and container engines. They never launch real model sessions, the live factory, remote pushes or pull requests, because a test must not spend money or publish anything. The one exception is `internal/checks/daggercli_test.go`, built with the `daggercli` tag and run by the `dagger-cli-contract` check.
-- List every API endpoint in `service.Routes`. After changing a route or a request or response type, run `dagger generate` and keep `docs/openapi.json` current, because the generate check fails while the committed file is stale.
+- Never run `go test` on the host, in any role and for any purpose. Tests start processes that leak onto the machine they run on, so they run only inside Dagger. `gofmt`, `go build` and `go vet` are fine on the host because they start no tests. [docs/testing.md](docs/testing.md) covers how to select and run checks.
+- Run focused checks for what you changed. The check service runs the full suite, so you need not get the whole suite passing before you finish.
+- Test a behaviour through the built service, as a journey. Add a focused test only for logic with many cases that a journey cannot reach economically, because a journey keeps passing when the code behind the API is rewritten.
+- Tests never launch real model sessions, the live factory, remote pushes or pull requests, because a test must not spend money or publish anything. Fakes live only in tests.
 - Report the checks you ran and their results. If validation is blocked, state the exact blocker, so a reader knows what was and was not verified.
 
 ## Comments and documentation
 
-- Write no comments in code, except accurate doc comments on exported identifiers and packages, including under `internal/`. Code states what it does, and a comment that restates it drifts away from it.
+- Write no comments in code, except accurate doc comments on exported identifiers and packages. Code states what it does, and a comment that restates it drifts away from it.
 - Describe current behaviour in doc comments, documentation and tests. Leave out change-history wording and development-phase labels, because a reader needs what is true now, and history belongs to version control.
-
-## Missing agentcore capability
-
-When a feature needs functionality agentcore lacks, report the gap in your report and add it to the list of agentcore gaps in [docs/architecture.md](docs/architecture.md#agentcore-gaps). Osmia does not modify or copy agentcore, so the gap list is how its owners learn what to add.
+- Keep the documents under `docs/` true when you change what they describe, because nothing checks them against the code.

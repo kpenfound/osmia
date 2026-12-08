@@ -31,20 +31,6 @@ func (g *Git) Stray(ctx context.Context, w Worktree, dir string) ([]string, erro
 	return g.stray(ctx, dir, splitNull(out))
 }
 
-// Stray returns the paths in dir that Git's Stray returns, where the files the
-// workspace tracks are those of its working-copy commit. Nothing is
-// snapshotted.
-func (j *Jujutsu) Stray(ctx context.Context, w Worktree, dir string) ([]string, error) {
-	if w.Path == "" {
-		return nil, errors.New("no workspace to compare")
-	}
-	out, _, err := j.runOutput(ctx, w.Path, nil, "--ignore-working-copy", "file", "list", "--revision", "@", "--template", `path ++ "\0"`)
-	if err != nil {
-		return nil, strayError(w.Path, err)
-	}
-	return j.git().stray(ctx, dir, splitNull(out))
-}
-
 func strayError(dir string, err error) error {
 	return fmt.Errorf("determine which files of %s are ignored and untracked: %w", dir, err)
 }
@@ -199,4 +185,14 @@ func readable(root *os.Root, name string) error {
 		return err
 	}
 	return file.Close()
+}
+
+func splitNull(out string) []string {
+	var fields []string
+	for _, field := range strings.Split(out, "\x00") {
+		if field != "" {
+			fields = append(fields, field)
+		}
+	}
+	return fields
 }

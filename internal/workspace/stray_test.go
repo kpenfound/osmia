@@ -16,14 +16,8 @@ func strayFixture(t *testing.T, backend string) (fixture, Provider, Worktree) {
 	t.Helper()
 	var f fixture
 	var provider Provider
-	if backend == "jj" {
-		var j *Jujutsu
-		f, j = newJujutsuFixture(t)
-		provider = j
-	} else {
-		f = newFixture(t)
-		provider = f.provider
-	}
+	f = newFixture(t)
+	provider = f.provider
 	writeFiles(t, f.scratch, map[string]string{
 		".gitignore":           "build/\n*.log\n!important.log\n",
 		"kept.log":             "tracked\n",
@@ -67,7 +61,7 @@ func checkStray(t *testing.T, provider Provider, w Worktree, dir string, want ..
 
 func TestStrayIsWhatASnapshotLeavesOut(t *testing.T) {
 	t.Parallel()
-	for _, backend := range []string{"git", "jj"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
 			f, provider, w := strayFixture(t, backend)
@@ -112,7 +106,7 @@ func TestStrayIsWhatASnapshotLeavesOut(t *testing.T) {
 
 func TestStrayAppliesTheRulesOfTheDirectoryToTheTrackedFilesOfTheWorkspace(t *testing.T) {
 	t.Parallel()
-	for _, backend := range []string{"git", "jj"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
 			_, provider, w := strayFixture(t, backend)
@@ -143,7 +137,7 @@ func TestStrayAppliesTheRulesOfTheDirectoryToTheTrackedFilesOfTheWorkspace(t *te
 
 func TestStrayKeepsConflictedFilesOfAReplay(t *testing.T) {
 	t.Parallel()
-	for _, backend := range []string{"git", "jj"} {
+	for _, backend := range []string{"git"} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -193,9 +187,34 @@ func TestStrayFailsWhenTheTrackedFilesCannotBeRead(t *testing.T) {
 	if _, err := provider.Stray(ctx, Worktree{}, w.Path); err == nil {
 		t.Fatal("stray paths without a workspace")
 	}
-	_, broken, jw := strayFixture(t, "jj")
-	broken.(*Jujutsu).JJ = filepath.Join(t.TempDir(), "jj")
-	if stray, err := broken.Stray(ctx, jw, jw.Path); err == nil || !strings.Contains(err.Error(), "ignored and untracked") || stray != nil {
-		t.Fatalf("stray paths without jj: %q %v", stray, err)
+}
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if content == "" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

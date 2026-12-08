@@ -1,8 +1,0 @@
-package intake
-
-const (
-	MasonRole = "mason"
-	// UnitsDirectory is the directory under the root holding the unit
-	// workspaces, by project, workstream and unit.
-	UnitsDirectory = "units"
-)

@@ -1,0 +1,410 @@
+// Package flow is the spine: what the service does as a workstream moves
+// from hand-in to deletion. It registers the entry effects of the spine's
+// moves with internal/core and reacts to the results of turns and
+// operations. It calls a workstream's kind through the Kind interface and
+// never names one.
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
+)
+
+// ProjectData is what a project subject holds: one repository.
+type ProjectData struct {
+	// Upstream and Fork are owner/repository names. Fork is empty for a
+	// project that delivers through its own upstream.
+	Upstream   string `json:"upstream"`
+	Fork       string `json:"fork,omitempty"`
+	Clone      string `json:"clone"`
+	BaseBranch string `json:"base_branch"`
+	// Delivery is "jev" for a project that may land on its base branch.
+	Delivery   string `json:"delivery,omitempty"`
+	FlakeFixes bool   `json:"flake_fixes,omitempty"`
+}
+
+// WorkgroupData is what a workgroup subject holds.
+type WorkgroupData struct {
+	Kind       string `json:"kind"`
+	SkipDebate bool   `json:"skip_debate,omitempty"`
+	// Round is the debate round in progress or last finished.
+	Round int `json:"round,omitempty"`
+}
+
+// Seal pins what a ratification approved.
+type Seal struct {
+	Base  string         `json:"base"`
+	Pins  map[string]int `json:"pins"`
+	Draft string         `json:"draft,omitempty"`
+}
+
+// PullRequest is what the service knows of a workstream's pull request.
+type PullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	// Pushed is the signed commit on the remote branch, and Reviewed the
+	// unsigned commit it was made from.
+	Pushed   string `json:"pushed"`
+	Reviewed string `json:"reviewed"`
+	Base     string `json:"base"`
+	Ready    bool   `json:"ready,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Body     string `json:"body,omitempty"`
+}
+
+// CheckResult is the result of one run of a project's checks.
+type CheckResult struct {
+	// State is passed, failed, pending or none.
+	State  string   `json:"state"`
+	Failed []string `json:"failed,omitempty"`
+	Flaky  []string `json:"flaky,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	// Output is a blob reference of the run's full output.
+	Output string `json:"output,omitempty"`
+	// Selection says which checks ran and why, when fewer than all did.
+	Selection string `json:"selection,omitempty"`
+}
+
+// Objection is one objection a committee member raised in debate.
+type Objection struct {
+	By     string `json:"by,omitempty"`
+	What   string `json:"what"`
+	Cites  string `json:"cites,omitempty"`
+	Change string `json:"change,omitempty"`
+}
+
+// Finding is one finding of a review.
+type Finding struct {
+	Blocking bool   `json:"blocking,omitempty"`
+	What     string `json:"what"`
+	Where    string `json:"where,omitempty"`
+	Action   string `json:"action"`
+	Criteria []int  `json:"criteria,omitempty"`
+}
+
+// FinalReview is one recorded final review.
+type FinalReview struct {
+	Number   int          `json:"number"`
+	Commit   string       `json:"commit"`
+	Summary  string       `json:"summary"`
+	Findings []Finding    `json:"findings,omitempty"`
+	Checks   *CheckResult `json:"checks,omitempty"`
+	// Unchecked is true when the owner chose to continue without check
+	// results.
+	Unchecked bool `json:"unchecked,omitempty"`
+}
+
+// WorkstreamData is what a workstream subject holds beyond its state.
+type WorkstreamData struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	// Epoch numbers the debate, Round is its round in progress or last
+	// finished, Debated is true once it ended, and Objections are those
+	// that stood then.
+	Epoch      int         `json:"epoch,omitempty"`
+	Round      int         `json:"round,omitempty"`
+	Debated    bool        `json:"debated,omitempty"`
+	Objections []Objection `json:"objections,omitempty"`
+	Reply      string      `json:"reply,omitempty"`
+	Seal       *Seal       `json:"seal,omitempty"`
+	// Head is the feature branch's commit as the service last moved it.
+	Head        string       `json:"head,omitempty"`
+	PullRequest *PullRequest `json:"pull_request,omitempty"`
+	Review      *FinalReview `json:"review,omitempty"`
+	Reviews     int          `json:"reviews,omitempty"`
+	// Outcome is how the workstream ended, once it has: merged, closed,
+	// abandoned or the word its kind gave.
+	Outcome string  `json:"outcome,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	// BudgetUSD is the cost limit the owner raised this workstream to.
+	BudgetUSD float64 `json:"budget_usd,omitempty"`
+	// Base is the workstream this one was handed in on top of.
+	Base string `json:"base,omitempty"`
+	// Rebased is when the feature branch was last rebased onto upstream.
+	Rebased time.Time `json:"rebased,omitzero"`
+}
+
+// Kind is the code that runs a workstream while it is building.
+type Kind interface {
+	Name() string
+	// Documents lists the documents the architect drafts and the owner
+	// ratifies for this kind.
+	Documents() []string
+	// Validate checks drafted documents, by path.
+	Validate(documents map[string]string) error
+	// Guidance is what the architect is told about this kind's documents.
+	Guidance() string
+	// Step advances the building state of a workstream. The spine calls
+	// it when the workstream enters building and after every result that
+	// could let it continue. It returns true when the build is complete.
+	Step(tx *store.Tx, workstream store.Subject) (complete bool, err error)
+	// Settled reports whether nothing of the build is in flight.
+	Settled(r *store.Reader, workstream store.Subject) (bool, string, error)
+	// Summary lists what landed, for the final review and the pull
+	// request.
+	Summary(r *store.Reader, workstream store.Subject) (string, error)
+	// PlanPath is the path of the document a revision may change without
+	// changing what the owner approved; empty when the kind has none.
+	PlanPath() string
+	// Revised brings the build in line with the workstream's documents
+	// after a revision changed them.
+	Revised(tx *store.Tx, workstream store.Subject) error
+	// After names the projects whose member of the workgroup must merge
+	// before this workstream is delivered, read from its documents.
+	After(r *store.Reader, workstream store.Subject) ([]string, error)
+}
+
+// Checks runs a project's checks on an exported commit. Diff is the change
+// the commit makes, which a runner may use to select the checks the change
+// can affect.
+type Checks interface {
+	Run(ctx context.Context, project ProjectData, dir, diff string) (CheckResult, string, error)
+}
+
+// Statuses reads the check statuses a repository host holds for a commit.
+type Statuses interface {
+	Statuses(ctx context.Context, repository, commit string) (CheckResult, error)
+}
+
+// Signer makes the owner-signed commit of a reviewed history.
+type Signer func(ctx context.Context, git *workspace.Git, operation, base, head string, messages []workspace.DeliveryMessage) (string, error)
+
+// Action carries out one operation. It may run more than once for the same
+// operation and must find what an earlier attempt already did.
+type Action func(ctx context.Context, op store.Operation) (result any, err error)
+
+// Later is returned by an Action whose result is not available yet. The
+// operation stays pending and runs again after the delay. It is not a
+// failure and spends no retry.
+type Later struct {
+	After time.Duration
+	Why   string
+}
+
+func (l *Later) Error() string { return l.Why }
+
+// Factory holds what the spine needs.
+type Factory struct {
+	Root     string
+	Store    *store.Store
+	Core     *core.Core
+	Config   *config.Config
+	Turns    *turns.Runner
+	Pulls    pulls.Client
+	Checks   Checks
+	Statuses Statuses
+	Sign     Signer
+	Rerun    Rerunner
+	// Memory supplies the tools planning roles read project memory with;
+	// nil gives them none.
+	Memory interface {
+		Tools(scope string) []turns.Tool
+	}
+	Now func() time.Time
+
+	kinds     map[string]Kind
+	actions   map[string]Action
+	finished  map[string]func(tx *store.Tx, op store.Operation) error
+	turnEnded map[string]func(tx *store.Tx, turn store.Turn) error
+
+	requirements map[machine.Requirement]core.Check
+}
+
+// New wires the spine onto a core: its effects, requirement checks, turn
+// types and operations.
+func New(f *Factory) *Factory {
+	f.kinds, f.actions = map[string]Kind{}, map[string]Action{}
+	f.requirements = map[machine.Requirement]core.Check{}
+	f.finished, f.turnEnded = map[string]func(*store.Tx, store.Operation) error{}, map[string]func(*store.Tx, store.Turn) error{}
+	if f.Now == nil {
+		f.Now = time.Now
+	}
+	if f.Sign == nil {
+		f.Sign = func(ctx context.Context, git *workspace.Git, operation, base, head string, messages []workspace.DeliveryMessage) (string, error) {
+			return git.SignDelivery(ctx, operation, base, head, messages, false)
+		}
+	}
+	f.Turns.Ended = f.turnEnd
+	f.Core.Moved = f.moved
+	f.Core.Waiting = f.waiting
+	f.Core.Answered = func(tx *store.Tx, d store.Decision) error { f.decided(tx, d); return nil }
+	f.registerIntake()
+	f.registerDelivery()
+	f.registerManager()
+	f.registerDesign()
+	f.registerRevision()
+	f.registerEdges()
+	f.registerRebase()
+	f.registerEffects()
+	f.registerStuck()
+	return f
+}
+
+// AddKind registers a workstream kind.
+func (f *Factory) AddKind(k Kind) { f.kinds[k.Name()] = k }
+
+// Kinds lists the registered kind names.
+func (f *Factory) Kinds() []string {
+	var out []string
+	for name := range f.kinds {
+		out = append(out, name)
+	}
+	return out
+}
+
+// Act registers the action of an operation and what the spine does when it
+// succeeded.
+func (f *Factory) Act(name string, action Action, finished func(tx *store.Tx, op store.Operation) error) {
+	f.actions[name] = action
+	f.finished[name] = finished
+}
+
+// Action returns the action of an operation.
+func (f *Factory) Action(name string) (Action, bool) { a, ok := f.actions[name]; return a, ok }
+
+// OperationEnded runs what the spine does when an operation succeeded.
+func (f *Factory) OperationEnded(tx *store.Tx, op store.Operation) error {
+	if fn := f.finished[op.Action]; fn != nil {
+		return fn(tx, op)
+	}
+	return nil
+}
+
+// WhenTurnEnds registers what happens when a turn of a type ends done.
+func (f *Factory) WhenTurnEnds(turnType string, fn func(tx *store.Tx, turn store.Turn) error) {
+	f.turnEnded[turnType] = fn
+}
+
+func (f *Factory) turnEnd(tx *store.Tx, turn store.Turn) error {
+	if err := f.spend(tx, turn); err != nil {
+		return err
+	}
+	if fn := f.turnEnded[turn.Type]; fn != nil {
+		return fn(tx, turn)
+	}
+	return nil
+}
+
+func decode[T any](s store.Subject) (T, error) {
+	var v T
+	err := s.Decode(&v)
+	return v, err
+}
+
+// Workstream reads a workstream subject's data.
+func Workstream(s store.Subject) (WorkstreamData, error) { return decode[WorkstreamData](s) }
+
+// Project reads the project subject a subject belongs to.
+func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectData, error) {
+	s, err := r.Subject(id)
+	if err != nil {
+		return s, ProjectData{}, err
+	}
+	p, err := decode[ProjectData](s)
+	return s, p, err
+}
+
+// Git returns the workspace provider of a project.
+func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
+	return &workspace.Git{Clone: p.Clone, Directory: filepath.Join(f.Root, "workspaces", projectID)}
+}
+
+// KindOf returns the kind of a workstream.
+func (f *Factory) KindOf(s store.Subject) (Kind, error) {
+	data, err := Workstream(s)
+	if err != nil {
+		return nil, err
+	}
+	k, ok := f.kinds[data.Kind]
+	if !ok {
+		return nil, fmt.Errorf("workstream %s has kind %q, which this build does not run", s.ID, data.Kind)
+	}
+	return k, nil
+}
+
+// Queue queues a turn on a subject.
+func (f *Factory) Queue(tx *store.Tx, s store.Subject, turnType, role, thread, note, cause string) (store.Turn, error) {
+	return tx.QueueTurn(store.Turn{ID: core.NewID("t"), Subject: s.ID, Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Type: turnType, Role: role, Thread: thread, Note: note, Cause: cause})
+}
+
+// Start starts an operation on a subject.
+func (f *Factory) Start(tx *store.Tx, s store.Subject, action string, input any) (store.Operation, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	return tx.StartOperation(store.Operation{ID: core.NewID("o"), Subject: s.ID, Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Action: action, Input: data})
+}
+
+func (f *Factory) moved(tx *store.Tx, s store.Subject) error {
+	r := tx.Reader()
+	active, err := r.ActiveTurnsOn(s.ID)
+	if err != nil {
+		return err
+	}
+	for _, turn := range active {
+		from := turn.State
+		turn.State, turn.Ended, turn.Error = store.TurnCancelled, tx.Now(), "the "+s.Kind+" moved to "+s.State
+		if err := tx.SaveTurn(turn, from); err != nil {
+			return err
+		}
+	}
+	operations, err := r.OperationsOn(s.ID)
+	if err != nil {
+		return err
+	}
+	for _, op := range operations {
+		if !op.Active() {
+			continue
+		}
+		from := op.State
+		op.State, op.Ended, op.Error = store.OperationFailed, tx.Now(), "superseded: the "+s.Kind+" moved to "+s.State
+		if err := tx.SaveOperation(op, from); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) spend(tx *store.Tx, turn store.Turn) error {
+	if turn.CostUSD == 0 || turn.Workstream == "" {
+		return nil
+	}
+	w, err := tx.Reader().Subject(turn.Workstream)
+	if err != nil {
+		return nil
+	}
+	if w.Kind != string(machine.Workstream) {
+		return nil
+	}
+	data, err := Workstream(w)
+	if err != nil {
+		return err
+	}
+	data.CostUSD += turn.CostUSD
+	if _, err := tx.SetData(w, data); err != nil {
+		return err
+	}
+	limit := f.Config.Budget.PerWorkstreamUSD
+	if data.BudgetUSD > 0 {
+		limit = data.BudgetUSD
+	}
+	if limit > 0 && data.CostUSD >= limit {
+		_, err := f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
+			Question: fmt.Sprintf("This workstream has cost %.2f USD, which reaches its budget of %.2f USD.", data.CostUSD, limit)})
+		return err
+	}
+	return nil
+}

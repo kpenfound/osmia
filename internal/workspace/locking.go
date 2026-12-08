@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,12 +83,6 @@ func (l *cloneLock) exited() {
 	}
 }
 
-func (l *cloneLock) markRecovery(needed bool) {
-	l.mu.Lock()
-	l.recovery = needed
-	l.mu.Unlock()
-}
-
 // ErrCloneContended is the error of a step that could not take a clone's lock
 // before its context ended.
 var ErrCloneContended = errors.New("clone lock is held by another owner")
@@ -155,26 +148,6 @@ func CloneQuiescence(path string) Quiescence {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return Quiescence{Running: l.running, NeedsRecovery: l.recovery}
-}
-
-// Quiescence reads the state of the provider's clone: the in-process state of
-// CloneQuiescence, and a checkpoint left on disk by a step nobody is running.
-func (j *Jujutsu) Quiescence() Quiescence {
-	l := cloneLockOf(cloneKey(j.Clone))
-	l.mu.Lock()
-	q := Quiescence{Running: l.running, NeedsRecovery: l.recovery}
-	owned := l.owned
-	l.mu.Unlock()
-	if !owned && !q.NeedsRecovery {
-		if entries, err := os.ReadDir(j.checkpoints()); err == nil {
-			for _, entry := range entries {
-				if !entry.IsDir() && filepath.Ext(entry.Name()) == ".json" {
-					q.NeedsRecovery = true
-				}
-			}
-		}
-	}
-	return q
 }
 
 func cloneKey(path string) string {
@@ -247,17 +220,6 @@ func LocalStep(ctx context.Context, operation string, at time.Time, providers []
 	}
 	var clones []string
 	var checkpoints []Provider
-	for _, p := range providers {
-		if j, ok := p.(*Jujutsu); ok {
-			key := cloneKey(j.Clone)
-			if !slices.Contains(clones, key) {
-				clones = append(clones, key)
-			}
-			if !slices.Contains(checkpoints, p) {
-				checkpoints = append(checkpoints, p)
-			}
-		}
-	}
 	ctx = WithOperation(ctx, operation)
 	slices.Sort(clones)
 	for _, clone := range clones {
@@ -280,9 +242,7 @@ func LocalStep(ctx context.Context, operation string, at time.Time, providers []
 		}
 		for _, p := range opened {
 			var cleanupErr error
-			if j, ok := p.(*Jujutsu); ok && CloneQuiescence(j.Clone).Running > 0 {
-				cleanupErr = errors.New("a command started by the step is still running")
-			} else if ctx.Err() != nil {
+			if ctx.Err() != nil {
 				_, cleanupErr = p.Recover(cleanup)
 			} else {
 				cleanupErr = p.Settle(cleanup, operation)
@@ -326,8 +286,6 @@ func Quiesced(ctx context.Context, providers []Provider, read func(context.Conte
 	for _, p := range providers {
 		var clone string
 		switch v := p.(type) {
-		case *Jujutsu:
-			clone = cloneKey(v.Clone)
 		case *Git:
 			clone = cloneKey(v.Clone)
 		default:
@@ -359,9 +317,8 @@ func Quiesced(ctx context.Context, providers []Provider, read func(context.Conte
 
 func quarantine(p Provider, err error) error {
 	var clone string
-	if j, ok := p.(*Jujutsu); ok {
-		clone = cloneKey(j.Clone)
-		cloneLockOf(clone).markRecovery(true)
+	if g, ok := p.(*Git); ok {
+		clone = cloneKey(g.Clone)
 	}
 	var already *RecoveryError
 	if errors.As(err, &already) {
