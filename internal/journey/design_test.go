@@ -13,7 +13,7 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.Contains(req.Prompt, "Uploads keep failing on trains.") {
+		if !strings.Contains(req.Prompt+req.History, "Uploads keep failing on trains.") {
 			t.Errorf("the designer was not given the owner's message:\n%s", req.Prompt)
 		}
 		call(t, req, "draft_brief", map[string]any{"title": "Uploads survive a dropped connection", "brief": "# Uploads survive a dropped connection\n\nResume from the last acknowledged chunk. Rejected: restarting the upload.", "projects": []string{"widgets"}})
@@ -25,11 +25,21 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted a brief")
 	})
 
+	f.post("/design/"+session+"/message", map[string]string{"text": "Keep the chunk size too."}, http.StatusAccepted)
+	f.eventually("the designer's second turn knows the first exchange", func(server.Board) bool {
+		turns := f.agents.turnsOf("design")
+		return len(turns) == 2 && strings.Contains(turns[1].Prompt, "Keep the chunk size too.") &&
+			strings.Contains(turns[1].History, "Uploads keep failing on trains.") && strings.Contains(turns[1].History, "I drafted a brief")
+	})
+	f.eventually("the designer's second reply", func(server.Board) bool {
+		return strings.Count(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted a brief") == 2
+	})
+
 	stale := string(f.request(http.MethodPost, "/design/"+session+"/start", map[string]int{"revision": 7}, http.StatusConflict))
-	if !strings.Contains(stale, "revision 1, not the revision 7 you saw") {
+	if !strings.Contains(stale, "revision 2, not the revision 7 you saw") {
 		t.Fatalf("starting from a brief the owner did not see: %s", stale)
 	}
-	f.post("/design/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)
+	f.post("/design/"+session+"/start", map[string]int{"revision": 2}, http.StatusAccepted)
 
 	ratify := f.card("ratify")
 	drafts := f.agents.turnsOf("draft")

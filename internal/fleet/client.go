@@ -141,7 +141,7 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 	req := turns.Request{
 		Turn:   store.Turn{ID: offer.Turn, Thread: offer.Thread, Attempt: offer.Attempt, Type: offer.Type, Role: offer.Role},
 		Type:   turns.Type{Name: offer.Type, Role: offer.Role, Writable: offer.Writable, Execute: offer.Execute, Web: offer.Web},
-		System: offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, Resume: offer.Resume, History: offer.History,
+		System: offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, History: offer.History,
 	}
 	for _, tool := range offer.Tools {
 		req.Tools = append(req.Tools, turns.Tool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema, Call: func(ctx context.Context, input json.RawMessage) (string, error) {

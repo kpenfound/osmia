@@ -249,7 +249,7 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		if err := checkPolicy(session.Policy(), granted, backend, view, t.Writable, native); err != nil {
 			return nil, err
 		}
-		return session.Run(ctx, agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir, Grants: &granted, ResumeID: req.Resume})
+		return session.Run(ctx, agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir, Grants: &granted})
 	}
 	result, err := run(req.Type, prompt)
 	if err != nil && req.Type.Web && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)) {
