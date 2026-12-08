@@ -163,6 +163,10 @@ func Record(tx *store.Tx, id, outcome string, report any) error {
 
 const historyLimit = 48 << 10
 
+// history is the record a later turn of a thread is given: what each earlier
+// turn was for and what it replied. The documents an earlier turn was shown
+// are left out, because the turn that reads this is shown them as they stand
+// now.
 func (r *Runner) history(ctx context.Context, turn store.Turn) (text string, err error) {
 	var earlier []store.Turn
 	if err := r.Store.View(ctx, func(rd *store.Reader) (err error) { earlier, err = rd.Thread(turn.Thread); return }); err != nil {
@@ -173,18 +177,16 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (text string, err
 		if e.ID == turn.ID || e.State != store.TurnDone {
 			continue
 		}
-		var said []string
-		for _, ref := range []string{e.Request, e.Response} {
-			if ref == "" {
-				continue
-			}
-			body, err := r.Store.Blob(ref)
-			if err != nil {
-				return "", err
-			}
-			said = append(said, string(body))
+		asked := firstNonEmpty(e.Note, "A "+e.Type+" turn.")
+		if e.Response == "" {
+			parts = append(parts, asked)
+			continue
 		}
-		parts = append(parts, strings.Join(said, "\n\nYou replied:\n\n"))
+		reply, err := r.Store.Blob(e.Response)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, asked+"\n\nYou replied:\n\n"+string(reply))
 	}
 	text = strings.Join(parts, "\n\n---\n\n")
 	if len(text) > historyLimit {
