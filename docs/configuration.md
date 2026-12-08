@@ -38,9 +38,8 @@ upstream = "6h"            # how often a feature branch is rebased onto upstream
 checks_grace = "2m"        # wait for a first check status after a push
 
 [dagger]
-engine = ""                # the engine checks run on; empty uses the CLI's own
-version = ""               # the Dagger CLI release a builder's sandbox installs
-docker_host = ""           # passed to every Dagger command as DOCKER_HOST, so the
+builders = false           # give a builder's sandbox the engine checks run on
+docker_host = ""           # the service's DOCKER_HOST, so the Dagger
                            # CLI finds and manages its engine there
 
 [profiles.default]
@@ -96,6 +95,25 @@ endpoint = ""              # an OTLP/HTTP collector's base URL
 [notify]
 webhook = ""
 ```
+
+### Dagger for builders
+
+Unit checks run on the engine the `dagger` CLI on the service's PATH manages:
+a container named `dagger-engine-<release>` on the Docker endpoint in
+`DOCKER_HOST`, which `dagger.docker_host` sets. Upgrading that CLI moves the
+checks to the new release's engine with no configuration change.
+
+With `dagger.builders = true`, each session that implements a unit gets the
+same engine. The service starts the engine if it is down and forwards one
+loopback port to it for that session, through `docker exec` on the engine's
+container, so the service's machine needs a Docker CLI. The sandbox can reach
+that port and nothing else of Docker. The sandbox's Dagger CLI is the
+service's release; `osmia sandbox build` puts it in the template.
+
+The engine's container is privileged and its cache is shared with the
+service's checks, so a builder that has it is trusted with both. `osmia
+doctor` reports whether the engine is reachable. A remote client forwards the
+engine from its own machine and needs the same `dagger.docker_host`.
 
 ## What each budget does
 

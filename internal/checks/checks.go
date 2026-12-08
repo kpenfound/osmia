@@ -17,7 +17,6 @@ import (
 	corejev "github.com/kpenfound/agentcore/jev"
 	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/checkselect"
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
 )
@@ -26,8 +25,7 @@ import (
 // more; a run that passes its rerun is recorded as a flake and counts as a
 // pass.
 type Dagger struct {
-	Bin    string
-	Engine config.Dagger
+	Bin string
 	// Judge, when set, selects the checks a change can affect. Threshold
 	// is the probability a check needs to be selected, and FallbackPicks
 	// how many of the likeliest checks run when none reaches it; zero then
@@ -39,15 +37,25 @@ type Dagger struct {
 
 const maxOutput = 4 << 20
 
-func (d Dagger) env() []string {
-	env := append(os.Environ(), "NO_COLOR=1")
-	if d.Engine.Engine != "" {
-		env = append(env, "DAGGER_ENGINE="+d.Engine.Engine)
+// Engine starts the engine the Dagger CLI manages, if it is not running, and
+// returns its address and its release. The address names the engine's
+// container on the Docker endpoint of this process's environment.
+func (d Dagger) Engine(ctx context.Context) (address, release string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	code, err := d.command(ctx, "", &stdout, &stderr, "core", "version")
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit status %d: %s", code, strings.TrimSpace(stderr.String()))
 	}
-	if d.Engine.DockerHost != "" {
-		env = append(env, "DOCKER_HOST="+d.Engine.DockerHost)
+	if err != nil {
+		return "", "", fmt.Errorf("start the Dagger engine: %w", err)
 	}
-	return env
+	release, _, _ = strings.Cut(strings.TrimSpace(stdout.String()), "+")
+	if !strings.HasPrefix(release, "v") || strings.ContainsAny(release, " \n/") {
+		return "", "", fmt.Errorf("dagger core version reported %q, not a release", release)
+	}
+	return "docker-container://dagger-engine-" + release, release, nil
 }
 
 func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Writer, args ...string) (int, error) {
@@ -56,7 +64,7 @@ func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Write
 		bin = "dagger"
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, d.env(), stdout, stderr
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, append(os.Environ(), "NO_COLOR=1"), stdout, stderr
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && ctx.Err() == nil {

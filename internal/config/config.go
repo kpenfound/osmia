@@ -132,16 +132,16 @@ type Turn struct {
 	Skills []string `toml:"skills" json:"skills,omitempty"`
 }
 
-// Dagger names the engine the service's checks run on. A builder's sandbox is
-// given the same engine, with the Dagger CLI release Version, so it can run
-// the project's checks while it builds. An empty Engine uses the Dagger CLI's
-// own engine for checks and gives builders none.
+// Dagger configures the engine the service's checks run on, which is the one
+// the Dagger CLI on the service's PATH manages.
 type Dagger struct {
-	Engine  string `toml:"engine" json:"engine,omitempty"`
-	Version string `toml:"version" json:"version,omitempty"`
-	// DockerHost is the Docker endpoint the service's Dagger CLI finds and
-	// manages its engine through. It is passed to every Dagger command as
-	// DOCKER_HOST. Empty leaves the service's own environment as it is.
+	// Builders gives a builder's sandbox that same engine, so it can run the
+	// project's checks while it builds. The sandbox reaches the engine's
+	// container alone, through a port the service forwards for the session.
+	Builders bool `toml:"builders" json:"builders,omitempty"`
+	// DockerHost is the Docker endpoint the engine's container runs on. The
+	// service sets it as DOCKER_HOST for itself and every command it runs.
+	// Empty leaves the service's own environment as it is.
 	DockerHost string `toml:"docker_host" json:"docker_host,omitempty"`
 }
 
@@ -333,9 +333,6 @@ func (c *Config) validate(path string) error {
 		if value <= 0 || value > 1 {
 			return fail(name, "must be above 0 and at most 1")
 		}
-	}
-	if c.Dagger.Engine != "" && c.Dagger.Version == "" {
-		return fail("dagger.version", "is required with dagger.engine: a builder's sandbox installs this Dagger CLI release")
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.WorkSource == "" || c.Hearsay.OwnerSource == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env, work_source and owner_source with url")

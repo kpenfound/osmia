@@ -122,7 +122,7 @@ func run(args []string, out io.Writer) error {
 			*name = host
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		sandboxes := sessions.New(*root, cfg)
+		sandboxes := newSessions(*root, cfg)
 		if err := sandboxes.Reap(ctx); err != nil {
 			log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
 		}
@@ -267,6 +267,20 @@ func sandboxCommand(ctx context.Context, args []string, out io.Writer) error {
 	return errors.New("usage: osmia sandbox build | osmia sandbox check")
 }
 
+// newSessions returns the session runner of this machine. With
+// dagger.docker_host set, the process and every command it runs use that
+// Docker endpoint.
+func newSessions(root string, cfg *config.Config) *sessions.Sbx {
+	if cfg.Dagger.DockerHost != "" {
+		os.Setenv("DOCKER_HOST", cfg.Dagger.DockerHost)
+	}
+	sandboxes := sessions.New(root)
+	if cfg.Dagger.Builders {
+		sandboxes.Engine = checks.Dagger{}.Engine
+	}
+	return sandboxes
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -278,8 +292,8 @@ func serve(ctx context.Context, root string) error {
 	}
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
 	judge := decide.NewJudge(cfg.Jev, nil)
-	dagger := checks.Dagger{Engine: cfg.Dagger, Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
-	sandboxes := sessions.New(root, cfg)
+	sandboxes := newSessions(root, cfg)
+	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	if err := sandboxes.Reap(ctx); err != nil {
 		log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
 	}
@@ -480,6 +494,20 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 		report(jev, "Jev API key", "set Jev's API key variable; without it every decision goes to the manager or to you")
 		if _, err := exec.LookPath("sbx"); err == nil {
 			report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
+		}
+		if cfg.Dagger.Builders {
+			if cfg.Dagger.DockerHost != "" {
+				os.Setenv("DOCKER_HOST", cfg.Dagger.DockerHost)
+			}
+			_, err := exec.LookPath("docker")
+			report(err == nil, "docker on PATH", "install a Docker CLI; a builder's sandbox reaches the Dagger engine through docker exec")
+			address, _, err := checks.Dagger{}.Engine(ctx)
+			report(err == nil, "Dagger engine for builders", fmt.Sprint(err))
+			if err == nil {
+				name := strings.TrimPrefix(address, "docker-container://")
+				out, err := exec.CommandContext(ctx, "docker", "exec", name, "true").CombinedOutput()
+				report(err == nil, "engine container "+name, fmt.Sprintf("docker exec could not reach it: %s", strings.TrimSpace(string(out))))
+			}
 		}
 	}
 	if problems != 0 {

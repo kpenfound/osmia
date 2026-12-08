@@ -212,7 +212,7 @@ A role on a workstream is one durable conversation. A turn resumes the role's sa
 
 Every session runs in a Docker Sandbox (`sbx`) from the `osmia:latest` template. The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
 
-A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. A builder's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds.
+A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. With `dagger.builders` set, a builder's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds. The sandbox reaches that engine's container alone, through a port the service forwards for the session; it gets no Docker endpoint.
 
 ### 7.2 Clients
 

@@ -21,7 +21,6 @@ import (
 	"github.com/kpenfound/agentcore/agent/procs"
 	"github.com/kpenfound/agentcore/mcphost"
 	"github.com/kpenfound/agentcore/vcs"
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/skills"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -39,13 +38,15 @@ const (
 type Sbx struct {
 	// Directory holds one directory per session attempt.
 	Directory string
-	Dagger    config.Dagger
 	Skills    *skills.Manager
+	// Engine, when set, returns the address and release of the Dagger engine
+	// a session that executes code is given.
+	Engine func(context.Context) (address, release string, err error)
 }
 
 // New returns a runner of sandbox sessions that keeps its files under root.
-func New(root string, cfg *config.Config) *Sbx {
-	return &Sbx{Directory: filepath.Join(root, "sessions"), Dagger: cfg.Dagger, Skills: skills.NewManager(filepath.Join(root, "skills"))}
+func New(root string) *Sbx {
+	return &Sbx{Directory: filepath.Join(root, "sessions"), Skills: skills.NewManager(filepath.Join(root, "skills"))}
 }
 
 // Reap removes the sandboxes that sessions of a stopped process left
@@ -216,12 +217,16 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		MCP:    map[string]agent.MCPEntry{serverName: {Type: "http", URL: endpoint.Via(sandboxHost), BearerTokenEnv: tokenEnvironment}},
 		Skills: slices.Clone(req.Skills),
 	}
-	if req.Type.Execute && s.Dagger.Engine != "" {
+	if req.Type.Execute && s.Engine != nil {
+		engine, release, err := s.Engine(ctx)
+		if err != nil {
+			return turns.Result{}, err
+		}
 		if out, err := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", view).CombinedOutput(); err != nil {
 			return turns.Result{}, fmt.Errorf("prepare the view for Dagger: %s: %w", strings.TrimSpace(string(out)), err)
 		}
-		profile.Dagger = &agent.Dagger{Engine: s.Dagger.Engine, Version: s.Dagger.Version}
-		grants.DaggerEngine, grants.Mounts[0].EmptyRepository = s.Dagger.Engine, true
+		profile.Dagger = &agent.Dagger{Engine: engine, Version: release}
+		grants.DaggerEngine, grants.Mounts[0].EmptyRepository = engine, true
 	}
 	for _, tool := range req.Tools {
 		profile.AllowedTools = append(profile.AllowedTools, "mcp__"+serverName+"__"+tool.Name)
