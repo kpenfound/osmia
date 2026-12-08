@@ -145,7 +145,8 @@ A revision is a proposed change to the plan, the spec or both. It is the one way
 
 - A revision that changes only the plan is a manager decision.
 - A revision that changes the spec is an owner decision.
-- An applied revision adds, changes or removes units. A unit that has started is never removed.
+- An applied revision adds, changes or removes units. A unit the revised plan drops is removed, with its open decisions, unless it is approved or merged: its work is already landing or landed. A started unit the plan keeps is left with its task and its work.
+- A builder whose turn ends with a conflict unresolved is given the same conflict on its next turn.
 
 A revision changes one workstream's documents, or its project's charter.
 
@@ -161,7 +162,7 @@ The service rebases a live feature branch onto upstream on a schedule. A clean r
 
 ### 5.5 Workgroups across projects
 
-Each member's architect drafts that member's documents from the shared brief, and a plan names the projects whose member must merge first. One ratification covers every member, and no member builds until all are sealed. A hand-in can also name a workstream to build on: the new workstream starts from that one's branch and waits for it the same way. An edge is satisfied when the upstream member's pull request merges, and the dependent member records that fact in its own state at that moment, so it never needs the upstream member's records afterwards.
+Each member's architect drafts that member's documents from the shared brief. Members are built at the same time. A plan says where one depends on another being merged, in `after`: on a unit, the unit is not built until that project's member has merged; on the plan, the member's pull request is not marked ready until then. One ratification covers every member, and no member builds until all are sealed. A hand-in can also name a workstream to build on: the new workstream starts from that one's branch and waits for it the same way. An edge is satisfied when the upstream member's pull request merges, and the dependent member records that fact in its own state at that moment, so it never needs the upstream member's records afterwards.
 
 ## 6. Turns, roles and skills
 

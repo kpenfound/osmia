@@ -401,9 +401,11 @@ function tube(workstream, selected) {
   const units = board.subjects.filter((s) => s.kind === "unit" && s.workstream === workstream.id);
   if (!units.length) return null;
   const readout = el("p", { class: "tube-readout", "aria-live": "polite" });
+  const pending = board.subjects.filter((s) => s.kind === "edge" && s.workstream === workstream.id && s.state === "waiting").map((s) => s.data?.project);
   const cells = units.map((u) => {
     const needs = board.decisions.some((d) => d.subject === u.id);
-    const label = `${u.name}: ${needs ? "waits on a decision" : u.state}`;
+    const awaited = u.state === "planned" ? (u.data?.after || []).filter((p) => pending.includes(p)) : [];
+    const label = `${u.name}: ${needs ? "waits on a decision" : awaited.length ? `waits for ${awaited.join(" and ")} to merge` : u.state}`;
     const cell = el("a", { class: "cell", href: link({ ...route(), tab: "activity", unit: u.name, entry: "" }), "data-state": u.state, "data-needs": needs ? "true" : false, "aria-label": label, title: label, "aria-current": selected === u.name ? "true" : false });
     cell.addEventListener("mouseenter", () => (readout.textContent = label));
     cell.addEventListener("focus", () => (readout.textContent = label));

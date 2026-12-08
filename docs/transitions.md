@@ -50,8 +50,8 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
 | (none) | planned | service | The unit is in the applied plan. | |
-| planned | ready | service | Every unit it depends on has merged. | |
-| planned | ready | manager | Every unit it depends on has merged. | |
+| planned | ready | service | Every unit it depends on has merged, and so has every project it names in `after`. | |
+| planned | ready | manager | Every unit it depends on has merged, and so has every project it names in `after`. | |
 | ready | planned | manager | | |
 | ready | implementing | service | Readiness check passes (footprints, capacity, pause, budget). | Queue an `implement` turn. |
 | implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate. |
@@ -65,7 +65,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | implementing, checking, reviewing, approved | checking | manager | | Start the unit-checks operation again. |
 | implementing, checking, reviewing, approved | reviewing | manager | A completed check run exists for the candidate. | Queue a `review-unit` turn with the note. |
 | implementing, checking, reviewing | approved | owner | | Record the owner's approval in place of a verdict. Start the landing operation. |
-| planned, ready | removed | service | An applied revision dropped the unit. | |
+| planned, ready, implementing, checking, reviewing | removed | service | An applied revision dropped the unit. | |
 | removed | planned | service | An applied revision added the unit again. | |
 
 `merged` and `removed` are terminal for the stuck policy. When the send-back budget is spent, the service opens `unit-stuck` instead of moving the unit.

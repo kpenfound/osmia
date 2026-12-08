@@ -13,8 +13,10 @@ import (
 type EdgeData struct {
 	Upstream string `json:"upstream"`
 	Name     string `json:"name"`
-	Outcome  string `json:"outcome,omitempty"`
-	Reason   string `json:"reason,omitempty"`
+	// Project is the name of the upstream workstream's project.
+	Project string `json:"project,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 func (f *Factory) edges(r *store.Reader, workstream string) ([]store.Subject, error) {
@@ -43,10 +45,13 @@ func (f *Factory) ensureEdges(tx *store.Tx, ws store.Subject) error {
 	if err != nil {
 		return err
 	}
-	upstreams := map[string]string{}
+	upstreams, projects := map[string]string{}, map[string]string{}
 	if data.Base != "" {
 		if base, err := r.Subject(data.Base); err == nil {
 			upstreams[base.ID] = base.Name
+			if project, err := r.Subject(base.Project); err == nil {
+				projects[base.ID] = project.Name
+			}
 		}
 	}
 	after, err := kind.After(r, ws)
@@ -64,7 +69,7 @@ func (f *Factory) ensureEdges(tx *store.Tx, ws store.Subject) error {
 				return err
 			}
 			if project.Name == name && m.ID != ws.ID {
-				upstreams[m.ID] = m.Name + " in " + project.Name
+				upstreams[m.ID], projects[m.ID] = m.Name+" in "+project.Name, project.Name
 			}
 		}
 	}
@@ -80,11 +85,32 @@ func (f *Factory) ensureEdges(tx *store.Tx, ws store.Subject) error {
 		delete(upstreams, held.Upstream)
 	}
 	for upstream, name := range upstreams {
-		if _, err := f.Core.Create(tx, store.Subject{ID: core.NewID("e"), Kind: string(machine.Edge), Project: ws.Project, Workgroup: ws.Workgroup, Workstream: ws.ID, Name: "after " + name, State: string(machine.Waiting)}, EdgeData{Upstream: upstream, Name: name}, core.ServiceActor("edges"), ""); err != nil {
+		if _, err := f.Core.Create(tx, store.Subject{ID: core.NewID("e"), Kind: string(machine.Edge), Project: ws.Project, Workgroup: ws.Workgroup, Workstream: ws.ID, Name: "after " + name, State: string(machine.Waiting)}, EdgeData{Upstream: upstream, Name: name, Project: projects[upstream]}, core.ServiceActor("edges"), ""); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Awaited lists the projects whose workstream a workstream still waits on:
+// the upstream project of each of its edges that is waiting.
+func (f *Factory) Awaited(r *store.Reader, ws store.Subject) ([]string, error) {
+	edges, err := f.edges(r, ws.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range edges {
+		if e.State != string(machine.Waiting) {
+			continue
+		}
+		held, err := decode[EdgeData](e)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, held.Project)
+	}
+	return out, nil
 }
 
 // releaseEdges settles the edges that wait on a workstream that is ending.
@@ -130,9 +156,11 @@ func (f *Factory) registerEdges() {
 		}
 		if in.Subject.State == string(machine.Dropped) {
 			held.Reason = in.Note
-			_, err = tx.SetData(in.Subject, held)
+			if _, err = tx.SetData(in.Subject, held); err != nil {
+				return err
+			}
 		}
-		return err
+		return f.Advance(tx, in.Subject.Workstream)
 	})
 	f.Require(machine.EdgesSettled, func(r *store.Reader, s store.Subject) (bool, string, error) {
 		edges, err := f.edges(r, s.ID)
