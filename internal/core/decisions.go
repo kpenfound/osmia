@@ -84,7 +84,7 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 	if err != nil {
 		return d, err
 	}
-	if err := tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID})); err != nil {
+	if err := tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
 		return d, err
 	}
 	return d, c.waiting(tx, d)
@@ -155,7 +155,7 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 		return err
 	}
 	actor := Actor{authority, string(by)}
-	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "option": name, "text": text})); err != nil {
+	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text})); err != nil {
 		return err
 	}
 	if c.Answered != nil {
@@ -224,7 +224,7 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 	if err != nil {
 		return d, err
 	}
-	if err := tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]string{"decision": d.ID, "why": why})); err != nil {
+	if err := tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "by": string(by), "answerer": string(next), "started": d.Held, "why": why})); err != nil {
 		return d, err
 	}
 	return d, c.waiting(tx, d)

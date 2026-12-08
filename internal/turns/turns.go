@@ -94,6 +94,9 @@ type Result struct {
 	CostUSD float64
 	// Client is the machine the session ran on.
 	Client string
+	// Profile and Model are what the session ran on; the runner sets them.
+	Profile string
+	Model   string
 }
 
 // Limited is the error of a session that could not run, or stopped, because
@@ -226,6 +229,7 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 		}
 		t := r.Types[current.Type]
 		current.Session, current.Backend, current.Client, current.CostUSD, current.Ended = result.Session, result.Backend, result.Client, current.CostUSD+result.CostUSD, tx.Now()
+		current.Profile, current.Model = result.Profile, result.Model
 		current.Response = response
 		if runErr == nil && t.Outcome && current.Outcome == "" {
 			runErr = errors.New("the session ended without recording an outcome")
@@ -238,7 +242,7 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 			return err
 		}
 		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "turn", Actor: current.Role,
-			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response, Body: started(current.Started)}); err != nil {
+			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response, Body: facts(current)}); err != nil {
 			return err
 		}
 		if r.Ended == nil {
@@ -272,7 +276,7 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, cause error) error {
 		if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
 			return err
 		}
-		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-limited", Actor: turn.Role,
+		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-limited", Actor: turn.Role, Body: facts(turn),
 			Summary: fmt.Sprintf("%s turn waits until %s: %s", turn.Type, until.Format(time.Kitchen), turn.Error)})
 	}
 	summary := fmt.Sprintf("%s turn failed (attempt %d): %s", turn.Type, turn.Attempt, turn.Error)
@@ -281,13 +285,13 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, cause error) error {
 		if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
 			return err
 		}
-		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-retry", Actor: turn.Role, Summary: summary})
+		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-retry", Actor: turn.Role, Summary: summary, Body: facts(turn)})
 	}
 	turn.State = store.TurnFailed
 	if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
 		return err
 	}
-	if err := tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-failed", Actor: turn.Role, Summary: summary}); err != nil {
+	if err := tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-failed", Actor: turn.Role, Summary: summary, Body: facts(turn)}); err != nil {
 		return err
 	}
 	_, err := r.Core.Open(tx, core.Ask{Kind: machine.WorkStuck, Subject: turn.Subject,
@@ -366,6 +370,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		return out, err
 	}
 	session := Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, Resume: resume, History: history}
+	used := role.Profile
 	result, err = run(session)
 	var limited *Limited
 	for name, tried := profile.Fallback, map[string]bool{role.Profile: true}; errors.As(err, &limited) && name != "" && !tried[name]; {
@@ -378,9 +383,11 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 			session.Resume, session.History = "", replay
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prepared.Prompt)
+		used = name
 		result, err = run(session)
 		name = next.Fallback
 	}
+	result.Profile, result.Model = used, session.Profile.Model
 	if result.Reply != "" {
 		if ref, blobErr := r.Store.PutBlob(scope, []byte(result.Reply)); blobErr == nil {
 			response = ref
@@ -397,7 +404,17 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	return result, response, nil
 }
 
-func started(at time.Time) json.RawMessage {
-	data, _ := json.Marshal(map[string]time.Time{"started": at})
+// facts is the body of a turn's history rows: what telemetry reports about
+// one attempt.
+func facts(turn store.Turn) json.RawMessage {
+	body := map[string]any{
+		"turn": turn.ID, "type": turn.Type, "role": turn.Role, "attempt": turn.Attempt, "outcome": firstNonEmpty(turn.Outcome, turn.State),
+		"profile": turn.Profile, "model": turn.Model, "agent": turn.Backend, "client": turn.Client, "cost_usd": turn.CostUSD, "cost_known": turn.CostUSD > 0,
+	}
+	if !turn.Started.IsZero() {
+		body["started"] = turn.Started
+		body["wait_ms"] = turn.Started.Sub(turn.Queued).Milliseconds()
+	}
+	data, _ := json.Marshal(body)
 	return data
 }

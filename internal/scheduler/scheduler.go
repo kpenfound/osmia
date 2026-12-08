@@ -357,7 +357,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
 				return err
 			}
-			if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation", Actor: "service", Summary: current.Action + " succeeded", Body: data}); err != nil {
+			if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation", Actor: "service", Summary: current.Action + " succeeded", Body: facts(current, "succeeded")}); err != nil {
 				return err
 			}
 			return s.Flow.OperationEnded(tx, current)
@@ -369,17 +369,22 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
 				return err
 			}
-			return tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-retry", Actor: "service", Summary: summary})
+			return tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-retry", Actor: "service", Summary: summary, Body: facts(current, "retry")})
 		}
 		current.State, current.Ended = store.OperationFailed, tx.Now()
 		if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
 			return err
 		}
-		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-failed", Actor: "service", Summary: summary}); err != nil {
+		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-failed", Actor: "service", Summary: summary, Body: facts(current, "failed")}); err != nil {
 			return err
 		}
 		_, err = s.Core.Open(tx, core.Ask{Kind: machine.WorkStuck, Subject: current.Subject,
 			Question: fmt.Sprintf("The %s operation failed %d times and will not run again by itself.", current.Action, current.Attempts), Detail: current.Error})
 		return err
 	})
+}
+
+func facts(op store.Operation, outcome string) json.RawMessage {
+	data, _ := json.Marshal(map[string]any{"operation": op.ID, "action": op.Action, "attempt": op.Attempts, "outcome": outcome, "started": op.Started})
+	return data
 }

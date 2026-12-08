@@ -144,9 +144,11 @@ func (e *Refused) Error() string { return e.Reason }
 func refuse(format string, args ...any) error { return &Refused{fmt.Sprintf(format, args...)} }
 
 type transitionBody struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	Note string `json:"note,omitempty"`
+	SubjectKind string `json:"subject_kind"`
+	Name        string `json:"name,omitempty"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Note        string `json:"note,omitempty"`
 }
 
 func event(s store.Subject, kind string, actor Actor, summary string, body any) store.Event {
@@ -169,7 +171,7 @@ func (c *Core) Create(tx *store.Tx, s store.Subject, data any, actor Actor, note
 	if err != nil {
 		return store.Subject{}, err
 	}
-	if err := tx.Append(event(created, "transition", actor, fmt.Sprintf("%s created %s", created.Kind, to), transitionBody{"", string(to), note})); err != nil {
+	if err := tx.Append(event(created, "transition", actor, fmt.Sprintf("%s created %s", created.Kind, to), transitionBody{created.Kind, created.Name, "", string(to), note})); err != nil {
 		return store.Subject{}, err
 	}
 	return created, c.enter(tx, move, Entered{Subject: created, From: machine.None, Actor: actor, Note: note})
@@ -253,7 +255,7 @@ func (c *Core) transition(tx *store.Tx, id string, to machine.State, actor Actor
 		}
 	}
 	summary := fmt.Sprintf("%s %s: %s to %s", moved.Kind, label(moved), from, to)
-	if err := tx.Append(event(moved, "transition", actor, summary, transitionBody{string(from), string(to), note})); err != nil {
+	if err := tx.Append(event(moved, "transition", actor, summary, transitionBody{moved.Kind, moved.Name, string(from), string(to), note})); err != nil {
 		return s, err
 	}
 	return moved, c.enter(tx, move, Entered{Subject: moved, From: from, Actor: actor, Note: note, Decision: cause, Answer: answer})
@@ -286,7 +288,7 @@ func (c *Core) void(tx *store.Tx, s store.Subject, except *store.Decision, why s
 		if err := tx.SaveDecision(d); err != nil {
 			return err
 		}
-		if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID})); err != nil {
+		if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
 			return err
 		}
 	}

@@ -227,7 +227,12 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 		mu.Lock()
 		defer mu.Unlock()
 		for _, post := range posts["/otel/v1/traces"] {
-			if data, _ := json.Marshal(post); strings.Contains(string(data), `"name":"osmia.turn"`) && strings.Contains(string(data), "implement turn ended: done") {
+			data, _ := json.Marshal(post)
+			text := string(data)
+			if strings.Contains(text, `"name":"osmia.turn"`) && strings.Contains(text, "implement turn ended: done") &&
+				strings.Contains(text, `{"key":"osmia.role","value":{"stringValue":"builder"}}`) && strings.Contains(text, `{"key":"osmia.profile","value":{"stringValue":"default"}}`) &&
+				strings.Contains(text, `"name":"osmia.check"`) && strings.Contains(text, `{"key":"osmia.state","value":{"stringValue":"passed"}}`) &&
+				strings.Contains(text, `{"key":"osmia.subject_kind","value":{"stringValue":"unit"}}`) {
 				return true
 			}
 		}

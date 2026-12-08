@@ -1,5 +1,8 @@
 // Package telemetry exports the factory's history as OpenTelemetry spans to
-// a collector the owner runs. It follows the history stream from where it
+// a collector the owner runs. A span is named osmia.<row kind>. Its
+// attributes are the row's scope and actor and every scalar field of the
+// row's body, each under osmia.<field>. A row whose body has a started time
+// spans from then to the row's own time. It follows the history stream from where it
 // last stopped, so the state core never calls it and an unreachable
 // collector delays nothing.
 package telemetry
@@ -85,6 +88,21 @@ func toSpan(e store.Event) span {
 	}
 	nanos := func(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
 	s := span{TraceID: TraceID(e), SpanID: id(fmt.Sprintf("span:%d", e.Seq), 8), Name: "osmia." + e.Kind, Kind: 1, StartTimeUnixNano: nanos(start), EndTimeUnixNano: nanos(e.At)}
+	var fields map[string]any
+	if json.Unmarshal(e.Body, &fields) == nil {
+		for key, value := range fields {
+			switch v := value.(type) {
+			case string:
+				if v != "" && key != "started" && len(v) <= 512 {
+					s.Attributes = append(s.Attributes, attr("osmia."+key, v))
+				}
+			case float64:
+				s.Attributes = append(s.Attributes, attr("osmia."+key, strconv.FormatFloat(v, 'f', -1, 64)))
+			case bool:
+				s.Attributes = append(s.Attributes, attr("osmia."+key, strconv.FormatBool(v)))
+			}
+		}
+	}
 	for key, value := range map[string]string{"osmia.project": e.Project, "osmia.workgroup": e.Workgroup, "osmia.workstream": e.Workstream, "osmia.subject": e.Subject, "osmia.actor": e.Actor, "osmia.summary": e.Summary} {
 		if value != "" {
 			s.Attributes = append(s.Attributes, attr(key, value))

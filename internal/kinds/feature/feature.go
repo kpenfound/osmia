@@ -728,6 +728,12 @@ func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
 		return err
 	}
 	data.Checks, data.CheckedCandidate = &out.Result, out.Candidate
+	body, _ := json.Marshal(map[string]any{"unit": s.Name, "state": out.Result.State, "selected": out.Result.Selection != "", "selection": out.Result.Selection,
+		"failed": len(out.Result.Failed), "flaky": len(out.Result.Flaky), "attempt": op.Attempts, "started": op.Started})
+	if err := tx.Append(store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check", Actor: "service",
+		Summary: fmt.Sprintf("checks %s for unit %s", out.Result.State, s.Name), Body: body}); err != nil {
+		return err
+	}
 	if out.Result.State == "passed" {
 		if _, err := tx.SetData(s, data); err != nil {
 			return err

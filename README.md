@@ -52,5 +52,6 @@ manager, then you, and answering it is the only way the work resumes.
 | Where the code lives | [Architecture](docs/architecture.md) |
 | Settings | [Configuration](docs/configuration.md) |
 | Running the checks | [Testing](docs/testing.md) |
+| Spans the service exports | [Telemetry](docs/telemetry.md) |
 | Writing agent prompts | [Prompting](docs/prompting.md) |
 | Cutting a release | [Release](docs/release.md) |

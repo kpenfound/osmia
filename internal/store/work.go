@@ -47,8 +47,11 @@ type Turn struct {
 	Client  string          `json:"client,omitempty"`
 	Session string          `json:"session,omitempty"`
 	Backend string          `json:"backend,omitempty"`
-	CostUSD float64         `json:"cost_usd,omitempty"`
-	Queued  time.Time       `json:"queued"`
+	// Profile and Model are the profile and model the last session ran on.
+	Profile string    `json:"profile,omitempty"`
+	Model   string    `json:"model,omitempty"`
+	CostUSD float64   `json:"cost_usd,omitempty"`
+	Queued  time.Time `json:"queued"`
 	// NotBefore is the earliest time a queued turn may start, set when its
 	// provider had no capacity.
 	NotBefore time.Time `json:"not_before,omitzero"`
@@ -75,10 +78,12 @@ type turnBody struct {
 	Backend   string          `json:"backend,omitempty"`
 	CostUSD   float64         `json:"cost_usd,omitempty"`
 	NotBefore time.Time       `json:"not_before,omitzero"`
+	Profile   string          `json:"profile,omitempty"`
+	Model     string          `json:"model,omitempty"`
 }
 
 func (u Turn) body() (string, error) {
-	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore})
+	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model})
 }
 
 // QueueTurn inserts a queued turn.
@@ -133,7 +138,7 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return u, err
 	}
-	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore
+	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore, b.Profile, b.Model
 	u.Queued, u.Started, u.Ended = unstamp(queued), unstamp(started), unstamp(ended)
 	return u, nil
 }
