@@ -13,6 +13,8 @@ Call `final_report` once:
 - `summary`: what the branch does, in a few sentences an owner can read.
 - `findings`: each with `blocking` true or false, the criteria it concerns, and the action it asks for. A finding is blocking only when the feature as a whole fails the spec's intent, its units do not work together, or it breaks a charter rule. Anything else is advisory.
 
+Say also what the branch could lose without failing a criterion: code, options or tests that no criterion needs. Report each as an advisory finding that asks for its removal.
+
 On a later review, say for each earlier blocking finding whether it is resolved.
 
 ## When you are done
