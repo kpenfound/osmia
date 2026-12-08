@@ -49,7 +49,8 @@ func (f *Factory) registerStuck() {
 }
 
 // Sweep removes the files of workstreams, workgroups and turns the store no
-// longer holds: stored bodies, feature and unit workspaces, and views. In a
+// longer holds: stored bodies, feature and unit workspaces, views and the
+// session directories of deleted turns. In a
 // project's workspace directory it removes only directories named for a
 // workstream or a unit, so the scratch directories of a running Git
 // operation stay. It
@@ -59,6 +60,7 @@ func (f *Factory) Sweep(ctx context.Context) error {
 	known := map[string]bool{}
 	running := map[string]bool{}
 	var projects []store.Subject
+	var stored map[string]bool
 	err := f.Store.View(ctx, func(r *store.Reader) error {
 		all, err := r.All()
 		if err != nil {
@@ -71,9 +73,13 @@ func (f *Factory) Sweep(ctx context.Context) error {
 			}
 		}
 		turns, err := r.ActiveTurns()
+		if err != nil {
+			return err
+		}
 		for _, turn := range turns {
 			running[turn.ID] = true
 		}
+		stored, err = r.TurnIDs()
 		return err
 	})
 	if err != nil {
@@ -100,6 +106,13 @@ func (f *Factory) Sweep(ctx context.Context) error {
 	}
 	remove(filepath.Join(f.Root, "blobs"), func(name string) bool { return known[name] }, nil)
 	remove(filepath.Join(f.Root, "views"), func(name string) bool { return running[name] }, nil)
+	remove(filepath.Join(f.Root, "sessions"), func(name string) bool {
+		turn := name
+		if i := strings.LastIndex(name, "-"); i > 0 {
+			turn = name[:i]
+		}
+		return stored[turn] || !strings.HasPrefix(name, "t_")
+	}, nil)
 	for _, p := range projects {
 		data, err := decode[ProjectData](p)
 		if err != nil {

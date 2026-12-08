@@ -316,3 +316,21 @@ func (r *Reader) ActiveOperationsIn(workstream string) ([]Operation, error) {
 func (r *Reader) OperationsOn(subject string) ([]Operation, error) {
 	return r.operations(`subject = ?`, subject)
 }
+
+// TurnIDs lists the ID of every stored turn, ended ones included.
+func (r *Reader) TurnIDs() (map[string]bool, error) {
+	rows, err := r.q.QueryContext(r.ctx, `SELECT id FROM turns`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

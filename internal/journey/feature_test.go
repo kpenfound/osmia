@@ -59,6 +59,9 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 		t.Fatalf("a reviewer's view outlived its turn: %s", diff)
 	}
 
+	if err := os.MkdirAll(filepath.Join(f.root, "sessions", reviews[0].Turn.ID+"-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
 	if body := f.host.pull(1).Body; !strings.Contains(body, "Nothing to configure before shipping") {
@@ -80,7 +83,7 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 		}
 	}
 	f.eventually("the deleted workstream's files removed", func(server.Board) bool {
-		for _, dir := range []string{filepath.Join(f.root, "blobs"), filepath.Join(f.root, "workspaces", f.project), filepath.Join(f.root, "views")} {
+		for _, dir := range []string{filepath.Join(f.root, "blobs"), filepath.Join(f.root, "workspaces", f.project), filepath.Join(f.root, "views"), filepath.Join(f.root, "sessions")} {
 			entries, err := os.ReadDir(dir)
 			if err == nil && len(entries) != 0 {
 				return false
