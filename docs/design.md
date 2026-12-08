@@ -35,7 +35,7 @@ Everything else in this document exists to keep work moving along that path or t
 7. **The hot path reads current state only.** History is written for people and for telemetry. No scheduling, readiness or inbox read depends on it (section 8).
 8. **The service owns protocol and skills own method.** A turn's built-in prompt says what the turn is, which tools it has and how it ends. How to plan, write, review or test comes from skills (section 6).
 9. **Optional parts plug in at named points.** The core never names a kind, an integration or a memory provider (sections 9 and 10).
-10. **Finished work leaves nothing behind.** A terminal workstream is deleted. A decision worth keeping is published to Hearsay when it is made, not when the work ends (sections 8.4 and 10).
+10. **Finished work leaves nothing behind.** A terminal workstream is deleted. What states the project's intent is published to Hearsay when it is decided, not when the work ends (sections 8.4 and 10).
 
 ## 3. Vocabulary
 
@@ -290,7 +290,7 @@ The kind is chosen at hand-in and never changes.
 
 Integrations subscribe to the history stream. The state core does not call them.
 
-- **Hearsay** is optional project memory for decisions. The service publishes a decision when it is made: your rulings, ratified specs, charter revisions, the manager's answers on intent and scope, and accepted final-review findings. Most come from planning. Each post is queued per project with its full content and retried until Hearsay accepts it. The service also adds scoped Hearsay context to a turn's bundle. Reaching a terminal state publishes nothing by default. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter. Planning roles also read Hearsay through memory tools when the configuration names an agent identity.
+- **Hearsay** is optional project memory for decisions. The service publishes what states the project's intent, when it is decided: your answers to questions, each ratified document except the plan, and each approved revision of such a document or of the charter. It publishes no other decision, because the rest record a step of one workstream. Each post is queued per project with its full content and retried until Hearsay accepts it. Reaching a terminal state publishes nothing. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter. Planning roles also read Hearsay through memory tools when the configuration names an agent identity.
 - **Telemetry** exports each history row as a span to an OTLP collector you run, one trace per workstream.
 - **Notifications** post each new owner decision to a webhook.
 

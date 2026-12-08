@@ -9,7 +9,7 @@ the host.
 ```sh
 dagger check --progress=report                                  # everything
 dagger check --progress=report --go-package=internal/journey    # one package
-dagger check --progress=report --go-package=internal/journey --go-test=TestAQuestionBlocksItsUnitUntilTheOwnerAnswersIt
+dagger check --progress=report --go-package=internal/journey --go-test=TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind
 dagger check --progress=report 'dag+check://?check=lint&staticcheck-project=.'
 ```
 

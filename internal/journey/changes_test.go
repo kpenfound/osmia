@@ -184,46 +184,14 @@ func TestAWorkstreamBuiltOnAnotherIsDeliveredOnlyAfterThatOneMerges(t *testing.T
 	f.eventually("the second pull request marked ready", func(server.Board) bool { return !f.host.pull(2).Draft && f.host.pull(2).Number == 2 })
 }
 
-func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.T) {
-	var mu sync.Mutex
-	var down atomic.Bool
-	posts := map[string][]map[string]any{}
-	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if down.Load() && strings.HasPrefix(r.URL.Path, "/hooks/") {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		var post map[string]any
-		json.Unmarshal(body, &post)
-		if source, hook := strings.CutPrefix(r.URL.Path, "/hooks/"); hook {
-			if reason := hearsayRefusal(source == "osmia-owner", post); reason != "" {
-				http.Error(w, reason, http.StatusBadRequest)
-				return
-			}
-		}
-		mu.Lock()
-		posts[r.URL.Path] = append(posts[r.URL.Path], post)
-		mu.Unlock()
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer outside.Close()
-	t.Setenv("JOURNEY_HEARSAY_TOKEN", "token")
-	seen := func(path, field, value string) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, post := range posts[path] {
-			if text, _ := post[field].(string); strings.Contains(text, value) {
-				return true
-			}
-		}
-		return false
-	}
+func TestProjectMemoryAndNotificationsAreDeliveredEvenAfterTheWorkIsDeleted(t *testing.T) {
+	w := newOutside(t)
+	mu, down, posts, outside, seen := &w.mu, &w.down, w.posts, w.server, w.seen
 	down.Store(true)
 	f := newFactory(t, func(c *config.Config) {
 		c.Telemetry.Endpoint = outside.URL + "/otel"
 		c.Notify.Webhook = outside.URL + "/notify"
-		c.Hearsay = config.Hearsay{URL: outside.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner"}
+		c.Hearsay = w.hearsay()
 	})
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	f.handIn("uploads-memory")
@@ -251,20 +219,67 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 	})
 	f.host.merge(1)
 	f.eventually("the workstream deleted", func(b server.Board) bool { _, ok := subject(b, "workstream", ""); return !ok })
-	if seen("/hooks/osmia-owner", "kind", "decision") {
+	if seen("/hooks/osmia-owner", "kind", "document") {
 		t.Fatal("a post was accepted while Hearsay was down")
 	}
 
 	down.Store(false)
-	f.eventually("the owner's ratification posted to Hearsay after the workstream was deleted", func(server.Board) bool {
-		return seen("/hooks/osmia-owner", "outcome", "Ratify") && seen("/hooks/osmia-owner", "document", "spec.md")
+	f.eventually("the ratified spec posted to Hearsay after the workstream was deleted", func(server.Board) bool {
+		return seen("/hooks/osmia-owner", "document", "spec.md") && seen("/hooks/osmia-work", "kind", "workstream")
 	})
-	if !seen("/hooks/osmia-owner", "outcome", "Mark ready for review") {
-		t.Fatal("the owner's delivery approval was not posted")
+	if seen("/hooks/osmia-owner", "kind", "decision") || seen("/hooks/osmia-work", "kind", "decision") {
+		t.Fatal("a step of the workstream was posted as project memory")
 	}
-	if seen("/hooks/osmia-work", "kind", "decision") {
-		t.Fatal("a decision about process was posted as project memory")
+}
+
+// outside stands in for the services the factory posts to: Hearsay's hooks,
+// the notification webhook and the telemetry collector.
+type outside struct {
+	mu     sync.Mutex
+	down   atomic.Bool
+	posts  map[string][]map[string]any
+	server *httptest.Server
+}
+
+func newOutside(t *testing.T) *outside {
+	w := &outside{posts: map[string][]map[string]any{}}
+	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if w.down.Load() && strings.HasPrefix(r.URL.Path, "/hooks/") {
+			rw.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var post map[string]any
+		json.Unmarshal(body, &post)
+		if source, hook := strings.CutPrefix(r.URL.Path, "/hooks/"); hook {
+			if reason := hearsayRefusal(source == "osmia-owner", post); reason != "" {
+				http.Error(rw, reason, http.StatusBadRequest)
+				return
+			}
+		}
+		w.mu.Lock()
+		w.posts[r.URL.Path] = append(w.posts[r.URL.Path], post)
+		w.mu.Unlock()
+		rw.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(w.server.Close)
+	t.Setenv("JOURNEY_HEARSAY_TOKEN", "token")
+	return w
+}
+
+func (w *outside) hearsay() config.Hearsay {
+	return config.Hearsay{URL: w.server.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner"}
+}
+
+func (w *outside) seen(path, field, value string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, post := range w.posts[path] {
+		if text, _ := post[field].(string); strings.Contains(text, value) {
+			return true
+		}
 	}
+	return false
 }
 
 var hearsayFields = map[string][]string{

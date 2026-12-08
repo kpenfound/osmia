@@ -329,6 +329,11 @@ func (f *Factory) registerRevision() {
 		if data.Charter {
 			scope = ws.Project
 		}
+		kind, err := f.KindOf(ws)
+		if err != nil {
+			return err
+		}
+		plan := kind.PlanPath()
 		pins := map[string]int{}
 		for _, path := range data.Changed {
 			doc, err := tx.PutDocument(scope, path, data.Proposed[path], "architect", -1)
@@ -336,8 +341,8 @@ func (f *Factory) registerRevision() {
 				return err
 			}
 			pins[path] = doc.Revision
-			if data.Charter || path != "" && strings.HasSuffix(path, ".md") {
-				f.remember(tx, ws, "revision", fmt.Sprintf("Revision of %s approved by the %s: %s", path, in.Actor.Name, data.Reason), data.Proposed[path])
+			if data.Charter || path != plan && strings.HasSuffix(path, ".md") {
+				f.remember(tx, ws, firstNonEmpty(path, "charter"), fmt.Sprintf("Revision of %s approved by the %s: %s", path, in.Actor.Name, data.Reason), data.Proposed[path])
 			}
 		}
 		if data.Charter {
@@ -348,10 +353,6 @@ func (f *Factory) registerRevision() {
 				d.Seal.Pins[path] = revision
 			}
 		})
-		if err != nil {
-			return err
-		}
-		kind, err := f.KindOf(ws)
 		if err != nil {
 			return err
 		}

@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"strings"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/machine"
@@ -53,22 +52,20 @@ func (f *Factory) remember(tx *store.Tx, s store.Subject, name, summary, body st
 	f.hearsay(tx, true, outbox.Wire{Kind: "document", Project: s.Project, Workstream: s.Workstream, Document: s.ID + "/" + name, Name: summary, Body: body})
 }
 
-// decided queues an answered decision for Hearsay. The owner's answers go to
-// the owner source; the manager's and Jev's go to the work source.
+// decided queues the owner's answer to a question for Hearsay, in the owner
+// source. No other decision is project memory: the others record a step of
+// one workstream, and what they approve is published as a document.
 func (f *Factory) decided(tx *store.Tx, d store.Decision) {
-	if f.Config.Hearsay.URL == "" || d.Answer == nil {
+	if f.Config.Hearsay.URL == "" || d.Answer == nil || d.Answer.By != string(machine.AnswerOwner) {
 		return
 	}
-	switch machine.DecisionKind(d.Kind) {
-	case machine.Question, machine.OwnerQuestion, machine.Ratify, machine.PlanRevision, machine.IntentRevision, machine.Deliver:
-	default:
+	if kind := machine.DecisionKind(d.Kind); kind != machine.Question && kind != machine.OwnerQuestion {
 		return
 	}
 	s, err := tx.Reader().Subject(d.Subject)
 	if err != nil {
 		return
 	}
-	owner := d.Answer.By == string(machine.AnswerOwner)
 	f.describe(tx, s)
 	outcome := d.Answer.Option
 	for _, o := range d.Options {
@@ -80,14 +77,7 @@ func (f *Factory) decided(tx *store.Tx, d store.Decision) {
 	if d.Detail != "" {
 		context += "\n\n" + d.Detail
 	}
-	decider, rationale := "chief_of_staff", d.Answer.Text
-	switch machine.Answerer(d.Answer.By) {
-	case machine.AnswerOwner:
-		decider = "owner"
-	case machine.AnswerJev:
-		rationale = strings.TrimSpace("Decided by Jev for the manager. " + rationale)
-	}
-	f.hearsay(tx, owner, outbox.Wire{Kind: "decision", Project: s.Project, Workstream: s.Workstream, Decision: d.ID, Context: context, Outcome: outcome, Rationale: rationale, Decider: decider})
+	f.hearsay(tx, true, outbox.Wire{Kind: "decision", Project: s.Project, Workstream: s.Workstream, Decision: d.ID, Context: context, Outcome: outcome, Rationale: d.Answer.Text, Decider: "owner"})
 }
 
 // notify queues a new owner decision for the notification webhook.

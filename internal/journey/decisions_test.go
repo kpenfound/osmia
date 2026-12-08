@@ -20,8 +20,9 @@ func (f *factory) handIn(key string) (workgroup, workstream string) {
 	return handed["workgroup"].(string), handed["workstreams"].([]any)[0].(string)
 }
 
-func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersIt(t *testing.T) {
-	f := newFactory(t, nil)
+func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t *testing.T) {
+	memory := newOutside(t)
+	f := newFactory(t, func(c *config.Config) { c.Hearsay = memory.hearsay() })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	var asked atomic.Bool
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
@@ -77,6 +78,10 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersIt(t *testing.T) {
 	if !strings.Contains(last.Prompt, "The owner answered: Keep the original chunk size.") {
 		t.Fatalf("the builder's turn after the answer was told:\n%s", last.Prompt)
 	}
+	f.eventually("the owner's answer posted to Hearsay as the owner's decision", func(server.Board) bool {
+		return memory.seen("/hooks/osmia-owner", "context", "Should a resumed upload keep its original chunk size?") &&
+			memory.seen("/hooks/osmia-owner", "rationale", "Keep the original chunk size.") && memory.seen("/hooks/osmia-owner", "decider", "owner")
+	})
 }
 
 func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
