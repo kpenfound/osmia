@@ -49,7 +49,7 @@ func (a *agents) on(turnType string, s script) {
 	a.scripts[turnType] = s
 }
 
-func (a *agents) Run(_ context.Context, req turns.Request) (turns.Result, error) {
+func (a *agents) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
 	a.mu.Lock()
 	s := a.scripts[req.Turn.Type]
 	a.ran = append(a.ran, req)
@@ -57,8 +57,21 @@ func (a *agents) Run(_ context.Context, req turns.Request) (turns.Result, error)
 	if s == nil {
 		return turns.Result{}, fmt.Errorf("no scripted agent for a %s turn", req.Turn.Type)
 	}
-	reply, err := s(a.t, req)
-	return turns.Result{Reply: reply, Backend: "scripted"}, err
+	type ended struct {
+		reply string
+		err   error
+	}
+	done := make(chan ended, 1)
+	go func() {
+		reply, err := s(a.t, req)
+		done <- ended{reply, err}
+	}()
+	select {
+	case out := <-done:
+		return turns.Result{Reply: out.reply, Backend: "scripted"}, out.err
+	case <-ctx.Done():
+		return turns.Result{}, ctx.Err()
+	}
 }
 
 func (a *agents) turnsOf(turnType string) []turns.Request {

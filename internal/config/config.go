@@ -107,11 +107,14 @@ type Poll struct {
 // Profile is a named way to run an agent: the backend program, its model and
 // effort, and the profile to fall back to.
 type Profile struct {
-	Agent    string   `toml:"agent" json:"agent"`
-	Model    string   `toml:"model" json:"model,omitempty"`
-	Effort   string   `toml:"effort" json:"effort,omitempty"`
-	Fallback string   `toml:"fallback" json:"fallback,omitempty"`
-	Timeout  Duration `toml:"timeout" json:"timeout,omitempty"`
+	Agent    string `toml:"agent" json:"agent"`
+	Model    string `toml:"model" json:"model,omitempty"`
+	Effort   string `toml:"effort" json:"effort,omitempty"`
+	Fallback string `toml:"fallback" json:"fallback,omitempty"`
+	// Timeout is how long one session may run. A session that runs past it
+	// is stopped and counts as a failed attempt. Unset is
+	// DefaultTurnTimeout.
+	Timeout Duration `toml:"timeout" json:"timeout,omitempty"`
 }
 
 // Role binds a role to a profile, sizes its sandbox and names the skills
@@ -192,6 +195,10 @@ type Notify struct {
 	Webhook string `toml:"webhook" json:"webhook,omitempty"`
 }
 
+// DefaultTurnTimeout is how long a session may run on a profile that sets no
+// timeout of its own.
+const DefaultTurnTimeout = 2 * time.Hour
+
 // Roles lists the roles a configuration may bind.
 var Roles = []string{"designer", "manager", "architect", "committee", "builder", "reviewer", "integrator"}
 
@@ -206,7 +213,7 @@ func Default() *Config {
 		Budget:   Budget{Retries: 3, SendBacks: 3, StallAfter: Duration(45 * time.Minute)},
 		Shed:     Shed{Committee: 2, MaxRounds: 2},
 		Poll:     Poll{PullRequest: Duration(10 * time.Minute), Upstream: Duration(6 * time.Hour), ChecksGrace: Duration(2 * time.Minute)},
-		Profiles: map[string]Profile{"default": {Agent: "claude"}},
+		Profiles: map[string]Profile{"default": {Agent: "claude", Timeout: Duration(DefaultTurnTimeout)}},
 		Roles:    map[string]Role{},
 		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9, CheckThreshold: 0.5},
 	}
@@ -287,6 +294,10 @@ func (c *Config) validate(path string) error {
 	}
 	for name, p := range c.Profiles {
 		field := "profiles." + name
+		if p.Timeout == 0 {
+			p.Timeout = Duration(DefaultTurnTimeout)
+			c.Profiles[name] = p
+		}
 		known := false
 		for _, agent := range Agents {
 			known = known || p.Agent == agent

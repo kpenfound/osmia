@@ -120,7 +120,11 @@ func run(args []string, out io.Writer) error {
 			*name = host
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sessions.New(*root, cfg), Log: log}).Run(ctx)
+		sandboxes := sessions.New(*root, cfg)
+		if err := sandboxes.Reap(ctx); err != nil {
+			log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
+		}
+		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sandboxes, Log: log}).Run(ctx)
 	}
 	if command == "doctor" {
 		return doctor(ctx, *root, out)
@@ -256,7 +260,11 @@ func serve(ctx context.Context, root string) error {
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
 	judge := decide.NewJudge(cfg.Jev, nil)
 	dagger := checks.Dagger{Engine: cfg.Dagger, Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
-	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sessions.New(root, cfg), Pulls: github,
+	sandboxes := sessions.New(root, cfg)
+	if err := sandboxes.Reap(ctx); err != nil {
+		log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
+	}
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github,
 		Checks: dagger, Measure: dagger, Judge: judge, Statuses: checks.PullStatuses{Reader: github}, Log: log})
 	if err != nil {
 		return err

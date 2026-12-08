@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/agentcore/agent/procs"
 	"github.com/kpenfound/agentcore/mcphost"
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/config"
@@ -45,6 +46,13 @@ type Sbx struct {
 // New returns a runner of sandbox sessions that keeps its files under root.
 func New(root string, cfg *config.Config) *Sbx {
 	return &Sbx{Directory: filepath.Join(root, "sessions"), Dagger: cfg.Dagger, Skills: skills.NewManager(filepath.Join(root, "skills"))}
+}
+
+// Reap removes the sandboxes that sessions of a stopped process left
+// running. It must run before any session starts, so that every sandbox it
+// finds belongs to a process that is gone.
+func (s *Sbx) Reap(ctx context.Context) error {
+	return procs.CleanSandboxes(ctx, agent.SandboxCLI, s.Directory)
 }
 
 func (s *Sbx) runner() agent.Runner {

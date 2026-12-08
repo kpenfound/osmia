@@ -70,6 +70,31 @@ func TestATurnWithNoFallbackWaitsForTheLimitWithoutSpendingRetries(t *testing.T)
 	}
 }
 
+func TestASessionThatRunsPastItsTimeoutIsStoppedAndRetried(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) {
+		c.Profiles["default"] = config.Profile{Agent: "claude", Timeout: config.Duration(100 * time.Millisecond)}
+	})
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var drafts atomic.Int32
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		if drafts.Add(1) == 1 {
+			<-hung
+			return "", nil
+		}
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))}})
+		return "Drafted.", nil
+	})
+	workgroup, workstream := f.handIn("uploads-timeout")
+	_ = workgroup
+	f.card("ratify")
+	history := string(f.request(http.MethodGet, "/history/"+workstream, nil, http.StatusOK))
+	if drafts.Load() != 2 || !strings.Contains(history, "ran past its 100ms timeout and was stopped") {
+		t.Fatalf("%d draft sessions; history: %.1500s", drafts.Load(), history)
+	}
+}
+
 func TestADictatedClipComesBackAsText(t *testing.T) {
 	whisper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		file, _, err := r.FormFile("file")

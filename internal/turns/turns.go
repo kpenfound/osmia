@@ -352,8 +352,21 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		tools[i] = tool
 	}
+	run := func(req Request) (Result, error) {
+		limit := req.Profile.Timeout.D()
+		if limit <= 0 {
+			limit = config.DefaultTurnTimeout
+		}
+		bounded, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		out, err := r.Sessions.Run(bounded, req)
+		if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			return out, fmt.Errorf("the session ran past its %s timeout and was stopped", limit)
+		}
+		return out, err
+	}
 	session := Request{Turn: turn, Type: t, System: system, Prompt: prepared.Prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, Resume: resume, History: history}
-	result, err = r.Sessions.Run(ctx, session)
+	result, err = run(session)
 	var limited *Limited
 	for name, tried := profile.Fallback, map[string]bool{role.Profile: true}; errors.As(err, &limited) && name != "" && !tried[name]; {
 		tried[name] = true
@@ -365,7 +378,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 			session.Resume, session.History = "", replay
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prepared.Prompt)
-		result, err = r.Sessions.Run(ctx, session)
+		result, err = run(session)
 		name = next.Fallback
 	}
 	if result.Reply != "" {

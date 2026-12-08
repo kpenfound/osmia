@@ -46,7 +46,7 @@ agent = "claude"           # claude or codex
 model = ""
 effort = ""
 fallback = ""              # the profile a turn runs on when this one has no capacity
-timeout = "0s"
+timeout = "2h"             # how long one session may run; a longer one is stopped and retried
 
 [roles.builder]              # designer, manager, architect, committee, builder, reviewer, integrator
 profile = "default"
