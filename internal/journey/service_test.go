@@ -139,3 +139,20 @@ func TestThePageIsServedBesideTheAPIAndAnEmptyBoardIsStillLists(t *testing.T) {
 		}
 	}
 }
+
+func TestHandingInTheSameKeyAgainReturnsTheSameWorkAndADifferentBriefIsRefused(t *testing.T) {
+	f := newFactory(t, nil)
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) { return "", fmt.Errorf("not scripted") })
+	workgroup, workstream := f.handIn("uploads-twice")
+	again, same := f.handIn("uploads-twice")
+	if again != workgroup || same != workstream {
+		t.Fatalf("the second hand-in made %s and %s beside %s and %s", again, same, workgroup, workstream)
+	}
+	refused := string(f.request(http.MethodPost, "/handin", map[string]any{"key": "uploads-twice", "projects": []string{f.project}, "brief": "Something else."}, http.StatusConflict))
+	if !strings.Contains(refused, "already used for a different hand-in") {
+		t.Fatalf("a different brief under a used key: %s", refused)
+	}
+	if groups := len(f.board().Subjects); groups != 3 {
+		t.Fatalf("the board holds %d subjects, not the project, one workgroup and one workstream", groups)
+	}
+}

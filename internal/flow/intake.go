@@ -70,7 +70,18 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	id := keyed("g", in.Key)
 	if existing, err := r.Subject(id); err == nil {
 		members, err := r.Members(id)
-		return existing, members, err
+		if err != nil {
+			return store.Subject{}, nil, err
+		}
+		brief, err := r.Document(id, briefPath, 1)
+		same := err == nil && brief.Content == in.Brief && len(members) <= len(in.Projects)
+		for i, m := range members {
+			same = same && i < len(in.Projects) && slices.Contains(in.Projects, m.Project)
+		}
+		if !same {
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("the key %q was already used for a different hand-in; send the original request again or choose a new key", in.Key)}
+		}
+		return existing, members, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return store.Subject{}, nil, err
 	}
