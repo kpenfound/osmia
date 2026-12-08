@@ -62,6 +62,38 @@ type Table struct {
 	terminal    map[Kind][]State
 	ownerDriven []Kind
 	decisions   map[DecisionKind]DecisionSpec
+	labels      map[step]string
+}
+
+type step struct {
+	subject  Kind
+	from, to State
+}
+
+// Describe says what a move of subject to a state starts, in the words an
+// answerer reads on the option that makes it. From is the state the move
+// leaves; None describes the move from every state that has no words of its
+// own.
+func (t *Table) Describe(subject Kind, from, to State, label string) {
+	if t.labels == nil {
+		t.labels = map[step]string{}
+	}
+	t.labels[step{subject, from, to}] = label
+}
+
+// MoveLabel is the label of the option that moves subject from one state to
+// another: what Describe recorded for the move, or the name of the state.
+func (t *Table) MoveLabel(subject Kind, from, to State) string {
+	if label := t.labels[step{subject, from, to}]; label != "" {
+		return label
+	}
+	if label := t.labels[step{subject, None, to}]; label != "" {
+		return label
+	}
+	if from == to {
+		return "Restart " + show(to)
+	}
+	return "Move to " + show(to)
 }
 
 // ErrIllegal is the error of a move the table does not hold for the asker.

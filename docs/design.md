@@ -110,11 +110,17 @@ Without a Jev key every decision goes to the manager or the owner. Jev is never 
 At every moment a non-terminal subject is in exactly one of these conditions:
 
 - it has a turn or operation running or ready to run;
-- it waits on a dependency that is itself live;
+- it waits on a dependency that is itself live: a workstream on its units, a unit on the units it depends on, and a member of a workgroup on a sibling that has not reached the point where the workgroup moves together (drafted, debated or sealed);
 - it waits on an external event with a deadline, such as a pull request poll or a provider limit reset;
 - it has an open decision.
 
 A subject in none of them is stalled. The service detects this from state alone and opens a decision for the manager. A manager decision left unanswered for `stall_after` moves to the owner.
+
+A dependency never excuses the thing depended on. A member that waits for a sibling is not stalled, and the sibling is judged by itself: if nothing moves it, the stalled decision opens on the sibling.
+
+A stalled decision is withdrawn when its subject meets one of the conditions again, so a recovery question never stands beside the work or the decision that replaced it.
+
+A workgroup's members are ratified together. A member the owner ratified alone stays ratified: ratifying, redrafting or debating the workgroup afterwards applies to the members still in planning.
 
 Failures feed the same policy. A turn has a retry budget. A unit has a send-back budget. A workstream has a cost budget. Exhausting any of them opens a decision. This policy is the only mechanism that handles stuck work.
 

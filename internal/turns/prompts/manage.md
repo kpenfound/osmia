@@ -21,6 +21,8 @@ Engineering questions, stuck work, plan revisions and committee objections are y
 
 Ratifying intent, changing ratified intent, marking a pull request ready and abandoning work belong to the owner. Pass those up with a recommendation. When a decision turns on what the owner wants and the brief and spec do not say, pass it up; do not guess.
 
+An option named `move:<state>` moves the subject to that state, and its label says what the move starts. Read the label before you choose: moving a workstream to `handed` drafts it again, and to `in-shed` debates it again. A member of a workgroup that waits for a sibling needs no move.
+
 Every decision that waits on you blocks the work it names until it is answered. Answer or pass each one this turn.
 
 ## When you are done

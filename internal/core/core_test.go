@@ -339,6 +339,38 @@ func TestAStalledSubjectGetsOneDecisionWhoseAnswerMovesIt(t *testing.T) {
 	}
 }
 
+func TestAStalledDecisionIsWithdrawnOnceSomethingMovesItsSubjectAgain(t *testing.T) {
+	f := newFixture(t)
+	dependent := ""
+	f.core.Liveness(machine.Workstream, func(_ *store.Reader, s store.Subject) (machine.Liveness, error) {
+		return machine.Liveness{Dependency: s.ID == dependent}, nil
+	})
+	waiter := f.workstream(machine.Building)
+	resumed := f.workstream(machine.Building)
+	stuck := f.workstream(machine.Building)
+	sweep := func() {
+		f.must(func(tx *store.Tx) error {
+			_, _, err := f.core.Sweep(tx, f.now)
+			return err
+		})
+	}
+	sweep()
+	if open := f.open(); len(open) != 3 {
+		t.Fatalf("three idle workstreams have %d stalled decisions: %+v", len(open), open)
+	}
+	dependent = waiter.ID
+	f.must(func(tx *store.Tx) error {
+		_, err := tx.QueueTurn(store.Turn{ID: NewID("t"), Subject: resumed.ID, Workstream: resumed.ID, Type: "manage", Role: "manager", Thread: "manager"})
+		return err
+	})
+	sweep()
+	sweep()
+	open := f.open()
+	if len(open) != 1 || open[0].Subject != stuck.ID || open[0].Kind != string(machine.Stalled) {
+		t.Fatalf("after two workstreams moved again, open decisions are %+v, want the stuck one's alone", open)
+	}
+}
+
 func TestADecisionTheManagerLeavesReachesTheOwner(t *testing.T) {
 	f := newFixture(t)
 	f.core.StallAfter = 45 * time.Minute

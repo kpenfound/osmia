@@ -150,12 +150,12 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `question` | A worker calls `ask`. | The asker's unit or workstream | manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
 | `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
 | `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification: opens `ratify` with the standing objections. Redraft: handed. Another round: in-shed. |
-| `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member to ratified. Redraft: handed. Another round: in-shed. |
+| `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member still in planning to ratified. Redraft: those members to handed. Another round: those members to in-shed. |
 | `revision` | A plan-only revision reached `proposed`. | Revision | Jev, then manager | Approve: applied. Reject: rejected. |
 | `intent-revision` | A revision of a spec or a charter reached `proposed`. | Revision | Jev at owner threshold, then owner | Approve: applied. Reject: rejected. |
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
-| `stalled` | A subject meets none of the conditions in design section 4.5. | The subject | manager, then owner after `stall_after` | Any legal move of the subject. |
+| `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
 | `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
 | `checks-missing` | No check status arrived for the current push. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
