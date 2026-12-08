@@ -2,35 +2,39 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="oklch(0.175 0.014 258)">
 <title>Osmia</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/InstrumentSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
-<body data-connection="connecting">
+<body data-connection="connecting" data-menu="closed">
+<a class="skip" href="#main">Skip to the work</a>
 <header class="bar">
-  <h1>Osmia</h1>
+  <button type="button" id="menu-button" class="quiet" aria-expanded="false" aria-controls="sidebar">Work</button>
+  <h1 translate="no">Osmia</h1>
   <span id="connection" role="status"><span class="dot" aria-hidden="true"></span><span id="connection-label">Connecting…</span></span>
   <div class="tools">
+    <span id="bar-error" class="field-error" role="alert"></span>
     <button type="button" id="pause-button" class="quiet" aria-pressed="false">Pause</button>
   </div>
 </header>
 <div class="shell">
   <nav id="sidebar" aria-label="Work">
-    <button type="button" class="row" data-open="home"><span class="glyph" aria-hidden="true">◆</span><span class="title">Needs you</span><span id="needs-count" class="count" hidden></span></button>
+    <a class="row" href="#view=home" data-view="home"><span class="glyph" aria-hidden="true">◆</span><span class="title">Needs you</span><span id="needs-count" class="count" hidden></span></a>
     <h2>Workgroups</h2>
     <div id="workgroups"></div>
     <h2>Design sessions</h2>
     <div id="designs"></div>
-    <button type="button" class="row quiet" data-open="new"><span class="glyph" aria-hidden="true">+</span><span class="title">New work</span><span></span></button>
-    <button type="button" class="row quiet" data-open="projects"><span class="glyph" aria-hidden="true">▣</span><span class="title">Projects</span><span></span></button>
+    <a class="row quiet" href="#view=new" data-view="new"><span class="glyph" aria-hidden="true">+</span><span class="title">New work</span><span></span></a>
+    <a class="row quiet" href="#view=projects" data-view="projects"><span class="glyph" aria-hidden="true">▣</span><span class="title">Projects</span><span></span></a>
   </nav>
   <main id="main" tabindex="-1"></main>
 </div>
-<dialog id="confirm">
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-consequence">
   <form method="dialog" class="form">
     <h3 id="confirm-title"></h3>
     <p id="confirm-consequence" class="hint"></p>

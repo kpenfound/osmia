@@ -1,7 +1,3 @@
-/* Fonts. Both are variable woff2 files served from the page's own origin:
-   one sans for text and one mono for every identifier, commit and code
-   element. */
-
 @font-face {
   font-family: "Instrument Sans";
   src: url("/fonts/InstrumentSans-Variable.woff2") format("woff2");
@@ -19,14 +15,6 @@
   font-display: swap;
 }
 
-/* Palette. Dark only. Every colour on the page is one of these custom
-   properties, in OKLCH, so a second palette overrides this block (for
-   example under a selector on :root) and no component rule changes.
-
-   Neutrals share one cool hue at very low chroma. Depth is a ladder of
-   lightness steps. The accent is a cool metallic blue; the clay secondary
-   is warm and never fills a button. The four statuses are separate from
-   the accent and from each other. */
 :root {
   color-scheme: dark;
 
@@ -151,6 +139,12 @@ p {
   margin: 0;
 }
 
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
 h1 {
   font-size: var(--fs-h1);
   font-weight: 650;
@@ -201,6 +195,18 @@ button {
 
 button:hover {
   background: var(--control-hover);
+}
+
+button:active {
+  background: var(--selected);
+}
+
+button,
+a,
+summary,
+select,
+input[type="checkbox"] {
+  touch-action: manipulation;
 }
 
 button.primary {
@@ -255,11 +261,30 @@ label {
   font-size: var(--fs-small);
 }
 
+.skip {
+  position: absolute;
+  left: 0.5rem;
+  top: -4rem;
+  z-index: 2;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-overlay);
+  color: var(--text);
+}
+
+.skip:focus-visible {
+  top: 0.5rem;
+}
+
+#menu-button {
+  display: none;
+}
+
 .bar {
   display: flex;
   align-items: center;
   gap: 1rem;
-  padding: 0.6rem 1rem;
+  padding: 0.6rem max(1rem, env(safe-area-inset-right)) 0.6rem max(1rem, env(safe-area-inset-left));
   background: var(--surface-sunken);
 }
 
@@ -315,17 +340,45 @@ body[data-connection="lost"] #connection {
 
 .row {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 1rem 1fr auto;
   align-items: center;
   gap: 0.5rem;
-  width: 100%;
   padding: 0.45rem 0.5rem;
-  background: transparent;
-  text-align: left;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color var(--motion);
 }
 
-.row[aria-current="true"] {
+.row.quiet {
+  color: var(--text-muted);
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row[aria-current="page"] {
   background: var(--selected);
+  color: var(--text);
+}
+
+.row .glyph {
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.row[data-tone="live"] .glyph {
+  color: var(--live);
+}
+
+.row[data-tone="waiting"] .glyph {
+  color: var(--waiting);
+}
+
+.row[data-tone="needs"] .glyph,
+.row[data-view="home"] .glyph {
+  color: var(--needs);
 }
 
 .row .title {
@@ -347,7 +400,16 @@ body[data-connection="lost"] #connection {
 
 main {
   overflow-y: auto;
-  padding: 1.25rem clamp(1rem, 4vw, 2.5rem) 3rem;
+  overscroll-behavior: contain;
+  padding: 1.25rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)) max(3rem, env(safe-area-inset-bottom)) clamp(1rem, 4vw, 2.5rem);
+}
+
+main:focus {
+  outline: none;
+}
+
+.region:empty {
+  display: none;
 }
 
 .view {
@@ -443,6 +505,36 @@ main {
   font-size: var(--fs-small);
 }
 
+.footnote summary,
+.fold summary,
+.brief-bar summary {
+  width: fit-content;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.footnote[open] summary {
+  margin-bottom: 0.4rem;
+}
+
+.pairs {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: 0.75rem;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.pair .label {
+  color: var(--text-faint);
+}
+
 .workstream {
   display: grid;
   gap: 0.6rem;
@@ -473,11 +565,16 @@ main {
 }
 
 .cell {
+  display: block;
   width: 2.75rem;
   height: 1.5rem;
-  padding: 0;
   border-radius: 0.3rem;
   background: var(--control);
+}
+
+.cell[aria-current="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .cell:first-child {
@@ -523,9 +620,28 @@ main {
   gap: 0.25rem;
 }
 
-.tabs button[aria-selected="true"] {
+.tabs a {
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  text-decoration: none;
+  transition: background-color var(--motion);
+}
+
+.tabs a:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tabs a[aria-current="page"] {
   background: var(--selected);
   color: var(--text);
+}
+
+.conversation,
+.activity {
+  display: grid;
+  gap: 1rem;
 }
 
 .thread {
@@ -547,8 +663,47 @@ main {
 }
 
 .entry .who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
   color: var(--text-faint);
   font-size: var(--fs-small);
+}
+
+.milestone {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
+  width: fit-content;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  font-size: var(--fs-small);
+  text-decoration: none;
+}
+
+.milestone:hover {
+  color: var(--text-muted);
+}
+
+.brief-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  gap: 0.5rem 1rem;
+}
+
+.brief-bar summary {
+  padding: 0.4rem 0;
+  color: var(--text-muted);
+}
+
+.brief-bar .field-error:empty {
+  display: none;
+}
+
+.brief-bar .field-error,
+.brief-bar .hint {
+  grid-column: 1 / -1;
 }
 
 .entry .text {
@@ -559,7 +714,6 @@ main {
 
 .composer {
   display: grid;
-  margin-top: 1rem;
   grid-template-columns: 1fr auto;
   gap: 0.5rem;
   align-items: end;
@@ -579,9 +733,46 @@ main {
   color: var(--text-muted);
 }
 
+.event {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.6rem;
+}
+
 .event .at {
   color: var(--text-faint);
   font-family: var(--font-mono);
+}
+
+.event .what {
+  overflow-wrap: anywhere;
+}
+
+.event[data-current="true"] {
+  border-radius: var(--radius-sm);
+  background: var(--selected);
+  color: var(--text);
+}
+
+.fold summary {
+  padding: 0.2rem 0;
+  color: var(--text-faint);
+}
+
+.member-activity {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.member-activity > button {
+  justify-self: start;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--fs-ui);
+  color: var(--text);
 }
 
 .form {
@@ -614,6 +805,7 @@ main {
 }
 
 dialog {
+  overscroll-behavior: contain;
   border: 0;
   border-radius: var(--radius-lg);
   padding: 1.25rem;
@@ -630,15 +822,62 @@ dialog::backdrop {
 @media (max-width: 720px) {
   .shell {
     grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  #menu-button {
+    display: inline-block;
   }
 
   #sidebar {
-    max-height: 38vh;
+    max-height: 60vh;
+    padding-left: max(0.5rem, env(safe-area-inset-left));
+  }
+
+  body[data-menu="closed"] #sidebar {
+    display: none;
+  }
+
+  .pair {
+    grid-template-columns: 1fr;
+    gap: 0;
   }
 
   .event {
     grid-template-columns: 1fr;
     gap: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  textarea,
+  input[type="text"],
+  select {
+    font-size: 1rem;
+  }
+
+  button,
+  .row,
+  .tabs a {
+    min-height: 2.75rem;
+  }
+
+  .tabs a {
+    display: flex;
+    align-items: center;
+  }
+
+  summary {
+    padding-block: 0.75rem;
+  }
+
+  .cell {
+    height: 2.75rem;
+  }
+
+  input[type="checkbox"] {
+    width: 1.5rem;
+    height: 1.5rem;
   }
 }
 
