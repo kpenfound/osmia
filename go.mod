@@ -4,7 +4,7 @@ go 1.26.6
 
 require (
 	github.com/BurntSushi/toml v1.5.0
-	github.com/kpenfound/agentcore v1.2.5-0.20261205180507-e59432c90041
+	github.com/kpenfound/agentcore v1.2.5-0.20261208171711-b31e7e7e4757
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	modernc.org/sqlite v1.60.1
 	tailscale.com v1.102.5

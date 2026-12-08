@@ -226,17 +226,19 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 	f.eventually("turn spans exported to the collector", func(server.Board) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		for _, post := range posts["/otel/v1/traces"] {
-			data, _ := json.Marshal(post)
-			text := string(data)
-			if strings.Contains(text, `"name":"osmia.turn"`) && strings.Contains(text, "implement turn ended: done") &&
-				strings.Contains(text, `{"key":"osmia.role","value":{"stringValue":"builder"}}`) && strings.Contains(text, `{"key":"osmia.profile","value":{"stringValue":"default"}}`) &&
-				strings.Contains(text, `"name":"osmia.check"`) && strings.Contains(text, `{"key":"osmia.state","value":{"stringValue":"passed"}}`) &&
-				strings.Contains(text, `{"key":"osmia.subject_kind","value":{"stringValue":"unit"}}`) {
-				return true
+		data, _ := json.Marshal(posts["/otel/v1/traces"])
+		text := string(data)
+		for _, want := range []string{
+			`"name":"osmia.turn"`, "implement turn ended: done",
+			`{"key":"osmia.role","value":{"stringValue":"builder"}}`, `{"key":"osmia.profile","value":{"stringValue":"default"}}`,
+			`"name":"osmia.check"`, `{"key":"osmia.state","value":{"stringValue":"passed"}}`,
+			`{"key":"osmia.subject_kind","value":{"stringValue":"unit"}}`,
+		} {
+			if !strings.Contains(text, want) {
+				return false
 			}
 		}
-		return false
+		return true
 	})
 	f.host.merge(1)
 	f.eventually("the workstream deleted", func(b server.Board) bool { _, ok := subject(b, "workstream", ""); return !ok })
