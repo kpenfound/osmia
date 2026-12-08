@@ -646,3 +646,113 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+.markdown {
+  min-width: 0;
+  white-space: normal;
+  font-size: var(--fs-prose);
+  line-height: 1.55;
+}
+
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p { white-space: pre-wrap; margin: 0.5rem 0; }
+.markdown h1, .markdown h2, .markdown h3,
+.markdown h4, .markdown h5, .markdown h6 {
+  margin: 0.8rem 0 0.4rem;
+  font-size: var(--fs-prose);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+}
+.markdown h1 { font-size: 1.25rem; }
+.markdown h2 { font-size: 1.125rem; }
+.markdown h3 { font-size: 1rem; }
+.markdown ul, .markdown ol {
+  display: block;
+  padding-left: 1.6rem;
+  margin: 0.4rem 0;
+  font-size: inherit;
+  color: inherit;
+}
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown li > .markdown > p { margin: 0; }
+.markdown blockquote {
+  margin: 0.5rem 0;
+  padding-left: 0.8rem;
+  border-left: 2px solid var(--line-strong);
+  color: var(--text-muted);
+}
+.markdown code {
+  font-size: 0.88em;
+  background: var(--surface-sunken);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.3rem;
+}
+.markdown > :is(p, ul, ol, dl, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: 70ch;
+}
+
+.markdown pre,
+.markdown-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.6rem 0;
+  background: var(--surface-sunken);
+  border-radius: var(--radius-sm);
+}
+
+.markdown pre {
+  padding: 0.65rem 0.85rem;
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+}
+
+.markdown pre code {
+  padding: 0;
+  font-size: inherit;
+  background: transparent;
+}
+
+.markdown-table {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 1, "calt" 0;
+}
+
+.markdown table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.4rem 0.85rem;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.markdown th {
+  font-weight: 600;
+  text-align: left;
+  color: var(--text-muted);
+  background: var(--surface-raised);
+}
+
+.markdown td {
+  border-top: 1px solid var(--line);
+}
+
+.markdown tr:first-child td {
+  border-top: 0;
+}
+
+.markdown .align-left { text-align: left; }
+.markdown .align-center { text-align: center; }
+.markdown .align-right { text-align: right; }

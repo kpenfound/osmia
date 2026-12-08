@@ -20,6 +20,214 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+function markdownClosingMark(text, mark, start) {
+  let end = text.indexOf(mark, start);
+  while (end !== -1 && (text[end - 1] === mark[0] || text[end + mark.length] === mark[0])) {
+    end = text.indexOf(mark, end + mark.length);
+  }
+  return end;
+}
+
+function markdownInline(text, depth = 0) {
+  const out = document.createDocumentFragment();
+  if (depth > 24) {
+    out.append(text);
+    return out;
+  }
+  let literal = '';
+  const flush = () => { out.append(literal); literal = ''; };
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '`') {
+      const mark = /^`+/.exec(text.slice(i))[0];
+      const end = markdownClosingMark(text, mark, i + mark.length);
+      if (end > i + mark.length) {
+        flush();
+        out.append(el('code', {}, text.slice(i + mark.length, end)));
+        i = end + mark.length;
+        continue;
+      }
+      literal += mark;
+      i += mark.length;
+      continue;
+    }
+    if (text[i] === '[' && text[i - 1] !== '!') {
+      const labelEnd = text.indexOf('](', i + 1);
+      if (labelEnd !== -1) {
+        let end = labelEnd + 2;
+        let nesting = 1;
+        for (; end < text.length; end++) {
+          if (text[end] === '(') nesting++;
+          if (text[end] === ')' && --nesting === 0) break;
+        }
+        if (nesting === 0) {
+          const target = text.slice(labelEnd + 2, end);
+          flush();
+          if (/^(https?:|mailto:)[^\s<>]+$/i.test(target)) {
+            out.append(el('a', { href: target }, markdownInline(text.slice(i + 1, labelEnd), depth + 1)));
+          } else {
+            out.append(text.slice(i, end + 1));
+          }
+          i = end + 1;
+          continue;
+        }
+        literal += text.slice(i);
+        break;
+      }
+    }
+    if (text[i] === '*' || text[i] === '_') {
+      const char = text[i];
+      const mark = new RegExp('^' + (char === '*' ? '\\*' : '_') + '+').exec(text.slice(i))[0];
+      const end = markdownClosingMark(text, mark, i + mark.length);
+      if (mark.length <= 3 && end > i + mark.length && !/\s/.test(text[i + mark.length]) &&
+          !/\s/.test(text[end - 1]) && !(char === '_' && /\w/.test(text[i - 1] || ''))) {
+        flush();
+        const body = markdownInline(text.slice(i + mark.length, end), depth + 1);
+        out.append(mark.length === 3 ? el('strong', {}, el('em', {}, body)) :
+          el(mark.length === 2 ? 'strong' : 'em', {}, body));
+        i = end + mark.length;
+        continue;
+      }
+      literal += mark;
+      i += mark.length;
+      continue;
+    }
+    literal += text[i++];
+  }
+  flush();
+  return out;
+}
+
+function markdownCells(line) {
+  let value = line.trim();
+  if (!value.includes('|')) return null;
+  if (value.startsWith('|')) value = value.slice(1);
+  if (value.endsWith('|') && !value.endsWith('\\|')) value = value.slice(0, -1);
+  const cells = [];
+  let cell = '';
+  let ticks = '';
+  for (let i = 0; i < value.length;) {
+    if (value[i] === '\\' && value[i + 1] === '|') {
+      cell += '|';
+      i += 2;
+    } else if (value[i] === '`') {
+      const mark = /^`+/.exec(value.slice(i))[0];
+      if (!ticks) ticks = mark;
+      else if (ticks === mark) ticks = '';
+      cell += mark;
+      i += mark.length;
+    } else if (value[i] === '|' && !ticks) {
+      cells.push(cell.trim());
+      cell = '';
+      i++;
+    } else {
+      cell += value[i++];
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function renderMarkdown(text, depth = 0) {
+  const out = el('div', { class: 'markdown' });
+  const lines = text.split('\n');
+  const fence = (line) => /^ {0,3}(`{3,}|~{3,})([^`]*)$/.exec(line);
+  const list = (line) => /^( *)([-+*]|\d+[.)]) +(.*)$/.exec(line);
+  const heading = (line) => /^ {0,3}(#{1,6}) +(.+)$/.exec(line);
+  const quote = (line) => /^ {0,3}> ?(.*)$/.exec(line);
+  const table = (i) => {
+    const cells = markdownCells(lines[i] || '');
+    const rules = markdownCells(lines[i + 1] || '');
+    return cells && rules && cells.length === rules.length && rules.every((s) => /^:?-{3,}:?$/.test(s)) ? { cells, rules } : null;
+  };
+  if (depth > 24) {
+    out.append(el('p', {}, text));
+    return out;
+  }
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i].trim()) {
+      out.append(lines[i]);
+      if (i < lines.length - 1) out.append('\n');
+      i++;
+      continue;
+    }
+    const f = fence(lines[i]);
+    const h = heading(lines[i]);
+    const q = quote(lines[i]);
+    const item = list(lines[i]);
+    const t = table(i);
+    if (f) {
+      let end = i + 1;
+      const closing = new RegExp('^ {0,3}' + f[1][0] + '{' + f[1].length + ',}\\s*$');
+      while (end < lines.length && !closing.test(lines[end])) end++;
+      if (end === lines.length) {
+        out.append(el('p', {}, lines.slice(i).join('\n')));
+        break;
+      }
+      out.append(el('pre', {}, el('code', {}, lines.slice(i + 1, end).join('\n'))));
+      i = end + 1;
+    } else if (h) {
+      out.append(el('h' + h[1].length, {}, markdownInline(h[2])));
+      i++;
+    } else if (q) {
+      const body = [];
+      while (i < lines.length && quote(lines[i])) body.push(quote(lines[i++])[1]);
+      out.append(el('blockquote', {}, renderMarkdown(body.join('\n'), depth + 1)));
+    } else if (item) {
+      const indent = item[1].length;
+      const ordered = /^\d/.test(item[2]);
+      const node = el(ordered ? 'ol' : 'ul', ordered ? { start: parseInt(item[2], 10) } : {});
+      while (i < lines.length) {
+        const next = list(lines[i]);
+        if (!next || next[1].length !== indent || /^\d/.test(next[2]) !== ordered) break;
+        const body = [next[3]];
+        const contentIndent = next[1].length + next[2].length + 1;
+        i++;
+        while (i < lines.length) {
+          if (!lines[i].trim()) {
+            let after = i + 1;
+            while (after < lines.length && !lines[after].trim()) after++;
+            if (after >= lines.length || lines[after].search(/\S/) <= indent) break;
+            body.push(lines[i++]);
+          } else if (lines[i].search(/\S/) > indent) {
+            body.push(lines[i].slice(Math.min(contentIndent, lines[i].search(/\S/))));
+            i++;
+          } else break;
+        }
+        node.append(el('li', {}, renderMarkdown(body.join('\n'), depth + 1)));
+      }
+      out.append(node);
+    } else if (t) {
+      let end = i + 2;
+      const rows = [];
+      let malformed = false;
+      while (end < lines.length && lines[end].includes('|') && lines[end].trim()) {
+        const cells = markdownCells(lines[end++]);
+        if (cells.length !== t.cells.length) malformed = true;
+        rows.push(cells);
+      }
+      if (malformed) {
+        out.append(el('p', {}, lines.slice(i, end).join('\n')));
+      } else {
+        const row = (cells, tag) => el('tr', {}, ...cells.map((cell, column) => {
+          const rule = t.rules[column];
+          const align = rule.endsWith(':') ? (rule.startsWith(':') ? 'center' : 'right') : 'left';
+          return el(tag, { class: 'align-' + align }, markdownInline(cell));
+        }));
+        out.append(el('div', { class: 'markdown-table', tabindex: '0', role: 'region', 'aria-label': 'Table' },
+          el('table', {}, el('thead', {}, row(t.cells, 'th')), el('tbody', {}, ...rows.map((cells) => row(cells, 'td'))))));
+      }
+      i = end;
+    } else {
+      const body = [lines[i++]];
+      while (i < lines.length && lines[i].trim() && !fence(lines[i]) && !heading(lines[i]) &&
+          !quote(lines[i]) && !list(lines[i]) && !table(i)) body.push(lines[i++]);
+      out.append(el('p', {}, markdownInline(body.join('\n'))));
+    }
+    if (i < lines.length) out.append('\n');
+  }
+  return out;
+}
+
 async function call(method, path, body) {
   const response = await fetch(api + path, {
     method,
@@ -128,8 +336,8 @@ function decisionCard(d) {
     "article",
     { class: "decision", "data-kind": d.kind, "data-decision": d.id },
     el("p", { class: "question", text: d.question }),
-    d.detail && el("p", { class: "detail", text: d.detail }),
-    d.recommendation && el("p", { class: "recommendation", text: d.recommendation }),
+    d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)),
+    d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation)),
     passed,
     note,
     choices,
@@ -253,7 +461,7 @@ async function conversation(path, sendPath, container) {
     const data = await call("GET", path);
     if (!data.messages.length) thread.append(el("p", { class: "hint", text: "Nothing has been said yet. Write a message to start." }));
     for (const m of data.messages) {
-      thread.append(el("div", { class: "entry", "data-from": m.from }, el("span", { class: "who", text: `${m.from} ${clock(m.at)}${m.state === "queued" || m.state === "running" ? " (not read yet)" : ""}` }), el("div", { class: "text", text: m.text })));
+      thread.append(el("div", { class: "entry", "data-from": m.from }, el("span", { class: "who", text: `${m.from} ${clock(m.at)}${m.state === "queued" || m.state === "running" ? " (not read yet)" : ""}` }), el("div", { class: "text" }, renderMarkdown(m.text || ""))));
     }
   } catch (e) {
     thread.append(el("p", { class: "field-error", text: e.message }));
@@ -330,7 +538,7 @@ function designView(r) {
           error.textContent = e.message;
         }
       });
-      brief.replaceChildren(el("h3", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief", text: d.content }), el("div", { class: "form-actions" }, start), error);
+      brief.replaceChildren(el("h3", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || "")), el("div", { class: "form-actions" }, start), error);
     })
     .catch(() => brief.replaceChildren(el("p", { class: "hint", text: "No brief yet. Talk the work through and the designer drafts one." })));
   conversation(`/design/${session.id}/conversation`, `/design/${session.id}/message`, body);
