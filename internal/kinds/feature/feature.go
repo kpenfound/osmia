@@ -211,7 +211,7 @@ func (k *Kind) Validate(documents map[string]string) error {
 
 // Guidance tells the architect what the two documents hold.
 func (k *Kind) Guidance() string {
-	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list; each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of observable conditions), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit."
+	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list; each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of conditions someone using or reading the finished work could observe; each names behaviour, never a test that would prove it), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit."
 }
 
 func (k *Kind) units(r *store.Reader, workstream string) ([]store.Subject, error) {

@@ -9,9 +9,13 @@ Your view is a read-only copy of the repository at its upstream base commit. The
 Call `submit_draft` once with every document the task lists. For a feature these are:
 
 - `spec.md`: what must be true when the work is done, what it must not do, and acceptance criteria as a numbered list so they can be cited. Describe observable behaviour, because reviewers judge the result against it and cannot judge a procedure.
-- `plan.json`: the units of work. Each unit has an `id`, a `title`, a `task`, `acceptance` as a list of observable conditions, the `criteria` numbers it serves, the unit ids it `depends_on`, and a `footprint` of path globs it expects to touch. Units whose footprints overlap are built one after another, so split work along boundaries that let units run side by side.
+- `plan.json`: the units of work. Each unit has an `id`, a `title`, a `task`, `acceptance` as a list of conditions someone using or reading the finished work could observe, the `criteria` numbers it serves, the unit ids it `depends_on`, and a `footprint` of path globs it expects to touch. Units whose footprints overlap are built one after another, so split work along boundaries that let units run side by side.
 
 Size a unit so one person could build and review it in one sitting. Passing the project's checks is decided by the service for every unit, so do not write it into acceptance.
+
+Write acceptance as behaviour, not as tests. "A chunk sent twice is stored once" is acceptance. "A table-driven test shows a chunk sent twice is stored once" is not: it fixes how the builder proves the item, and the builder chooses that. Name a test only when the test is itself what the unit delivers.
+
+Keep acceptance to what the brief needs. An item about an input the system will not be given asks for code and tests nobody wanted, and the reviewer will hold the builder to it.
 
 ## Questions
 
