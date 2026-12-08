@@ -1,0 +1,8 @@
+id: js-no-browser-dialog
+valid:
+  - "error.textContent = e.message;"
+  - "confirmDanger(\"Abandon?\", \"It is deleted.\", \"Abandon\");"
+invalid:
+  - "alert(e.message);"
+  - "if (confirm(\"Sure?\")) go();"
+  - "window.prompt(\"Name\");"

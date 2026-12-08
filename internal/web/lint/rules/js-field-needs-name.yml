@@ -1,0 +1,26 @@
+id: js-field-needs-name
+language: JavaScript
+severity: error
+message: Give the field a name, so the browser can restore what was typed and fill it in.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: ^el$
+    - has:
+        field: arguments
+        all:
+          - has:
+              nthChild: 1
+              kind: string
+              regex: ^["'`](input|textarea|select)["'`]$
+          - has:
+              nthChild: 2
+              kind: object
+              not:
+                has:
+                  kind: pair
+                  has:
+                    field: key
+                    regex: ^["']?name["']?$

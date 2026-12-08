@@ -38,6 +38,10 @@ Read only the file that matches the change:
 - Every interactive element has a visible `:focus-visible` state, and motion honours `prefers-reduced-motion`.
 - Keep every existing test hook (ids, `data-field`, `data-kind`, `aria-label`) under its original name when markup changes.
 
+## What a check enforces
+
+The `web-lint` check reads `internal/web` with the ast-grep rules in `internal/web/lint/rules` and fails on what a file alone can show: a literal colour outside the palette, `transition: all`, capitals by style, a removed focus outline, a gradient, a browser dialog, text given to an HTML parser, a link that goes nowhere, a button without a type, a field without a name, joined meta strings, three typed dots, and comments. Each rule has examples in `internal/web/lint/tests`. When a correction to the page comes up twice and a file can show it, add a rule with its examples. What the page does, and how it looks, no rule can check.
+
 ## Banned defaults
 
 These are tells of generated pages. Do not use them in `internal/web`:

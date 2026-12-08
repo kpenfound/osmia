@@ -58,6 +58,9 @@ type Decision struct {
 	// Recommendation is the option the previous answerer recommends, with
 	// its reason.
 	Recommendation string `json:"recommendation,omitempty"`
+	// Recommended is the name of the option the previous answerer
+	// recommends, when its recommendation is one of the options.
+	Recommended string `json:"recommended,omitempty"`
 	// Asker is the thread that asked, for a question.
 	Asker string `json:"asker,omitempty"`
 	// Passed lists the answerers that passed the decision on, with why.
@@ -85,13 +88,14 @@ type decisionBody struct {
 	Detail         string   `json:"detail,omitempty"`
 	Options        []Option `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
+	Recommended    string   `json:"recommended,omitempty"`
 	Asker          string   `json:"asker,omitempty"`
 	Passed         []Pass   `json:"passed,omitempty"`
 	Answer         *Answer  `json:"answer,omitempty"`
 }
 
 func (d Decision) body() (string, error) {
-	return encode(decisionBody{d.Question, d.Detail, d.Options, d.Recommendation, d.Asker, d.Passed, d.Answer})
+	return encode(decisionBody{d.Question, d.Detail, d.Options, d.Recommendation, d.Recommended, d.Asker, d.Passed, d.Answer})
 }
 
 // OpenDecision inserts an open decision.
@@ -146,7 +150,7 @@ func scanDecision(row interface{ Scan(...any) error }) (Decision, error) {
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return d, err
 	}
-	d.Question, d.Detail, d.Options, d.Recommendation, d.Asker, d.Passed, d.Answer = b.Question, b.Detail, b.Options, b.Recommendation, b.Asker, b.Passed, b.Answer
+	d.Question, d.Detail, d.Options, d.Recommendation, d.Recommended, d.Asker, d.Passed, d.Answer = b.Question, b.Detail, b.Options, b.Recommendation, b.Recommended, b.Asker, b.Passed, b.Answer
 	d.Opened, d.Held, d.Closed = unstamp(opened), unstamp(held), unstamp(closed)
 	return d, nil
 }

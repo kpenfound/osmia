@@ -138,8 +138,7 @@ keeps what the step before it left.
 
 When a session cannot run because its provider's usage limit or rate limit
 was reached, the turn runs at once on the profile's `fallback`, and on that
-profile's own fallback after it. A fallback on another agent starts a fresh
-session from the thread's history. With no fallback left, the turn waits
+profile's own fallback after it. With no fallback left, the turn waits
 until the limit lifts and spends no retry.
 
 ## Skills

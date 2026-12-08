@@ -1,0 +1,13 @@
+id: js-no-fake-link
+language: JavaScript
+severity: error
+message: A link names where it goes. Use a real href, or a button for an action.
+rule:
+  kind: pair
+  all:
+    - has:
+        field: key
+        regex: ^["']?href["']?$
+    - has:
+        field: value
+        regex: ^["'`](#|javascript:.*)?["'`]$

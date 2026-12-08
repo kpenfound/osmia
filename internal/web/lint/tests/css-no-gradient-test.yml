@@ -1,0 +1,5 @@
+id: css-no-gradient
+valid:
+  - ".bar { background: var(--surface-sunken); }"
+invalid:
+  - ".bar { background: linear-gradient(var(--surface), var(--surface-raised)); }"

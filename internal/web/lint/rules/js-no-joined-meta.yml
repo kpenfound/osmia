@@ -1,0 +1,7 @@
+id: js-no-joined-meta
+language: JavaScript
+severity: error
+message: Lay separate facts out as separate elements with a gap. Do not join them with a separator character.
+rule:
+  kind: string_fragment
+  regex: " [·•|] "

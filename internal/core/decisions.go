@@ -195,8 +195,9 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 
 // Pass hands an open decision to the next answerer in its chain. The current
 // answerer passes it, as does service code when the answerer did not answer
-// in time. Recommendation, when not empty, replaces the card's recommendation.
-func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommendation string) (store.Decision, error) {
+// in time. Recommendation, when not empty, replaces the card's recommendation,
+// and recommended names the option it recommends, when it is one of them.
+func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommendation, recommended string) (store.Decision, error) {
 	d, err := tx.Reader().Decision(id)
 	if err != nil {
 		return d, err
@@ -214,6 +215,12 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 	}
 	d.Passed = append(d.Passed, store.Pass{By: string(by), Why: why, At: tx.Now()})
 	d.Answerer, d.Held = string(next), tx.Now()
+	if recommended != "" && !slices.ContainsFunc(d.Options, func(o store.Option) bool { return o.Name == recommended }) {
+		return d, refuse("%q is not an option of the %s decision", recommended, d.Kind)
+	}
+	if recommendation != "" || recommended != "" {
+		d.Recommended = recommended
+	}
 	if recommendation != "" {
 		d.Recommendation = recommendation
 	}
@@ -330,7 +337,7 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		if d.Answerer != string(machine.AnswerManager) || now.Sub(d.Held) < c.StallAfter {
 			continue
 		}
-		if _, err := c.Pass(tx, d.ID, machine.AnswerManager, fmt.Sprintf("the manager did not answer within %s", c.StallAfter), ""); err != nil {
+		if _, err := c.Pass(tx, d.ID, machine.AnswerManager, fmt.Sprintf("the manager did not answer within %s", c.StallAfter), "", ""); err != nil {
 			return stalled, passed, err
 		}
 		passed++

@@ -1,0 +1,9 @@
+id: js-no-html-parser
+valid:
+  - "node.textContent = value;"
+  - "node.replaceChildren(el(\"p\", { text: value }));"
+invalid:
+  - "node.innerHTML = value;"
+  - "const html = node.outerHTML;"
+  - "node.insertAdjacentHTML(\"beforeend\", value);"
+  - "document.write(value);"

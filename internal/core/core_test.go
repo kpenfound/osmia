@@ -155,7 +155,7 @@ func TestABlockedSubjectHasACardUntilItIsAnswered(t *testing.T) {
 		t.Fatalf("open decisions %+v", open)
 	}
 	f.must(func(tx *store.Tx) error {
-		_, err := f.core.Pass(tx, d.ID, machine.AnswerManager, "this changes the upload contract", "Keep the original size")
+		_, err := f.core.Pass(tx, d.ID, machine.AnswerManager, "this changes the upload contract", "Keep the original size", "")
 		return err
 	})
 	open := f.open()

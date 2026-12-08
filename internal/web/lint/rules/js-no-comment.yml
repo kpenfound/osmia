@@ -1,0 +1,6 @@
+id: js-no-comment
+language: JavaScript
+severity: error
+message: Say it in the code. The page's scripts carry no comments.
+rule:
+  kind: comment

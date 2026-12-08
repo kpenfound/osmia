@@ -1,0 +1,10 @@
+id: css-colour-is-a-token
+valid:
+  - ":root { --accent: oklch(0.74 0.115 245); }"
+  - "button { background: var(--accent); color: inherit; }"
+  - ".cell { box-shadow: inset 0 0 0 2px var(--live); }"
+invalid:
+  - "button { background: #3b82f6; }"
+  - ".card { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }"
+  - "p { color: oklch(0.9 0.01 258); }"
+  - "body { background: black; }"

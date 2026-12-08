@@ -1,0 +1,5 @@
+id: css-no-comment
+valid:
+  - "button { border: 0; }"
+invalid:
+  - "/* buttons */ button { border: 0; }"

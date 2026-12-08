@@ -151,12 +151,12 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 	return []turns.Tool{
 		{
 			Name:        "answer",
-			Description: "Answer an open decision that waits on you. Give the decision's id and the name of one of its options, with text for an option that takes text; the text is what the asker or the next stage reads. To hand the decision to the owner, set pass with why and your recommendation instead of an option.",
-			Schema:      schema(`"decision":{"type":"string"},"option":{"type":"string"},"text":{"type":"string"},"pass":{"type":"object","properties":{"why":{"type":"string"},"recommendation":{"type":"string"}},"required":["why","recommendation"]}`, "decision"),
+			Description: "Answer an open decision that waits on you. Give the decision's id and the name of one of its options, with text for an option that takes text; the text is what the asker or the next stage reads. To hand the decision to the owner, set pass with why and your recommendation instead of an option. When your recommendation is one of the decision's options, name it in pass.option, so the owner's card marks it.",
+			Schema:      schema(`"decision":{"type":"string"},"option":{"type":"string"},"text":{"type":"string"},"pass":{"type":"object","properties":{"why":{"type":"string"},"recommendation":{"type":"string"},"option":{"type":"string"}},"required":["why","recommendation"]}`, "decision"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct {
 					Decision, Option, Text string
-					Pass                   *struct{ Why, Recommendation string }
+					Pass                   *struct{ Why, Recommendation, Option string }
 				}
 				if err := json.Unmarshal(input, &in); err != nil {
 					return "", &core.Refused{Reason: "answer needs a decision id and an option or a pass"}
@@ -167,7 +167,7 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 						return "", &core.Refused{Reason: fmt.Sprintf("%q is not a decision of this workgroup", in.Decision)}
 					}
 					if in.Pass != nil {
-						passed, err := f.Core.Pass(tx, d.ID, machine.AnswerManager, in.Pass.Why, in.Pass.Recommendation)
+						passed, err := f.Core.Pass(tx, d.ID, machine.AnswerManager, in.Pass.Why, in.Pass.Recommendation, in.Pass.Option)
 						if err != nil {
 							return "", err
 						}

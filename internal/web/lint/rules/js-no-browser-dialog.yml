@@ -1,0 +1,12 @@
+id: js-no-browser-dialog
+language: JavaScript
+severity: error
+message: Show the failure or the question in the page. A browser dialog blocks the page and cannot be styled or read back.
+rule:
+  any:
+    - pattern: alert($$$A)
+    - pattern: confirm($$$A)
+    - pattern: prompt($$$A)
+    - pattern: window.alert($$$A)
+    - pattern: window.confirm($$$A)
+    - pattern: window.prompt($$$A)

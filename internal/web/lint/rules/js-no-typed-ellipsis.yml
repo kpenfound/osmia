@@ -1,0 +1,7 @@
+id: js-no-typed-ellipsis
+language: JavaScript
+severity: error
+message: Write the ellipsis character, not three dots.
+rule:
+  kind: string_fragment
+  regex: \.\.\.

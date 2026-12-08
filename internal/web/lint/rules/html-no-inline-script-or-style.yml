@@ -1,0 +1,9 @@
+id: html-no-inline-script-or-style
+language: Html
+severity: error
+message: Keep behaviour in app.js and style in style.css.
+rule:
+  kind: attribute
+  has:
+    kind: attribute_name
+    regex: ^(on[a-z]+|style)$

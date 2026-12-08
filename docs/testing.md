@@ -13,6 +13,10 @@ dagger check --progress=report --go-package=internal/journey --go-test=TestAFeat
 dagger check --progress=report 'dag+check://?check=lint&staticcheck-project=.'
 ```
 
+`dag+check://web-lint` checks the web page's files against the design rules in
+`internal/web/lint`, and `dag+check://dagger-cli-contract` runs the check
+runner against the real Dagger CLI.
+
 `--go-test` matches exact test names. `--env=race` runs the selection with the
 race detector and `--env=flake` runs each selected test five times. A run that
 finishes in a second or two replayed a cached result.

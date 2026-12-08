@@ -15,6 +15,26 @@ type OsmiaDev {
   }
 
   """
+  Check the web page's files against the design rules in internal/web/lint:
+  first that every rule reports its own examples, then that the page breaks
+  none of them.
+  """
+  pub webLint(ws: Workspace!): Void @check {
+    let result = container
+      .from("python:3.13.18-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90")
+      .withExec(["pip", "install", "--no-cache-dir", "--disable-pip-version-check", "ast-grep-cli==0.39.5"])
+      .withDirectory(
+        "/src",
+        ws.directory("/", include: ["internal/web/app.js", "internal/web/style.css", "internal/web/index.html", "internal/web/lint/**"]),
+      )
+      .withWorkdir("/src/internal/web")
+      .withExec(["ast-grep", "test", "--config", "lint/sgconfig.yml", "--skip-snapshot-tests"])
+      .withExec(["ast-grep", "scan", "--config", "lint/sgconfig.yml", "app.js", "style.css", "index.html"])
+      .sync
+    null
+  }
+
+  """
   Run Osmia's check runner against the Dagger CLI of this engine's release, on
   a small workspace: its listings, a passing and a failing run, a selection,
   an evaluator call and the engine lookup.

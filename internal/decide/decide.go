@@ -127,8 +127,12 @@ type state struct {
 }
 
 func (d *Decider) pass(ctx context.Context, decision store.Decision, why string) error {
+	return d.recommend(ctx, decision, why, "")
+}
+
+func (d *Decider) recommend(ctx context.Context, decision store.Decision, why, option string) error {
 	err := d.Store.Update(ctx, func(tx *store.Tx) error {
-		_, err := d.Core.Pass(tx, decision.ID, machine.AnswerJev, why, "")
+		_, err := d.Core.Pass(tx, decision.ID, machine.AnswerJev, why, "", option)
 		return err
 	})
 	var refused *core.Refused
@@ -179,7 +183,7 @@ func (d *Decider) decide(ctx context.Context, decision store.Decision) error {
 	case labels[answer.Choice] == "":
 		return d.pass(ctx, decision, "Jev picked an option the decision does not offer, so it did not decide.")
 	case answer.Confidence < threshold:
-		return d.pass(ctx, decision, fmt.Sprintf("Jev recommends %q with confidence %.2f, below the %.2f it needs to decide.", labels[answer.Choice], answer.Confidence, threshold))
+		return d.recommend(ctx, decision, fmt.Sprintf("Jev recommends %q with confidence %.2f, below the %.2f it needs to decide.", labels[answer.Choice], answer.Confidence, threshold), answer.Choice)
 	}
 	err := d.Store.Update(ctx, func(tx *store.Tx) error {
 		return d.Core.Answer(tx, decision.ID, machine.AnswerJev, answer.Choice, "", answer.Confidence)

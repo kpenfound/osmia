@@ -1,0 +1,7 @@
+id: css-no-uppercase
+language: Css
+severity: error
+message: Sentence case everywhere. Hierarchy comes from size, weight and the text ramp, not capitals.
+rule:
+  kind: declaration
+  regex: ^text-transform\s*:\s*(uppercase|capitalize)\b

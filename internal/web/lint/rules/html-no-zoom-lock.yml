@@ -1,0 +1,7 @@
+id: html-no-zoom-lock
+language: Html
+severity: error
+message: Let the owner zoom the page.
+rule:
+  kind: attribute_value
+  regex: (user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*1(\.0)?\b)
