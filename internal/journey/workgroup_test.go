@@ -215,3 +215,76 @@ func TestAMemberWhoseSiblingCannotBeDraftedStaysQuietWhileTheFailureReachesTheOw
 		t.Fatalf("the member that waits was drafted %d times, want once", n)
 	}
 }
+
+func TestAUnitThatWaitsForASiblingProjectIsBuiltOnlyAfterThatProjectMerges(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	waiting := unitPlan("dedupe", 2, "dedupe.txt")
+	waiting["after"] = []string{"widgets"}
+	var gadgets string
+	var known sync.WaitGroup
+	known.Add(1)
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		known.Wait()
+		planText := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))
+		if req.Turn.Workstream == gadgets {
+			planText = plan(unitPlan("resume", 1, "resume.txt"), waiting)
+		}
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": planText}})
+		return "Drafted.", nil
+	})
+	_, first, second := f.sibling("uploads-after")
+	gadgets = second
+	known.Done()
+	f.answer(f.card("ratify"), "ratify", "")
+
+	deliver := f.card("deliver")
+	if deliver.Subject != first {
+		t.Fatalf("the first delivery card is for %s, want the project nothing waits on", deliver.Subject)
+	}
+	f.eventually("the waiting project built everything but the unit that waits", func(b server.Board) bool {
+		resume, _ := unitOf(b, second, "resume")
+		return resume.State == "merged"
+	})
+	time.Sleep(500 * time.Millisecond)
+	b := f.board()
+	if held, _ := unitOf(b, second, "dedupe"); held.State != "planned" || state(b, second) != "building" {
+		t.Fatalf("the unit that waits is %s and its workstream %s, want planned and building", held.State, state(b, second))
+	}
+	for _, d := range b.Decisions {
+		if d.Kind == "stalled" || d.Workstream == second {
+			t.Fatalf("a %s decision is open on %s while a unit waits for a sibling to merge", d.Kind, d.Subject)
+		}
+	}
+	if n := f.sessions("implement", second); n != 1 {
+		t.Fatalf("the waiting project had %d builder sessions before its sibling merged, want the one for the unit that does not wait", n)
+	}
+
+	f.answer(deliver, "ready", "")
+	number := 0
+	f.eventually("the first project's pull request marked ready", func(b server.Board) bool {
+		ws, _ := flow.Workstream(findSubject(b, first))
+		if ws.PullRequest == nil {
+			return false
+		}
+		number = ws.PullRequest.Number
+		return !f.host.pull(number).Draft
+	})
+	f.host.merge(number)
+	second2 := f.card("deliver")
+	if second2.Subject != second {
+		t.Fatalf("after the sibling merged the delivery card is for %s, want %s", second2.Subject, second)
+	}
+	if held, _ := unitOf(f.board(), second, "dedupe"); held.State != "merged" {
+		t.Fatalf("the unit that waited is %s after its sibling merged, want merged", held.State)
+	}
+}
+
+func unitOf(b server.Board, workstream, name string) (store.Subject, bool) {
+	for _, s := range b.Subjects {
+		if s.Kind == "unit" && s.Workstream == workstream && s.Name == name {
+			return s, true
+		}
+	}
+	return store.Subject{}, false
+}

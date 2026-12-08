@@ -110,7 +110,7 @@ func Register(f *flow.Factory) *Kind {
 		machine.Row{From: started, To: Reviewing, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate, Checked}, Entry: enterReview},
 		machine.Row{From: []machine.State{Implementing, Checking, Reviewing}, To: Approved, Who: machine.Owner, Requires: []machine.Requirement{Candidate}, Entry: enterApprove},
 		machine.Row{From: []machine.State{Approved}, To: Approved, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate}, Entry: enterApprove},
-		machine.Row{From: []machine.State{Planned, Ready}, To: Removed, Who: machine.Service},
+		machine.Row{From: []machine.State{Planned, Ready, Implementing, Checking, Reviewing}, To: Removed, Who: machine.Service},
 		machine.Row{From: []machine.State{Removed}, To: Planned, Who: machine.Service},
 	)
 	t.Terminal(Unit, Merged, Removed)
@@ -211,7 +211,7 @@ func (k *Kind) Validate(documents map[string]string) error {
 
 // Guidance tells the architect what the two documents hold.
 func (k *Kind) Guidance() string {
-	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list; each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of conditions someone using or reading the finished work could observe; each names behaviour, never a test that would prove it), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit."
+	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list; each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of conditions someone using or reading the finished work could observe; each names behaviour, never a test that would prove it), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit. A unit that can only be built once another project of this workgroup has merged names that project in `after` (a list of project names), and waits for it. A plan whose pull request must merge after another project's, with nothing waiting to be built, names that project in a top-level `after`."
 }
 
 func (k *Kind) units(r *store.Reader, workstream string) ([]store.Subject, error) {
@@ -281,6 +281,12 @@ func (k *Kind) Step(tx *store.Tx, ws store.Subject) (bool, error) {
 		if slices.ContainsFunc(data.DependsOn, func(dep string) bool { return state[dep] != string(Merged) }) {
 			continue
 		}
+		if waits, err := k.awaited(r, ws, data); err != nil || len(waits) != 0 {
+			if err != nil {
+				return false, err
+			}
+			continue
+		}
 		if units[i], err = k.f.Core.Transition(tx, u.ID, Ready, service, ""); err != nil {
 			return false, err
 		}
@@ -340,13 +346,14 @@ func (k *Kind) plan(r *store.Reader, ws store.Subject) (Plan, error) {
 // After reads the projects the plan says must merge first.
 func (k *Kind) After(r *store.Reader, ws store.Subject) ([]string, error) {
 	plan, err := k.plan(r, ws)
-	return plan.After, err
+	return plan.Waits(), err
 }
 
 // Revised brings the units in line with the plan a revision pinned: it adds
-// the plan's new units, updates units that have not started, removes
-// unstarted units the plan dropped and returns removed units the plan names
-// again. A unit that has started keeps its task and its work.
+// the plan's new units, updates units that have not started, removes units
+// the plan dropped unless they are approved or merged, and returns removed
+// units the plan names again. A started unit the plan keeps is left with its
+// task and its work.
 func (k *Kind) Revised(tx *store.Tx, ws store.Subject) error {
 	r := tx.Reader()
 	plan, err := k.plan(r, ws)
@@ -385,7 +392,7 @@ func (k *Kind) Revised(tx *store.Tx, ws store.Subject) error {
 		}
 	}
 	for _, u := range units {
-		if !planned[u.Name] && (u.State == string(Planned) || u.State == string(Ready)) {
+		if !planned[u.Name] && slices.Contains([]string{string(Planned), string(Ready), string(Implementing), string(Checking), string(Reviewing)}, u.State) {
 			if _, err := k.f.Core.Transition(tx, u.ID, Removed, service, "an applied revision dropped the unit"); err != nil {
 				return err
 			}
@@ -450,7 +457,33 @@ func (k *Kind) dependenciesMerged(r *store.Reader, s store.Subject) (bool, strin
 			return false, fmt.Sprintf("it depends on unit %s, which is %s", other.Name, other.State), nil
 		}
 	}
+	ws, err := r.Subject(s.Workstream)
+	if err != nil {
+		return false, "", err
+	}
+	if waits, err := k.awaited(r, ws, data); err != nil || len(waits) != 0 {
+		return false, fmt.Sprintf("it waits for the %s workstream of this workgroup to merge", strings.Join(waits, " and the ")), err
+	}
 	return true, "", nil
+}
+
+// awaited lists the projects a unit names in after whose workstream of the
+// workgroup has not merged.
+func (k *Kind) awaited(r *store.Reader, ws store.Subject, data UnitData) ([]string, error) {
+	if len(data.After) == 0 {
+		return nil, nil
+	}
+	pending, err := k.f.Awaited(r, ws)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range data.After {
+		if slices.Contains(pending, name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 func (k *Kind) liveness(r *store.Reader, s store.Subject) (machine.Liveness, error) {
@@ -464,6 +497,15 @@ func (k *Kind) liveness(r *store.Reader, s store.Subject) (machine.Liveness, err
 	units, err := k.units(r, s.Workstream)
 	if err != nil {
 		return machine.Liveness{}, err
+	}
+	if s.State == string(Planned) && len(data.After) != 0 {
+		ws, err := r.Subject(s.Workstream)
+		if err != nil {
+			return machine.Liveness{}, err
+		}
+		if waits, err := k.awaited(r, ws, data); err != nil || len(waits) != 0 {
+			return machine.Liveness{Dependency: true}, err
+		}
 	}
 	for _, other := range units {
 		if other.ID == s.ID {
@@ -560,7 +602,10 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 		return turns.Prepared{}, fmt.Errorf("open the unit workspace: %w", err)
 	}
 	w := acquired.(workspace.Worktree)
-	_, conflicts, err := c.git.ReplayIn(ctx, w, head, k.f.Now())
+	_, conflicts, replaying, err := c.git.Replaying(ctx, w)
+	if err == nil && !replaying {
+		_, conflicts, err = c.git.ReplayIn(ctx, w, head, k.f.Now())
+	}
 	if err != nil {
 		return turns.Prepared{}, fmt.Errorf("bring the unit workspace onto the feature branch: %w", err)
 	}

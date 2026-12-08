@@ -23,8 +23,21 @@ const (
 type Plan struct {
 	Units []PlanUnit `json:"units"`
 	// After names the projects whose workstream of the same workgroup must
-	// merge before this one is delivered.
+	// merge before this one is delivered. Nothing waits to be built for it.
 	After []string `json:"after,omitempty"`
+}
+
+// Waits lists every project the plan or one of its units names in after.
+func (p Plan) Waits() []string {
+	out := slices.Clone(p.After)
+	for _, u := range p.Units {
+		for _, name := range u.After {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // PlanUnit is one unit of a plan.
@@ -36,6 +49,9 @@ type PlanUnit struct {
 	Criteria   []int    `json:"criteria"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Footprint  []string `json:"footprint,omitempty"`
+	// After names the projects whose workstream of the same workgroup must
+	// merge before this unit is built.
+	After []string `json:"after,omitempty"`
 }
 
 var (
@@ -60,7 +76,7 @@ func ParsePlan(text string) (Plan, error) {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&p); err != nil {
-		return p, fmt.Errorf("plan.json is not a plan: %v. It is an object with a units list; each unit has id, title, task, acceptance, criteria, depends_on and footprint", err)
+		return p, fmt.Errorf("plan.json is not a plan: %v. It is an object with a units list; each unit has id, title, task, acceptance, criteria, depends_on, footprint and after", err)
 	}
 	return p, nil
 }
@@ -94,6 +110,9 @@ func Validate(spec, planText string) error {
 		}
 		if len(u.Acceptance) == 0 {
 			problems = append(problems, fmt.Sprintf("unit %s has no acceptance", u.ID))
+		}
+		if slices.ContainsFunc(u.After, func(name string) bool { return strings.TrimSpace(name) == "" }) {
+			problems = append(problems, fmt.Sprintf("unit %s names an empty project in after", u.ID))
 		}
 		if len(u.Criteria) == 0 {
 			problems = append(problems, fmt.Sprintf("unit %s serves no criterion", u.ID))

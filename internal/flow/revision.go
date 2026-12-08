@@ -359,6 +359,11 @@ func (f *Factory) registerRevision() {
 		if err := kind.Revised(tx, ws); err != nil {
 			return err
 		}
+		if ws.State == string(machine.Building) {
+			if err := f.ensureEdges(tx, ws); err != nil {
+				return err
+			}
+		}
 		if ws.State == string(machine.Assembled) || ws.State == string(machine.Delivered) {
 			_, err = f.Core.Transition(tx, ws.ID, machine.Building, core.ServiceActor("revision"), "A revision was applied: "+data.Reason)
 			return err
