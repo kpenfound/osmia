@@ -51,6 +51,7 @@ type Config struct {
 	Notify     Notify             `toml:"notify" json:"notify"`
 	Telemetry  Telemetry          `toml:"telemetry" json:"telemetry"`
 	Transcribe Transcribe         `toml:"transcribe" json:"transcribe"`
+	Kinds      Kinds              `toml:"kinds" json:"kinds"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -181,6 +182,21 @@ type Telemetry struct {
 	Endpoint string `toml:"endpoint" json:"endpoint,omitempty"`
 }
 
+// Kinds holds the settings each workstream kind owns.
+type Kinds struct {
+	HillClimb HillClimb `toml:"hill-climb" json:"hill-climb"`
+}
+
+// HillClimb holds the Hill Climb kind's settings. CalibrationRuns is how many
+// times the evaluator is measured to set the baseline, Repeats how many times
+// an attempt is measured when its climb spec does not say, and
+// MeasurementTimeout how long one run of the evaluator may take.
+type HillClimb struct {
+	CalibrationRuns    int      `toml:"calibration_runs" json:"calibration_runs"`
+	Repeats            int      `toml:"repeats" json:"repeats"`
+	MeasurementTimeout Duration `toml:"measurement_timeout" json:"measurement_timeout"`
+}
+
 // Transcribe configures dictation: a Whisper-compatible transcription
 // endpoint the page's microphone sends recordings to. An empty URL turns it
 // off.
@@ -216,6 +232,7 @@ func Default() *Config {
 		Profiles: map[string]Profile{"default": {Agent: "claude", Timeout: Duration(DefaultTurnTimeout)}},
 		Roles:    map[string]Role{},
 		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9, CheckThreshold: 0.5},
+		Kinds:    Kinds{HillClimb: HillClimb{CalibrationRuns: 3, Repeats: 1, MeasurementTimeout: Duration(15 * time.Minute)}},
 	}
 	for _, role := range Roles {
 		c.Roles[role] = Role{Profile: "default"}
@@ -277,6 +294,15 @@ func (c *Config) validate(path string) error {
 		if value < 0 {
 			return fail(name, "must not be negative")
 		}
+	}
+	climb := c.Kinds.HillClimb
+	switch {
+	case climb.CalibrationRuns < 2 || climb.CalibrationRuns > 25:
+		return fail("kinds.hill-climb.calibration_runs", "must be from 2 to 25")
+	case climb.Repeats < 1 || climb.Repeats > 25:
+		return fail("kinds.hill-climb.repeats", "must be from 1 to 25")
+	case climb.MeasurementTimeout.D() < time.Minute || climb.MeasurementTimeout.D() > 24*time.Hour:
+		return fail("kinds.hill-climb.measurement_timeout", "must be from 1m to 24h")
 	}
 	if c.Budget.PerWorkstreamUSD < 0 {
 		return fail("budget.per_workstream_usd", "must not be negative")

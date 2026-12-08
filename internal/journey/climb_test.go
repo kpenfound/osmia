@@ -12,7 +12,7 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
-const climbSpec = `{"goal":"Make uploads faster.","evaluator":"measure","metric":{"name":"latency","direction":"lower","min_improvement":5},"protected":["fixtures"],"stop":{"max_attempts":3}}`
+const climbSpec = `{"version":1,"goal":"Make uploads faster.","evaluator":"measure","metric":{"name":"latency","direction":"lower","min_improvement":5},"protected":{"fixtures":["fixtures"]},"stop":{"max_attempts":4}}`
 
 func TestAHillClimbKeepsOnlyAttemptsThatImproveTheMeasuredNumber(t *testing.T) {
 	f := newFactory(t, nil)
@@ -46,6 +46,8 @@ func TestAHillClimbKeepsOnlyAttemptsThatImproveTheMeasuredNumber(t *testing.T) {
 				t.Errorf("the second attempt was not told the best score:\n%s", req.Prompt)
 			}
 			err = write(req, "score.txt", "88\n")
+		case 3:
+			err = write(req, "score.txt", "fast but wrong\n")
 		default:
 			if err = write(req, "score.txt", "10\n"); err == nil {
 				err = write(req, "fixtures/input.txt", "smaller input\n")
@@ -77,10 +79,23 @@ func TestAHillClimbKeepsOnlyAttemptsThatImproveTheMeasuredNumber(t *testing.T) {
 	if out, err := gitTry("-C", f.upstream, "show", pr.Head+":fixtures/input.txt"); err == nil {
 		t.Fatalf("an attempt that changed a protected path reached the branch: %s", out)
 	}
-	for _, want := range []string{"Baseline 100, best 90 after 3 attempts", "Attempt 1 kept", "Attempt 2 discarded", "short of the 5 it needs", "Attempt 3 discarded", "protected path fixtures/input.txt"} {
+	for _, want := range []string{"Baseline 100, best 90 after 4 attempts", "Attempt 1 kept", "Attempt 2 discarded", "short of the 5 it needs", "Attempt 3 discarded", "not valid: the output does not match the oracle", "Attempt 4 discarded", "protected path fixtures/input.txt"} {
 		if !strings.Contains(pr.Body, want) {
 			t.Fatalf("the pull request does not say %q:\n%s", want, pr.Body)
 		}
+	}
+	f.evaluator.mu.Lock()
+	runs := append([]string{}, f.evaluator.runs...)
+	f.evaluator.mu.Unlock()
+	seen := map[string]bool{}
+	for _, run := range runs {
+		if run == "" || seen[run] {
+			t.Fatalf("the evaluator was called with the run value %q twice or with none: %v", run, runs)
+		}
+		seen[run] = true
+	}
+	if len(runs) != 6 {
+		t.Fatalf("%d evaluator runs: three to calibrate and one for each of three measured attempts make 6", len(runs))
 	}
 	refused := string(f.request(http.MethodPost, "/handin", flow.HandIn{Key: "climb-two", Projects: []string{f.project, f.project}, Brief: "x", Kind: "hill-climb"}, http.StatusConflict))
 	if !strings.Contains(refused, "exactly one project") {

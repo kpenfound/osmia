@@ -75,6 +75,11 @@ principal = ""             # with agent and agent_token_env, gives planning
 agent = ""                 # roles tools that read memory
 agent_token_env = ""
 
+[kinds.hill-climb]
+calibration_runs = 3       # evaluator runs that set the baseline, 2 to 25
+repeats = 1                # measurements per attempt when the climb spec sets none
+measurement_timeout = "15m" # how long one evaluator run may take
+
 [transcribe]
 url = ""                   # a Whisper-compatible transcription endpoint; empty turns dictation off
 model = ""

@@ -187,20 +187,28 @@ func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir, _ string) (flow
 	return flow.CheckResult{State: "passed"}, "ok", nil
 }
 
-// scoreFile is an evaluator runner that reads the number in score.txt of
-// the measured commit and reports it as the metric latency.
-type scoreFile struct{}
+// scoreFile is an evaluator: it reads score.txt of the measured commit and
+// returns a schema 1 result that reports the number as the metric latency.
+// A score.txt that holds no number is a wrong candidate, reported as not
+// valid. It remembers every run value it was called with.
+type scoreFile struct {
+	mu   sync.Mutex
+	runs []string
+}
 
-func (scoreFile) Measure(_ context.Context, _ flow.ProjectData, dir, _ string) (map[string]float64, error) {
+func (s *scoreFile) Measure(_ context.Context, _ flow.ProjectData, dir, _, run string) (string, error) {
+	s.mu.Lock()
+	s.runs = append(s.runs, run)
+	s.mu.Unlock()
 	data, err := os.ReadFile(filepath.Join(dir, "score.txt"))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	var score float64
 	if _, err := fmt.Sscan(string(data), &score); err != nil {
-		return nil, err
+		return `{"schema":1,"valid":false,"reason":"the output does not match the oracle","metrics":{"latency":{"value":0,"unit":"ms","direction":"lower"}}}`, nil
 	}
-	return map[string]float64{"latency": score}, nil
+	return fmt.Sprintf(`{"schema":1,"valid":true,"reason":"measured","metrics":{"latency":{"value":%g,"unit":"ms","direction":"lower"}}}`, score), nil
 }
 
 type statuses struct{}
@@ -241,20 +249,21 @@ func (j *jev) Evaluate(_ context.Context, r systemone.Request) (systemone.Respon
 }
 
 type factory struct {
-	jev      *jev
-	t        *testing.T
-	root     string
-	upstream string
-	clone    string
-	url      string
-	server   *server.Server
-	agents   *agents
-	host     *host
-	checks   *checks
-	project  string
-	stop     func()
-	scratch  string
-	http     *http.Client
+	jev       *jev
+	t         *testing.T
+	root      string
+	upstream  string
+	clone     string
+	url       string
+	server    *server.Server
+	agents    *agents
+	host      *host
+	checks    *checks
+	project   string
+	stop      func()
+	evaluator *scoreFile
+	scratch   string
+	http      *http.Client
 }
 
 // upstreamCommit commits a file to the upstream base branch, as someone
@@ -303,7 +312,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
-		agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
 	scratch := filepath.Join(home, "scratch")
 	f.scratch = scratch
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {
@@ -342,7 +351,7 @@ func (f *factory) start(cfg *config.Config) {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
-	options.Measure = scoreFile{}
+	options.Measure = f.evaluator
 	srv, err := server.New(ctx, options)
 	if err != nil {
 		cancel()

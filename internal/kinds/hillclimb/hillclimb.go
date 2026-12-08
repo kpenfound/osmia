@@ -6,13 +6,20 @@ package hillclimb
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/kpenfound/osmia/internal/config"
 
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -51,8 +58,18 @@ const (
 	enterConclude  machine.Entry = "climb-conclude"
 )
 
+// Limit bounds a secondary metric. Direction is the direction the evaluator
+// reports the metric with.
+type Limit struct {
+	Metric    string   `json:"metric"`
+	Direction string   `json:"direction"`
+	Min       *float64 `json:"min,omitempty"`
+	Max       *float64 `json:"max,omitempty"`
+}
+
 // Spec is the climb spec.
 type Spec struct {
+	Version   int    `json:"version"`
 	Goal      string `json:"goal"`
 	Evaluator string `json:"evaluator"`
 	Metric    struct {
@@ -60,19 +77,29 @@ type Spec struct {
 		Direction      string  `json:"direction"`
 		MinImprovement float64 `json:"min_improvement"`
 	} `json:"metric"`
+	// Repeats is the measurements per attempt; zero uses the configured
+	// default.
 	Repeats    int `json:"repeats,omitempty"`
-	Guardrails []struct {
-		Metric string   `json:"metric"`
-		Min    *float64 `json:"min,omitempty"`
-		Max    *float64 `json:"max,omitempty"`
-	} `json:"guardrails,omitempty"`
-	Protected []string `json:"protected,omitempty"`
-	Stop      struct {
-		MaxAttempts int      `json:"max_attempts"`
-		Plateau     int      `json:"plateau,omitempty"`
-		Target      *float64 `json:"target,omitempty"`
+	Guardrails struct {
+		// Checks is true when the project's checks must still pass on a
+		// kept attempt.
+		Checks bool    `json:"checks,omitempty"`
+		Limits []Limit `json:"limits,omitempty"`
+	} `json:"guardrails,omitzero"`
+	Protected struct {
+		Fixtures []string `json:"fixtures,omitempty"`
+		Add      []string `json:"add,omitempty"`
+	} `json:"protected,omitzero"`
+	Stop struct {
+		MaxAttempts  int      `json:"max_attempts"`
+		MaxCostUSD   float64  `json:"max_cost_usd,omitempty"`
+		MaxWallClock string   `json:"max_wall_clock,omitempty"`
+		Plateau      int      `json:"plateau,omitempty"`
+		Target       *float64 `json:"target,omitempty"`
 	} `json:"stop"`
 }
+
+func direction(d string) bool { return d == "higher" || d == "lower" }
 
 // ParseSpec reads and checks a climb spec, reporting every problem.
 func ParseSpec(text string) (Spec, error) {
@@ -83,30 +110,88 @@ func ParseSpec(text string) (Spec, error) {
 		return s, fmt.Errorf("climb-spec.json is not a climb spec: %v", err)
 	}
 	var problems []string
+	if s.Version != 1 {
+		problems = append(problems, "version must be 1")
+	}
 	if strings.TrimSpace(s.Goal) == "" {
 		problems = append(problems, "goal is required")
 	}
 	if strings.TrimSpace(s.Evaluator) == "" {
-		problems = append(problems, "evaluator names the function that measures one run")
+		problems = append(problems, "evaluator names the dev-module function that measures one run")
 	}
-	if s.Metric.Name == "" || (s.Metric.Direction != "higher" && s.Metric.Direction != "lower") || s.Metric.MinImprovement <= 0 {
+	if s.Metric.Name == "" || !direction(s.Metric.Direction) || s.Metric.MinImprovement <= 0 {
 		problems = append(problems, "metric needs a name, a direction of higher or lower, and a min_improvement above zero")
+	}
+	if s.Repeats < 0 || s.Repeats > 25 {
+		problems = append(problems, "repeats must be from 1 to 25")
 	}
 	if s.Stop.MaxAttempts < 1 {
 		problems = append(problems, "stop.max_attempts must be at least 1")
 	}
-	for _, g := range s.Guardrails {
-		if g.Metric == "" || g.Metric == s.Metric.Name || (g.Min == nil && g.Max == nil) {
-			problems = append(problems, "each guardrail limits a secondary metric with a min or a max")
+	if s.Stop.MaxWallClock != "" {
+		if d, err := time.ParseDuration(s.Stop.MaxWallClock); err != nil || d <= 0 {
+			problems = append(problems, "stop.max_wall_clock must be a duration such as 6h")
+		}
+	}
+	for _, g := range s.Guardrails.Limits {
+		if g.Metric == "" || g.Metric == s.Metric.Name || !direction(g.Direction) || (g.Min == nil && g.Max == nil) {
+			problems = append(problems, "each guardrail limit names a secondary metric, its direction and a min or a max")
 		}
 	}
 	if len(problems) != 0 {
 		return s, errors.New(strings.Join(problems, "; "))
 	}
-	if s.Repeats < 1 {
-		s.Repeats = 1
-	}
 	return s, nil
+}
+
+// Reading is one metric of one evaluator run.
+type Reading struct {
+	Value     float64 `json:"value"`
+	Unit      string  `json:"unit"`
+	Direction string  `json:"direction"`
+}
+
+// Run is one parsed evaluator result, contract schema version 1.
+type Run struct {
+	Schema  int                `json:"schema"`
+	Valid   bool               `json:"valid"`
+	Reason  string             `json:"reason"`
+	Metrics map[string]Reading `json:"metrics"`
+}
+
+// ParseRun accepts an evaluator's output only when it is a schema 1 result
+// that reports the primary metric and every limited metric of the spec with
+// the spec's directions and, when units were recorded at calibration, those
+// units. Anything else is a failed run.
+func ParseRun(output string, spec Spec, units map[string]string) (Run, error) {
+	var run Run
+	decoder := json.NewDecoder(strings.NewReader(strings.TrimSpace(output)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&run); err != nil {
+		return run, fmt.Errorf("the evaluator's output is not the JSON object of the contract: %v", err)
+	}
+	if run.Schema != 1 {
+		return run, fmt.Errorf("the evaluator reports schema %d, not 1", run.Schema)
+	}
+	if !run.Valid && strings.TrimSpace(run.Reason) == "" {
+		return run, errors.New("the evaluator reports an invalid run without a reason")
+	}
+	required := map[string]string{spec.Metric.Name: spec.Metric.Direction}
+	for _, limit := range spec.Guardrails.Limits {
+		required[limit.Metric] = limit.Direction
+	}
+	for name, want := range required {
+		got, ok := run.Metrics[name]
+		switch {
+		case !ok || math.IsNaN(got.Value) || math.IsInf(got.Value, 0):
+			return run, fmt.Errorf("the evaluator does not report the metric %s", name)
+		case got.Direction != want:
+			return run, fmt.Errorf("the evaluator reports %s as %s, and the climb spec says %s", name, got.Direction, want)
+		case units != nil && units[name] != got.Unit:
+			return run, fmt.Errorf("the evaluator reports %s in %q, and calibration recorded %q", name, got.Unit, units[name])
+		}
+	}
+	return run, nil
 }
 
 // Attempt is one recorded attempt.
@@ -126,14 +211,18 @@ type Data struct {
 	Best     float64   `json:"best"`
 	BestAt   string    `json:"best_at,omitempty"`
 	Attempts []Attempt `json:"attempts,omitempty"`
+	// Units are the units calibration recorded for each required metric.
+	Units map[string]string `json:"units,omitempty"`
+	// Started is when the owner approved the evaluator and climbing began.
+	Started time.Time `json:"started,omitzero"`
 	// Pending is the hypothesis of the attempt being measured.
 	Pending string `json:"pending,omitempty"`
 }
 
-// Measurer runs a climb's evaluator on an exported commit and returns the
-// metrics it reports.
+// Measurer calls a climb's evaluator on an exported commit with a fresh run
+// value and returns the string the function returned.
 type Measurer interface {
-	Measure(ctx context.Context, project flow.ProjectData, dir, evaluator string) (map[string]float64, error)
+	Measure(ctx context.Context, project flow.ProjectData, dir, evaluator, run string) (string, error)
 }
 
 // Kind is the Hill Climb kind.
@@ -185,7 +274,7 @@ func Register(f *flow.Factory, measure Measurer) *Kind {
 			return err
 		}
 		_, err = f.Core.Open(tx, core.Ask{Kind: Approval, Subject: in.Subject.ID, Question: "The evaluator is built and calibrated. Approve it and start climbing?",
-			Detail: fmt.Sprintf("Baseline %.4g. Repeated measurements differ by at most %.4g.", data.Baseline, data.Noise)})
+			Detail: fmt.Sprintf("Baseline %.4g. Calibration runs spread by %.4g.", data.Baseline, data.Noise)})
 		return err
 	})
 	c.On(enterAttempt, func(tx *store.Tx, in core.Entered) error {
@@ -252,7 +341,7 @@ func (k *Kind) Validate(documents map[string]string) error {
 
 // Guidance tells the architect what the climb spec holds.
 func (k *Kind) Guidance() string {
-	return "`climb-spec.json` is a JSON object: `goal` (prose), `evaluator` (the name of the dev-module function that measures one run), `metric` (`name`, `direction` of higher or lower, and `min_improvement`, the absolute improvement an attempt must reach to be kept), optional `repeats` (measurements per attempt), optional `guardrails` (each a secondary `metric` with a `min` or `max`), optional `protected` (paths attempts may not change, beside the evaluator) and `stop` (`max_attempts`, required, and optional `plateau` and `target`)."
+	return "`climb-spec.json` is a JSON object: `version` (1), `goal` (prose), `evaluator` (the name of the dev-module function that measures one run), `metric` (`name`, `direction` of higher or lower, and `min_improvement`, the absolute improvement an attempt must reach to be kept), optional `repeats` (measurements per attempt, 1 to 25), optional `guardrails` (`checks`, true when the project's checks must still pass, and `limits`, each a secondary `metric` with its `direction` and a `min` or `max`), optional `protected` (`fixtures`, the files the evaluator reads, and `add`, further paths attempts may not change) and `stop` (`max_attempts`, required, and optional `max_cost_usd`, `max_wall_clock`, `plateau` and `target`)."
 }
 
 // PlanPath is empty: a climb has no plan.
@@ -386,7 +475,7 @@ func (k *Kind) prepare(ctx context.Context, turn store.Turn) (turns.Prepared, er
 		for _, a := range c.data.Attempts {
 			fmt.Fprintf(&b, "- Attempt %d scored %.4g: %s (%s)\n", a.Number, a.Scores[c.spec.Metric.Name], a.Hypothesis, a.Reason)
 		}
-		fmt.Fprintf(&b, "\nProtected paths: %s\n\n", strings.Join(append([]string{"dagger.toml", "dagger.lock", ".dagger"}, c.spec.Protected...), ", "))
+		fmt.Fprintf(&b, "\nProtected paths: %s\n\n", strings.Join(c.protected(ctx, c.data.BestAt), ", "))
 	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Do this turn's work on the climb."))
 	head, _, err := c.git.Branch(ctx, c.wsData.Branch)
@@ -432,17 +521,51 @@ type measureInput struct {
 }
 
 type measureResult struct {
-	Calibrate bool                 `json:"calibrate,omitempty"`
-	Runs      []map[string]float64 `json:"runs"`
-	Commit    string               `json:"commit"`
-	Kept      bool                 `json:"kept"`
-	Reason    string               `json:"reason"`
-	Score     float64              `json:"score"`
+	Calibrate bool               `json:"calibrate,omitempty"`
+	Values    []float64          `json:"values,omitempty"`
+	Scores    map[string]float64 `json:"scores,omitempty"`
+	Units     map[string]string  `json:"units,omitempty"`
+	Commit    string             `json:"commit"`
+	Kept      bool               `json:"kept"`
+	Reason    string             `json:"reason"`
+	Score     float64            `json:"score"`
+	// Broken says why calibration could not measure: a failed run or a run
+	// the evaluator reported as not valid.
+	Broken string `json:"broken,omitempty"`
+}
+
+// protected lists the paths an attempt may not change: the Dagger
+// configuration, the dev module, the declared fixtures and the paths the
+// climb spec adds.
+func (c climbContext) protected(ctx context.Context, commit string) []string {
+	paths := []string{"dagger.toml", "dagger.lock"}
+	module := ".dagger"
+	if tree, err := c.git.Tree(ctx, commit); err == nil {
+		if data, err := fs.ReadFile(tree, "dagger.toml"); err == nil {
+			var file struct {
+				Modules map[string]struct {
+					Source string `toml:"source"`
+					Main   bool   `toml:"main"`
+				} `toml:"modules"`
+			}
+			if _, err := toml.Decode(string(data), &file); err == nil {
+				for _, m := range file.Modules {
+					if m.Main && m.Source != "" {
+						module = m.Source
+					}
+				}
+			}
+		}
+	}
+	paths = append(paths, module)
+	paths = append(paths, c.spec.Protected.Fixtures...)
+	return append(paths, c.spec.Protected.Add...)
 }
 
 func protectedPath(path string, protected []string) bool {
-	for _, p := range append([]string{"dagger.toml", "dagger.lock", ".dagger"}, protected...) {
-		if path == p || strings.HasPrefix(path, strings.TrimSuffix(p, "/")+"/") {
+	for _, p := range protected {
+		p = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(p)), "/")
+		if path == p || strings.HasPrefix(path, p+"/") {
 			return true
 		}
 		if ok, _ := filepath.Match(p, path); ok {
@@ -450,6 +573,16 @@ func protectedPath(path string, protected []string) bool {
 		}
 	}
 	return false
+}
+
+func median(values []float64) float64 {
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	n := len(sorted)
+	if n%2 == 1 {
+		return sorted[n/2]
+	}
+	return (sorted[n/2-1] + sorted[n/2]) / 2
 }
 
 func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, error) {
@@ -467,7 +600,7 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	}
 	out := measureResult{Calibrate: in.Calibrate, Commit: commit}
 	discard := func(reason string) (any, error) {
-		out.Reason = reason
+		out.Kept, out.Reason = false, reason
 		if c.data.BestAt != "" && commit != c.data.BestAt {
 			if err := c.git.Move(ctx, c.feature, commit, c.data.BestAt); err != nil {
 				return nil, err
@@ -475,6 +608,7 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 		}
 		return out, nil
 	}
+	var diff string
 	if !in.Calibrate {
 		changed, err := c.git.ChangedPaths(ctx, c.data.BestAt, commit)
 		if err != nil {
@@ -483,10 +617,14 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 		if len(changed) == 0 {
 			return discard("the attempt changed nothing")
 		}
+		protected := c.protected(ctx, c.data.BestAt)
 		for _, path := range changed {
-			if protectedPath(path, c.spec.Protected) {
+			if protectedPath(path, protected) {
 				return discard("the attempt changed the protected path " + path)
 			}
+		}
+		if diff, err = c.git.Diff(ctx, c.data.BestAt, commit); err != nil {
+			return nil, err
 		}
 	}
 	if k.measure == nil {
@@ -500,35 +638,55 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	if err := c.git.Export(ctx, commit, dir); err != nil {
 		return nil, err
 	}
+	settings := k.settings()
 	repeats := c.spec.Repeats
-	if in.Calibrate && repeats < 2 {
-		repeats = 2
+	if repeats == 0 {
+		repeats = settings.Repeats
 	}
-	var sum float64
+	units := c.data.Units
+	if in.Calibrate {
+		repeats, units = settings.CalibrationRuns, nil
+	}
+	invalid := func(reason string) (any, error) {
+		if in.Calibrate {
+			out.Broken = reason
+			return out, nil
+		}
+		return discard("its measurement is invalid: " + reason)
+	}
+	var last Run
 	for range repeats {
-		metrics, err := k.measure.Measure(ctx, c.project, dir, c.spec.Evaluator)
+		bounded, cancel := context.WithTimeout(ctx, settings.MeasurementTimeout.D())
+		output, err := k.measure.Measure(bounded, c.project, dir, c.spec.Evaluator, strings.ToLower(rand.Text()))
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
-			return nil, err
+			return invalid("a run of the evaluator failed: " + err.Error())
 		}
-		score, ok := metrics[c.spec.Metric.Name]
-		if !ok || math.IsNaN(score) {
-			if in.Calibrate {
-				return nil, fmt.Errorf("the evaluator does not report the metric %s", c.spec.Metric.Name)
+		run, err := ParseRun(output, c.spec, units)
+		if err != nil {
+			return invalid(err.Error())
+		}
+		if !run.Valid {
+			return invalid("the evaluator reports the run as not valid: " + run.Reason)
+		}
+		for _, limit := range c.spec.Guardrails.Limits {
+			value := run.Metrics[limit.Metric].Value
+			if !in.Calibrate && ((limit.Min != nil && value < *limit.Min) || (limit.Max != nil && value > *limit.Max)) {
+				return discard(fmt.Sprintf("the guardrail on %s does not hold: it measured %.4g", limit.Metric, value))
 			}
-			return discard("the evaluator did not report the metric " + c.spec.Metric.Name)
 		}
-		sum += score
-		out.Runs = append(out.Runs, metrics)
+		out.Values, last = append(out.Values, run.Metrics[c.spec.Metric.Name].Value), run
 	}
-	out.Score = sum / float64(repeats)
+	out.Score, out.Scores, out.Units = median(out.Values), map[string]float64{}, map[string]string{}
+	for name, reading := range last.Metrics {
+		out.Scores[name], out.Units[name] = reading.Value, reading.Unit
+	}
+	out.Scores[c.spec.Metric.Name] = out.Score
 	if in.Calibrate {
 		return out, nil
-	}
-	for _, g := range c.spec.Guardrails {
-		value, ok := out.Runs[len(out.Runs)-1][g.Metric]
-		if !ok || (g.Min != nil && value < *g.Min) || (g.Max != nil && value > *g.Max) {
-			return discard(fmt.Sprintf("the guardrail on %s does not hold", g.Metric))
-		}
 	}
 	gain := out.Score - c.data.Best
 	if c.spec.Metric.Direction == "lower" {
@@ -536,6 +694,15 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	}
 	if gain < c.spec.Metric.MinImprovement {
 		return discard(fmt.Sprintf("it scored %.4g against a best of %.4g, short of the %.4g it needs", out.Score, c.data.Best, c.spec.Metric.MinImprovement))
+	}
+	if c.spec.Guardrails.Checks && k.f.Checks != nil {
+		result, _, err := k.f.Checks.Run(ctx, c.project, dir, diff)
+		if err != nil {
+			return nil, err
+		}
+		if result.State != "passed" {
+			return discard("it improved the metric but the project's checks failed: " + strings.Join(result.Failed, ", "))
+		}
 	}
 	out.Kept, out.Reason = true, fmt.Sprintf("it scored %.4g against a best of %.4g", out.Score, c.data.Best)
 	return out, nil
@@ -567,25 +734,26 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if err != nil {
 		return err
 	}
+	wsData, err := flow.Workstream(ws)
+	if err != nil {
+		return err
+	}
 	service := core.ServiceActor("climb")
 	setHead := func(commit string) error {
-		wsData, err := flow.Workstream(ws)
-		if err != nil {
-			return err
-		}
 		wsData.Head = commit
-		_, err = tx.SetData(ws, wsData)
+		_, err := tx.SetData(ws, wsData)
 		return err
 	}
 	if result.Calibrate {
 		if s.State != string(Calibrating) {
 			return nil
 		}
-		low, high := math.Inf(1), math.Inf(-1)
-		for _, run := range result.Runs {
-			low, high = math.Min(low, run[spec.Metric.Name]), math.Max(high, run[spec.Metric.Name])
+		if result.Broken != "" {
+			_, err := k.f.Core.Open(tx, core.Ask{Kind: MetricFault, Subject: s.ID, Question: "Calibration could not measure the evaluator, so the metric is broken. What should happen?", Detail: result.Broken})
+			return err
 		}
-		data.Baseline, data.Best, data.BestAt, data.Noise = result.Score, result.Score, result.Commit, high-low
+		data.Baseline, data.Best, data.BestAt, data.Units = result.Score, result.Score, result.Commit, result.Units
+		data.Noise = slices.Max(result.Values) - slices.Min(result.Values)
 		if s, err = tx.SetData(s, data); err != nil {
 			return err
 		}
@@ -594,7 +762,7 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 		}
 		if data.Noise >= spec.Metric.MinImprovement {
 			_, err := k.f.Core.Open(tx, core.Ask{Kind: MetricFault, Subject: s.ID,
-				Question: fmt.Sprintf("Repeated measurements of %s differ by %.4g, which is not below the %.4g an attempt must improve by. The metric is too noisy to climb.", spec.Metric.Name, data.Noise, spec.Metric.MinImprovement)})
+				Question: fmt.Sprintf("Over %d runs %s spread by %.4g, which is not below the %.4g an attempt must improve by. The metric is too noisy to climb.", len(result.Values), spec.Metric.Name, data.Noise, spec.Metric.MinImprovement)})
 			return err
 		}
 		_, err = k.f.Core.Transition(tx, s.ID, Awaiting, service, "")
@@ -603,10 +771,10 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if s.State != string(Climbing) {
 		return nil
 	}
-	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Kept: result.Kept, Reason: result.Reason}
-	if len(result.Runs) != 0 {
-		attempt.Scores = result.Runs[len(result.Runs)-1]
+	if data.Started.IsZero() {
+		data.Started = s.Updated
 	}
+	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
 	if result.Kept {
 		attempt.Commit = result.Commit
 		data.Best, data.BestAt = result.Score, result.Commit
@@ -618,12 +786,13 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if s, err = tx.SetData(s, data); err != nil {
 		return err
 	}
-	stop := ""
 	sinceKept := 0
 	for i := len(data.Attempts) - 1; i >= 0 && !data.Attempts[i].Kept; i-- {
 		sinceKept++
 	}
 	reached := spec.Stop.Target != nil && ((spec.Metric.Direction == "higher" && data.Best >= *spec.Stop.Target) || (spec.Metric.Direction == "lower" && data.Best <= *spec.Stop.Target))
+	wall, _ := time.ParseDuration(spec.Stop.MaxWallClock)
+	stop := ""
 	switch {
 	case reached:
 		stop = "the target was reached"
@@ -631,6 +800,10 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 		stop = fmt.Sprintf("all %d attempts are spent", spec.Stop.MaxAttempts)
 	case spec.Stop.Plateau > 0 && sinceKept >= spec.Stop.Plateau:
 		stop = fmt.Sprintf("%d attempts in a row did not improve", sinceKept)
+	case spec.Stop.MaxCostUSD > 0 && wsData.CostUSD >= spec.Stop.MaxCostUSD:
+		stop = fmt.Sprintf("the climb has cost %.2f USD, which reaches its limit", wsData.CostUSD)
+	case wall > 0 && tx.Now().Sub(data.Started) >= wall:
+		stop = "the climb reached its wall-clock limit of " + spec.Stop.MaxWallClock
 	}
 	if stop != "" {
 		_, err = k.f.Core.Transition(tx, s.ID, Concluded, service, stop)
@@ -639,3 +812,5 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	_, err = k.f.Core.Transition(tx, s.ID, Climbing, service, "")
 	return err
 }
+
+func (k *Kind) settings() config.HillClimb { return k.f.Config.Kinds.HillClimb }
