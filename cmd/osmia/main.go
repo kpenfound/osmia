@@ -39,7 +39,8 @@ import (
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main]
+  osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]
+  osmia project list                        show every project and its identifier
   osmia handin <project>... --brief <file> | --issue <url> [--skip-debate] [--kind feature]
   osmia status                              show every workstream and what it waits on
   osmia inbox                               show the decisions that wait on you
@@ -161,8 +162,27 @@ func run(args []string, out io.Writer) error {
 	}
 	switch command {
 	case "project":
+		if len(positional) == 1 && positional[0] == "list" {
+			var board server.Board
+			if err := c.call(ctx, http.MethodGet, "/board", nil, &board); err != nil {
+				return err
+			}
+			for _, s := range board.Subjects {
+				if s.Kind != "project" {
+					continue
+				}
+				var data flow.ProjectData
+				json.Unmarshal(s.Data, &data)
+				line := fmt.Sprintf("%s  %s  %s  %s  base %s", s.ID, s.Name, data.Upstream, data.Clone, data.BaseBranch)
+				if data.Fork != "" {
+					line += "  fork " + data.Fork
+				}
+				fmt.Fprintln(out, line)
+			}
+			return nil
+		}
 		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone>"))
+			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone> | osmia project list"))
 		}
 		clone, err := filepath.Abs(positional[3])
 		if err != nil {

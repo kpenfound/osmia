@@ -166,6 +166,9 @@ branch other than `main`. The API's `POST /v1/projects` also takes
 `delivery` (`"jev"` lets a workstream land on the base branch of a project
 without a fork) and `flake_fixes`.
 
+`osmia project list` shows every project with its identifier, repository,
+clone and base branch.
+
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again
 on a fresh root keeps its memory only when it keeps its identifier. Planning
