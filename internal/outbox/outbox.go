@@ -61,9 +61,9 @@ func (s *Sender) post(ctx context.Context, target string, header http.Header, pa
 		return fmt.Errorf("%s is unreachable", req.URL.Host)
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	reason, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s answered HTTP %d", req.URL.Host, resp.StatusCode)
+		return fmt.Errorf("%s answered HTTP %d: %s", req.URL.Host, resp.StatusCode, strings.TrimSpace(string(reason)))
 	}
 	return nil
 }
@@ -180,10 +180,10 @@ type Wire struct {
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
 	State       string `json:"state,omitempty"`
+	Status      string `json:"status,omitempty"`
 	Document    string `json:"document,omitempty"`
 	Body        string `json:"body,omitempty"`
 	Decision    string `json:"decision,omitempty"`
-	Question    string `json:"question,omitempty"`
 	Context     string `json:"context,omitempty"`
 	Outcome     string `json:"outcome,omitempty"`
 	Rationale   string `json:"rationale,omitempty"`

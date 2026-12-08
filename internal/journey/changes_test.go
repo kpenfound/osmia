@@ -7,10 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -193,6 +196,12 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 		body, _ := io.ReadAll(r.Body)
 		var post map[string]any
 		json.Unmarshal(body, &post)
+		if source, hook := strings.CutPrefix(r.URL.Path, "/hooks/"); hook {
+			if reason := hearsayRefusal(source == "osmia-owner", post); reason != "" {
+				http.Error(w, reason, http.StatusBadRequest)
+				return
+			}
+		}
 		mu.Lock()
 		posts[r.URL.Path] = append(posts[r.URL.Path], post)
 		mu.Unlock()
@@ -256,4 +265,64 @@ func TestDecisionsReachHearsayAndTheWebhookEvenAfterTheWorkIsDeleted(t *testing.
 	if seen("/hooks/osmia-work", "kind", "decision") {
 		t.Fatal("a decision about process was posted as project memory")
 	}
+}
+
+var hearsayFields = map[string][]string{
+	"project":    {"kind", "project", "name", "description", "state", "status", "created_at"},
+	"workstream": {"kind", "project", "workstream", "name", "description", "state", "status", "created_at"},
+	"document":   {"kind", "project", "workstream", "document", "name", "body", "created_at"},
+	"decision":   {"kind", "project", "workstream", "decision", "context", "outcome", "rationale", "decider", "pull_request", "created_at"},
+}
+
+var hearsayID = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,128}$`)
+
+// hearsayRefusal is the reason Hearsay's work source answers 400 to a post,
+// or "" for one it accepts. The rules are those of "Work updates" and
+// "Documents and decisions on the work source" in Hearsay's connector
+// contract.
+func hearsayRefusal(ownerSource bool, post map[string]any) string {
+	text := func(field string) string { value, _ := post[field].(string); return value }
+	kind := text("kind")
+	allowed, known := hearsayFields[kind]
+	if !known {
+		return "kind must be project, workstream, update, document or decision"
+	}
+	for field, value := range post {
+		if _, isText := value.(string); !isText || !slices.Contains(allowed, field) {
+			return field + " does not belong on a " + kind
+		}
+	}
+	if ownerSource && kind != "document" && kind != "decision" {
+		return "an owner source holds only documents and decisions"
+	}
+	for _, id := range []string{"project", "workstream", kind} {
+		if _, given := post[id]; (given || id == "project" || id == kind) && !hearsayID.MatchString(text(id)) {
+			return id + " is not a valid id"
+		}
+	}
+	if _, err := time.Parse(time.RFC3339, text("created_at")); err != nil {
+		return "created_at is required RFC 3339"
+	}
+	switch kind {
+	case "project", "workstream":
+		_, stated := post["state"]
+		_, status := post["status"]
+		switch {
+		case text("name") == "":
+			return "name is required on a project or workstream"
+		case stated && !slices.Contains([]string{"proposed", "started", "blocked", "completed", "abandoned"}, text("state")):
+			return "state must be a core state"
+		case status && !stated, len(text("status")) > 64:
+			return "status requires state and is at most 64 bytes"
+		}
+	case "document":
+		if strings.TrimSpace(text("name")) == "" || strings.TrimSpace(text("body")) == "" {
+			return "name and body are required on a document"
+		}
+	case "decision":
+		if strings.TrimSpace(text("outcome")) == "" || !slices.Contains([]string{"owner", "chief_of_staff", "committee"}, text("decider")) {
+			return "a decision needs an outcome and a decider of owner, chief_of_staff or committee"
+		}
+	}
+	return ""
 }

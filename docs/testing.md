@@ -33,6 +33,22 @@ of the spine changes; add a focused test only for logic with many cases that
 a journey cannot reach economically, such as the table's invariants in
 [internal/machine](../internal/machine).
 
+## Contracts with outside components
+
+A journey replaces everything outside the service with a stand-in, so it
+cannot tell whether the service and a real component still agree. Each
+boundary where they could disagree has one test of what Osmia asks for and
+how it reads the answer. None of them tests the component itself.
+
+| Boundary | Test | What it runs against |
+| --- | --- | --- |
+| agentcore and the sbx CLI | [internal/sessions](../internal/sessions) | agentcore's own stand-ins for `sbx`, `claude` and `codex` |
+| The Dagger CLI | `TestRealDaggerCLI` in [internal/checks](../internal/checks), built with the `daggercli` tag and run by the `dagger-cli-contract` check | The real CLI and engine, on a small workspace |
+| Hearsay's work source | The Hearsay stand-in of the journeys, which refuses what Hearsay's connector contract refuses | The rules of that contract, written out in the stand-in |
+
+`dagger-cli-contract` is the one test that uses a real outside component. It
+needs no credential and publishes nothing.
+
 ## Fakes
 
 Fakes live only in test files. No test launches a real model session, pushes

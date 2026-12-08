@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -71,6 +72,18 @@ func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Write
 		return exit.ExitCode(), nil
 	}
 	return 0, err
+}
+
+// workspace makes dir a Dagger workspace. The CLI finds a workspace by its
+// Git repository, and an exported commit has none.
+func workspace(ctx context.Context, dir string) error {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("make %s a Dagger workspace: %s: %w", dir, strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
 func (d Dagger) list(ctx context.Context, dir string, all bool, roots ...string) ([]string, error) {
@@ -195,6 +208,9 @@ func (d Dagger) runs(ctx context.Context, dir string, links []string) (bool, str
 // failing run is run once more; one that passes its rerun is recorded as a
 // flake and counts as a pass.
 func (d Dagger) Run(ctx context.Context, _ flow.ProjectData, dir, diff string) (flow.CheckResult, string, error) {
+	if err := workspace(ctx, dir); err != nil {
+		return flow.CheckResult{}, "", err
+	}
 	links, selection := d.selectChecks(ctx, dir, diff)
 	passed, output, err := d.runs(ctx, dir, links)
 	if err != nil {
@@ -262,6 +278,9 @@ func (p PullStatuses) Statuses(ctx context.Context, repository, commit string) (
 // Measure calls a Hill Climb evaluator with `dagger call` in dir, passing the
 // run value, and returns the string the function returned.
 func (d Dagger) Measure(ctx context.Context, _ flow.ProjectData, dir, evaluator, run string) (string, error) {
+	if err := workspace(ctx, dir); err != nil {
+		return "", err
+	}
 	var out, errs bytes.Buffer
 	exit, err := d.command(ctx, dir, &out, &errs, "call", "--progress=plain", evaluator, "--run="+run)
 	if err == nil && exit != 0 {
