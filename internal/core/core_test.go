@@ -145,7 +145,7 @@ func TestABlockedSubjectHasACardUntilItIsAnswered(t *testing.T) {
 	w := f.workstream(machine.Building)
 	var d store.Decision
 	f.must(func(tx *store.Tx) (err error) {
-		d, err = f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Should resumed uploads keep the original chunk size?", Asker: "mason-upload"})
+		d, err = f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Should resumed uploads keep the original chunk size?", Asker: "builder-upload"})
 		return
 	})
 	if why := f.blocked(w); !strings.Contains(why, "manager") {
@@ -179,7 +179,7 @@ func TestABlockedSubjectHasACardUntilItIsAnswered(t *testing.T) {
 func TestOpeningTheSameQuestionTwiceKeepsOneCard(t *testing.T) {
 	f := newFixture(t)
 	w := f.workstream(machine.Building)
-	ask := Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "mason-upload"}
+	ask := Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "builder-upload"}
 	f.must(func(tx *store.Tx) error {
 		first, err := f.core.Open(tx, ask)
 		if err != nil {
@@ -245,7 +245,7 @@ func TestAMoveVoidsTheSubjectsDecisionsExceptThoseThatSurvive(t *testing.T) {
 	f := newFixture(t)
 	w := f.workstream(machine.Building)
 	f.must(func(tx *store.Tx) error {
-		if _, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "mason"}); err != nil {
+		if _, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "builder"}); err != nil {
 			return err
 		}
 		_, err := f.core.Open(tx, Ask{Kind: machine.OwnerQuestion, Subject: w.ID, Question: "May this slip a week?"})
@@ -344,7 +344,7 @@ func TestADecisionTheManagerLeavesReachesTheOwner(t *testing.T) {
 	f.core.StallAfter = 45 * time.Minute
 	w := f.workstream(machine.Building)
 	f.must(func(tx *store.Tx) error {
-		_, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "mason"})
+		_, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: w.ID, Question: "Which bucket?", Asker: "builder"})
 		return err
 	})
 	sweep := func() (passed int) {
@@ -369,15 +369,15 @@ func TestForgettingAWorkstreamLeavesOnlyItsQueuedPosts(t *testing.T) {
 	f := newFixture(t)
 	gone := f.workstream(machine.Building)
 	kept := f.workstream(machine.Building)
-	ref, err := f.store.PutBlob(gone.ID, []byte("the mason's prompt"))
+	ref, err := f.store.PutBlob(gone.ID, []byte("the builder's prompt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.must(func(tx *store.Tx) error {
-		if _, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: gone.ID, Question: "Which bucket?", Asker: "mason"}); err != nil {
+		if _, err := f.core.Open(tx, Ask{Kind: machine.Question, Subject: gone.ID, Question: "Which bucket?", Asker: "builder"}); err != nil {
 			return err
 		}
-		if _, err := tx.QueueTurn(store.Turn{ID: NewID("t"), Subject: gone.ID, Workstream: gone.ID, Type: "implement", Role: "mason", Thread: "mason-a", Request: ref}); err != nil {
+		if _, err := tx.QueueTurn(store.Turn{ID: NewID("t"), Subject: gone.ID, Workstream: gone.ID, Type: "implement", Role: "builder", Thread: "builder-a", Request: ref}); err != nil {
 			return err
 		}
 		if _, err := tx.PutDocument(gone.ID, "spec.md", "# Spec", "architect", 0); err != nil {

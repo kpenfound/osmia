@@ -1,5 +1,5 @@
 // Package hillclimb is the workstream kind that improves one measured number
-// by repeated attempts. A mason builds an evaluator, the service calibrates
+// by repeated attempts. A builder builds an evaluator, the service calibrates
 // it, the owner approves it, and then each attempt is kept only when the
 // evaluator's number improves by the margin the climb spec sets.
 package hillclimb
@@ -172,7 +172,7 @@ func Register(f *flow.Factory, measure Measurer) *Kind {
 	}
 	c := f.Core
 	c.On(enterEvaluator, func(tx *store.Tx, in core.Entered) error {
-		_, err := f.Queue(tx, in.Subject, "climb-evaluator", "mason", in.Subject.Workstream+"/mason/climb", in.Note, "")
+		_, err := f.Queue(tx, in.Subject, "climb-evaluator", "builder", in.Subject.Workstream+"/builder/climb", in.Note, "")
 		return err
 	})
 	c.On(enterCalibrate, func(tx *store.Tx, in core.Entered) error {
@@ -189,15 +189,15 @@ func Register(f *flow.Factory, measure Measurer) *Kind {
 		return err
 	})
 	c.On(enterAttempt, func(tx *store.Tx, in core.Entered) error {
-		_, err := f.Queue(tx, in.Subject, "climb-attempt", "mason", in.Subject.Workstream+"/mason/climb", in.Note, "")
+		_, err := f.Queue(tx, in.Subject, "climb-attempt", "builder", in.Subject.Workstream+"/builder/climb", in.Note, "")
 		return err
 	})
 	c.On(enterConclude, func(tx *store.Tx, in core.Entered) error {
 		return f.Advance(tx, in.Subject.Workstream)
 	})
 	f.Turns.Register(
-		turns.Type{Name: "climb-evaluator", Role: "mason", Writable: true, Execute: true, Outcome: true, Prepare: k.prepare},
-		turns.Type{Name: "climb-attempt", Role: "mason", Writable: true, Execute: true, Outcome: true, Prepare: k.prepare},
+		turns.Type{Name: "climb-evaluator", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepare},
+		turns.Type{Name: "climb-attempt", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepare},
 	)
 	f.WhenTurnEnds("climb-evaluator", func(tx *store.Tx, turn store.Turn) error {
 		if asked, err := f.Asked(tx, turn); asked || err != nil {

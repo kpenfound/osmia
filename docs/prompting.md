@@ -53,7 +53,7 @@ Remove a sentence from an existing prompt only for one of these reasons:
 - Anthropic's guidance says the sentence now backfires;
 - it is duplicated, or out of date.
 
-A role with no configured skills (architect, foreman, committee) loses only the
+A role with no configured skills (architect, integrator, committee) loses only the
 second and third kinds. Never remove a factory rule: owner gates, footprints, the
 check gate, the design agent's limits, untrusted-input handling, output formats,
 and Go alone deciding whether a Hill Climb attempt is kept. Reword them, give
@@ -71,7 +71,7 @@ work:
 - the designer and the manager are told how to write a short report that stands
   alone, and the manager how to give progress updates;
 - no role is asked to write out its reasoning in a reply;
-- a mason is not told it owns the code.
+- a builder is not told it owns the code.
 
 ## Change instructions in the newest turn
 

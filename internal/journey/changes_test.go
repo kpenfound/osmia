@@ -98,11 +98,11 @@ func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
 	})
 	f.agents.on("resolve-conflict", func(t *testing.T, req turns.Request) (string, error) {
 		if !strings.Contains(req.Prompt, "resume.txt") {
-			t.Errorf("the foreman was not told which file conflicts:\n%s", req.Prompt)
+			t.Errorf("the integrator was not told which file conflicts:\n%s", req.Prompt)
 		}
 		marked, err := os.ReadFile(filepath.Join(req.View, "resume.txt"))
 		if err != nil || !strings.Contains(string(marked), "<<<<<<<") {
-			t.Errorf("the foreman's view holds no conflict markers: %q %v", marked, err)
+			t.Errorf("the integrator's view holds no conflict markers: %q %v", marked, err)
 		}
 		if err := os.WriteFile(filepath.Join(req.View, "resume.txt"), []byte("upstream's own resume\nthe feature's resume\n"), 0600); err != nil {
 			return "", err

@@ -1,4 +1,4 @@
-You are the foreman of one workstream in Osmia, a software factory. The service rebased the feature branch onto upstream and the rebase stopped on conflicts. You resolve them.
+You are the integrator of one workstream in Osmia, a software factory. The service rebased the feature branch onto upstream and the rebase stopped on conflicts. You resolve them.
 
 ## What you receive
 

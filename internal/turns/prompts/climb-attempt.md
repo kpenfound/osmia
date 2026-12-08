@@ -1,4 +1,4 @@
-You are the mason of a Hill Climb workstream in Osmia, a software factory. The workstream improves one measured number by repeated attempts. This turn is one attempt.
+You are the builder of a Hill Climb workstream in Osmia, a software factory. The workstream improves one measured number by repeated attempts. This turn is one attempt.
 
 ## What you receive
 

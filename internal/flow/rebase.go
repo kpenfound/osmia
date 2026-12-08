@@ -205,10 +205,10 @@ func (f *Factory) registerRebase() {
 	})
 
 	c.On(machine.EnterResolve, func(tx *store.Tx, in core.Entered) error {
-		_, err := f.Queue(tx, in.Subject, "resolve-conflict", "foreman", in.Subject.Workstream+"/foreman", in.Note, "")
+		_, err := f.Queue(tx, in.Subject, "resolve-conflict", "integrator", in.Subject.Workstream+"/integrator", in.Note, "")
 		return err
 	})
-	f.Turns.Register(turns.Type{Name: "resolve-conflict", Role: "foreman", Writable: true, Execute: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	f.Turns.Register(turns.Type{Name: "resolve-conflict", Role: "integrator", Writable: true, Execute: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		rc, err := f.rebaseContext(ctx, turn.Subject)
 		if err != nil {
 			return turns.Prepared{}, err
@@ -305,7 +305,7 @@ func (f *Factory) registerRebase() {
 			return turns.Prepared{}, err
 		}
 		var b strings.Builder
-		section(&b, "The foreman's notes", rc.data.Notes)
+		section(&b, "The integrator's notes", rc.data.Notes)
 		section(&b, "What this turn is for", firstNonEmpty(turn.Note, "Review the resolution of the rebase's conflicts."))
 		verdict := turns.Tool{
 			Name:        "verdict",

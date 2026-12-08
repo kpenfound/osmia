@@ -17,7 +17,7 @@ design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> 
 3. **Sketch.** The architect drafts a spec (what must be true, as numbered criteria) and a plan (units of work with acceptance, dependencies and footprints).
 4. **Shed.** The committee argues against the spec and plan. The architect answers. Rounds are capped. When debate ends, the manager recommends ratification, a redraft or another round.
 5. **Ratify.** You approve the intent. The service records the seal and creates the feature branch.
-6. **Build.** Each unit goes through mason, checks, reviewer and landing, in dependency order and in parallel where footprints allow.
+6. **Build.** Each unit goes through builder, checks, reviewer and landing, in dependency order and in parallel where footprints allow.
 7. **Assemble.** The service rebases the branch, signs it, pushes it and opens a draft pull request. One reviewer reads the whole branch against the spec.
 8. **Deliver.** You mark the pull request ready. The workstream stays live while the pull request is open so it can take review feedback, check failures and upstream drift.
 9. **Gone.** When the pull request merges or closes, or you abandon the work, the workstream is deleted (section 8).
@@ -47,8 +47,8 @@ Everything else in this document exists to keep work moving along that path or t
 | brief | The handoff from a design session, or the handed document. |
 | spec | What must be true when the work is done, with numbered criteria. |
 | plan | Units of work that realise the spec. The factory may revise it. |
-| unit | One task with acceptance, the criteria it serves, the units it depends on and a footprint. One mason builds it, one reviewer reviews it and it lands as one commit. |
-| footprint | The code a unit expects to touch. Overlapping footprints do not build at once. A footprint never limits what a mason may change. |
+| unit | One task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it, one reviewer reviews it and it lands as one commit. |
+| footprint | The code a unit expects to touch. Overlapping footprints do not build at once. A footprint never limits what a builder may change. |
 | seal | The upstream commit and spec revision recorded at ratification. |
 | charter | Your standing guidance for a project. |
 | subject | Anything with a state: a workgroup, a workstream, a unit, a revision, an operation. |
@@ -57,7 +57,7 @@ Everything else in this document exists to keep work moving along that path or t
 | operation | A side effect the service carries out and reconciles: a check run, a landing, a rebase, a push. |
 | kind | The code that runs a workstream's building state (section 9). |
 
-Roles: **owner** (you), **designer**, **manager**, **architect**, **committee**, **mason**, **reviewer** and **foreman**. The foreman is mostly code and holds a session only to resolve conflicts.
+Roles: **owner** (you), **designer**, **manager**, **architect**, **committee**, **builder**, **reviewer** and **integrator**. The integrator is mostly code and holds a session only to resolve conflicts.
 
 ## 4. The state core
 
@@ -126,12 +126,12 @@ Failures feed the same policy. A turn has a retry budget. A unit has a send-back
 planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
 ```
 
-- **implementing.** A mason works in a writable copy of the unit's workspace and ends with `done`.
+- **implementing.** A builder works in a writable copy of the unit's workspace and ends with `done`.
 - **checking.** The service runs the project's Dagger checks on the exact candidate commit. Failures send the unit back to implementing with the output.
 - **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, and records a verdict. Findings send the unit back.
-- **approved, merged.** The foreman squashes the candidate onto the feature branch and rebases units still in flight.
+- **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight.
 
-Send-backs count against the unit's budget (section 4.5). A question from a mason or reviewer opens a decision for the manager and ends the turn.
+Send-backs count against the unit's budget (section 4.5). A question from a builder or reviewer opens a decision for the manager and ends the turn.
 
 ### 5.2 Revisions
 
@@ -151,7 +151,7 @@ When the final review is recorded, the manager gets a decision: deliver or keep 
 
 ### 5.4 Upstream drift
 
-The service rebases a live feature branch onto upstream on a schedule. A clean rebase is an operation. A conflict gives the foreman a turn to resolve it and a reviewer a turn to check the resolution.
+The service rebases a live feature branch onto upstream on a schedule. A clean rebase is an operation. A conflict gives the integrator a turn to resolve it and a reviewer a turn to check the resolution.
 
 ### 5.5 Workgroups across projects
 
@@ -212,7 +212,7 @@ A role on a workstream is one durable conversation. A turn resumes the role's sa
 
 Every session runs in a Docker Sandbox (`sbx`) from the `osmia:latest` template. The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
 
-A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. A mason's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds.
+A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. A builder's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds.
 
 ### 7.2 Clients
 
@@ -220,7 +220,7 @@ Sessions run on clients. The service's own machine is the built-in local client.
 
 ### 7.3 Workspaces
 
-The service keeps Git worktrees under the Osmia root: one for the feature branch and one per unit in flight. A view is a copy of a workspace without the files the repository ignores. The service captures a mason's changes from the returned view and commits them itself.
+The service keeps Git worktrees under the Osmia root: one for the feature branch and one per unit in flight. A view is a copy of a workspace without the files the repository ignores. The service captures a builder's changes from the returned view and commits them itself.
 
 ### 7.4 Checks
 
@@ -282,7 +282,7 @@ A kind is the code that runs a workstream while it is building. The spine calls 
 
 `feature` is the kind this document describes: a spec, a plan and units.
 
-`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. A mason builds the evaluator, the service measures the baseline at least twice, and you approve the evaluator before any attempt runs. Each attempt is one mason turn. The service measures it and keeps it only when the number improves by the stated margin, every guardrail holds and no protected path changed; Go alone decides. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
+`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. A builder builds the evaluator, the service measures the baseline at least twice, and you approve the evaluator before any attempt runs. Each attempt is one builder turn. The service measures it and keeps it only when the number improves by the stated margin, every guardrail holds and no protected path changed; Go alone decides. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
 
 The kind is chosen at hand-in and never changes.
 

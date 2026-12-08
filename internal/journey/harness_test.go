@@ -507,7 +507,7 @@ func unitPlan(id string, criterion int, footprint string, dependsOn ...string) m
 }
 
 // builders scripts the roles of an ordinary feature: an architect that
-// drafts the given plan, a committee that concedes, masons that write the
+// drafts the given plan, a committee that concedes, builders that write the
 // file their unit's footprint names, and reviewers that approve.
 func (f *factory) builders(planText string) {
 	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {

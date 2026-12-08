@@ -22,7 +22,7 @@ per_workstream = 3         # sessions one workstream may hold
 
 [budget]
 retries = 3                # times a failed turn or operation runs again
-send_backs = 3             # times a unit returns to its mason
+send_backs = 3             # times a unit returns to its builder
 stall_after = "45m"        # how long a decision waits on the manager
 per_workstream_usd = 0     # cost a workstream may reach; 0 is no limit
 
@@ -37,7 +37,7 @@ checks_grace = "2m"        # wait for a first check status after a push
 
 [dagger]
 engine = ""                # the engine checks run on; empty uses the CLI's own
-version = ""               # the Dagger CLI release a mason's sandbox installs
+version = ""               # the Dagger CLI release a builder's sandbox installs
 docker_host = ""           # passed to every Dagger command as DOCKER_HOST, so the
                            # CLI finds and manages its engine there
 
@@ -48,7 +48,7 @@ effort = ""
 fallback = ""              # the profile a turn runs on when this one has no capacity
 timeout = "0s"
 
-[roles.mason]              # designer, manager, architect, committee, mason, reviewer, foreman
+[roles.builder]              # designer, manager, architect, committee, builder, reviewer, integrator
 profile = "default"
 cpus = 0                   # sandbox size; 0 and "" leave it to sbx
 memory = ""
@@ -90,7 +90,7 @@ webhook = ""
 ## What each budget does
 
 A failed turn or operation runs again until `retries` is spent. A unit whose
-checks fail or whose reviewer has findings returns to its mason until
+checks fail or whose reviewer has findings returns to its builder until
 `send_backs` is spent. Either one then opens a decision for the manager, and a
 decision the manager leaves for `stall_after` moves to you
 ([design](design.md#45-one-stuck-policy)).

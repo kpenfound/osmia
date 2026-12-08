@@ -123,7 +123,7 @@ func Register(f *flow.Factory) *Kind {
 	c.Require(DependenciesMerged, k.dependenciesMerged)
 	c.Require(Candidate, func(_ *store.Reader, s store.Subject) (bool, string, error) {
 		data, err := unit(s)
-		return data.Candidate != "", "it has no candidate yet: its mason has not finished a turn", err
+		return data.Candidate != "", "it has no candidate yet: its builder has not finished a turn", err
 	})
 	c.Require(Checked, func(_ *store.Reader, s store.Subject) (bool, string, error) {
 		data, err := unit(s)
@@ -151,7 +151,7 @@ func Register(f *flow.Factory) *Kind {
 				return err
 			}
 		}
-		_, err = f.Queue(tx, in.Subject, "implement", "mason", in.Subject.Workstream+"/mason/"+in.Subject.Name, in.Note, "")
+		_, err = f.Queue(tx, in.Subject, "implement", "builder", in.Subject.Workstream+"/builder/"+in.Subject.Name, in.Note, "")
 		return err
 	})
 	c.On(enterCheck, func(tx *store.Tx, in core.Entered) error {
@@ -181,7 +181,7 @@ func Register(f *flow.Factory) *Kind {
 	})
 
 	f.Turns.Register(
-		turns.Type{Name: "implement", Role: "mason", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareImplement},
+		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareImplement},
 		turns.Type{Name: "review-unit", Role: "reviewer", Outcome: true, Prepare: k.prepareReview},
 	)
 	f.WhenTurnEnds("implement", k.implemented)
@@ -764,7 +764,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	}
 	var b strings.Builder
 	c.task(&b)
-	fmt.Fprintf(&b, "## The mason's summary\n\n%s\n\n", c.data.Report)
+	fmt.Fprintf(&b, "## The builder's summary\n\n%s\n\n", c.data.Report)
 	if c.data.Checks != nil {
 		fmt.Fprintf(&b, "## Check result\n\nThe service ran the project's checks on this exact candidate: %s.", c.data.Checks.State)
 		if c.data.Checks.Selection != "" {
@@ -786,7 +786,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	candidate := c.data.Candidate
 	verdict := turns.Tool{
 		Name:        "verdict",
-		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the task is done and every acceptance item holds, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what the mason should do.",
+		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the task is done and every acceptance item holds, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what the builder should do.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"}},"required":["what","action"]}}},"required":["decision","summary"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in Verdict
@@ -805,7 +805,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 			}
 			for _, finding := range in.Findings {
 				if strings.TrimSpace(finding.What) == "" || strings.TrimSpace(finding.Action) == "" {
-					return "", &core.Refused{Reason: "each finding says what is wrong and what the mason should do"}
+					return "", &core.Refused{Reason: "each finding says what is wrong and what the builder should do"}
 				}
 			}
 			in.Candidate = candidate

@@ -32,7 +32,7 @@ needs, and setting `listen.web` or `listen.tailnet` serves the page.
 1. Hand in a brief. An architect drafts a numbered spec and a plan of units;
    a committee argues against them and the manager recommends what to do.
 2. You ratify. The service records the seal and creates the feature branch.
-3. A mason builds each unit in a sandbox. The service runs the project's
+3. A builder builds each unit in a sandbox. The service runs the project's
    checks on the exact candidate, a reviewer reads it, and the service lands
    it as one commit.
 4. The service rebases, signs and pushes the branch and opens a draft pull

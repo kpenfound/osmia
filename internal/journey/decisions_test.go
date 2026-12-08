@@ -72,10 +72,10 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersIt(t *testing.T) {
 
 	f.answer(question, "answer", "Keep the original chunk size.")
 	f.card("deliver")
-	masons := f.agents.turnsOf("implement")
-	last := masons[len(masons)-1]
+	builders := f.agents.turnsOf("implement")
+	last := builders[len(builders)-1]
 	if !strings.Contains(last.Prompt, "The owner answered: Keep the original chunk size.") {
-		t.Fatalf("the mason's turn after the answer was told:\n%s", last.Prompt)
+		t.Fatalf("the builder's turn after the answer was told:\n%s", last.Prompt)
 	}
 }
 
@@ -124,7 +124,7 @@ func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
 		}
 	}
 	if len(told) != 3 || !strings.Contains(told[1], "checks failed on your candidate: go:test") || told[2] != "Name the upload in the first line." {
-		t.Fatalf("the mason of the sent-back unit was told %q", told)
+		t.Fatalf("the builder of the sent-back unit was told %q", told)
 	}
 	for _, d := range f.inbox() {
 		if d.Kind != "deliver" {

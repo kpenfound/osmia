@@ -54,7 +54,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | planned | ready | manager | Every unit it depends on has merged. | |
 | ready | planned | manager | | |
 | ready | implementing | service | Readiness check passes (footprints, capacity, pause, budget). | Queue an `implement` turn. |
-| implementing | checking | service | The mason's `done` recorded a candidate. | Start the unit-checks operation on the candidate. |
+| implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate. |
 | checking | reviewing | service | Checks passed on the candidate. | Queue a `review-unit` turn. |
 | checking | implementing | service | Checks failed. Send-back budget remains. | Queue an `implement` turn with the failures. |
 | reviewing | approved | service | The verdict is satisfactory for the current candidate. | Start the landing operation. |

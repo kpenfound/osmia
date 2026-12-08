@@ -34,7 +34,7 @@ transaction, and their results come back as further transactions.
 | [store](../internal/store) | The database: current state rows, documents, the append-only history, stored bodies as files, and the queue of posts for Hearsay. |
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
 | [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, and design sessions. It calls a kind through the `Kind` interface. |
-| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, masons, checks, reviewers and landing. |
+| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks, reviewers and landing. |
 | [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, the evaluator, calibration and measured attempts. |
 | [turns](../internal/turns) | Turn types, their protocol prompts, the one request builder, retries and the `Sessions` boundary to the machine that runs the model. |
 | [sessions](../internal/sessions) | Sessions in a Docker Sandbox through agentcore: grants, the MCP endpoint that serves a turn's tools, and the policy check before a session runs. |
@@ -64,7 +64,7 @@ and stored bodies are read from a read-only connection one page at a time.
 ## The agent boundary
 
 A session gets a directory of files, its skills and one MCP endpoint. A
-read-only turn's view is an export of an exact commit. A mason's view is a
+read-only turn's view is an export of an exact commit. A builder's view is a
 copy of its unit's worktree without version control metadata; when the session
 ends the service copies the files back, snapshots them and records the
 candidate commit. No session holds a version control tool or a delivery

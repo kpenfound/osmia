@@ -77,7 +77,7 @@ type Capacity struct {
 
 // Budget holds the limits of the stuck policy. Retries is how many times a
 // failed turn or operation runs again, SendBacks how many times a unit
-// returns to its mason, StallAfter how long a decision waits on the manager
+// returns to its builder, StallAfter how long a decision waits on the manager
 // before it moves to the owner, and PerWorkstreamUSD the cost a workstream
 // may reach; zero is no cost limit.
 type Budget struct {
@@ -128,10 +128,10 @@ type Turn struct {
 	Skills []string `toml:"skills" json:"skills,omitempty"`
 }
 
-// Dagger names the engine the service's checks run on. A mason's sandbox is
+// Dagger names the engine the service's checks run on. A builder's sandbox is
 // given the same engine, with the Dagger CLI release Version, so it can run
 // the project's checks while it builds. An empty Engine uses the Dagger CLI's
-// own engine for checks and gives masons none.
+// own engine for checks and gives builders none.
 type Dagger struct {
 	Engine  string `toml:"engine" json:"engine,omitempty"`
 	Version string `toml:"version" json:"version,omitempty"`
@@ -193,7 +193,7 @@ type Notify struct {
 }
 
 // Roles lists the roles a configuration may bind.
-var Roles = []string{"designer", "manager", "architect", "committee", "mason", "reviewer", "foreman"}
+var Roles = []string{"designer", "manager", "architect", "committee", "builder", "reviewer", "integrator"}
 
 // Agents lists the backends a profile may name.
 var Agents = []string{"claude", "codex"}
@@ -280,7 +280,7 @@ func (c *Config) validate(path string) error {
 		}
 	}
 	if c.Dagger.Engine != "" && c.Dagger.Version == "" {
-		return fail("dagger.version", "is required with dagger.engine: a mason's sandbox installs this Dagger CLI release")
+		return fail("dagger.version", "is required with dagger.engine: a builder's sandbox installs this Dagger CLI release")
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.WorkSource == "" || c.Hearsay.OwnerSource == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env, work_source and owner_source with url")

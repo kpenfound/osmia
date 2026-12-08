@@ -43,7 +43,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 	}
 	for _, req := range f.agents.turnsOf("implement") {
 		if strings.HasPrefix(req.View, f.root) {
-			t.Fatalf("a mason's session ran in the service's own directory %s", req.View)
+			t.Fatalf("a builder's session ran in the service's own directory %s", req.View)
 		}
 	}
 }
