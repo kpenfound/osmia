@@ -94,3 +94,4 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 | Capability | Stand-in |
 | --- | --- |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
+| The token usage of a session that agentcore ends without a result, such as one stopped by its context: the counts it reported before that end are lost | None. [sessions](../internal/sessions) counts the session as one whose usage is unknown, and telemetry exports it under `osmia.tokens_unreported`. |

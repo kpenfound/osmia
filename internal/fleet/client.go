@@ -126,7 +126,10 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcome {
-	fail := func(err error) Outcome { return Outcome{Error: err.Error()} }
+	fail := func(err error) Outcome {
+		none := 0
+		return Outcome{Error: err.Error(), Sessions: &none}
+	}
 	view := filepath.Join(w.Root, "views", offer.Turn)
 	defer os.RemoveAll(view)
 	resp, err := w.do(ctx, http.MethodGet, fmt.Sprintf("/%s/turns/%s/view", client, offer.Turn), nil, nil)
@@ -153,7 +156,7 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 		}})
 	}
 	result, runErr := w.Sessions.Run(ctx, req)
-	out := Outcome{Reply: result.Reply, Session: result.Session, Backend: result.Backend, CostUSD: result.CostUSD}
+	out := outcomeOf(result)
 	if runErr != nil {
 		out.Error = runErr.Error()
 		return out

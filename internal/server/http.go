@@ -183,7 +183,7 @@ var Routes = []Route{
 		Responses: responses{http.StatusOK: jsonReply[ConnectReply]("The client is connected.")},
 	}, (*Server).clientConnect},
 	{openapi.Operation{
-		Method: http.MethodPost, Path: "/clients/{id}/claim", Summary: "Wait for a turn placed on a client", ID: "claimTurn",
+		Method: http.MethodPost, Path: "/clients/{id}/claim", Summary: "Wait for a turn placed on a client; the offer's turn names this placement, and the client uses that name in every request about the session", ID: "claimTurn",
 		PathParams: []openapi.PathParam{clientParam},
 		Query: []openapi.QueryParam{
 			{Name: "wait", Default: "25s", Description: "How long to wait for a turn, as a Go duration such as 30s. A value that does not parse, is 0 or less, or is over one minute gives 25 seconds."},
@@ -211,7 +211,7 @@ var Routes = []Route{
 		Responses:  responses{http.StatusOK: jsonReply[ToolReply]("The text the agent reads.")},
 	}, (*Server).clientTool},
 	{openapi.Operation{
-		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/result", Summary: "Report the end of a placed turn's session", ID: "reportTurnResult",
+		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/result", Summary: "Report the end of a placed turn's session, named as its offer named it: its reply, cost, token usage, and session and unreported counts", ID: "reportTurnResult",
 		PathParams: []openapi.PathParam{clientParam, turnParam},
 		Request:    jsonBody[fleet.Outcome]("How the session ended."),
 		Responses:  responses{http.StatusNoContent: {Description: "The result is recorded."}},

@@ -48,10 +48,17 @@ type Turn struct {
 	Session string          `json:"session,omitempty"`
 	Backend string          `json:"backend,omitempty"`
 	// Profile and Model are the profile and model the last session ran on.
-	Profile string    `json:"profile,omitempty"`
-	Model   string    `json:"model,omitempty"`
-	CostUSD float64   `json:"cost_usd,omitempty"`
-	Queued  time.Time `json:"queued"`
+	Profile string  `json:"profile,omitempty"`
+	Model   string  `json:"model,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	// Tokens is the usage of every session the turn ran, across its
+	// attempts and fallbacks. It is kept with the turn and reported in
+	// history only, so it is not part of the turn's JSON. TokensPartial is
+	// whether some of the turn's history rows were written without token
+	// counts, so Tokens leaves out the usage of their sessions.
+	Tokens        Usage     `json:"-"`
+	TokensPartial bool      `json:"-"`
+	Queued        time.Time `json:"queued"`
 	// NotBefore is the earliest time a queued turn may start, set when its
 	// provider had no capacity.
 	NotBefore time.Time `json:"not_before,omitzero"`
@@ -80,10 +87,40 @@ type turnBody struct {
 	NotBefore time.Time       `json:"not_before,omitzero"`
 	Profile   string          `json:"profile,omitempty"`
 	Model     string          `json:"model,omitempty"`
+	Tokens    *Usage          `json:"tokens,omitempty"`
+	Partial   bool            `json:"tokens_partial,omitempty"`
 }
 
 func (u Turn) body() (string, error) {
-	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model})
+	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model, &u.Tokens, u.TokensPartial})
+}
+
+// Usage is the tokens a set of agent sessions reported. The four counts are
+// disjoint and summed over the sessions that reported usage. Sessions is how
+// many sessions the set covers and Unreported how many of them reported none.
+type Usage struct {
+	Input      int64 `json:"input,omitempty"`
+	CacheRead  int64 `json:"cache_read,omitempty"`
+	CacheWrite int64 `json:"cache_write,omitempty"`
+	Output     int64 `json:"output,omitempty"`
+	Sessions   int   `json:"sessions,omitempty"`
+	Unreported int   `json:"unreported,omitempty"`
+}
+
+// Total is the sum of the four counts.
+func (u Usage) Total() int64 { return u.Input + u.CacheRead + u.CacheWrite + u.Output }
+
+// Reported is whether at least one session of the set reported usage.
+func (u Usage) Reported() bool { return u.Sessions > u.Unreported }
+
+// Known is whether the set covers at least one session and every one of them
+// reported usage.
+func (u Usage) Known() bool { return u.Sessions > 0 && u.Unreported == 0 }
+
+// Add returns the usage of both sets.
+func (u Usage) Add(v Usage) Usage {
+	return Usage{Input: u.Input + v.Input, CacheRead: u.CacheRead + v.CacheRead, CacheWrite: u.CacheWrite + v.CacheWrite, Output: u.Output + v.Output,
+		Sessions: u.Sessions + v.Sessions, Unreported: u.Unreported + v.Unreported}
 }
 
 // QueueTurn inserts a queued turn.
@@ -139,6 +176,12 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 		return u, err
 	}
 	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore, b.Profile, b.Model
+	u.TokensPartial = b.Partial
+	if b.Tokens != nil {
+		u.Tokens = *b.Tokens
+	} else if u.Attempt > 0 || u.Error != "" || !u.NotBefore.IsZero() {
+		u.TokensPartial = true
+	}
 	u.Queued, u.Started, u.Ended = unstamp(queued), unstamp(started), unstamp(ended)
 	return u, nil
 }

@@ -131,3 +131,60 @@ func TestASessionThatEndsInErrorFailsTheTurn(t *testing.T) {
 		t.Fatalf("a session that ended in error returned %v", err)
 	}
 }
+
+func TestASessionReportsTheTokensAgentcoreCounted(t *testing.T) {
+	spent := &agenttest.Usage{Input: 120, CacheRead: 3400, CacheWrite: 560, Output: 78}
+	for _, backend := range []string{"claude", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			h := newHost(t, backend, agenttest.Turn{ResultText: "The unit holds.", Usage: spent})
+			result, err := h.sbx.Run(context.Background(), h.request(backend, turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := result.Usage
+			if u.Sessions != 1 || u.Unreported != 0 || u.Total() != 120+3400+560+78 || u.CacheRead != 3400 || u.Output != 78 {
+				t.Fatalf("usage %+v, want one session reporting %+v", u, *spent)
+			}
+		})
+	}
+}
+
+func TestASessionWithoutUsageCountsAsOneUnreportedSession(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	result, err := h.sbx.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Usage != (store.Usage{Sessions: 1, Unreported: 1}) {
+		t.Fatalf("usage %+v, want one session of unknown usage", result.Usage)
+	}
+}
+
+func TestASessionThatEndsInErrorOrAtItsLimitKeepsItsTokens(t *testing.T) {
+	spent := &agenttest.Usage{Input: 90, CacheRead: 1000, CacheWrite: 10, Output: 40}
+	want := store.Usage{Input: 90, CacheRead: 1000, CacheWrite: 10, Output: 40, Sessions: 1}
+	for name, turn := range map[string]agenttest.Turn{
+		"error":   {End: agenttest.TurnError, ErrorSubtype: "error_during_execution", ExitCode: 1, Usage: spent},
+		"limited": {End: agenttest.TurnRateLimited, ResetAt: time.Now().Add(time.Hour), Usage: spent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, "claude", turn)
+			result, err := h.sbx.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err == nil {
+				t.Fatal("the session succeeded")
+			}
+			if result.Usage != want {
+				t.Fatalf("usage %+v, want %+v", result.Usage, want)
+			}
+		})
+	}
+}
+
+func TestAnAgentThatIsNotRunCountsNoSession(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	req := h.request("opencode", turns.Type{Name: "review-unit", Role: "reviewer"})
+	result, err := h.sbx.Run(context.Background(), req)
+	if err == nil || result.Usage != (store.Usage{}) {
+		t.Fatalf("usage %+v and error %v, want no session and an error", result.Usage, err)
+	}
+}
