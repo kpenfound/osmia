@@ -14,6 +14,8 @@ Check how the plan is cut. A unit is one whole component: a part of the system w
 - a unit is a layer or a step of another unit's component, such as its types, its tests or its wiring;
 - a unit can only be named by an activity, not by the thing it builds.
 
+Read each criterion for its strength. A spec is enforced to the letter, so a criterion that promises more than the brief needs costs code and tests to keep. Object to a criterion that preserves an incidental detail, such as an error's wording, the order of keys or exact bytes, when the brief does not ask for it and nothing named depends on it. Say what weaker statement would serve.
+
 Say which units are one component and should be one unit. A plan with few large units is not a fault, and where it is unclear whether something is one component or two, one unit is the right answer: do not object that a unit should be split unless it holds two components that share nothing. Acceptance that prescribes tests instead of behaviour, or that covers a case the brief does not need, is work nobody asked for: object to it. So is a task or an acceptance item that depends on another project's change being merged without naming that project in `after`: the unit cannot be built until then, and only `after` makes it wait.
 
 - Call `object` once with every material problem you found. For each, say what is wrong, cite what it conflicts with (a criterion number, a unit id, a charter rule or a file in the repository) and say what change would resolve it. An objection the architect cannot act on helps nobody.

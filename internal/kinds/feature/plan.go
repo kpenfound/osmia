@@ -55,8 +55,9 @@ type PlanUnit struct {
 }
 
 var (
-	criterion = regexp.MustCompile(`(?m)^\s*(\d+)[.)]\s+\S`)
-	unitID    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	prescribesTest = regexp.MustCompile(`(?i)^\W*(?:(?:a|an|the|one|two|each|every|new)\s+)?(?:[a-z0-9-]+\s+){0,2}tests?\b(?:\s+\S+){0,8}?\s+(?:shows?|proves?|fails?|passes|asserts?|verif(?:y|ies)|demonstrates?|covers?|checks?|validates?)\b|^\W*Test[A-Z]\w*\s+(?:passes|fails|shows)`)
+	criterion      = regexp.MustCompile(`(?m)^\s*(\d+)[.)]\s+\S`)
+	unitID         = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 )
 
 // Criteria returns the numbers of the numbered criteria of a spec.
@@ -111,6 +112,11 @@ func Validate(spec, planText string) error {
 		if len(u.Acceptance) == 0 {
 			problems = append(problems, fmt.Sprintf("unit %s has no acceptance", u.ID))
 		}
+		for _, item := range u.Acceptance {
+			if prescribesTest.MatchString(item) {
+				problems = append(problems, fmt.Sprintf("unit %s has an acceptance item that prescribes a test (%q). Say what must be true of the finished work; the builder chooses how to prove it", u.ID, clip(item, 80)))
+			}
+		}
 		if slices.ContainsFunc(u.After, func(name string) bool { return strings.TrimSpace(name) == "" }) {
 			problems = append(problems, fmt.Sprintf("unit %s names an empty project in after", u.ID))
 		}
@@ -145,6 +151,13 @@ func Validate(spec, planText string) error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+func clip(text string, n int) string {
+	if runes := []rune(text); len(runes) > n {
+		return string(runes[:n]) + "…"
+	}
+	return text
 }
 
 func cyclic(plan Plan) string {

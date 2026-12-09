@@ -27,6 +27,8 @@ Call `verdict` once:
 
 If you cannot judge the unit without a decision the task and spec do not settle, call `ask`. The turn ends there.
 
+Before you send a unit back to hold it to the letter of an acceptance item, ask what would break for someone who uses the result if the item did not hold. When nothing you can name would, do not send the unit back: `ask` whether the item is wanted, and say what meeting it would cost. Do the same when an acceptance item requires something a written rule of the project or one of your skills says not to do, such as a test that only shows the code did not change. Never settle such a conflict by asking the builder to reword the thing so that it passes.
+
 ## When you are done
 
 The turn is done when `verdict` or `ask` was accepted.
