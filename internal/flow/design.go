@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -16,7 +20,9 @@ import (
 type DesignData struct {
 	// Projects are the projects the brief names, the session's own first.
 	Projects []string `json:"projects"`
-	Kind     string   `json:"kind,omitempty"`
+	// Opened are the other projects whose code the designer asked to read.
+	Opened []string `json:"opened,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
 	// Workgroup is the workgroup the session started, once it has.
 	Workgroup string `json:"workgroup,omitempty"`
 }
@@ -120,11 +126,12 @@ func (f *Factory) registerDesign() {
 
 	f.Turns.Register(turns.Type{Name: "design", Role: "designer", Web: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		var (
-			session store.Subject
-			b       strings.Builder
-			names   []string
-			byName  = map[string]string{}
-			sources = map[string]ProjectData{}
+			session   store.Subject
+			b         strings.Builder
+			names     []string
+			byName    = map[string]string{}
+			sources   = map[string]ProjectData{}
+			summaries = map[string]string{}
 		)
 		err := f.Store.View(ctx, func(r *store.Reader) (err error) {
 			if session, err = r.Subject(turn.Subject); err != nil {
@@ -139,6 +146,9 @@ func (f *Factory) registerDesign() {
 				byName[p.Name] = p.ID
 				if sources[p.Name], err = decode[ProjectData](p); err != nil {
 					return err
+				}
+				if charter, err := r.Document(p.ID, charterPath, 0); err == nil {
+					summaries[p.Name] = gist(charter.Content)
 				}
 			}
 			if charter, err := r.Document(session.Project, charterPath, 0); err == nil {
@@ -158,7 +168,17 @@ func (f *Factory) registerDesign() {
 				home = name
 			}
 		}
-		view, release, unread, err := f.projectsView(ctx, turn, byName, sources)
+		held, err := decode[DesignData](session)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
+		wanted := map[string]ProjectData{}
+		for name, id := range byName {
+			if id == session.Project || slices.Contains(held.Projects, id) || slices.Contains(held.Opened, id) {
+				wanted[name] = sources[name]
+			}
+		}
+		view, release, unread, err := f.projectsView(ctx, turn, byName, wanted)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -166,16 +186,82 @@ func (f *Factory) registerDesign() {
 			release()
 			return turns.Prepared{}, fmt.Errorf("read %s: %s", home, why)
 		}
-		var listed strings.Builder
-		fmt.Fprintf(&listed, "Your view holds one directory for each registered project, named for it, with that project's code at its upstream base commit. This session's project is `%s`.\n\n", home)
+		var (
+			mu     sync.Mutex
+			open   = map[string]bool{}
+			listed strings.Builder
+		)
+		fmt.Fprintf(&listed, "Your view holds one directory for each open project, named for it, with that project's code at its upstream base commit. This session's project is `%s`. Call `open_project` to add another to your view.\n\n", home)
 		for _, name := range names {
-			if why, failed := unread[name]; failed {
-				fmt.Fprintf(&listed, "- `%s`: could not be read (%s). Its directory is missing. Do not judge whether the work touches it; tell the owner it could not be read.\n", name, why)
-				continue
+			about := "`" + sources[name].Upstream + "`"
+			if summary := summaries[name]; summary != "" {
+				about += ": " + summary
 			}
-			fmt.Fprintf(&listed, "- `%s`\n", name)
+			_, asked := wanted[name]
+			why, failed := unread[name]
+			switch {
+			case failed:
+				fmt.Fprintf(&listed, "- `%s` (%s) could not be read: %s. Do not judge whether the work touches it; tell the owner it could not be read.\n", name, about, why)
+			case asked:
+				open[name] = true
+				fmt.Fprintf(&listed, "- `%s` (%s) is open at `%s/`.\n", name, about, name)
+			default:
+				fmt.Fprintf(&listed, "- `%s` (%s) is not open.\n", name, about)
+			}
 		}
 		section(&b, "Registered projects", listed.String())
+		opener := turns.Tool{
+			Name:        "open_project",
+			Description: "Add a registered project's code to your view so you can read it, at its upstream base commit. Opening a project commits to nothing: open one to find out whether the work touches it. It stays open for the rest of the session.",
+			Schema:      schema(`"project":{"type":"string"}`, "project"),
+			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+				var in struct{ Project string }
+				if err := json.Unmarshal(input, &in); err != nil {
+					return "", &core.Refused{Reason: "open_project needs a project"}
+				}
+				id, ok := byName[in.Project]
+				if !ok {
+					return "", &core.Refused{Reason: fmt.Sprintf("%q is not a registered project; the projects are %s", in.Project, strings.Join(names, ", "))}
+				}
+				mu.Lock()
+				already := open[in.Project]
+				mu.Unlock()
+				if already {
+					return fmt.Sprintf("%s is already open at `%s/`.", in.Project, in.Project), nil
+				}
+				git := f.Git(id, sources[in.Project])
+				base, err := f.upstreamBase(ctx, git, sources[in.Project])
+				if err == nil {
+					err = git.Export(ctx, base, filepath.Join(view, in.Project))
+				}
+				if err != nil {
+					os.RemoveAll(filepath.Join(view, in.Project))
+					return "", &core.Refused{Reason: fmt.Sprintf("%s could not be read: %v. Do not judge whether the work touches it; tell the owner it could not be read", in.Project, err)}
+				}
+				err = f.Store.Update(ctx, func(tx *store.Tx) error {
+					current, err := tx.Reader().Subject(session.ID)
+					if err != nil {
+						return err
+					}
+					data, err := decode[DesignData](current)
+					if err != nil {
+						return err
+					}
+					if !slices.Contains(data.Opened, id) {
+						data.Opened = append(data.Opened, id)
+					}
+					_, err = tx.SetData(current, data)
+					return err
+				})
+				if err != nil {
+					return "", err
+				}
+				mu.Lock()
+				open[in.Project] = true
+				mu.Unlock()
+				return fmt.Sprintf("%s is open at `%s/` in your view. If the directory is not there, end your turn by telling the owner you opened it; it is there on your next turn.", in.Project, in.Project), nil
+			},
+		}
 		section(&b, "The kinds of work", "Kinds: "+strings.Join(f.Kinds(), ", ")+". Leave the kind out for an ordinary feature.")
 		section(&b, "What this turn is for", turn.Note)
 		tool := turns.Tool{
@@ -205,6 +291,12 @@ func (f *Factory) registerDesign() {
 					if !ok {
 						return "", &core.Refused{Reason: fmt.Sprintf("%q is not a registered project; the projects are %s", name, strings.Join(names, ", "))}
 					}
+					mu.Lock()
+					read := open[name]
+					mu.Unlock()
+					if !read {
+						return "", &core.Refused{Reason: fmt.Sprintf("%s is not open. Open it with open_project and read what shows the work touches it before you name it in the brief", name)}
+					}
 					if id != session.Project {
 						projects = append(projects, id)
 					}
@@ -226,7 +318,12 @@ func (f *Factory) registerDesign() {
 					if err := tx.Rename(current, title); err != nil {
 						return err
 					}
-					_, err = tx.SetData(current, DesignData{Projects: projects, Kind: in.Kind})
+					data, err := decode[DesignData](current)
+					if err != nil {
+						return err
+					}
+					data.Projects, data.Kind = projects, in.Kind
+					_, err = tx.SetData(current, data)
 					return err
 				})
 				if err != nil {
@@ -235,6 +332,22 @@ func (f *Factory) registerDesign() {
 				return fmt.Sprintf("The brief is recorded as revision %d.", revision), nil
 			},
 		}
-		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: append([]turns.Tool{tool}, f.memory(session.Project)...)}, nil
+		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: append([]turns.Tool{tool, opener}, f.memory(session.Project)...)}, nil
 	}})
+}
+
+// gist is the first line of text that is not a heading or blank, cut to a
+// length a list can hold.
+func gist(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if runes := []rune(line); len(runes) > 160 {
+			return string(runes[:160]) + "…"
+		}
+		return line
+	}
+	return ""
 }
