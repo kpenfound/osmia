@@ -47,6 +47,7 @@ transaction, and their results come back as further transactions.
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
 | [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. |
+| [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
 | [checks](../internal/checks), [checkselect](../internal/checkselect) | Selecting and running a project's Dagger checks on an exported commit, running a Hill Climb evaluator, and reading a commit's check statuses from GitHub. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, commit statuses and issue text through the GitHub API. |
