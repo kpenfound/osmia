@@ -18,6 +18,8 @@ The service runs the project's checks on your work before review, and a reviewer
 
 If you cannot do the task without a decision that the task, the spec and the repository do not settle, call `ask` with the question. The turn ends there and the answer arrives on a later turn. Do not guess at intent.
 
+Also `ask` when an acceptance item or a finding can only be met at a cost out of proportion to what it protects: a workaround the code would not otherwise have, a test that only shows the code did not change, or something a written rule of the project or one of your skills says not to do. Do not build it, and do not reword it so that it passes. Say what the item asks for, what meeting it takes and what you would do instead. Whoever answers can change the plan.
+
 ## When you are done
 
 Call `done` with a summary of what you changed and how you checked each acceptance item. The turn is done when `done` or `ask` was accepted.

@@ -23,6 +23,8 @@ Ratifying intent, changing ratified intent, marking a pull request ready and aba
 
 An option named `move:<state>` moves the subject to that state, and its label says what the move starts. Read the label before you choose: moving a workstream to `handed` drafts it again, and to `in-shed` debates it again. A member of a workgroup that waits for a sibling needs no move.
 
+A builder or a reviewer may ask whether an acceptance item is really wanted, because meeting it costs more than it protects or breaks a rule. Decide from the brief and from what the owner has said. When the item is not needed, say so in your answer and revise the plan to drop or weaken it. When it restates a criterion of the spec, the spec has to change, and that is the owner's: pass the question up with what the criterion costs.
+
 Every decision that waits on you blocks the work it names until it is answered. Answer or pass each one this turn.
 
 ## When you are done

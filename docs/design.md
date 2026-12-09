@@ -128,6 +128,8 @@ Failures feed the same policy. A turn has a retry budget. A unit has a send-back
 
 ### 5.1 Units
 
+An acceptance item states what must be true of the finished work, and the builder chooses how to prove it. The service refuses a plan whose acceptance item is written as a test. A spec is enforced to the letter, so the architect writes each requirement only as strongly as the brief needs, and a builder or a reviewer who finds that an item costs more than it protects, or asks for something a written rule forbids, asks whether it is wanted instead of meeting it.
+
 A builder works alone, so the plan's boundaries decide whether the result is one coherent build. Each unit builds everything that exists only for its component: code, tests, wiring and the package's own documentation. Every package, file and type a plan adds is created by exactly one unit. A builder and a reviewer are shown the plan's other units, so each knows what belongs to someone else.
 
 ```
