@@ -2,8 +2,9 @@
 
 With `[telemetry] endpoint` set, the service exports every history row as one
 OpenTelemetry span to that OTLP/HTTP collector, in order, and resumes from
-where it stopped after a restart or a collector outage. The service name is
-`osmia`.
+where it stopped after a restart or a collector outage. Rows the collector
+accepted just before the service stopped can be sent again after the restart,
+with the same span IDs. The service name is `osmia`.
 
 ## Spans
 
@@ -20,10 +21,11 @@ time; every other span is instantaneous.
 | Span | When | Duration | Attributes beyond the common ones |
 | --- | --- | --- | --- |
 | `osmia.transition` | A subject changed state. | none | `subject_kind`, `name`, `from`, `to`, `note` |
-| `osmia.turn` | A session ended and its turn is done. | the session | `turn`, `type`, `role`, `attempt`, `outcome`, `profile`, `model`, `agent`, `client`, `cost_usd`, `cost_known`, `wait_ms` |
-| `osmia.turn-retry` | A session failed and the turn is queued again. | the session | as `osmia.turn` |
-| `osmia.turn-failed` | A turn spent its retry budget. | the session | as `osmia.turn` |
-| `osmia.turn-limited` | A turn waits because its provider has no capacity. | the session | as `osmia.turn` |
+| `osmia.turn` | A session ended and its turn is done. | the attempt | `turn`, `type`, `role`, `attempt`, `outcome`, `profile`, `model`, `agent`, `client`, `cost_usd`, `cost_known`, `wait_ms`, `tokens_total`, `tokens_input`, `tokens_cache_read`, `tokens_cache_write`, `tokens_output`, `tokens_sessions`, `tokens_unreported`, `tokens_known`, `turn_tokens_total`, `turn_tokens_unreported`, `turn_tokens_known` |
+| `osmia.turn-retry` | A session failed and the turn is queued again. | none | as `osmia.turn`, without `wait_ms` and the `turn_tokens_*` attributes |
+| `osmia.turn-failed` | A turn spent its retry budget. | the attempt | as `osmia.turn` |
+| `osmia.turn-limited` | A turn waits because its provider has no capacity. | none | as `osmia.turn`, without `wait_ms` and the `turn_tokens_*` attributes |
+| `osmia.turn-fallback` | A session's provider had no capacity and the turn starts again on the fallback profile, within the same attempt. Written when the fallback starts, it covers the limited session. | none | `turn`, `type`, `role`, `attempt`, and the limited session's `profile`, `model`, `agent`, `client`, and its `tokens_total`, `tokens_input`, `tokens_cache_read`, `tokens_cache_write`, `tokens_output`, `tokens_sessions`, `tokens_unreported`, `tokens_known`; no `cost_usd`, `cost_known`, `outcome` or `wait_ms` |
 | `osmia.operation` | An operation succeeded. | from its start | `operation`, `action`, `attempt`, `outcome` |
 | `osmia.operation-retry`, `osmia.operation-failed` | An attempt failed, or the retry budget is spent. | from its start | as `osmia.operation` |
 | `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `attempt` |
@@ -36,6 +38,88 @@ time; every other span is instantaneous.
 `cost_known` is false when the backend reported no cost. `outcome` on a turn
 is the outcome its tool recorded, such as `done`, `verdict` or `asked`, and
 the turn's state when it recorded none. Attribute values are strings.
+
+`attempt` is the turn's running attempt number on `osmia.turn`,
+`osmia.turn-retry`, `osmia.turn-failed` and `osmia.turn-fallback`. On
+`osmia.turn-limited` it is that number less one: a run that ends at a
+provider limit does not count against the retry budget, and the turn's next
+run uses the same number again. An attempt numbered 3 that falls back and
+then reaches a limit on the fallback profile exports an `osmia.turn-fallback`
+span with `attempt` 3 and an `osmia.turn-limited` span with `attempt` 2, and
+the rows of its next run carry 3. So `attempt` does not identify one run of a
+turn: read each span's figures from the span itself, and never group on
+`attempt`.
+
+### Tokens
+
+A turn attempt may run several agent sessions: a session rerun without web
+tools when the backend refuses them, and one session on each fallback
+profile. Every turn span covers a set of those sessions and carries their
+token usage, and each session is covered by exactly one turn span. An
+`osmia.turn-fallback` span covers the session whose profile had no capacity.
+The attempt's `osmia.turn`, `osmia.turn-retry`, `osmia.turn-failed` or
+`osmia.turn-limited` span covers the sessions after the last fallback. When
+the `osmia.turn-fallback` row cannot be recorded as the fallback starts, the
+fallback still runs, and the row is recorded just before the attempt's final
+row, still naming the limited session's profile, model, agent and client. A
+turn queued again starts its next attempt with no usage carried over.
+
+| Attribute | Meaning |
+| --- | --- |
+| `tokens_total` | The sum of agentcore's `TokenUsage.Total()` over the span's sessions that reported usage: the sum of the four counts below. |
+| `tokens_input` | Uncached input tokens: input neither read from nor written to the prompt cache. |
+| `tokens_cache_read` | Input tokens read from the prompt cache. |
+| `tokens_cache_write` | Input tokens written to the prompt cache. |
+| `tokens_output` | Output tokens, reasoning and thinking included. |
+| `tokens_sessions` | How many sessions the span covers. |
+| `tokens_unreported` | How many of those sessions reported no usage. |
+| `tokens_known` | `true` when the span covers at least one session and every one reported usage. |
+
+A session reports no usage when agentcore returned a result without usage,
+or returned no result at all, as for a session stopped at its timeout. The
+service stops waiting for a remote session when its client stops answering
+or when the turn's context ends. Either way, the session counts as one
+unreported session if a client had claimed its offer, and the span's
+`client` names that client; it adds no session if none had. A result the
+client sends afterwards is refused and adds nothing, even when the same turn
+has been placed on the same client again.
+An outcome from a client that does not say how many sessions it ran also
+counts as one unreported session. A request agentcore refused before running the model and a
+failure before agentcore was asked to run, such as preparing the view or
+downloading it to a client, are not sessions. Usage a session reported is
+kept however its attempt ends: in error, at a provider limit, without an
+outcome, or with a view that failed to come back.
+A turn cancelled while it runs, because its subject was moved, writes no
+turn row, so the usage of its running attempt is not exported, as its cost
+is not. Rows already written for that attempt, such as `osmia.turn-fallback`,
+stay.
+
+The five counts are present only when at least one of the span's sessions
+reported usage. An absent count means unknown, never zero; that includes
+older spans, which carry none of these attributes. A reported zero is
+exported as `0`. `tokens_known` describes the whole span, not the counts: a
+span whose sessions all reported zero carries `tokens_total` `0` with
+`tokens_known` `true`, and a span where some sessions reported zero and
+others reported nothing carries `tokens_total` `0` with `tokens_known`
+`false`. No count is estimated or derived from cost.
+
+The span that ends a turn, `osmia.turn` or `osmia.turn-failed`, also carries
+the turn totals over every turn span of the turn, across its attempts and
+fallbacks. No other span carries them. A turn some of whose earlier spans are
+older spans without token attributes has totals over the spans that carry
+them, and `turn_tokens_known` `false`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `turn_tokens_total` | The sum of `tokens_total` over the turn's spans. Present only when at least one session of the turn reported usage. |
+| `turn_tokens_unreported` | The sum of `tokens_unreported` over the turn's spans. |
+| `turn_tokens_known` | `true` when the turn ran at least one session, none was unreported, and every earlier span of the turn carries token attributes. |
+
+For per-attempt, per-profile, per-model or per-role figures, sum
+`tokens_total` over all turn spans, `osmia.turn-fallback` included. For
+per-turn figures, sum `turn_tokens_total` over the spans that end a turn.
+The two overlap by design: never add them together. Count each span ID once,
+since a span sent again after a restart would otherwise be counted twice.
 
 Deleting a workstream does not remove its spans from the collector. The
 collector is where a finished workstream's timeline stays readable.

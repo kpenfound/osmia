@@ -6,15 +6,18 @@ package fleet
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -27,7 +30,11 @@ const Lease = 2 * time.Minute
 
 // Offer is one turn offered to a client: everything it needs to run the
 // session except the view, which it downloads, and the tool handlers, which
-// stay with the service.
+// stay with the service. Turn names this one placement of the turn: the
+// turn's ID followed by a suffix of the placement's own. The client names it
+// in every request about the session, so a request about a placement the
+// service stopped waiting for is refused even after the same turn is placed
+// on the same client again.
 type Offer struct {
 	Turn     string         `json:"turn"`
 	Thread   string         `json:"thread"`
@@ -53,13 +60,46 @@ type OfferedTool struct {
 	Schema      json.RawMessage `json:"schema"`
 }
 
-// Outcome is what a client reports when a session ended.
+// Outcome is what a client reports when a session ended. The token counts are summed over the agentcore invocations
+// that reported usage. Sessions is how many invocations the client ran and
+// Unreported how many of them reported no usage. An outcome without Sessions
+// is read as one session of unknown usage, because the client that sent it
+// did not say whether it ran.
 type Outcome struct {
-	Reply   string  `json:"reply"`
-	Session string  `json:"session,omitempty"`
-	Backend string  `json:"backend,omitempty"`
-	CostUSD float64 `json:"cost_usd,omitempty"`
-	Error   string  `json:"error,omitempty"`
+	Reply            string  `json:"reply"`
+	Session          string  `json:"session,omitempty"`
+	Backend          string  `json:"backend,omitempty"`
+	CostUSD          float64 `json:"cost_usd,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	TokensInput      int64   `json:"tokens_input,omitempty"`
+	TokensCacheRead  int64   `json:"tokens_cache_read,omitempty"`
+	TokensCacheWrite int64   `json:"tokens_cache_write,omitempty"`
+	TokensOutput     int64   `json:"tokens_output,omitempty"`
+	Sessions         *int    `json:"sessions,omitempty"`
+	Unreported       int     `json:"unreported"`
+}
+
+func outcomeOf(result turns.Result) Outcome {
+	u := result.Usage
+	return Outcome{Reply: result.Reply, Session: result.Session, Backend: result.Backend, CostUSD: result.CostUSD,
+		TokensInput: u.Input, TokensCacheRead: u.CacheRead, TokensCacheWrite: u.CacheWrite, TokensOutput: u.Output, Sessions: &u.Sessions, Unreported: u.Unreported}
+}
+
+func (o Outcome) usage() store.Usage {
+	if o.Sessions == nil {
+		return unreported
+	}
+	return store.Usage{Input: o.TokensInput, CacheRead: o.TokensCacheRead, CacheWrite: o.TokensCacheWrite, Output: o.TokensOutput, Sessions: *o.Sessions, Unreported: o.Unreported}
+}
+
+var unreported = store.Usage{Sessions: 1, Unreported: 1}
+
+func abandoned(p *placed, reason string) Outcome {
+	sessions := 0
+	if p.claimed {
+		sessions = 1
+	}
+	return Outcome{Error: reason, Sessions: &sessions, Unreported: sessions}
 }
 
 type placed struct {
@@ -69,6 +109,15 @@ type placed struct {
 	claimed  bool
 	returned bool
 	done     chan Outcome
+}
+
+func (f *Fleet) settle(p *placed, out Outcome) {
+	if p.returned {
+		return
+	}
+	p.returned = true
+	delete(f.turns, p.offer.Turn)
+	p.done <- out
 }
 
 type client struct {
@@ -134,9 +183,8 @@ func (f *Fleet) expire() {
 		}
 		delete(f.clients, id)
 		for _, p := range f.turns {
-			if p.client == id && !p.returned {
-				p.returned = true
-				p.done <- Outcome{Error: fmt.Sprintf("client %s stopped answering while it ran the session", c.name)}
+			if p.client == id {
+				f.settle(p, abandoned(p, fmt.Sprintf("client %s stopped answering while it ran the session", c.name)))
 			}
 		}
 	}
@@ -207,35 +255,47 @@ func (f *Fleet) Run(ctx context.Context, req turns.Request) (turns.Result, error
 		return result, err
 	}
 	p := &placed{req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
-		Turn: req.Turn.ID, Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
+		Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
 		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
 	for _, tool := range req.Tools {
 		p.offer.Tools = append(p.offer.Tools, OfferedTool{tool.Name, tool.Description, tool.Schema})
 	}
 	f.mu.Lock()
-	f.turns[req.Turn.ID] = p
+	f.turns[p.offer.Turn] = p
 	f.notify()
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
-		delete(f.turns, req.Turn.ID)
+		delete(f.turns, p.offer.Turn)
 		if c := f.clients[where]; c != nil {
 			c.running--
 		}
 		f.notify()
 		f.mu.Unlock()
 	}()
+	var out Outcome
 	select {
+	case out = <-p.done:
 	case <-ctx.Done():
-		return turns.Result{}, ctx.Err()
-	case out := <-p.done:
-		result := turns.Result{Reply: out.Reply, Session: out.Session, Backend: out.Backend, CostUSD: out.CostUSD, Client: where}
-		if out.Error != "" {
-			return result, errors.New(out.Error)
+		f.mu.Lock()
+		gaveUp := !p.returned
+		f.settle(p, abandoned(p, ""))
+		f.mu.Unlock()
+		out = <-p.done
+		if gaveUp {
+			result := turns.Result{Usage: out.usage()}
+			if p.claimed {
+				result.Abandoned = where
+			}
+			return result, ctx.Err()
 		}
-		return result, nil
 	}
+	result := turns.Result{Reply: out.Reply, Session: out.Session, Backend: out.Backend, CostUSD: out.CostUSD, Client: where, Usage: out.usage()}
+	if out.Error != "" {
+		return result, errors.New(out.Error)
+	}
+	return result, nil
 }
 
 // Connect registers a client and returns its ID.
@@ -289,6 +349,10 @@ func (f *Fleet) Claim(ctx context.Context, id string, wait time.Duration) (*Offe
 func (f *Fleet) placed(id, turn string) (*placed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.lookup(id, turn)
+}
+
+func (f *Fleet) lookup(id, turn string) (*placed, error) {
 	if c := f.clients[id]; c != nil {
 		c.seen = f.Now()
 	}
@@ -339,17 +403,19 @@ func (f *Fleet) Return(id, turn string, r *http.Request) error {
 	return Unpack(http.MaxBytesReader(nil, r.Body, MaxView), p.req.View)
 }
 
-// Finish records the end of a placed turn's session.
+// Finish records the end of a placed turn's session. The turn is named as
+// its offer named it, so an outcome of a placement the service stopped
+// waiting for is refused.
 func (f *Fleet) Finish(id, turn string, out Outcome) error {
-	p, err := f.placed(id, turn)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, err := f.lookup(id, turn)
 	if err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !p.returned {
-		p.returned = true
-		p.done <- out
+	if !p.claimed {
+		return &core.Refused{Reason: "no client claimed that turn, so it has no result yet"}
 	}
+	f.settle(p, out)
 	return nil
 }

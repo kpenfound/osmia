@@ -23,6 +23,7 @@ import (
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/skills"
+	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -237,6 +238,7 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 	if req.History != "" {
 		prompt = "Earlier turns of this conversation:\n\n" + req.History + "\n\n---\n\n" + prompt
 	}
+	var usage store.Usage
 	run := func(t turns.Type, prompt string) (*agent.Result, error) {
 		native := nativeTools(backend, t, len(req.Skills) != 0)
 		granted := grants
@@ -249,7 +251,9 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		if err := checkPolicy(session.Policy(), granted, backend, view, t.Writable, native); err != nil {
 			return nil, err
 		}
-		return session.Run(ctx, agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir, Grants: &granted})
+		result, err := session.Run(ctx, agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir, Grants: &granted})
+		usage = usage.Add(invocation(result, err))
+		return result, err
 	}
 	result, err := run(req.Type, prompt)
 	if err != nil && req.Type.Web && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)) {
@@ -258,12 +262,12 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		result, err = run(reduced, "Web search and page fetching are not available on this turn. Work without them, and cite no URL you did not read.\n\n"+prompt)
 	}
 	if errors.Is(err, agent.ErrRegistryRateLimited) {
-		return turns.Result{}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
+		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
 	}
 	if err != nil {
-		return turns.Result{}, err
+		return turns.Result{Usage: usage}, err
 	}
-	out := turns.Result{Reply: result.ResultText, Session: result.ClaudeID, Backend: backend, CostUSD: result.CostUSD}
+	out := turns.Result{Reply: result.ResultText, Session: result.ClaudeID, Backend: backend, CostUSD: result.CostUSD, Usage: usage}
 	if until, limited := result.SessionLimited(); limited {
 		return out, &turns.Limited{Profile: req.Role.Profile, Until: until, Why: "the provider's usage limit was reached"}
 	}
@@ -271,6 +275,18 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		return out, fmt.Errorf("the session ended in error: %s", firstNonEmpty(result.ErrorSubtype, "unknown"))
 	}
 	return out, nil
+}
+
+func invocation(result *agent.Result, err error) store.Usage {
+	switch {
+	case result != nil && result.UsageKnown:
+		u := result.Usage
+		return store.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output, Sessions: 1}
+	case result == nil && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)):
+		return store.Usage{}
+	default:
+		return store.Usage{Sessions: 1, Unreported: 1}
+	}
 }
 
 func firstNonEmpty(values ...string) string {

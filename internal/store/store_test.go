@@ -158,3 +158,55 @@ func TestSubscribersLearnWhichScopesACommitTouched(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestATurnStoredWithoutTokenCountsIsPartialOnceItHasRun(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		attempt int
+		body    string
+		partial bool
+	}{
+		{"queued and never run", 0, `{"note":"build it"}`, false},
+		{"queued again after a failure", 1, `{"error":"the session failed"}`, true},
+		{"waiting on a provider limit after its first run", 0, `{"error":"no capacity","not_before":"2027-01-04T09:15:00Z"}`, true},
+		{"counted, with no session yet", 0, `{"tokens":{}}`, false},
+		{"counted, after a failure", 1, `{"error":"the session failed","tokens":{"output":5,"sessions":1}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := open(t, t.TempDir())
+			if err := s.Update(ctx, func(tx *Tx) error {
+				_, err := tx.QueueTurn(Turn{ID: "t1", Type: "implement", Role: "builder"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.write.ExecContext(ctx, `UPDATE turns SET attempt = ?, body = ? WHERE id = 't1'`, tc.attempt, tc.body); err != nil {
+				t.Fatal(err)
+			}
+			read := func() (turn Turn) {
+				t.Helper()
+				if err := s.View(ctx, func(r *Reader) (err error) { turn, err = r.Turn("t1"); return }); err != nil {
+					t.Fatal(err)
+				}
+				return turn
+			}
+			if got := read(); got.TokensPartial != tc.partial {
+				t.Fatalf("partial = %v, want %v", got.TokensPartial, tc.partial)
+			}
+			if err := s.Update(ctx, func(tx *Tx) error {
+				turn, err := tx.Reader().Turn("t1")
+				if err != nil {
+					return err
+				}
+				turn.Tokens = turn.Tokens.Add(Usage{Input: 3, Sessions: 1})
+				return tx.SaveTurn(turn, TurnQueued)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(); got.TokensPartial != tc.partial || !got.Tokens.Reported() {
+				t.Fatalf("after a save, partial = %v with tokens %+v, want partial %v with the saved tokens", got.TokensPartial, got.Tokens, tc.partial)
+			}
+		})
+	}
+}

@@ -786,6 +786,24 @@
           },
           "session": {
             "type": "string"
+          },
+          "sessions": {
+            "type": "integer"
+          },
+          "tokens_cache_read": {
+            "type": "integer"
+          },
+          "tokens_cache_write": {
+            "type": "integer"
+          },
+          "tokens_input": {
+            "type": "integer"
+          },
+          "tokens_output": {
+            "type": "integer"
+          },
+          "unreported": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1343,7 +1361,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Wait for a turn placed on a client"
+        "summary": "Wait for a turn placed on a client; the offer's turn names this placement, and the client uses that name in every request about the session"
       }
     },
     "/v1/clients/{id}/turns/{turn}/result": {
@@ -1360,7 +1378,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1388,7 +1406,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Report the end of a placed turn's session"
+        "summary": "Report the end of a placed turn's session, named as its offer named it: its reply, cost, token usage, and session and unreported counts"
       }
     },
     "/v1/clients/{id}/turns/{turn}/tool": {
@@ -1405,7 +1423,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1457,7 +1475,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1497,7 +1515,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,

@@ -36,10 +36,13 @@ import (
 // session's final reply.
 type script func(t *testing.T, req turns.Request) (string, error)
 
+type usage func(req turns.Request) *store.Usage
+
 type agents struct {
 	t       *testing.T
 	mu      sync.Mutex
 	scripts map[string]script
+	usages  map[string]usage
 	ran     []turns.Request
 }
 
@@ -49,14 +52,21 @@ func (a *agents) on(turnType string, s script) {
 	a.scripts[turnType] = s
 }
 
+func (a *agents) reports(turnType string, u usage) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.usages[turnType] = u
+}
+
 func (a *agents) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
 	a.mu.Lock()
-	s := a.scripts[req.Turn.Type]
+	s, report := a.scripts[req.Turn.Type], a.usages[req.Turn.Type]
 	a.ran = append(a.ran, req)
 	a.mu.Unlock()
 	if s == nil {
 		return turns.Result{}, fmt.Errorf("no scripted agent for a %s turn", req.Turn.Type)
 	}
+	spent := store.Usage{Sessions: 1, Unreported: 1}
 	type ended struct {
 		reply string
 		err   error
@@ -68,9 +78,15 @@ func (a *agents) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	}()
 	select {
 	case out := <-done:
-		return turns.Result{Reply: out.reply, Backend: "scripted"}, out.err
+		if report != nil {
+			if counts := report(req); counts != nil {
+				spent = *counts
+				spent.Sessions, spent.Unreported = 1, 0
+			}
+		}
+		return turns.Result{Reply: out.reply, Backend: "scripted", Usage: spent}, out.err
 	case <-ctx.Done():
-		return turns.Result{}, ctx.Err()
+		return turns.Result{Usage: spent}, ctx.Err()
 	}
 }
 
@@ -313,7 +329,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
-		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
 	scratch := filepath.Join(home, "scratch")
 	f.scratch = scratch
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {
@@ -329,15 +345,19 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "-C", scratch, "remote", "add", "origin", f.upstream)
 	git(t, "clone", "--quiet", "--origin", "upstream", f.upstream, f.clone)
 
+	f.start(journeyConfig(tune))
+	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+	return f
+}
+
+func journeyConfig(tune func(*config.Config)) *config.Config {
 	cfg := config.Default()
 	cfg.Shed.Committee = 1
 	cfg.Poll.PullRequest, cfg.Poll.ChecksGrace = config.Duration(30*time.Millisecond), 0
 	if tune != nil {
 		tune(cfg)
 	}
-	f.start(cfg)
-	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
-	return f
+	return cfg
 }
 
 func (f *factory) start(cfg *config.Config) {
