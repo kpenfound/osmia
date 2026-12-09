@@ -264,6 +264,7 @@ type factory struct {
 	evaluator *scoreFile
 	scratch   string
 	http      *http.Client
+	now       func() time.Time
 }
 
 // upstreamCommit commits a file to the upstream base branch, as someone
@@ -351,6 +352,7 @@ func (f *factory) start(cfg *config.Config) {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
+	options.Now = f.now
 	options.Measure = f.evaluator
 	srv, err := server.New(ctx, options)
 	if err != nil {

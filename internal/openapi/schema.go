@@ -29,7 +29,10 @@ type schemaKey struct {
 type placeholder struct{ key schemaKey }
 
 type generator struct {
-	defs map[schemaKey]map[string]any
+	defs     map[schemaKey]map[string]any
+	code     reflect.Type
+	codes    []any
+	codeUsed bool
 }
 
 var (
@@ -66,6 +69,9 @@ func (g *generator) schema(t reflect.Type, m mode) (map[string]any, error) {
 		t = t.Elem()
 	}
 	switch {
+	case t == g.code:
+		g.codeUsed = true
+		return map[string]any{"type": "string", "enum": g.codes}, nil
 	case t == timeType:
 		return map[string]any{"type": "string", "format": "date-time"}, nil
 	case t == rawMessageType, t.Kind() == reflect.Interface:
@@ -249,13 +255,13 @@ func (g *generator) names() map[schemaKey]string {
 		return cmp.Or(cmp.Compare(a.t.Name(), b.t.Name()), cmp.Compare(a.t.PkgPath(), b.t.PkgPath()), cmp.Compare(a.m, b.m), cmp.Compare(a.required, b.required))
 	})
 	base := map[schemaKey]string{}
-	count := map[string]int{errorComponent: 1}
+	count := map[string]int{}
 	for _, k := range keys {
 		base[k] = plainName(k)
 		count[base[k]]++
 	}
 	names := map[schemaKey]string{}
-	taken := map[string]bool{errorComponent: true}
+	taken := map[string]bool{}
 	for _, k := range keys {
 		name := base[k]
 		if count[name] > 1 {

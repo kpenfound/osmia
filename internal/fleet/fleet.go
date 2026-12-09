@@ -324,6 +324,9 @@ func (f *Fleet) Tool(ctx context.Context, id, turn, name string, input json.RawM
 	return "", &core.Refused{Reason: fmt.Sprintf("this turn has no tool %s", name)}
 }
 
+// MaxView is the largest archive a client may return a view in.
+const MaxView = 4 << 30
+
 // Return takes back a writable turn's view from the client.
 func (f *Fleet) Return(id, turn string, r *http.Request) error {
 	p, err := f.placed(id, turn)
@@ -333,7 +336,7 @@ func (f *Fleet) Return(id, turn string, r *http.Request) error {
 	if !p.req.Type.Writable {
 		return &core.Refused{Reason: "this turn's view is read-only, so it is not taken back"}
 	}
-	return Unpack(http.MaxBytesReader(nil, r.Body, 4<<30), p.req.View)
+	return Unpack(http.MaxBytesReader(nil, r.Body, MaxView), p.req.View)
 }
 
 // Finish records the end of a placed turn's session.

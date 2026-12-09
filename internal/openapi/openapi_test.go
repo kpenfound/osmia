@@ -73,6 +73,26 @@ type Event struct {
 	AsOf time.Time `json:"as_of"`
 }
 
+type failureCode string
+
+type failureDetail struct {
+	Code    failureCode `json:"code"`
+	Message string      `json:"message"`
+}
+
+type failureReply struct {
+	Error failureDetail `json:"error"`
+}
+
+var failure = openapi.Failure{
+	Type: reflect.TypeFor[failureReply](),
+	Code: reflect.TypeFor[failureCode](),
+	Codes: []openapi.ErrorCode{
+		{Code: "malformed_input", Status: 400}, {Code: "not_found", Status: 404}, {Code: "refused", Status: 409},
+		{Code: "conflict", Status: 409}, {Code: "internal", Status: 500}, {Code: "unavailable", Status: 503},
+	},
+}
+
 func ops() []openapi.Operation {
 	return []openapi.Operation{
 		{
@@ -118,7 +138,7 @@ const itemValue = `{"id":"a","created":"2026-01-01T00:00:00Z","name":"n","level"
 
 func build(t *testing.T, operations []openapi.Operation) map[string]any {
 	t.Helper()
-	out, err := openapi.Build("v1", operations)
+	out, err := openapi.Build("v1", failure, operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +214,14 @@ func component(t *testing.T, doc map[string]any, schema any) map[string]any {
 	t.Helper()
 	_, target := resolve(t, doc, schema, "schemas")
 	return target
+}
+
+func inline(t *testing.T, doc map[string]any, schema any) map[string]any {
+	t.Helper()
+	if m, ok := schema.(map[string]any); ok && m["$ref"] == nil {
+		return m
+	}
+	return component(t, doc, schema)
 }
 
 var errorCodes = []string{"conflict", "internal", "malformed_input", "not_found", "refused", "unavailable"}
@@ -431,7 +459,7 @@ func TestRequestSchemasAreComponentsThatRejectUnknownFieldsAndRequireOnlyTheName
 
 	operations := ops()
 	operations[1].Request.Required = []string{"nmae"}
-	if _, err := openapi.Build("v1", operations); err == nil || !strings.Contains(err.Error(), `POST /v1/items`) || !strings.Contains(err.Error(), `"nmae"`) {
+	if _, err := openapi.Build("v1", failure, operations); err == nil || !strings.Contains(err.Error(), `POST /v1/items`) || !strings.Contains(err.Error(), `"nmae"`) {
 		t.Fatalf("build with an unknown required field = %v", err)
 	}
 }
@@ -472,14 +500,15 @@ func TestEveryOperationDefaultsToTheSharedErrorEnvelope(t *testing.T) {
 			references[method+" "+path] = reference
 		}
 	}
-	codes := at(t, envelope, "properties", "error", "properties", "code", "enum")
+	detail := inline(t, doc, at(t, envelope, "properties", "error"))
+	codes := at(t, inline(t, doc, at(t, detail, "properties", "code")), "enum")
 	if got := names(t, codes); !slices.Equal(got, errorCodes) {
 		t.Fatalf("codes = %v, want %v", got, errorCodes)
 	}
 	if description, _ := envelope["description"].(string); !strings.Contains(description, "malformed_input 400, not_found 404, refused 409, conflict 409, internal 500, unavailable 503") {
 		t.Errorf("description %q does not pair the codes with their statuses", description)
 	}
-	if got, want := names(t, at(t, envelope, "properties", "error", "required")), []string{"code", "message"}; !slices.Equal(got, want) {
+	if got, want := names(t, at(t, detail, "required")), []string{"code", "message"}; !slices.Equal(got, want) {
 		t.Fatalf("required = %v, want %v", got, want)
 	}
 	var envelopes []string
@@ -495,6 +524,36 @@ func TestEveryOperationDefaultsToTheSharedErrorEnvelope(t *testing.T) {
 		})
 	}
 	checkValues(t, doc, references, cases)
+}
+
+func TestAnIncompleteFailureFailsTheBuildSayingWhy(t *testing.T) {
+	type noCode struct {
+		Message string `json:"message"`
+	}
+	withCodes := func(codes ...openapi.ErrorCode) openapi.Failure {
+		f := failure
+		f.Codes = codes
+		return f
+	}
+	cases := []struct {
+		name    string
+		failure openapi.Failure
+		want    string
+	}{
+		{"no type", openapi.Failure{Code: failure.Code, Codes: failure.Codes}, "no Go type"},
+		{"a code that is not a string", openapi.Failure{Type: failure.Type, Code: reflect.TypeFor[int](), Codes: failure.Codes}, "int"},
+		{"no field of the code type", openapi.Failure{Type: reflect.TypeFor[noCode](), Code: failure.Code, Codes: failure.Codes}, "openapi_test.noCode"},
+		{"not a named struct", openapi.Failure{Type: reflect.TypeFor[map[string]failureCode](), Code: failure.Code, Codes: failure.Codes}, "map[string]openapi_test.failureCode"},
+		{"no codes", withCodes(), "no codes"},
+		{"a code listed twice", withCodes(openapi.ErrorCode{Code: "internal", Status: 500}, openapi.ErrorCode{Code: "internal", Status: 503}), `"internal"`},
+		{"a success status", withCodes(openapi.ErrorCode{Code: "internal", Status: 200}), "200"},
+	}
+	for _, c := range cases {
+		out, err := openapi.Build("v1", c.failure, ops())
+		if out != nil || err == nil || !strings.Contains(err.Error(), "failure") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: build = %d bytes, %v, want no document and an error naming %q", c.name, len(out), err, c.want)
+		}
+	}
 }
 
 func TestBodiesThatAreNotJSONKeepTheirContentTypes(t *testing.T) {
@@ -584,7 +643,7 @@ func TestATypeJSONCannotDescribeFailsTheBuildNamingIt(t *testing.T) {
 	}
 	for _, c := range cases {
 		operations := []openapi.Operation{{Method: "GET", Path: "/v1/x", ID: "x", Responses: map[int]openapi.Response{200: {ContentType: "application/json", Type: c.typ}}}}
-		out, err := openapi.Build("v1", operations)
+		out, err := openapi.Build("v1", failure, operations)
 		if err == nil || !strings.Contains(err.Error(), c.name) || out != nil {
 			t.Errorf("build with %s = %q, %v", c.typ, out, err)
 		}
@@ -614,7 +673,7 @@ func TestAnIncompleteOrRepeatedOperationIsRefusedByName(t *testing.T) {
 		{"no identifier", []openapi.Operation{{Method: "GET", Path: "/v1/a", Responses: ok}}, "GET /v1/a", nil},
 	}
 	for _, c := range cases {
-		out, err := openapi.Build("v1", c.ops)
+		out, err := openapi.Build("v1", failure, c.ops)
 		if out != nil || err == nil {
 			t.Errorf("%s: build = %q, %v, want an error and no document", c.name, out, err)
 			continue
@@ -628,12 +687,12 @@ func TestAnIncompleteOrRepeatedOperationIsRefusedByName(t *testing.T) {
 }
 
 func TestTheSameInputGivesTheSameBytes(t *testing.T) {
-	first, err := openapi.Build("v1", ops())
+	first, err := openapi.Build("v1", failure, ops())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 20 {
-		again, err := openapi.Build("v1", ops())
+		again, err := openapi.Build("v1", failure, ops())
 		if err != nil {
 			t.Fatal(err)
 		}

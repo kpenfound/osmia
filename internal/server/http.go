@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,57 +21,238 @@ import (
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/openapi"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/web"
 )
 
+// APIVersion is the version of the HTTP API, the first segment of every
+// route's path and the version the OpenAPI document states.
+const APIVersion = "v1"
+
 // Prefix is the path every API route starts with.
-const Prefix = "/v1"
+const Prefix = "/" + APIVersion
 
 // writeBound is how long a write may take to be accepted or refused.
 const writeBound = 10 * time.Second
 
-// Route is one API endpoint.
+const maxBody = 4 << 20
+
+// Route is one API endpoint and its contract. The contract's Path is relative
+// to Prefix.
 type Route struct {
-	Method  string
-	Path    string
-	Summary string
-	handle  func(*Server, http.ResponseWriter, *http.Request) error
+	openapi.Operation
+	handle func(*Server, http.ResponseWriter, *http.Request) error
 }
+
+type responses = map[int]openapi.Response
 
 // Routes lists every endpoint the service serves.
 var Routes = []Route{
-	{http.MethodGet, "/health", "Report that the API answers, with the age of the board", (*Server).health},
-	{http.MethodGet, "/board", "Read current state: every subject, open decision, active turn and active operation", (*Server).getBoard},
-	{http.MethodGet, "/inbox", "List the open decisions that wait on the owner", (*Server).inbox},
-	{http.MethodGet, "/events", "Follow board changes as server-sent events", (*Server).follow},
-	{http.MethodPost, "/projects", "Register a project", (*Server).addProject},
-	{http.MethodPost, "/handin", "Hand in work to one project or an ordered list of projects", (*Server).handIn},
-	{http.MethodPost, "/decisions/{id}/answer", "Answer an open decision as the owner", (*Server).answer},
-	{http.MethodPost, "/transition", "Move a subject to another state as the owner", (*Server).transition},
-	{http.MethodPost, "/workgroups/{id}/message", "Send the workgroup's manager a message", (*Server).message},
-	{http.MethodGet, "/workgroups/{id}/conversation", "Read the owner's conversation with a workgroup's manager", (*Server).conversation},
-	{http.MethodPost, "/design", "Open a design session in a project", (*Server).openDesign},
-	{http.MethodPost, "/design/{id}/message", "Send a design session's designer a message", (*Server).designMessage},
-	{http.MethodGet, "/design/{id}/conversation", "Read the owner's conversation with a design session's designer", (*Server).designConversation},
-	{http.MethodPost, "/design/{id}/start", "Start the work a design session's brief describes", (*Server).startDesign},
-	{http.MethodPost, "/workstreams/{id}/rebase", "Rebase a workstream's feature branch onto upstream", (*Server).rebase},
-	{http.MethodPost, "/workstreams/{id}/revise", "Open a revision of a workstream's plan or spec, or of its project's charter", (*Server).revise},
-	{http.MethodGet, "/history/{scope}", "Read one page of a workstream's or workgroup's history, of one kind when kind is given", (*Server).history},
-	{http.MethodGet, "/documents/{scope}", "List a scope's documents", (*Server).documents},
-	{http.MethodGet, "/documents/{scope}/{path...}", "Read a document revision", (*Server).document},
-	{http.MethodPut, "/documents/{scope}/{path...}", "Write the next revision of a document as the owner", (*Server).putDocument},
-	{http.MethodGet, "/blobs/{scope}/{name}", "Read a stored body, such as a prompt or check output", (*Server).blob},
-	{http.MethodGet, "/clients", "List the machines that run sessions, with their slots", (*Server).clients},
-	{http.MethodPost, "/clients/connect", "Connect a machine that runs sessions for the service", (*Server).clientConnect},
-	{http.MethodPost, "/clients/{id}/claim", "Wait for a turn placed on a client", (*Server).clientClaim},
-	{http.MethodGet, "/clients/{id}/turns/{turn}/view", "Download a placed turn's view as an archive", (*Server).clientView},
-	{http.MethodPut, "/clients/{id}/turns/{turn}/view", "Return a writable turn's view as an archive", (*Server).clientReturn},
-	{http.MethodPost, "/clients/{id}/turns/{turn}/tool", "Run one tool call of a placed turn", (*Server).clientTool},
-	{http.MethodPost, "/clients/{id}/turns/{turn}/result", "Report the end of a placed turn's session", (*Server).clientResult},
-	{http.MethodPost, "/transcribe", "Transcribe one recorded audio clip, sent as the request body with its content type", (*Server).transcribe},
-	{http.MethodPut, "/pause", "Pause the factory", (*Server).pause},
-	{http.MethodDelete, "/pause", "Resume the factory", (*Server).resume},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/health", Summary: "Report that the API answers, with the age of the board", ID: "getHealth",
+		Responses: responses{http.StatusOK: jsonReply[HealthReply]("The API answers.")},
+	}, (*Server).health},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/board", Summary: "Read current state: every subject, open decision, active turn and active operation", ID: "getBoard",
+		Responses: responses{http.StatusOK: jsonReply[Board]("The board.")},
+	}, (*Server).getBoard},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/inbox", Summary: "List the open decisions that wait on the owner", ID: "getInbox",
+		Responses: responses{http.StatusOK: jsonReply[Inbox]("The open decisions the owner answers.")},
+	}, (*Server).inbox},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/events", Summary: "Follow board changes as server-sent events", ID: "followEvents",
+		Responses: responses{http.StatusOK: {
+			Description: "A stream that sends a board event on connecting and again after the board changes. Changes close together may share one event, and each event names the board current when it is sent.",
+			ContentType: "text/event-stream",
+			Type:        reflect.TypeFor[[]byte](),
+			Events:      []openapi.Event{{Name: "board", Description: "The board may have changed. The data names the commit the current board is as of.", Data: reflect.TypeFor[BoardEvent]()}},
+		}},
+	}, (*Server).follow},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/projects", Summary: "Register a project", ID: "registerProject",
+		Request:   jsonBody[ProjectRequest]("The project to register.", "name", "upstream", "clone", "base_branch"),
+		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
+	}, (*Server).addProject},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/handin", Summary: "Hand in work to one project or an ordered list of projects", ID: "handIn",
+		Request:   jsonBody[flow.HandIn]("The work to hand in.", "key", "projects", "brief"),
+		Responses: responses{http.StatusAccepted: jsonReply[HandInResponse]("The workgroup and workstreams the hand-in created or already had.")},
+	}, (*Server).handIn},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/decisions/{id}/answer", Summary: "Answer an open decision as the owner", ID: "answerDecision",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The decision's identifier."}},
+		Request:    jsonBody[AnswerRequest]("The owner's answer.", "option"),
+		Responses:  responses{http.StatusOK: jsonReply[DecisionAck]("The decision is answered.")},
+	}, (*Server).answer},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/transition", Summary: "Move a subject to another state as the owner", ID: "transitionSubject",
+		Request:   jsonBody[TransitionRequest]("The subject and the state to move it to.", "subject", "to"),
+		Responses: responses{http.StatusOK: jsonReply[store.Subject]("The moved subject.")},
+	}, (*Server).transition},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/workgroups/{id}/message", Summary: "Send the workgroup's manager a message", ID: "messageWorkgroup",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The workgroup's identifier."}},
+		Request:    jsonBody[MessageRequest]("The owner's message.", "text"),
+		Responses:  responses{http.StatusAccepted: jsonReply[WorkgroupAck]("The message is queued for the manager.")},
+	}, (*Server).message},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/workgroups/{id}/conversation", Summary: "Read the owner's conversation with a workgroup's manager", ID: "getWorkgroupConversation",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The workgroup's identifier."}},
+		Responses:  responses{http.StatusOK: jsonReply[Conversation]("The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent.")},
+	}, (*Server).conversation},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/design", Summary: "Open a design session in a project", ID: "openDesign",
+		Request:   jsonBody[DesignRequest]("The project to open the session in.", "project"),
+		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The design session.")},
+	}, (*Server).openDesign},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/design/{id}/message", Summary: "Send a design session's designer a message", ID: "messageDesign",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The design session's identifier."}},
+		Request:    jsonBody[MessageRequest]("The owner's message.", "text"),
+		Responses:  responses{http.StatusAccepted: jsonReply[DesignAck]("The message is queued for the designer.")},
+	}, (*Server).designMessage},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/design/{id}/conversation", Summary: "Read the owner's conversation with a design session's designer", ID: "getDesignConversation",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The design session's identifier."}},
+		Responses:  responses{http.StatusOK: jsonReply[Conversation]("The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent.")},
+	}, (*Server).designConversation},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/design/{id}/start", Summary: "Start the work a design session's brief describes", ID: "startDesign",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The design session's identifier."}},
+		Request:    jsonBody[StartDesignRequest]("The brief revision to start from.", "revision"),
+		Responses:  responses{http.StatusAccepted: jsonReply[DesignAck]("The work is being started.")},
+	}, (*Server).startDesign},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/workstreams/{id}/rebase", Summary: "Rebase a workstream's feature branch onto upstream", ID: "rebaseWorkstream",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The workstream's identifier."}},
+		Responses:  responses{http.StatusAccepted: jsonReply[WorkstreamAck]("The rebase is started.")},
+	}, (*Server).rebase},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/workstreams/{id}/revise", Summary: "Open a revision of a workstream's plan or spec, or of its project's charter", ID: "reviseWorkstream",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The workstream's identifier."}},
+		Request:    jsonBody[ReviseRequest]("Why to revise, and whether the project's charter is revised.", "reason"),
+		Responses:  responses{http.StatusAccepted: jsonReply[store.Subject]("The revision.")},
+	}, (*Server).revise},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/history/{scope}", Summary: "Read one page of a workstream's or workgroup's history, of one kind when kind is given", ID: "getHistory",
+		PathParams: []openapi.PathParam{{Name: "scope", Description: "The workstream or workgroup whose history to read."}},
+		Query: []openapi.QueryParam{
+			{Name: "after", Type: "integer", Default: 0, Description: "The history position to read after. A value that does not parse as an integer is read as 0."},
+			{Name: "limit", Type: "integer", Default: 200, Minimum: bound(1), Maximum: bound(200), Description: "The most entries to return, 1 to 200. Any other value, or one that does not parse as an integer, gives 200."},
+			{Name: "kind", Description: "Filters the page to entries of this one kind when given."},
+		},
+		Responses: responses{http.StatusOK: jsonReply[History]("The page, oldest entry first.")},
+	}, (*Server).history},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/documents/{scope}", Summary: "List a scope's documents", ID: "listDocuments",
+		PathParams: []openapi.PathParam{{Name: "scope", Description: "The subject whose documents to list."}},
+		Responses:  responses{http.StatusOK: jsonReply[Documents]("The latest revision of each document, without content.")},
+	}, (*Server).documents},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/documents/{scope}/{path...}", Summary: "Read a document revision", ID: "getDocument",
+		PathParams: documentParams,
+		Query: []openapi.QueryParam{
+			{Name: "revision", Type: "integer", Default: 0, Description: "The revision to read. 0 or less, absent, or a value that does not parse as an integer means the latest revision."},
+		},
+		Responses: responses{http.StatusOK: jsonReply[store.Document]("The document revision with its content.")},
+	}, (*Server).document},
+	{openapi.Operation{
+		Method: http.MethodPut, Path: "/documents/{scope}/{path...}", Summary: "Write the next revision of a document as the owner", ID: "putDocument",
+		PathParams: documentParams,
+		Request:    jsonBody[DocumentRequest]("The content and the revision the writer read."),
+		Responses:  responses{http.StatusOK: jsonReply[store.Document]("The written revision, with an empty content.")},
+	}, (*Server).putDocument},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/blobs/{scope}/{name}", Summary: "Read a stored body, such as a prompt or check output", ID: "getBlob",
+		PathParams: []openapi.PathParam{{Name: "scope", Description: "The scope the body is stored under."}, {Name: "name", Description: "The body's name within its scope."}},
+		Responses:  responses{http.StatusOK: {Description: "The stored body.", ContentType: "text/plain", Type: reflect.TypeFor[string]()}},
+	}, (*Server).blob},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/clients", Summary: "List the machines that run sessions, with their slots", ID: "listClients",
+		Responses: responses{http.StatusOK: jsonReply[Clients]("The local client and every connected client.")},
+	}, (*Server).clients},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/clients/connect", Summary: "Connect a machine that runs sessions for the service", ID: "connectClient",
+		Request:   jsonBody[ConnectRequest]("The client's name and how many sessions it runs at once.", "name", "slots"),
+		Responses: responses{http.StatusOK: jsonReply[ConnectReply]("The client is connected.")},
+	}, (*Server).clientConnect},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/clients/{id}/claim", Summary: "Wait for a turn placed on a client", ID: "claimTurn",
+		PathParams: []openapi.PathParam{clientParam},
+		Query: []openapi.QueryParam{
+			{Name: "wait", Default: "25s", Description: "How long to wait for a turn, as a Go duration such as 30s. A value that does not parse, is 0 or less, or is over one minute gives 25 seconds."},
+		},
+		Responses: responses{
+			http.StatusOK:        jsonReply[fleet.Offer]("A turn placed on the client."),
+			http.StatusNoContent: {Description: "No turn was placed on the client while it waited."},
+		},
+	}, (*Server).clientClaim},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/clients/{id}/turns/{turn}/view", Summary: "Download a placed turn's view as an archive", ID: "downloadTurnView",
+		PathParams: []openapi.PathParam{clientParam, turnParam},
+		Responses:  responses{http.StatusOK: {Description: "The view's files as a gzipped tar archive.", ContentType: "application/gzip", Type: reflect.TypeFor[[]byte]()}},
+	}, (*Server).clientView},
+	{openapi.Operation{
+		Method: http.MethodPut, Path: "/clients/{id}/turns/{turn}/view", Summary: "Return a writable turn's view as an archive", ID: "returnTurnView",
+		PathParams: []openapi.PathParam{clientParam, turnParam},
+		Request:    &openapi.Request{ContentType: "application/gzip", Type: reflect.TypeFor[[]byte](), Description: "The view's files as a gzipped tar archive.", MaxBytes: fleet.MaxView},
+		Responses:  responses{http.StatusNoContent: {Description: "The view is taken back."}},
+	}, (*Server).clientReturn},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/tool", Summary: "Run one tool call of a placed turn", ID: "callTurnTool",
+		PathParams: []openapi.PathParam{clientParam, turnParam},
+		Request:    jsonBody[ToolRequest]("The tool to call and its input.", "name"),
+		Responses:  responses{http.StatusOK: jsonReply[ToolReply]("The text the agent reads.")},
+	}, (*Server).clientTool},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/result", Summary: "Report the end of a placed turn's session", ID: "reportTurnResult",
+		PathParams: []openapi.PathParam{clientParam, turnParam},
+		Request:    jsonBody[fleet.Outcome]("How the session ended."),
+		Responses:  responses{http.StatusNoContent: {Description: "The result is recorded."}},
+	}, (*Server).clientResult},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/transcribe", Summary: "Transcribe one recorded audio clip, sent as the request body with its content type", ID: "transcribe",
+		Request:   &openapi.Request{ContentType: "audio/*", Type: reflect.TypeFor[[]byte](), Description: "One audio clip, sent with its content type.", MaxBytes: maxClip},
+		Responses: responses{http.StatusOK: jsonReply[Transcript]("The clip's text.")},
+	}, (*Server).transcribe},
+	{openapi.Operation{
+		Method: http.MethodPut, Path: "/pause", Summary: "Pause the factory", ID: "pause",
+		Responses: responses{http.StatusOK: jsonReply[PauseReply]("The factory is paused.")},
+	}, (*Server).pause},
+	{openapi.Operation{
+		Method: http.MethodDelete, Path: "/pause", Summary: "Resume the factory", ID: "resume",
+		Responses: responses{http.StatusOK: jsonReply[PauseReply]("The factory runs.")},
+	}, (*Server).resume},
+}
+
+var (
+	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
+	turnParam      = openapi.PathParam{Name: "turn", Description: "The turn's identifier."}
+	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
+)
+
+func jsonBody[T any](description string, required ...string) *openapi.Request {
+	return &openapi.Request{ContentType: "application/json", Type: reflect.TypeFor[T](), Required: required, Description: description, MaxBytes: maxBody}
+}
+
+func jsonReply[T any](description string) openapi.Response {
+	return openapi.Response{Description: description, ContentType: "application/json", Type: reflect.TypeFor[T]()}
+}
+
+func bound(v float64) *float64 { return &v }
+
+// BuildOpenAPI returns the OpenAPI document that describes routes, with
+// their paths under Prefix and APIVersion as the document's version. It
+// fails, naming the route, when a route's contract is incomplete.
+func BuildOpenAPI(routes []Route) ([]byte, error) {
+	ops := make([]openapi.Operation, len(routes))
+	for i, route := range routes {
+		ops[i] = route.Operation
+		ops[i].Path = Prefix + route.Path
+	}
+	return openapi.Build(APIVersion, openapi.Failure{Type: reflect.TypeFor[ErrorReply](), Code: reflect.TypeFor[ErrorCode](), Codes: ErrorCodes}, ops)
 }
 
 // Handler serves the API.
@@ -91,31 +273,58 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-type apiError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+// ErrorReply is the body of every error reply.
+type ErrorReply struct {
+	Error APIError `json:"error"`
+}
+
+// APIError says why a request failed.
+type APIError struct {
+	Code    ErrorCode `json:"code"`
+	Message string    `json:"message"`
+}
+
+// ErrorCode names the kind of failure an error reply reports. It is one of
+// the codes ErrorCodes lists.
+type ErrorCode string
+
+// ErrorCodes pairs each code an error reply carries with the HTTP status the
+// reply is sent with.
+var ErrorCodes = []openapi.ErrorCode{
+	{Code: "malformed_input", Status: http.StatusBadRequest},
+	{Code: "not_found", Status: http.StatusNotFound},
+	{Code: "refused", Status: http.StatusConflict},
+	{Code: "conflict", Status: http.StatusConflict},
+	{Code: "internal", Status: http.StatusInternalServerError},
+	{Code: "unavailable", Status: http.StatusServiceUnavailable},
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
-	status, code := http.StatusInternalServerError, "internal"
+	code := ErrorCode("internal")
 	var refused *core.Refused
 	var bad *badInput
 	switch {
 	case errors.As(err, &refused):
-		status, code = http.StatusConflict, "refused"
+		code = "refused"
 	case errors.As(err, &bad):
-		status, code = http.StatusBadRequest, "malformed_input"
+		code = "malformed_input"
 	case errors.Is(err, store.ErrNotFound):
-		status, code = http.StatusNotFound, "not_found"
+		code = "not_found"
 	case errors.Is(err, store.ErrConflict):
-		status, code = http.StatusConflict, "conflict"
+		code = "conflict"
 	case errors.Is(err, context.DeadlineExceeded):
-		status, code = http.StatusServiceUnavailable, "unavailable"
+		code = "unavailable"
+	}
+	status := http.StatusInternalServerError
+	for _, c := range ErrorCodes {
+		if c.Code == string(code) {
+			status = c.Status
+		}
 	}
 	if status == http.StatusInternalServerError {
 		s.log.Error("request failed", "error", err.Error())
 	}
-	reply(w, status, map[string]apiError{"error": {code, err.Error()}})
+	reply(w, status, ErrorReply{APIError{code, err.Error()}})
 }
 
 type badInput struct{ problem string }
@@ -129,11 +338,25 @@ func reply(w http.ResponseWriter, status int, v any) {
 }
 
 func decodeBody(r *http.Request, v any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
 		return &badInput{"the request body is not the expected JSON: " + err.Error()}
 	}
+	return nil
+}
+
+func decodeAsUnnamed(r *http.Request, v any) error {
+	named := reflect.ValueOf(v).Elem()
+	fields := make([]reflect.StructField, named.NumField())
+	for i := range fields {
+		fields[i] = named.Type().Field(i)
+	}
+	unnamed := reflect.New(reflect.StructOf(fields))
+	if err := decodeBody(r, unnamed.Interface()); err != nil {
+		return err
+	}
+	named.Set(unnamed.Elem().Convert(named.Type()))
 	return nil
 }
 
@@ -147,9 +370,19 @@ func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 	return s.rebuild(ctx)
 }
 
+// HealthReply reports that the API answers. AgeSeconds is how old the board
+// is, and Dictation whether transcription is configured.
+type HealthReply struct {
+	AgeSeconds float64   `json:"age_seconds"`
+	API        string    `json:"api"`
+	AsOf       time.Time `json:"as_of"`
+	Dictation  bool      `json:"dictation"`
+	Paused     bool      `json:"paused"`
+}
+
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) error {
 	b := s.Current()
-	reply(w, http.StatusOK, map[string]any{"api": "ok", "as_of": b.AsOf, "age_seconds": s.now().Sub(b.AsOf).Seconds(), "paused": b.Paused, "dictation": s.Config.Transcribe.URL != ""})
+	reply(w, http.StatusOK, HealthReply{API: "ok", AsOf: b.AsOf, AgeSeconds: s.now().Sub(b.AsOf).Seconds(), Paused: b.Paused, Dictation: s.Config.Transcribe.URL != ""})
 	return nil
 }
 
@@ -176,6 +409,11 @@ func (s *Server) inbox(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
+// BoardEvent is the data of a board event: the commit the board is now as of.
+type BoardEvent struct {
+	AsOf time.Time `json:"as_of"`
+}
+
 func (s *Server) follow(w http.ResponseWriter, r *http.Request) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -186,7 +424,8 @@ func (s *Server) follow(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	send := func() {
-		fmt.Fprintf(w, "event: board\ndata: {\"as_of\":%q}\n\n", s.Current().AsOf.Format(time.RFC3339Nano))
+		data, _ := json.Marshal(BoardEvent{AsOf: s.Current().AsOf})
+		fmt.Fprintf(w, "event: board\ndata: %s\n\n", data)
 		flusher.Flush()
 	}
 	send()
@@ -294,8 +533,14 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, map[string]string{"decision": r.PathValue("id"), "state": store.DecisionAnswered})
+	reply(w, http.StatusOK, DecisionAck{Decision: r.PathValue("id"), State: store.DecisionAnswered})
 	return nil
+}
+
+// DecisionAck names an answered decision and its state.
+type DecisionAck struct {
+	Decision string `json:"decision"`
+	State    string `json:"state"`
 }
 
 // TransitionRequest moves a subject.
@@ -322,17 +567,25 @@ func (s *Server) transition(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// MessageRequest is a message from the owner to a manager or a designer.
+type MessageRequest struct {
+	Text string `json:"text"`
+}
+
+// WorkgroupAck names the workgroup a request was accepted for.
+type WorkgroupAck struct {
+	Workgroup string `json:"workgroup"`
+}
+
 func (s *Server) message(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Text string `json:"text"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in MessageRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.Say(tx, r.PathValue("id"), in.Text) }); err != nil {
 		return err
 	}
-	reply(w, http.StatusAccepted, map[string]string{"workgroup": r.PathValue("id")})
+	reply(w, http.StatusAccepted, WorkgroupAck{Workgroup: r.PathValue("id")})
 	return nil
 }
 
@@ -343,6 +596,11 @@ type Message struct {
 	Text  string    `json:"text"`
 	At    time.Time `json:"at"`
 	State string    `json:"state,omitempty"`
+}
+
+// Conversation is the owner's conversation with a manager or a designer.
+type Conversation struct {
+	Messages []Message `json:"messages"`
 }
 
 func (s *Server) conversation(w http.ResponseWriter, r *http.Request) error {
@@ -375,24 +633,33 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, name, role strin
 		}
 		out = append(out, Message{Turn: turn.ID, From: role, Text: string(body), At: turn.Ended})
 	}
-	reply(w, http.StatusOK, map[string]any{"messages": out})
+	reply(w, http.StatusOK, Conversation{Messages: out})
 	return nil
+}
+
+// WorkstreamAck names the workstream a request was accepted for.
+type WorkstreamAck struct {
+	Workstream string `json:"workstream"`
 }
 
 func (s *Server) rebase(w http.ResponseWriter, r *http.Request) error {
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartRebase(tx, r.PathValue("id"), core.OwnerActor, "") }); err != nil {
 		return err
 	}
-	reply(w, http.StatusAccepted, map[string]string{"workstream": r.PathValue("id")})
+	reply(w, http.StatusAccepted, WorkstreamAck{Workstream: r.PathValue("id")})
 	return nil
 }
 
+// ReviseRequest opens a revision. Charter revises the project's charter
+// instead of the workstream's plan or spec.
+type ReviseRequest struct {
+	Reason  string `json:"reason"`
+	Charter bool   `json:"charter,omitempty"`
+}
+
 func (s *Server) revise(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Reason  string `json:"reason"`
-		Charter bool   `json:"charter,omitempty"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in ReviseRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	var revision store.Subject
@@ -406,11 +673,14 @@ func (s *Server) revise(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// DesignRequest opens a design session in a project.
+type DesignRequest struct {
+	Project string `json:"project"`
+}
+
 func (s *Server) openDesign(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Project string `json:"project"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in DesignRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	var session store.Subject
@@ -421,32 +691,44 @@ func (s *Server) openDesign(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// DesignAck names the design session a request was accepted for.
+type DesignAck struct {
+	Design string `json:"design"`
+}
+
 func (s *Server) designMessage(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Text string `json:"text"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in MessageRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.Design(tx, r.PathValue("id"), in.Text) }); err != nil {
 		return err
 	}
-	reply(w, http.StatusAccepted, map[string]string{"design": r.PathValue("id")})
+	reply(w, http.StatusAccepted, DesignAck{Design: r.PathValue("id")})
 	return nil
 }
 
+// StartDesignRequest starts the work a design session's brief describes,
+// from the brief revision named.
+type StartDesignRequest struct {
+	Revision int `json:"revision"`
+}
+
 func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Revision int `json:"revision"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in StartDesignRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartDesign(tx, r.PathValue("id"), in.Revision) }); err != nil {
 		return err
 	}
-	reply(w, http.StatusAccepted, map[string]string{"design": r.PathValue("id")})
+	reply(w, http.StatusAccepted, DesignAck{Design: r.PathValue("id")})
 	return nil
+}
+
+// History is one page of a scope's history.
+type History struct {
+	Events []store.Event `json:"events"`
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) error {
@@ -465,8 +747,13 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) error {
 	if page == nil {
 		page = []store.Event{}
 	}
-	reply(w, http.StatusOK, map[string]any{"events": page})
+	reply(w, http.StatusOK, History{Events: page})
 	return nil
+}
+
+// Documents lists a scope's documents.
+type Documents struct {
+	Documents []store.Document `json:"documents"`
 }
 
 func (s *Server) documents(w http.ResponseWriter, r *http.Request) error {
@@ -480,7 +767,7 @@ func (s *Server) documents(w http.ResponseWriter, r *http.Request) error {
 	if index == nil {
 		index = []store.Document{}
 	}
-	reply(w, http.StatusOK, map[string]any{"documents": index})
+	reply(w, http.StatusOK, Documents{Documents: index})
 	return nil
 }
 
@@ -535,11 +822,16 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// PauseReply says whether the factory is paused.
+type PauseReply struct {
+	Paused bool `json:"paused"`
+}
+
 func (s *Server) pause(w http.ResponseWriter, r *http.Request) error {
 	if err := s.SetPaused(r.Context(), true); err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, map[string]bool{"paused": true})
+	reply(w, http.StatusOK, PauseReply{Paused: true})
 	return nil
 }
 
@@ -547,28 +839,41 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) error {
 	if err := s.SetPaused(r.Context(), false); err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, map[string]bool{"paused": false})
+	reply(w, http.StatusOK, PauseReply{Paused: false})
 	return nil
+}
+
+// Clients lists the machines that run sessions.
+type Clients struct {
+	Clients []fleet.Status `json:"clients"`
 }
 
 func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
-	reply(w, http.StatusOK, map[string]any{"clients": s.Fleet.Clients()})
+	reply(w, http.StatusOK, Clients{Clients: s.Fleet.Clients()})
 	return nil
 }
 
+// ConnectRequest connects a client that runs up to Slots sessions at once.
+type ConnectRequest struct {
+	Name  string `json:"name"`
+	Slots int    `json:"slots"`
+}
+
+// ConnectReply names the connected client.
+type ConnectReply struct {
+	Client string `json:"client"`
+}
+
 func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Name  string `json:"name"`
-		Slots int    `json:"slots"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in ConnectRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	id, err := s.Fleet.Connect(in.Name, in.Slots)
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, map[string]string{"client": id})
+	reply(w, http.StatusOK, ConnectReply{Client: id})
 	return nil
 }
 
@@ -601,19 +906,27 @@ func (s *Server) clientReturn(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// ToolRequest is one tool call: the tool's name and its input.
+type ToolRequest struct {
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// ToolReply is the text the agent reads from a tool call.
+type ToolReply struct {
+	Text string `json:"text"`
+}
+
 func (s *Server) clientTool(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-	}
-	if err := decodeBody(r, &in); err != nil {
+	var in ToolRequest
+	if err := decodeAsUnnamed(r, &in); err != nil {
 		return err
 	}
 	text, err := s.Fleet.Tool(r.Context(), r.PathValue("id"), r.PathValue("turn"), in.Name, in.Input)
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, map[string]string{"text": text})
+	reply(w, http.StatusOK, ToolReply{Text: text})
 	return nil
 }
 
@@ -630,6 +943,11 @@ func (s *Server) clientResult(w http.ResponseWriter, r *http.Request) error {
 }
 
 const maxClip = 25 << 20
+
+// Transcript is the text of a transcribed clip.
+type Transcript struct {
+	Text string `json:"text"`
+}
 
 func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) error {
 	cfg := s.Config.Transcribe
@@ -680,7 +998,7 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) error {
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) != nil {
 		return &core.Refused{Reason: fmt.Sprintf("the transcription service answered HTTP %d", resp.StatusCode)}
 	}
-	reply(w, http.StatusOK, map[string]string{"text": strings.TrimSpace(out.Text)})
+	reply(w, http.StatusOK, Transcript{Text: strings.TrimSpace(out.Text)})
 	return nil
 }
 

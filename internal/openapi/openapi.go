@@ -94,18 +94,24 @@ type Event struct {
 	Data        reflect.Type
 }
 
-// ErrorCodes pairs each error code the shared error envelope can carry with
-// the HTTP status it is sent with.
-var ErrorCodes = []struct {
+// Failure describes the reply every operation sends when a request fails.
+// It is one shared response that every operation's default response
+// references.
+type Failure struct {
+	// Type is the Go type of the reply's body. It is a named struct.
+	Type reflect.Type
+	// Code is the Go string type of the field in Type that says why the
+	// request failed. Every field of this type is described as one of Codes.
+	Code reflect.Type
+	// Codes pairs each value Code takes with the HTTP status it is sent with.
+	Codes []ErrorCode
+}
+
+// ErrorCode is one value of a failure's code and the HTTP status the service
+// sends it with.
+type ErrorCode struct {
 	Code   string
 	Status int
-}{
-	{"malformed_input", http.StatusBadRequest},
-	{"not_found", http.StatusNotFound},
-	{"refused", http.StatusConflict},
-	{"conflict", http.StatusConflict},
-	{"internal", http.StatusInternalServerError},
-	{"unavailable", http.StatusServiceUnavailable},
 }
 
 const errorComponent = "Error"
@@ -117,14 +123,19 @@ var (
 )
 
 // Build returns the OpenAPI 3.1 document that describes ops, with version as
-// its info version. It fails without a document when an operation's
-// contract is incomplete or a body type cannot be described. The same input
-// always gives the same bytes.
-func Build(version string, ops []Operation) ([]byte, error) {
+// its info version and failure as every operation's default response. It
+// fails without a document when an operation's contract or the failure is
+// incomplete or a body type cannot be described. The same input always gives
+// the same bytes.
+func Build(version string, failure Failure, ops []Operation) ([]byte, error) {
 	if version == "" {
 		return nil, errors.New("openapi: the info version is empty")
 	}
 	g := newGenerator()
+	errorBody, err := g.failure(failure)
+	if err != nil {
+		return nil, fmt.Errorf("openapi: failure: %w", err)
+	}
 	paths := map[string]map[string]any{}
 	routes := map[string]bool{}
 	ids := map[string]string{}
@@ -150,7 +161,7 @@ func Build(version string, ops []Operation) ([]byte, error) {
 		paths[path][strings.ToLower(method)] = item
 	}
 	names := g.names()
-	schemas := map[string]any{errorComponent: errorSchema()}
+	schemas := map[string]any{}
 	for key, s := range g.defs {
 		schemas[names[key]] = resolve(s, names)
 	}
@@ -163,7 +174,7 @@ func Build(version string, ops []Operation) ([]byte, error) {
 			"responses": map[string]any{
 				errorComponent: map[string]any{
 					"description": "The request failed. The body says why.",
-					"content":     jsonContent(ref(errorComponent)),
+					"content":     resolve(jsonContent(errorBody), names),
 				},
 			},
 		},
@@ -213,7 +224,7 @@ func (g *generator) operation(op Operation) (string, map[string]any, error) {
 		}
 		item["requestBody"] = body
 	}
-	responses := map[string]any{"default": ref("responses/" + errorComponent)}
+	responses := map[string]any{"default": map[string]any{"$ref": "#/components/responses/" + errorComponent}}
 	for _, status := range sortedKeys(op.Responses) {
 		r, err := g.response(status, op.Responses[status])
 		if err != nil {
@@ -415,41 +426,47 @@ func (g *generator) response(status int, r Response) (map[string]any, error) {
 	return out, nil
 }
 
-func errorSchema() map[string]any {
-	var codes []any
+func (g *generator) failure(f Failure) (map[string]any, error) {
+	if f.Type == nil {
+		return nil, errors.New("the reply has no Go type")
+	}
+	if f.Code == nil || f.Code.Kind() != reflect.String {
+		return nil, fmt.Errorf("the code type %v is not a Go string type", f.Code)
+	}
+	if len(f.Codes) == 0 {
+		return nil, errors.New("no codes are listed")
+	}
 	var pairs []string
-	for _, c := range ErrorCodes {
-		codes = append(codes, c.Code)
+	seen := map[string]bool{}
+	for _, c := range f.Codes {
+		if c.Code == "" || seen[c.Code] {
+			return nil, fmt.Errorf("code %q is empty or listed twice", c.Code)
+		}
+		if c.Status < 400 || c.Status > 599 {
+			return nil, fmt.Errorf("code %q is sent with %d, not an error status", c.Code, c.Status)
+		}
+		seen[c.Code] = true
+		g.codes = append(g.codes, c.Code)
 		pairs = append(pairs, fmt.Sprintf("%s %d", c.Code, c.Status))
 	}
-	return map[string]any{
-		"type":                 "object",
-		"description":          "The envelope of every error reply. Each code is sent with one status: " + strings.Join(pairs, ", ") + ".",
-		"required":             []any{"error"},
-		"additionalProperties": false,
-		"properties": map[string]any{
-			"error": map[string]any{
-				"type":                 "object",
-				"required":             []any{"code", "message"},
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"code":    map[string]any{"type": "string", "enum": codes},
-					"message": map[string]any{"type": "string"},
-				},
-			},
-		},
+	g.code = f.Code
+	schema, err := g.schema(f.Type, response)
+	if err != nil {
+		return nil, err
 	}
+	p, ok := schema["$ref"].(placeholder)
+	if !ok {
+		return nil, fmt.Errorf("type %s is not a named struct", f.Type)
+	}
+	if !g.codeUsed {
+		return nil, fmt.Errorf("type %s has no field of the code type %s", f.Type, f.Code)
+	}
+	g.defs[p.key]["description"] = "The envelope of every error reply. Each code is sent with one status: " + strings.Join(pairs, ", ") + "."
+	return schema, nil
 }
 
 func jsonContent(schema any) map[string]any {
 	return map[string]any{"application/json": map[string]any{"schema": schema}}
-}
-
-func ref(component string) map[string]any {
-	if !strings.Contains(component, "/") {
-		component = "schemas/" + component
-	}
-	return map[string]any{"$ref": "#/components/" + component}
 }
 
 func opaqueSchema(contentType string) map[string]any {
