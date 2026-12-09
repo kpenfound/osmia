@@ -17,9 +17,9 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
-// sibling registers a second project and hands a brief to both, the first
-// project first. It returns the workgroup and the two members.
-func (f *factory) sibling(key string) (group, first, second string) {
+// gadgets registers a second project with a repository of its own and
+// returns its id.
+func (f *factory) gadgets() string {
 	f.t.Helper()
 	home := filepath.Dir(f.clone)
 	upstream, clone, scratch := filepath.Join(home, "remotes", "acme", "gadgets.git"), filepath.Join(home, "gadgets"), filepath.Join(home, "gadgets-scratch")
@@ -31,8 +31,14 @@ func (f *factory) sibling(key string) (group, first, second string) {
 	git(f.t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(f.t, "clone", "--quiet", "--bare", scratch, upstream)
 	git(f.t, "clone", "--quiet", "--origin", "upstream", upstream, clone)
-	gadgets := f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
-	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project, gadgets}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection, in widgets and in gadgets."}, http.StatusAccepted)
+	return f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+}
+
+// sibling registers a second project and hands a brief to both, the first
+// project first. It returns the workgroup and the two members.
+func (f *factory) sibling(key string) (group, first, second string) {
+	f.t.Helper()
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project, f.gadgets()}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection, in widgets and in gadgets."}, http.StatusAccepted)
 	members := handed["workstreams"].([]any)
 	return handed["workgroup"].(string), members[0].(string), members[1].(string)
 }

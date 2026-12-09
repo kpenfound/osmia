@@ -1,7 +1,10 @@
 package journey
 
 import (
+	"github.com/kpenfound/osmia/internal/flow"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,4 +65,56 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 		_, group := subject(b, "workgroup", "")
 		return !session && !group
 	})
+}
+
+func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
+	f := newFactory(t, nil)
+	f.gadgets()
+	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)
+	readme := func(req turns.Request, project string) string {
+		data, err := os.ReadFile(filepath.Join(req.View, project, "README"))
+		if err != nil {
+			return "absent"
+		}
+		return strings.TrimSpace(string(data))
+	}
+	type seen struct{ prompt, widgets, before, unopened, opened, after, lost, brief string }
+	turnsSeen := make(chan seen, 2)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		s := seen{prompt: req.Prompt, widgets: readme(req, "widgets"), before: readme(req, "gadgets")}
+		if s.before == "absent" {
+			s.unopened = call(t, req, "draft_brief", map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads", "projects": []string{"widgets", "gadgets"}})
+			s.opened = call(t, req, "open_project", map[string]string{"project": "gadgets"})
+			s.lost = call(t, req, "open_project", map[string]string{"project": "lost"})
+		}
+		s.after = readme(req, "gadgets")
+		s.brief = call(t, req, "draft_brief", map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nBoth projects store chunks.", "projects": []string{"widgets", "gadgets"}})
+		turnsSeen <- s
+		return "Read gadgets: it stores chunks too.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Which projects does resumable upload touch?"}, http.StatusAccepted)
+
+	first := <-turnsSeen
+	if first.widgets != "widgets" || first.before != "absent" || !strings.Contains(first.prompt, "`gadgets` (`acme/gadgets`: gadgets) is not open") {
+		t.Fatalf("at the start the designer sees widgets %q and gadgets %q, and its task says:\n%s", first.widgets, first.before, first.prompt)
+	}
+	if !strings.Contains(first.unopened, "gadgets is not open") {
+		t.Fatalf("naming a project the designer had not opened was answered: %s", first.unopened)
+	}
+	if !strings.Contains(first.opened, "gadgets is open") || first.after != "gadgets" {
+		t.Fatalf("opening gadgets answered %q and its README then read %q", first.opened, first.after)
+	}
+	if !strings.Contains(first.lost, "lost could not be read") {
+		t.Fatalf("opening a project whose upstream is missing answered: %s", first.lost)
+	}
+	if !strings.Contains(first.brief, "recorded as revision") {
+		t.Fatalf("the brief naming the opened project was answered: %s", first.brief)
+	}
+
+	f.post("/design/"+session+"/message", map[string]string{"text": "Anything else?"}, http.StatusAccepted)
+	second := <-turnsSeen
+	if second.before != "gadgets" || !strings.Contains(second.prompt, "`gadgets` (`acme/gadgets`: gadgets) is open at `gadgets/`") {
+		t.Fatalf("on the next turn the opened project reads %q and the task says:\n%s", second.before, second.prompt)
+	}
 }

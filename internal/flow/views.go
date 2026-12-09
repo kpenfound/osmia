@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/workspace"
@@ -35,6 +36,50 @@ func (f *Factory) ExportView(ctx context.Context, git *workspace.Git, turn store
 		return "", nil, err
 	}
 	return dir, release, nil
+}
+
+// projectsView makes a read-only view that holds every project's code at its
+// upstream base commit, each in a directory named for the project. A project
+// whose upstream cannot be fetched or exported is left out and returned with
+// the reason, so that one unreachable repository does not hide the rest.
+func (f *Factory) projectsView(ctx context.Context, turn store.Turn, ids map[string]string, projects map[string]ProjectData) (string, func(), map[string]string, error) {
+	dir := f.viewDir(turn)
+	release := func() { os.RemoveAll(dir) }
+	release()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", nil, nil, err
+	}
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		unread = map[string]string{}
+		slots  = make(chan struct{}, 4)
+	)
+	for name, data := range projects {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			git := f.Git(ids[name], data)
+			base, err := f.upstreamBase(ctx, git, data)
+			if err == nil {
+				err = git.Export(ctx, base, filepath.Join(dir, name))
+			}
+			if err != nil {
+				os.RemoveAll(filepath.Join(dir, name))
+				mu.Lock()
+				unread[name] = err.Error()
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		release()
+		return "", nil, nil, err
+	}
+	return dir, release, unread, nil
 }
 
 // FilesView makes a view that holds only the given files.
