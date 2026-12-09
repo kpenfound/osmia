@@ -211,7 +211,7 @@ func (k *Kind) Validate(documents map[string]string) error {
 
 // Guidance tells the architect what the two documents hold.
 func (k *Kind) Guidance() string {
-	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list; each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of conditions someone using or reading the finished work could observe; each names behaviour, never a test that would prove it), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit. A unit that can only be built once another project of this workgroup has merged names that project in `after` (a list of project names), and waits for it. A plan whose pull request must merge after another project's, with nothing waiting to be built, names that project in a top-level `after`."
+	return "`spec.md` is markdown with the intended behaviour, what the work must not do, and acceptance criteria as one numbered list. `plan.json` is a JSON object with a `units` list. A unit is one whole component, never a layer or a step of one. Each unit has `id` (lower-case letters, digits and hyphens), `title`, `task`, `acceptance` (a list of conditions someone using or reading the finished work could observe; each names behaviour, never a test that would prove it), `criteria` (the numbers of the spec criteria it serves), `depends_on` (unit ids) and `footprint` (path globs). Every criterion is served by at least one unit. A unit that can only be built once another project of this workgroup has merged names that project in `after` (a list of project names), and waits for it. A plan whose pull request must merge after another project's, with nothing waiting to be built, names that project in a top-level `after`."
 }
 
 func (k *Kind) units(r *store.Reader, workstream string) ([]store.Subject, error) {
@@ -534,6 +534,7 @@ type unitContext struct {
 	project flow.ProjectData
 	spec    string
 	charter string
+	others  []store.Subject
 	git     *workspace.Git
 }
 
@@ -563,7 +564,13 @@ func (k *Kind) context(ctx context.Context, id string) (unitContext, error) {
 		if charter, err := r.Document(c.ws.Project, "charter.md", 0); err == nil {
 			c.charter = charter.Content
 		}
-		return nil
+		units, err := k.units(r, c.ws.ID)
+		for _, u := range units {
+			if u.ID != c.unit.ID && u.State != string(Removed) {
+				c.others = append(c.others, u)
+			}
+		}
+		return err
 	})
 	c.git = k.f.Git(c.ws.Project, c.project)
 	return c, err
@@ -584,6 +591,26 @@ func (c unitContext) task(b *strings.Builder) {
 	fmt.Fprintf(b, "## The spec\n\n%s\n\n## Your unit: %s\n\n%s\n\nAcceptance:\n", c.spec, c.data.Title, c.data.Task)
 	for _, item := range c.data.Acceptance {
 		fmt.Fprintf(b, "- %s\n", item)
+	}
+	b.WriteString("\n")
+	if len(c.others) == 0 {
+		return
+	}
+	b.WriteString("## The other units of the plan\n\nEach is a component of its own, built by another builder.\n\n")
+	for _, u := range c.others {
+		data, err := unit(u)
+		if err != nil {
+			continue
+		}
+		task := strings.Join(strings.Fields(data.Task), " ")
+		if runes := []rune(task); len(runes) > 400 {
+			task = string(runes[:400]) + "…"
+		}
+		fmt.Fprintf(b, "- %s (%s): %s. %s", u.Name, u.State, data.Title, task)
+		if len(data.Footprint) != 0 {
+			fmt.Fprintf(b, " It builds in %s.", strings.Join(data.Footprint, ", "))
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 }

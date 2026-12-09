@@ -11,7 +11,7 @@ Test passing is decided by the service's check run, not by a run of your own. Wh
 Verify each acceptance item against the candidate. A finding is material when:
 
 - the task or an acceptance item does not hold, for inputs the task names or the system is given in use;
-- the change reaches beyond what the task needs, in code or in tests;
+- the change reaches beyond what the task needs, in code or in tests, or builds part of a component the plan gives to another unit;
 - a test the change adds proves nothing: it would still pass with the behaviour removed, or it pins how the code is written instead of what it does;
 - the change breaks a written rule of the project: its charter or its contributor documents.
 

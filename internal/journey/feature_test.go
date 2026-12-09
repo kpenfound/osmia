@@ -29,6 +29,13 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	f.answer(ratify, "ratify", "")
 
 	deliver := f.card("deliver")
+	for _, built := range f.agents.turnsOf("implement") {
+		own := built.Turn.Thread[strings.LastIndex(built.Turn.Thread, "/")+1:]
+		other := map[string]string{"resume": "dedupe", "dedupe": "resume"}[own]
+		if !strings.Contains(built.Prompt, "## The other units of the plan") || !strings.Contains(built.Prompt, "- "+other+" (") || strings.Contains(built.Prompt, "- "+own+" (") {
+			t.Fatalf("the builder of %s was not shown the plan's other unit, %s:\n%s", own, other, built.Prompt)
+		}
+	}
 	if deliver.Subject != workstream || !strings.Contains(deliver.Recommendation, "Uploads resume after a dropped connection") {
 		t.Fatalf("deliver card %+v", deliver)
 	}
