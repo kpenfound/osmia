@@ -350,20 +350,6 @@ func decodeBody(r *http.Request, v any) error {
 	return nil
 }
 
-func decodeAsUnnamed(r *http.Request, v any) error {
-	named := reflect.ValueOf(v).Elem()
-	fields := make([]reflect.StructField, named.NumField())
-	for i := range fields {
-		fields[i] = named.Type().Field(i)
-	}
-	unnamed := reflect.New(reflect.StructOf(fields))
-	if err := decodeBody(r, unnamed.Interface()); err != nil {
-		return err
-	}
-	named.Set(unnamed.Elem().Convert(named.Type()))
-	return nil
-}
-
 func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 	ctx, cancel := context.WithTimeout(r.Context(), writeBound)
 	defer cancel()
@@ -596,7 +582,7 @@ type WorkgroupAck struct {
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request) error {
 	var in MessageRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.Say(tx, r.PathValue("id"), in.Text) }); err != nil {
@@ -676,7 +662,7 @@ type ReviseRequest struct {
 
 func (s *Server) revise(w http.ResponseWriter, r *http.Request) error {
 	var in ReviseRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	var revision store.Subject
@@ -697,7 +683,7 @@ type DesignRequest struct {
 
 func (s *Server) openDesign(w http.ResponseWriter, r *http.Request) error {
 	var in DesignRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	var session store.Subject
@@ -715,7 +701,7 @@ type DesignAck struct {
 
 func (s *Server) designMessage(w http.ResponseWriter, r *http.Request) error {
 	var in MessageRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.Design(tx, r.PathValue("id"), in.Text) }); err != nil {
@@ -733,7 +719,7 @@ type StartDesignRequest struct {
 
 func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
 	var in StartDesignRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartDesign(tx, r.PathValue("id"), in.Revision) }); err != nil {
@@ -883,7 +869,7 @@ type ConnectReply struct {
 
 func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
 	var in ConnectRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	id, err := s.Fleet.Connect(in.Name, in.Slots)
@@ -936,7 +922,7 @@ type ToolReply struct {
 
 func (s *Server) clientTool(w http.ResponseWriter, r *http.Request) error {
 	var in ToolRequest
-	if err := decodeAsUnnamed(r, &in); err != nil {
+	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
 	text, err := s.Fleet.Tool(r.Context(), r.PathValue("id"), r.PathValue("turn"), in.Name, in.Input)

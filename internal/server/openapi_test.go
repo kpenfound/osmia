@@ -144,8 +144,12 @@ func TestTheErrorEnvelopeMatchesTheDocumentsSharedErrorResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	validate := func(reply server.ErrorReply) error {
+		data, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var v any
-		if err := json.Unmarshal(encode(t, reply), &v); err != nil {
+		if err := json.Unmarshal(data, &v); err != nil {
 			t.Fatal(err)
 		}
 		return resolved.Validate(v)
