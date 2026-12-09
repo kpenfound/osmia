@@ -96,7 +96,7 @@ func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	f.post("/design/"+session+"/message", map[string]string{"text": "Which projects does resumable upload touch?"}, http.StatusAccepted)
 
 	first := <-turnsSeen
-	if first.widgets != "widgets" || first.before != "absent" || !strings.Contains(first.prompt, "`gadgets` (`acme/gadgets`) is not open") {
+	if first.widgets != "widgets" || first.before != "absent" || !strings.Contains(first.prompt, "`gadgets` (`acme/gadgets`: gadgets) is not open") {
 		t.Fatalf("at the start the designer sees widgets %q and gadgets %q, and its task says:\n%s", first.widgets, first.before, first.prompt)
 	}
 	if !strings.Contains(first.unopened, "gadgets is not open") {
@@ -114,7 +114,7 @@ func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 
 	f.post("/design/"+session+"/message", map[string]string{"text": "Anything else?"}, http.StatusAccepted)
 	second := <-turnsSeen
-	if second.before != "gadgets" || !strings.Contains(second.prompt, "`gadgets` (`acme/gadgets`) is open at `gadgets/`") {
+	if second.before != "gadgets" || !strings.Contains(second.prompt, "`gadgets` (`acme/gadgets`: gadgets) is open at `gadgets/`") {
 		t.Fatalf("on the next turn the opened project reads %q and the task says:\n%s", second.before, second.prompt)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +173,11 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
+		for name, data := range sources {
+			if summaries[name] == "" {
+				summaries[name] = f.readmeGist(ctx, byName[name], data)
+			}
+		}
 		wanted := map[string]ProjectData{}
 		for name, id := range byName {
 			if id == session.Project || slices.Contains(held.Projects, id) || slices.Contains(held.Opened, id) {
@@ -336,12 +342,33 @@ func (f *Factory) registerDesign() {
 	}})
 }
 
-// gist is the first line of text that is not a heading or blank, cut to a
-// length a list can hold.
+// readmeGist says what a project is from the README at its base branch as
+// the clone last fetched it. It fetches nothing, and a project with no
+// README there has no gist.
+func (f *Factory) readmeGist(ctx context.Context, id string, p ProjectData) string {
+	git := f.Git(id, p)
+	remote, err := git.Remote(ctx, p.Upstream)
+	if err != nil {
+		return ""
+	}
+	tree, err := git.Tree(ctx, "refs/remotes/"+remote+"/"+p.BaseBranch)
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{"README.md", "README", "readme.md", "README.rst", "README.txt"} {
+		if text, err := fs.ReadFile(tree, name); err == nil {
+			return gist(string(text))
+		}
+	}
+	return ""
+}
+
+// gist is the first line of prose in a text: not blank, and not a heading,
+// a badge, an image, markup or a rule. It is cut to a length a list can hold.
 func gist(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || strings.ContainsAny(line[:1], "#<![=-|>`") {
 			continue
 		}
 		if runes := []rune(line); len(runes) > 160 {
