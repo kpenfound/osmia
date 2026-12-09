@@ -154,27 +154,46 @@ func (x *Exporter) send(ctx context.Context, events []store.Event) error {
 
 // Pass exports the history rows written since the last exported one. Rows
 // are exported in order, and the position moves only past rows the collector
-// accepted.
+// accepted. A position beyond every row ever numbered belongs to a store
+// whose rows were numbered again from a lower number: every row it holds is
+// exported, and later rows are numbered past that position.
 func (x *Exporter) Pass(ctx context.Context) error {
 	for {
 		var events []store.Event
-		var cursor int64
+		var cursor, last int64
 		err := x.Store.View(ctx, func(r *store.Reader) error {
 			value, err := r.Setting(cursorSetting)
 			if err != nil {
 				return err
 			}
 			cursor, _ = strconv.ParseInt(value, 10, 64)
+			if last, err = r.LastSeq(); err != nil {
+				return err
+			}
 			events, err = r.HistoryAfter(cursor, 200)
 			return err
 		})
-		if err != nil || len(events) == 0 {
+		if err != nil {
 			return err
+		}
+		if cursor > last {
+			if err := x.Store.Update(ctx, func(tx *store.Tx) error {
+				if err := tx.SkipSeq(cursor); err != nil {
+					return err
+				}
+				return tx.SetSetting(cursorSetting, "0")
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(events) == 0 {
+			return nil
 		}
 		if err := x.send(ctx, events); err != nil {
 			return err
 		}
-		last := events[len(events)-1].Seq
+		last = events[len(events)-1].Seq
 		if err := x.Store.Update(ctx, func(tx *store.Tx) error { return tx.SetSetting(cursorSetting, strconv.FormatInt(last, 10)) }); err != nil {
 			return err
 		}

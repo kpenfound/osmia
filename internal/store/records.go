@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -99,11 +100,46 @@ type Event struct {
 	Blob string `json:"blob,omitempty"`
 }
 
-// Append writes one history row.
+const lastSeqKey = "history:last-seq"
+
+// LastSeq is the number of the newest history row ever written. It never
+// goes down: deleting a workstream's history leaves it where it was.
+func (r *Reader) LastSeq() (int64, error) {
+	var recorded sql.NullInt64
+	if err := r.q.QueryRowContext(r.ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?`, lastSeqKey).Scan(&recorded); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var held int64
+	if err := r.q.QueryRowContext(r.ctx, `SELECT COALESCE(MAX(seq), 0) FROM history`).Scan(&held); err != nil {
+		return 0, err
+	}
+	return max(recorded.Int64, held), nil
+}
+
+// SkipSeq makes the next history row's number greater than to.
+func (t *Tx) SkipSeq(to int64) error {
+	last, err := t.Reader().LastSeq()
+	if err != nil || last >= to {
+		return err
+	}
+	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, lastSeqKey, strconv.FormatInt(to, 10))
+	return err
+}
+
+// Append writes one history row. A row's number is greater than that of
+// every row written before it, including rows that have since been deleted,
+// so a reader that remembers the last number it saw never misses a row.
 func (t *Tx) Append(e Event) error {
+	last, err := t.Reader().LastSeq()
+	if err != nil {
+		return err
+	}
+	if err := t.SkipSeq(last + 1); err != nil {
+		return err
+	}
 	body := string(e.Body)
-	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO history (at, project, workgroup, workstream, subject, kind, actor, summary, body, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		stamp(t.at), e.Project, e.Workgroup, e.Workstream, e.Subject, e.Kind, e.Actor, e.Summary, body, e.Blob)
+	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO history (seq, at, project, workgroup, workstream, subject, kind, actor, summary, body, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		last+1, stamp(t.at), e.Project, e.Workgroup, e.Workstream, e.Subject, e.Kind, e.Actor, e.Summary, body, e.Blob)
 	t.touch(e.Workstream, e.Workgroup, e.Project)
 	return err
 }
