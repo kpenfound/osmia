@@ -46,12 +46,29 @@ transaction, and their results come back as further transactions.
 | [web](../internal/web) | The page, a client of the API. |
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
-| [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. |
+| [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. Each route carries its contract: operation identifier, parameters, request body and success responses, with a named type for every JSON body. `server.BuildOpenAPI` turns a route list into the OpenAPI document. |
+| [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
 | [checks](../internal/checks), [checkselect](../internal/checkselect) | Selecting and running a project's Dagger checks on an exported commit, running a Hill Climb evaluator, and reading a commit's check statuses from GitHub. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, commit statuses and issue text through the GitHub API. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` sandbox template. |
+
+## The API description
+
+An OpenAPI 3.1 document describes the HTTP API. The service serves it at
+`GET /v1/openapi.json`, `osmia openapi` prints it without a running service
+or a configuration file, and [openapi.json](openapi.json) is a committed copy
+for citing the contract at a given commit. All three are generated from
+`server.Routes` and the Go types the handlers decode and encode, so nobody
+edits the document by hand. After changing a route, regenerate the committed
+copy with:
+
+```sh
+go run ./cmd/osmia openapi > docs/openapi.json
+```
+
+A test fails when the committed copy differs from the generated document.
 
 ## Reads
 
