@@ -1378,7 +1378,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1423,7 +1423,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1475,7 +1475,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,
@@ -1515,7 +1515,7 @@
             }
           },
           {
-            "description": "The turn's identifier.",
+            "description": "The placement's identifier, as the claim response's turn field returned it.",
             "in": "path",
             "name": "turn",
             "required": true,

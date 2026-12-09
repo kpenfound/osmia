@@ -233,7 +233,7 @@ var Routes = []Route{
 
 var (
 	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
-	turnParam      = openapi.PathParam{Name: "turn", Description: "The turn's identifier."}
+	turnParam      = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
 	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
 )
 
