@@ -8,17 +8,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	hearsay "github.com/kpenfound/hearsay/client"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/telemetry"
 )
 
 // The targets of a queued post. A Hearsay target is HearsayPrefix followed
@@ -84,16 +86,20 @@ func (s *Sender) send(ctx context.Context, p store.Post) error {
 		if s.Hearsay.URL == "" {
 			return &permanent{"Hearsay is not configured"}
 		}
-		source := strings.TrimPrefix(p.Target, HearsayPrefix)
-		base, token := s.Hearsay.URL, s.Hearsay.TokenEnv
-		if s.Hearsay.HooksURL != "" {
-			base = s.Hearsay.HooksURL
+		var rec hearsay.Record
+		if err := json.Unmarshal(p.Payload, &rec); err != nil {
+			return &permanent{"the queued record is unreadable"}
 		}
-		if s.Hearsay.PublishTokenEnv != "" {
-			token = s.Hearsay.PublishTokenEnv
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		c := &hearsay.Client{URL: s.Hearsay.URL, Token: os.Getenv(s.Hearsay.TokenEnv), Name: "osmia/outbox", HTTP: s.HTTP,
+			Traceparent: func(context.Context) string { return telemetry.Traceparent(rec.Workstream, rec.Project) }}
+		_, err := c.Post(ctx, strings.TrimPrefix(p.Target, HearsayPrefix), rec)
+		var refused *hearsay.Error
+		if errors.Is(err, hearsay.ErrInvalid) || (errors.As(err, &refused) && refused.Status == http.StatusBadRequest) {
+			return &permanent{"Hearsay refuses the record: " + err.Error()}
 		}
-		header := http.Header{"Authorization": {"Bearer " + os.Getenv(token)}}
-		return s.post(ctx, strings.TrimRight(base, "/")+"/hooks/"+url.PathEscape(source), header, p.Payload)
+		return err
 	}
 	return &permanent{"unknown target " + p.Target}
 }
@@ -169,32 +175,4 @@ func (s *Sender) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
-}
-
-// Wire is one Hearsay hooks request body, in the field spelling of
-// Hearsay's work source.
-type Wire struct {
-	Kind        string `json:"kind"`
-	Project     string `json:"project"`
-	Workstream  string `json:"workstream,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	State       string `json:"state,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Document    string `json:"document,omitempty"`
-	Body        string `json:"body,omitempty"`
-	Decision    string `json:"decision,omitempty"`
-	Context     string `json:"context,omitempty"`
-	Outcome     string `json:"outcome,omitempty"`
-	Rationale   string `json:"rationale,omitempty"`
-	Decider     string `json:"decider,omitempty"`
-	Author      string `json:"author,omitempty"`
-	PullRequest string `json:"pull_request,omitempty"`
-	CreatedAt   string `json:"created_at,omitempty"`
-}
-
-// Marshal encodes a wire for the queue.
-func (w Wire) Marshal() json.RawMessage {
-	data, _ := json.Marshal(w)
-	return data
 }

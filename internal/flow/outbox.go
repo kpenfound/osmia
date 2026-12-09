@@ -1,33 +1,35 @@
 package flow
 
 import (
+	"encoding/json"
 	"time"
+
+	hearsay "github.com/kpenfound/hearsay/client"
 
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/outbox"
 	"github.com/kpenfound/osmia/internal/store"
 )
 
-func (f *Factory) hearsay(tx *store.Tx, owner bool, wire outbox.Wire) {
+func (f *Factory) hearsay(tx *store.Tx, rec hearsay.Record) {
 	if f.Config.Hearsay.URL == "" {
 		return
 	}
-	source := f.Config.Hearsay.WorkSource
-	if owner {
-		source = f.Config.Hearsay.OwnerSource
+	rec.CreatedAt = tx.Now().UTC().Truncate(time.Second)
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return
 	}
-	wire.CreatedAt = tx.Now().Format(time.RFC3339)
-	tx.Enqueue(wire.Project, outbox.HearsayPrefix+source, wire.Marshal())
+	tx.Enqueue(rec.Project, outbox.HearsayPrefix+f.Config.Hearsay.Source, json.RawMessage(payload))
 }
 
-// describe queues the project and the workstream a record belongs to. Both
-// go to the work source, which is the only one that holds them.
+// describe queues the project and the workstream a record belongs to.
 func (f *Factory) describe(tx *store.Tx, s store.Subject) {
 	if f.Config.Hearsay.URL == "" {
 		return
 	}
 	if project, err := tx.Reader().Subject(s.Project); err == nil {
-		f.hearsay(tx, false, outbox.Wire{Kind: "project", Project: s.Project, Name: firstNonEmpty(project.Name, s.Project)})
+		f.hearsay(tx, hearsay.Record{Kind: "project", Project: s.Project, Name: firstNonEmpty(project.Name, s.Project)})
 	}
 	if s.Workstream == "" {
 		return
@@ -38,7 +40,7 @@ func (f *Factory) describe(tx *store.Tx, s store.Subject) {
 		case machine.Handed, machine.Sketched, machine.InShed:
 			state = "proposed"
 		}
-		f.hearsay(tx, false, outbox.Wire{Kind: "workstream", Project: s.Project, Workstream: ws.ID, Name: firstNonEmpty(ws.Name, ws.ID), State: state, Status: ws.State})
+		f.hearsay(tx, hearsay.Record{Kind: "workstream", Project: s.Project, Workstream: ws.ID, Name: firstNonEmpty(ws.Name, ws.ID), State: state, Status: ws.State})
 	}
 }
 
@@ -49,11 +51,11 @@ func (f *Factory) remember(tx *store.Tx, s store.Subject, name, summary, body st
 		return
 	}
 	f.describe(tx, s)
-	f.hearsay(tx, true, outbox.Wire{Kind: "document", Project: s.Project, Workstream: s.Workstream, Document: s.ID + "/" + name, Name: summary, Body: body})
+	f.hearsay(tx, hearsay.Record{Kind: "document", Project: s.Project, Workstream: s.Workstream, Document: s.ID + "/" + name, Name: summary, Body: body})
 }
 
-// decided queues the owner's answer to a question for Hearsay, in the owner
-// source. No other decision is project memory: the others record a step of
+// decided queues the owner's answer to a question for Hearsay, as a decision
+// the owner made. No other decision is project memory: the others record a step of
 // one workstream, and what they approve is published as a document.
 func (f *Factory) decided(tx *store.Tx, d store.Decision) {
 	if f.Config.Hearsay.URL == "" || d.Answer == nil || d.Answer.By != string(machine.AnswerOwner) {
@@ -77,7 +79,7 @@ func (f *Factory) decided(tx *store.Tx, d store.Decision) {
 	if d.Detail != "" {
 		context += "\n\n" + d.Detail
 	}
-	f.hearsay(tx, true, outbox.Wire{Kind: "decision", Project: s.Project, Workstream: s.Workstream, Decision: d.ID, Context: context, Outcome: outcome, Rationale: d.Answer.Text, Decider: "owner"})
+	f.hearsay(tx, hearsay.Record{Kind: "decision", Project: s.Project, Workstream: s.Workstream, Decision: d.ID, Context: context, Outcome: outcome, Rationale: d.Answer.Text, Decider: "owner"})
 }
 
 // notify queues a new owner decision for the notification webhook.

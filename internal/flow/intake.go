@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/kpenfound/agentcore/vcs"
+	hearsay "github.com/kpenfound/hearsay/client"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
@@ -721,13 +722,12 @@ func (f *Factory) registerIntake() {
 }
 
 // memory returns the tools a planning turn reads project memory with. They
-// read the project's entity in the work source, which is where its records
-// are posted.
+// read the project's entity in the source its records are posted to.
 func (f *Factory) memory(project string) []turns.Tool {
 	if f.Memory == nil || project == "" {
 		return nil
 	}
-	return f.Memory.Tools("work:" + f.Config.Hearsay.WorkSource + ":" + project)
+	return f.Memory.Tools(project, hearsay.EntityID(f.Config.Hearsay.Source, project, ""))
 }
 
 func roundCause(d WorkstreamData) string { return fmt.Sprintf("debate-%d-round-%d", d.Epoch, d.Round) }

@@ -70,14 +70,8 @@ check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 run
 
 [hearsay]
 url = ""
-token_env = ""             # the owner's token; required with url
-hooks_url = ""             # where decisions are posted; empty is url
-publish_token_env = ""     # the publisher's token; empty is token_env
-work_source = ""           # hooks source for the manager's and Jev's decisions
-owner_source = ""          # hooks source for your decisions
-principal = ""             # with agent and agent_token_env, gives planning
-agent = ""                 # roles tools that read memory
-agent_token_env = ""
+token_env = ""             # the factory's own Hearsay token; required with url
+source = ""                # the Hearsay source records are posted to and read from
 
 [kinds.hill-climb]
 calibration_runs = 3       # evaluator runs that set the baseline, 2 to 25
@@ -171,8 +165,8 @@ clone and base branch.
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again
 on a fresh root keeps its memory only when it keeps its identifier. Planning
-turns read the entity `work:<work_source>:<project id>`, and the agent named in
-`[hearsay]` must be allowed that entity in Hearsay's configuration.
+turns read the entity `work:<source>:<project id>`, and Hearsay's configuration
+must let the factory's agent read and post to that source.
 
 ## Clients
 

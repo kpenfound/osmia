@@ -210,7 +210,7 @@ type Factory struct {
 	// Memory supplies the tools planning roles read project memory with;
 	// nil gives them none.
 	Memory interface {
-		Tools(scope string) []turns.Tool
+		Tools(project, scope string) []turns.Tool
 	}
 	Now func() time.Time
 

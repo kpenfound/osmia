@@ -1,20 +1,19 @@
 package journey
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/kpenfound/hearsay/client/hearsaytest"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
@@ -219,21 +218,23 @@ func TestProjectMemoryAndNotificationsAreDeliveredEvenAfterTheWorkIsDeleted(t *t
 	})
 	f.host.merge(1)
 	f.eventually("the workstream deleted", func(b server.Board) bool { _, ok := subject(b, "workstream", ""); return !ok })
-	if seen("/hooks/osmia-owner", "kind", "document") {
+	if seen("/hooks/osmia-work", "kind", "document") {
 		t.Fatal("a post was accepted while Hearsay was down")
 	}
 
 	down.Store(false)
 	f.eventually("the ratified spec posted to Hearsay after the workstream was deleted", func(server.Board) bool {
-		return seen("/hooks/osmia-owner", "document", "spec.md") && seen("/hooks/osmia-work", "kind", "workstream")
+		return seen("/hooks/osmia-work", "document", "spec.md") && seen("/hooks/osmia-work", "kind", "workstream")
 	})
-	if seen("/hooks/osmia-owner", "kind", "decision") || seen("/hooks/osmia-work", "kind", "decision") {
+	if seen("/hooks/osmia-work", "kind", "decision") {
 		t.Fatal("a step of the workstream was posted as project memory")
 	}
 }
 
-// outside stands in for the services the factory posts to: Hearsay's hooks,
-// the notification webhook and the telemetry collector.
+// outside stands in for the services the factory posts to: Hearsay, the
+// notification webhook and the telemetry collector. Hearsay's part is
+// Hearsay's own stand-in, which accepts and refuses records as the service
+// does; a request it refuses is not counted as seen.
 type outside struct {
 	mu     sync.Mutex
 	down   atomic.Bool
@@ -243,43 +244,53 @@ type outside struct {
 
 func newOutside(t *testing.T) *outside {
 	w := &outside{posts: map[string][]map[string]any{}}
+	memory := hearsaytest.New([]string{"osmia-work"}, map[string]hearsaytest.Caller{
+		"journey-token": {Name: "osmia", Reads: []string{"osmia-work"}, Posts: []string{"osmia-work"}},
+	})
+	t.Cleanup(memory.Close)
 	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if w.down.Load() && strings.HasPrefix(r.URL.Path, "/hooks/") {
+		toHearsay := strings.HasPrefix(r.URL.Path, "/hooks/") || strings.HasPrefix(r.URL.Path, "/v1/")
+		if w.down.Load() && toHearsay {
 			rw.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
 		var post map[string]any
 		json.Unmarshal(body, &post)
-		if source, hook := strings.CutPrefix(r.URL.Path, "/hooks/"); hook {
-			if reason := hearsayRefusal(source == "osmia-owner", post); reason != "" {
-				http.Error(rw, reason, http.StatusBadRequest)
+		if toHearsay {
+			forward, _ := http.NewRequestWithContext(r.Context(), r.Method, memory.URL+r.URL.Path, bytes.NewReader(body))
+			forward.Header = r.Header.Clone()
+			resp, err := http.DefaultClient.Do(forward)
+			if err != nil {
+				rw.WriteHeader(http.StatusBadGateway)
 				return
 			}
-		}
-		read := strings.HasPrefix(r.URL.Path, "/v1/") && r.Header.Get("Hearsay-Agent") != ""
-		if read {
-			post["caller"] = strings.Join([]string{r.Header.Get("Authorization"), r.Header.Get("Hearsay-Principal"), r.Header.Get("Hearsay-Agent"), r.Header.Get("Hearsay-Agent-Token")}, " ")
+			defer resp.Body.Close()
+			answer, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode < 300 {
+				post["caller"] = r.Header.Get("Authorization")
+				post["trace"] = r.Header.Get("traceparent")
+				w.mu.Lock()
+				w.posts[r.URL.Path] = append(w.posts[r.URL.Path], post)
+				w.mu.Unlock()
+			}
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(resp.StatusCode)
+			rw.Write(answer)
+			return
 		}
 		w.mu.Lock()
 		w.posts[r.URL.Path] = append(w.posts[r.URL.Path], post)
 		w.mu.Unlock()
-		if read {
-			rw.Header().Set("Content-Type", "application/json")
-			rw.Write([]byte(`{"documents":[]}`))
-			return
-		}
 		rw.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(w.server.Close)
-	t.Setenv("JOURNEY_HEARSAY_TOKEN", "token")
-	t.Setenv("JOURNEY_HEARSAY_AGENT_TOKEN", "agent-token")
+	t.Setenv("JOURNEY_HEARSAY_TOKEN", "journey-token")
 	return w
 }
 
 func (w *outside) hearsay() config.Hearsay {
-	return config.Hearsay{URL: w.server.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", WorkSource: "osmia-work", OwnerSource: "osmia-owner",
-		Principal: "owner", Agent: "worker", AgentTokenEnv: "JOURNEY_HEARSAY_AGENT_TOKEN"}
+	return config.Hearsay{URL: w.server.URL, TokenEnv: "JOURNEY_HEARSAY_TOKEN", Source: "osmia-work"}
 }
 
 func (w *outside) seen(path, field, value string) bool {
@@ -291,64 +302,4 @@ func (w *outside) seen(path, field, value string) bool {
 		}
 	}
 	return false
-}
-
-var hearsayFields = map[string][]string{
-	"project":    {"kind", "project", "name", "description", "state", "status", "created_at"},
-	"workstream": {"kind", "project", "workstream", "name", "description", "state", "status", "created_at"},
-	"document":   {"kind", "project", "workstream", "document", "name", "body", "created_at"},
-	"decision":   {"kind", "project", "workstream", "decision", "context", "outcome", "rationale", "decider", "pull_request", "created_at"},
-}
-
-var hearsayID = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,128}$`)
-
-// hearsayRefusal is the reason Hearsay's work source answers 400 to a post,
-// or "" for one it accepts. The rules are those of "Work updates" and
-// "Documents and decisions on the work source" in Hearsay's connector
-// contract.
-func hearsayRefusal(ownerSource bool, post map[string]any) string {
-	text := func(field string) string { value, _ := post[field].(string); return value }
-	kind := text("kind")
-	allowed, known := hearsayFields[kind]
-	if !known {
-		return "kind must be project, workstream, update, document or decision"
-	}
-	for field, value := range post {
-		if _, isText := value.(string); !isText || !slices.Contains(allowed, field) {
-			return field + " does not belong on a " + kind
-		}
-	}
-	if ownerSource && kind != "document" && kind != "decision" {
-		return "an owner source holds only documents and decisions"
-	}
-	for _, id := range []string{"project", "workstream", kind} {
-		if _, given := post[id]; (given || id == "project" || id == kind) && !hearsayID.MatchString(text(id)) {
-			return id + " is not a valid id"
-		}
-	}
-	if _, err := time.Parse(time.RFC3339, text("created_at")); err != nil {
-		return "created_at is required RFC 3339"
-	}
-	switch kind {
-	case "project", "workstream":
-		_, stated := post["state"]
-		_, status := post["status"]
-		switch {
-		case text("name") == "":
-			return "name is required on a project or workstream"
-		case stated && !slices.Contains([]string{"proposed", "started", "blocked", "completed", "abandoned"}, text("state")):
-			return "state must be a core state"
-		case status && !stated, len(text("status")) > 64:
-			return "status requires state and is at most 64 bytes"
-		}
-	case "document":
-		if strings.TrimSpace(text("name")) == "" || strings.TrimSpace(text("body")) == "" {
-			return "name and body are required on a document"
-		}
-	case "decision":
-		if strings.TrimSpace(text("outcome")) == "" || !slices.Contains([]string{"owner", "chief_of_staff", "committee"}, text("decider")) {
-			return "a decision needs an outcome and a decider of owner, chief_of_staff or committee"
-		}
-	}
-	return ""
 }
