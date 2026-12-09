@@ -48,7 +48,7 @@ how it reads the answer. None of them tests the component itself.
 | --- | --- | --- |
 | agentcore and the sbx CLI | [internal/sessions](../internal/sessions) | agentcore's own stand-ins for `sbx`, `claude` and `codex` |
 | The Dagger CLI | `TestRealDaggerCLI` in [internal/checks](../internal/checks), built with the `daggercli` tag and run by the `dagger-cli-contract` check | The real CLI and engine, on a small workspace |
-| Hearsay's work source | The Hearsay stand-in of the journeys, which refuses what Hearsay's connector contract refuses | The rules of that contract, written out in the stand-in |
+| Hearsay | The journeys post to and read from `hearsaytest`, the stand-in Hearsay publishes | Hearsay's own rules for accepting a record, which Hearsay's journeys hold the stand-in to |
 
 `dagger-cli-contract` is the one test that uses a real outside component. It
 needs no credential and publishes nothing.

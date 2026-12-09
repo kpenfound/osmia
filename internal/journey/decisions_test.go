@@ -79,12 +79,13 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 	if !strings.Contains(last.Prompt, "The owner answered: Keep the original chunk size.") {
 		t.Fatalf("the builder's turn after the answer was told:\n%s", last.Prompt)
 	}
-	if !memory.seen("/v1/search", "scope", "work:osmia-work:"+blocked.Project) || !memory.seen("/v1/search", "caller", "Bearer token owner worker agent-token") {
-		t.Fatal("the manager's search did not read the project's memory as the configured agent")
+	if !memory.seen("/v1/search", "scope", "work:osmia-work:"+blocked.Project) || !memory.seen("/v1/search", "caller", "Bearer journey-token") ||
+		!memory.seen("/v1/search", "trace", "00-") {
+		t.Fatal("the manager's search did not read the project's memory as the factory's agent, in a trace of the factory's")
 	}
-	f.eventually("the owner's answer posted to Hearsay as the owner's decision", func(server.Board) bool {
-		return memory.seen("/hooks/osmia-owner", "context", "Should a resumed upload keep its original chunk size?") &&
-			memory.seen("/hooks/osmia-owner", "rationale", "Keep the original chunk size.") && memory.seen("/hooks/osmia-owner", "decider", "owner")
+	f.eventually("the owner's answer posted to Hearsay as a decision the owner made", func(server.Board) bool {
+		return memory.seen("/hooks/osmia-work", "context", "Should a resumed upload keep its original chunk size?") &&
+			memory.seen("/hooks/osmia-work", "rationale", "Keep the original chunk size.") && memory.seen("/hooks/osmia-work", "decider", "owner")
 	})
 }
 

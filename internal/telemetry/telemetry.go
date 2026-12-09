@@ -69,6 +69,13 @@ func TraceID(e store.Event) string {
 	return id("trace:"+firstNonEmpty(e.Workstream, e.Workgroup, e.Project, "factory"), 16)
 }
 
+// Traceparent is the W3C trace header for a call made on behalf of a
+// workstream, or of a project when there is no workstream. A service that
+// receives it records its own spans in that trace.
+func Traceparent(workstream, project string) string {
+	return "00-" + TraceID(store.Event{Workstream: workstream, Project: project}) + "-" + id("span:outside", 8) + "-01"
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {

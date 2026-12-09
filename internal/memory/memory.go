@@ -1,23 +1,22 @@
 // Package memory gives planning roles read access to Hearsay, the optional
 // project memory. Each tool passes its input to the Hearsay call of the same
-// name under the configured agent identity. What comes back is context for
-// the role and never overrides a decision recorded in the factory.
+// name as the factory's agent. What comes back is context for the role and
+// never overrides a decision recorded in the factory.
 package memory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
+	hearsay "github.com/kpenfound/hearsay/client"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -27,10 +26,9 @@ type Client struct {
 	HTTP   *http.Client
 }
 
-// New returns a client, or nil when the configuration names no agent
-// identity to read with.
+// New returns a client, or nil when Hearsay is not configured.
 func New(cfg config.Hearsay, client *http.Client) *Client {
-	if cfg.URL == "" || cfg.Agent == "" || cfg.AgentTokenEnv == "" || cfg.Principal == "" {
+	if cfg.URL == "" || cfg.TokenEnv == "" {
 		return nil
 	}
 	return &Client{Config: cfg, HTTP: client}
@@ -40,55 +38,36 @@ var calls = []struct {
 	name, about, properties string
 	required                []string
 }{
-	{"get_bundle", "Read the decisions and source pointers recorded for a scope.", `"scope":{"type":"string"}`, nil},
-	{"search", "Search project memory.", `"query":{"type":"string"},"scope":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20}`, []string{"query"}},
-	{"stance_history", "Read how the owner has decided on a topic over time.", `"topic":{"type":"string"}`, []string{"topic"}},
-	{"get_l1", "Read one distilled memory record by its id.", `"id":{"type":"string"}`, []string{"id"}},
-	{"get_l0", "Read one source record by its id.", `"id":{"type":"string"}`, []string{"id"}},
+	{hearsay.CallGetBundle, "Read the decisions that stand, recent records and open questions for a scope.", `"scope":{"type":"string"}`, nil},
+	{hearsay.CallSearch, "Search project memory.", `"query":{"type":"string"},"scope":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20}`, []string{"query"}},
+	{hearsay.CallDecisionHistory, "Read every decision linked to one decision, oldest first. Takes the id of the decision's document.", `"id":{"type":"string"}`, []string{"id"}},
+	{hearsay.CallGetL1, "Read one memory document by its id.", `"id":{"type":"string"}`, []string{"id"}},
+	{hearsay.CallGetL0, "Read one source record by its id.", `"id":{"type":"string"}`, []string{"id"}},
 }
 
-func (c *Client) call(ctx context.Context, name string, input map[string]any) (string, error) {
-	owner, agent := os.Getenv(c.Config.TokenEnv), os.Getenv(c.Config.AgentTokenEnv)
-	if owner == "" || agent == "" {
-		return "", &core.Refused{Reason: "project memory is not available: its credentials are not set"}
-	}
-	data, err := json.Marshal(input)
-	if err != nil {
-		return "", err
+func (c *Client) call(ctx context.Context, name, project string, input map[string]any) (string, error) {
+	token := os.Getenv(c.Config.TokenEnv)
+	if token == "" {
+		return "", &core.Refused{Reason: "project memory is not available: its credential is not set"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Config.URL, "/")+"/v1/"+name, bytes.NewReader(data))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+owner)
-	req.Header.Set("Hearsay-Principal", c.Config.Principal)
-	req.Header.Set("Hearsay-Agent", c.Config.Agent)
-	req.Header.Set("Hearsay-Agent-Token", agent)
-	client := c.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
+	client := &hearsay.Client{URL: c.Config.URL, Token: token, Name: "osmia/" + name, HTTP: c.HTTP,
+		Traceparent: func(context.Context) string { return telemetry.Traceparent("", project) }}
+	body, err := client.Raw(ctx, name, input)
+	var refused *hearsay.Error
+	switch {
+	case errors.As(err, &refused):
+		return "", &core.Refused{Reason: fmt.Sprintf("project memory answered: %s; work from the documents you were given", refused.Message)}
+	case err != nil:
 		return "", &core.Refused{Reason: "project memory did not answer; work from the documents you were given"}
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", errors.New("project memory returned an unreadable answer")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", &core.Refused{Reason: fmt.Sprintf("project memory answered HTTP %d; work from the documents you were given", resp.StatusCode)}
 	}
 	return string(body), nil
 }
 
-// Tools returns the memory tools of a turn, reading from scope unless a call
-// names another.
-func (c *Client) Tools(scope string) []turns.Tool {
+// Tools returns the memory tools of a turn about project, reading from scope
+// unless a call names another.
+func (c *Client) Tools(project, scope string) []turns.Tool {
 	if c == nil {
 		return nil
 	}
@@ -104,10 +83,10 @@ func (c *Client) Tools(scope string) []turns.Tool {
 				if err := json.Unmarshal(raw, &input); err != nil {
 					return "", &core.Refused{Reason: def.name + " takes an object"}
 				}
-				if (def.name == "get_bundle" || def.name == "search") && input["scope"] == nil {
+				if (def.name == hearsay.CallGetBundle || def.name == hearsay.CallSearch) && input["scope"] == nil {
 					input["scope"] = scope
 				}
-				return c.call(ctx, def.name, input)
+				return c.call(ctx, def.name, project, input)
 			},
 		})
 	}

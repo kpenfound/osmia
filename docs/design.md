@@ -297,7 +297,7 @@ The kind is chosen at hand-in and never changes.
 
 Integrations subscribe to the history stream. The state core does not call them.
 
-- **Hearsay** is optional project memory for decisions. The service publishes what states the project's intent, when it is decided: your answers to questions, each ratified document except the plan, and each approved revision of such a document or of the charter. It publishes no other decision, because the rest record a step of one workstream. Each post is queued per project with its full content and retried until Hearsay accepts it. Reaching a terminal state publishes nothing. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter. Planning roles also read Hearsay through memory tools when the configuration names an agent identity.
+- **Hearsay** is optional project memory for decisions. The service publishes what states the project's intent, when it is decided: your answers to questions, each ratified document except the plan, and each approved revision of such a document or of the charter. It publishes no other decision, because the rest record a step of one workstream. Each post is queued per project with its full content and retried until Hearsay accepts it. Reaching a terminal state publishes nothing. Hearsay is the only place a finished workstream's decisions persist. Without it nothing persists and the factory works from the charter. Planning roles also read Hearsay through memory tools, as the same agent that publishes.
 - **Telemetry** exports each history row as a span to an OTLP collector you run, one trace per workstream.
 - **Notifications** post each new owner decision to a webhook.
 

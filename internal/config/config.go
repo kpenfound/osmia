@@ -161,25 +161,13 @@ type Jev struct {
 	CheckFallbackPicks int     `toml:"check_fallback_picks" json:"check_fallback_picks,omitempty"`
 }
 
-// Hearsay configures the optional decision memory. An empty URL turns it off.
-// WorkSource is the hooks source the factory's own decisions are posted to
-// and OwnerSource the one the owner's decisions are posted to.
+// Hearsay configures the optional project memory. An empty URL turns it off.
+// Records are posted to Source and planning roles read it back, both as the
+// agent whose token TokenEnv holds.
 type Hearsay struct {
 	URL      string `toml:"url" json:"url,omitempty"`
 	TokenEnv string `toml:"token_env" json:"token_env,omitempty"`
-	// HooksURL is the base URL decisions are posted to, and
-	// PublishTokenEnv the variable holding the publisher's token. Empty,
-	// they are URL and TokenEnv.
-	HooksURL        string `toml:"hooks_url" json:"hooks_url,omitempty"`
-	PublishTokenEnv string `toml:"publish_token_env" json:"publish_token_env,omitempty"`
-	WorkSource      string `toml:"work_source" json:"work_source,omitempty"`
-	OwnerSource     string `toml:"owner_source" json:"owner_source,omitempty"`
-	// Principal is the owner's Hearsay principal, and Agent and
-	// AgentTokenEnv the agent identity roles read memory with. Without
-	// them the service publishes decisions but gives roles no memory tools.
-	Principal     string `toml:"principal" json:"principal,omitempty"`
-	Agent         string `toml:"agent" json:"agent,omitempty"`
-	AgentTokenEnv string `toml:"agent_token_env" json:"agent_token_env,omitempty"`
+	Source   string `toml:"source" json:"source,omitempty"`
 }
 
 // Telemetry configures the export of history as OpenTelemetry spans. Endpoint
@@ -334,8 +322,8 @@ func (c *Config) validate(path string) error {
 			return fail(name, "must be above 0 and at most 1")
 		}
 	}
-	if c.Hearsay.URL != "" && (c.Hearsay.WorkSource == "" || c.Hearsay.OwnerSource == "" || c.Hearsay.TokenEnv == "") {
-		return fail("hearsay", "needs token_env, work_source and owner_source with url")
+	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
+		return fail("hearsay", "needs token_env and source with url")
 	}
 	for name, p := range c.Profiles {
 		field := "profiles." + name

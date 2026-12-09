@@ -13,7 +13,7 @@ type Release {
     """
     base: Container = null,
   ) {
-    self.base = base ?? container.from("golang:1.26-bookworm")
+    self.base = base ?? container.from("golang:1.27-bookworm")
     self
   }
 

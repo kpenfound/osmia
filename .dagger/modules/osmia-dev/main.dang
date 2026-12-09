@@ -8,7 +8,7 @@ type OsmiaDev {
   """
   pub testRuntime: Container! {
     container
-      .from("golang:1.26-bookworm")
+      .from("golang:1.27-bookworm")
       # Temporary repositories live in memory for each test command. Service
       # restarts still reopen their files; container-layer fsync is expensive.
       .withMountedTemp("/tmp")
@@ -41,7 +41,7 @@ type OsmiaDev {
   """
   pub daggerCliContract(ws: Workspace!): Void @check {
     let result = container
-      .from("golang:1.26-bookworm")
+      .from("golang:1.27-bookworm")
       .withMountedCache("/go/pkg/mod", cacheVolume("go-mod"))
       .withMountedCache("/root/.cache/go-build", cacheVolume("go-build"))
       .withEnvVariable("DAGGER_VERSION", version)
