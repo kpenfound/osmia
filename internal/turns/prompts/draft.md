@@ -33,13 +33,22 @@ Check each unit of a draft plan three ways:
 2. Ownership. Every package, file and type the plan adds has exactly one unit that creates it. Two units that build inside the same new package are one component cut in two: make them one unit.
 3. Alone. The unit could land by itself and leave the repository working and coherent, even if nothing uses its component yet.
 
-When the work changes a component that already exists, the change to that component is one unit, however many of its files it touches. One change made across the repository for one reason, such as renaming a concept, is one unit: the reason holds it together.
+When the work changes a component that already exists, the change to that component is one unit, however many of its files it touches. One change made across the repository for one reason is one unit, because the reason holds it together: renaming a concept, or carrying one new field from storage through the API to the page.
 
 When two components both need something neither owns, such as a shared type, it is built by one of them and the other depends on that unit. Make it a unit of its own only when it has a job of its own.
 
 There is no target size and no target number of units. A change to one component is a plan of one unit. Do not split a component to make units smaller or to let more run at once. When a unit seems too large, look for a second component with its own job inside it; if there is none, it is one unit.
 
 Units depend on each other only where one component uses another.
+
+When you cannot tell whether something is one component or two, it is one unit. Two builders who each build half of one thing cost more than one builder who builds two things.
+
+These show the judgement. They are not a list of the units a plan should have.
+
+- Work: report usage figures to a metrics collector. Units: the queries that compute the figures; the exporter that sends a batch; the loop that decides when to send; the setting that names the collector; the documentation page. Each has its own job and its own boundary. "The figure for holdings" and "the figure for retrieval" are not two units: both live in the queries' package and share its types.
+- Work: let users export their data as a file. Units: the export endpoint, with its query, its file writer and its tests; the button and download flow in the page; the documentation page. "The file writer" is not a unit, because only the endpoint uses it. "Check that the export is fast" is not a unit: it is an acceptance item of the endpoint.
+- Work: show a record's last-modified time. One unit. It touches the table, the API and the page, but it is one thin change made for one reason, and no part of it stands alone.
+- Work: add a command that lists registered projects. One unit: the command with its output and its help text.
 
 Write acceptance as behaviour, not as tests. "A chunk sent twice is stored once" is acceptance. "A table-driven test shows a chunk sent twice is stored once" is not: it fixes how the builder proves the item, and the builder chooses that. Name a test only when the test is itself what the unit delivers.
 

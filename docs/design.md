@@ -47,7 +47,7 @@ Everything else in this document exists to keep work moving along that path or t
 | brief | The handoff from a design session, or the handed document. |
 | spec | What must be true when the work is done, with numbered criteria. |
 | plan | Units of work that realise the spec. The factory may revise it. |
-| unit | One whole component of the work: a part of the system with one job, reached through a boundary of its own, that a maintainer would point to as one thing. It has a task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it, one reviewer reviews it and it lands as one commit. A unit is never a layer or a step of a component, and a plan has no target size or number of units. |
+| unit | One whole component of the work: a part of the system with one job, reached through a boundary of its own, that a maintainer would point to as one thing. It has a task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it, one reviewer reviews it and it lands as one commit. A unit is never a layer or a step of a component, and a plan has no target size or number of units. Where it is unclear whether something is one component or two, it is one unit. |
 | footprint | The code a unit expects to touch. Overlapping footprints do not build at once. A footprint never limits what a builder may change. |
 | seal | The upstream commit and spec revision recorded at ratification. |
 | charter | Your standing guidance for a project. |
