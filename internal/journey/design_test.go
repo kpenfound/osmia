@@ -1,7 +1,10 @@
 package journey
 
 import (
+	"github.com/kpenfound/osmia/internal/flow"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,4 +65,36 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 		_, group := subject(b, "workgroup", "")
 		return !session && !group
 	})
+}
+
+func TestADesignerReadsEveryRegisteredProjectAndIsToldOfOneItCannot(t *testing.T) {
+	f := newFactory(t, nil)
+	f.gadgets()
+	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)
+	read := make(chan map[string]string, 1)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		found := map[string]string{"prompt": req.Prompt}
+		for _, name := range []string{"widgets", "gadgets", "lost"} {
+			data, err := os.ReadFile(filepath.Join(req.View, name, "README"))
+			if err != nil {
+				data = []byte("unreadable")
+			}
+			found[name] = strings.TrimSpace(string(data))
+		}
+		read <- found
+		return "Read both.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Which projects does resumable upload touch?"}, http.StatusAccepted)
+
+	found := <-read
+	if found["widgets"] != "widgets" || found["gadgets"] != "gadgets" {
+		t.Fatalf("the designer's view of the two projects: widgets %q, gadgets %q", found["widgets"], found["gadgets"])
+	}
+	if found["lost"] != "unreadable" || !strings.Contains(found["prompt"], "`lost`: could not be read") {
+		t.Fatalf("the designer was not told that lost could not be read; its view of it is %q and its task says:\n%s", found["lost"], found["prompt"])
+	}
+	if !strings.Contains(found["prompt"], "This session's project is `widgets`") {
+		t.Fatalf("the designer was not told which project is the session's:\n%s", found["prompt"])
+	}
 }

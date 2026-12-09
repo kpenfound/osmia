@@ -121,16 +121,13 @@ func (f *Factory) registerDesign() {
 	f.Turns.Register(turns.Type{Name: "design", Role: "designer", Web: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		var (
 			session store.Subject
-			project ProjectData
 			b       strings.Builder
 			names   []string
 			byName  = map[string]string{}
+			sources = map[string]ProjectData{}
 		)
 		err := f.Store.View(ctx, func(r *store.Reader) (err error) {
 			if session, err = r.Subject(turn.Subject); err != nil {
-				return err
-			}
-			if _, project, err = f.Project(r, session.Project); err != nil {
 				return err
 			}
 			projects, err := r.ByKind(string(machine.Project))
@@ -140,6 +137,9 @@ func (f *Factory) registerDesign() {
 			for _, p := range projects {
 				names = append(names, p.Name)
 				byName[p.Name] = p.ID
+				if sources[p.Name], err = decode[ProjectData](p); err != nil {
+					return err
+				}
 			}
 			if charter, err := r.Document(session.Project, charterPath, 0); err == nil {
 				section(&b, "The project's charter", charter.Content)
@@ -152,16 +152,30 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		git := f.Git(session.Project, project)
-		base, err := f.upstreamBase(ctx, git, project)
+		home := ""
+		for name, id := range byName {
+			if id == session.Project {
+				home = name
+			}
+		}
+		view, release, unread, err := f.projectsView(ctx, turn, byName, sources)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		view, release, err := f.ExportView(ctx, git, turn, base, nil)
-		if err != nil {
-			return turns.Prepared{}, err
+		if why, failed := unread[home]; failed {
+			release()
+			return turns.Prepared{}, fmt.Errorf("read %s: %s", home, why)
 		}
-		section(&b, "Registered projects", strings.Join(names, ", "))
+		var listed strings.Builder
+		fmt.Fprintf(&listed, "Your view holds one directory for each registered project, named for it, with that project's code at its upstream base commit. This session's project is `%s`.\n\n", home)
+		for _, name := range names {
+			if why, failed := unread[name]; failed {
+				fmt.Fprintf(&listed, "- `%s`: could not be read (%s). Its directory is missing. Do not judge whether the work touches it; tell the owner it could not be read.\n", name, why)
+				continue
+			}
+			fmt.Fprintf(&listed, "- `%s`\n", name)
+		}
+		section(&b, "Registered projects", listed.String())
 		section(&b, "The kinds of work", "Kinds: "+strings.Join(f.Kinds(), ", ")+". Leave the kind out for an ordinary feature.")
 		section(&b, "What this turn is for", turn.Note)
 		tool := turns.Tool{

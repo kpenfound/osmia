@@ -12,7 +12,7 @@ Every workstream follows one path.
 design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> delivered -> gone
 ```
 
-1. **Design.** You talk a feature through with the designer in a design session. The session produces a brief and a list of projects.
+1. **Design.** You talk a feature through with the designer in a design session. The session produces a brief and a list of projects. The designer reads the code of every registered project, at each one's upstream base, so which projects the work touches is settled from the code. A project it could not read is named as unread, and the designer says so.
 2. **Hand-in.** Start turns the brief into a workgroup with one workstream per project. A file, an issue link or a paragraph can be handed in directly without a session.
 3. **Sketch.** The architect drafts a spec (what must be true, as numbered criteria) and a plan (units of work with acceptance, dependencies and footprints).
 4. **Shed.** The committee argues against the spec and plan. The architect answers. Rounds are capped. When debate ends, the manager recommends ratification, a redraft or another round.
