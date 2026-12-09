@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -56,6 +57,9 @@ type Options struct {
 	// Tick and Sweep override the scheduler's timers.
 	Tick  time.Duration
 	Sweep time.Duration
+	// OpenAPI returns the document GET /v1/openapi.json serves; nil builds
+	// it once from Routes.
+	OpenAPI func() ([]byte, error)
 }
 
 // Server is one running service.
@@ -68,13 +72,14 @@ type Server struct {
 	Fleet     *fleet.Fleet
 	Config    *config.Config
 
-	now    func() time.Time
-	http   *http.Client
-	log    *slog.Logger
-	board  atomic.Pointer[Board]
-	dirty  chan struct{}
-	paused atomic.Bool
-	events *hub
+	now      func() time.Time
+	http     *http.Client
+	log      *slog.Logger
+	board    atomic.Pointer[Board]
+	dirty    chan struct{}
+	paused   atomic.Bool
+	events   *hub
+	describe func() ([]byte, error)
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -88,6 +93,9 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	if o.Config == nil {
 		o.Config = config.Default()
+	}
+	if o.OpenAPI == nil {
+		o.OpenAPI = sync.OnceValues(func() ([]byte, error) { return BuildOpenAPI(Routes) })
 	}
 	st, err := store.Open(ctx, o.Root, o.Now)
 	if err != nil {
@@ -108,7 +116,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
-	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub()}
+	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
 	judge := o.Judge
 	if judge == nil {
 		judge = decide.NewJudge(o.Config.Jev, o.Jev)

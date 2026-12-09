@@ -1,0 +1,2331 @@
+{
+  "components": {
+    "responses": {
+      "Error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorReply"
+            }
+          }
+        },
+        "description": "The request failed. The body says why."
+      }
+    },
+    "schemas": {
+      "APIError": {
+        "properties": {
+          "code": {
+            "enum": [
+              "malformed_input",
+              "not_found",
+              "refused",
+              "conflict",
+              "internal",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Answer": {
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "option": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option",
+          "by"
+        ],
+        "type": "object"
+      },
+      "AnswerRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "option": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option"
+        ],
+        "type": "object"
+      },
+      "Board": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/Operation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "subjects": {
+            "items": {
+              "$ref": "#/components/schemas/Subject"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/Turn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "as_of",
+          "paused",
+          "subjects",
+          "decisions",
+          "turns",
+          "operations"
+        ],
+        "type": "object"
+      },
+      "BoardEvent": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_of"
+        ],
+        "type": "object"
+      },
+      "Clients": {
+        "properties": {
+          "clients": {
+            "items": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "type": "object"
+      },
+      "ConnectReply": {
+        "properties": {
+          "client": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
+      "ConnectRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "slots"
+        ],
+        "type": "object"
+      },
+      "Conversation": {
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "type": "object"
+      },
+      "Decision": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/Answer"
+          },
+          "answerer": {
+            "type": "string"
+          },
+          "asker": {
+            "type": "string"
+          },
+          "closed": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "held": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/Option"
+            },
+            "type": "array"
+          },
+          "passed": {
+            "items": {
+              "$ref": "#/components/schemas/Pass"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "recommended": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subject",
+          "state",
+          "answerer",
+          "question",
+          "opened",
+          "held"
+        ],
+        "type": "object"
+      },
+      "DecisionAck": {
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DesignAck": {
+        "properties": {
+          "design": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "design"
+        ],
+        "type": "object"
+      },
+      "DesignRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "type": "object"
+      },
+      "Document": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "path",
+          "revision",
+          "content",
+          "author",
+          "at"
+        ],
+        "type": "object"
+      },
+      "DocumentRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Documents": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/Document"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "type": "object"
+      },
+      "ErrorReply": {
+        "description": "The envelope of every error reply. Each code is sent with one status: malformed_input 400, not_found 404, refused 409, conflict 409, internal 500, unavailable 503.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/APIError"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Event": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "blob": {
+            "type": "string"
+          },
+          "body": {},
+          "kind": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "HandInInput": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "brief": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skip_debate": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "projects",
+          "brief"
+        ],
+        "type": "object"
+      },
+      "HandInResponse": {
+        "properties": {
+          "workgroup": {
+            "type": "string"
+          },
+          "workstreams": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workgroup",
+          "workstreams"
+        ],
+        "type": "object"
+      },
+      "HealthReply": {
+        "properties": {
+          "age_seconds": {
+            "type": "number"
+          },
+          "api": {
+            "type": "string"
+          },
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dictation": {
+            "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "age_seconds",
+          "api",
+          "as_of",
+          "dictation",
+          "paused"
+        ],
+        "type": "object"
+      },
+      "History": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "Inbox": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "as_of",
+          "decisions"
+        ],
+        "type": "object"
+      },
+      "Message": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "turn": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn",
+          "from",
+          "text",
+          "at"
+        ],
+        "type": "object"
+      },
+      "MessageRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "Offer": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "execute": {
+            "type": "boolean"
+          },
+          "history": {
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "system": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/OfferedTool"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "turn": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "web": {
+            "type": "boolean"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "turn",
+          "thread",
+          "attempt",
+          "type",
+          "role",
+          "writable",
+          "execute",
+          "web",
+          "system",
+          "prompt",
+          "profile",
+          "settings",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "OfferedTool": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {}
+        },
+        "required": [
+          "name",
+          "description",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "Operation": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "ended": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input": {},
+          "project": {
+            "type": "string"
+          },
+          "result": {},
+          "retry": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "action",
+          "state",
+          "attempts",
+          "started"
+        ],
+        "type": "object"
+      },
+      "Option": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "move": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "needs": {
+            "type": "string"
+          },
+          "text": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "label"
+        ],
+        "type": "object"
+      },
+      "OutcomeInput": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "cost_usd": {
+            "type": "number"
+          },
+          "error": {
+            "type": "string"
+          },
+          "reply": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Pass": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
+      "PauseReply": {
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "paused"
+        ],
+        "type": "object"
+      },
+      "Profile": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fallback": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
+      "ProjectRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "clone": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "flake_fixes": {
+            "type": "boolean"
+          },
+          "fork": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "upstream",
+          "clone",
+          "base_branch"
+        ],
+        "type": "object"
+      },
+      "ReviseRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "charter": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Role": {
+        "properties": {
+          "cpus": {
+            "type": "integer"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "type": "object"
+      },
+      "StartDesignRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "running": {
+            "type": "integer"
+          },
+          "seen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "slots": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "slots",
+          "running"
+        ],
+        "type": "object"
+      },
+      "Subject": {
+        "properties": {
+          "created": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {},
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "wait": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wait_for": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "version",
+          "created",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "ToolReply": {
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "ToolRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {},
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "Transcript": {
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "TransitionRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "to"
+        ],
+        "type": "object"
+      },
+      "Turn": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "cost_usd": {
+            "type": "number"
+          },
+          "ended": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "not_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "queued": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "report": {},
+          "request": {
+            "type": "string"
+          },
+          "response": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "type",
+          "role",
+          "thread",
+          "state",
+          "attempt",
+          "queued"
+        ],
+        "type": "object"
+      },
+      "WorkgroupAck": {
+        "properties": {
+          "workgroup": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workgroup"
+        ],
+        "type": "object"
+      },
+      "WorkstreamAck": {
+        "properties": {
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workstream"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Osmia API",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/blobs/{scope}/{name}": {
+      "get": {
+        "operationId": "getBlob",
+        "parameters": [
+          {
+            "description": "The scope the body is stored under.",
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The body's name within its scope.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The stored body."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read a stored body, such as a prompt or check output"
+      }
+    },
+    "/v1/board": {
+      "get": {
+        "operationId": "getBoard",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            },
+            "description": "The board."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read current state: every subject, open decision, active turn and active operation"
+      }
+    },
+    "/v1/clients": {
+      "get": {
+        "operationId": "listClients",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Clients"
+                }
+              }
+            },
+            "description": "The local client and every connected client."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List the machines that run sessions, with their slots"
+      }
+    },
+    "/v1/clients/connect": {
+      "post": {
+        "operationId": "connectClient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectRequestInput"
+              }
+            }
+          },
+          "description": "The client's name and how many sessions it runs at once. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectReply"
+                }
+              }
+            },
+            "description": "The client is connected."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Connect a machine that runs sessions for the service"
+      }
+    },
+    "/v1/clients/{id}/claim": {
+      "post": {
+        "operationId": "claimTurn",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How long to wait for a turn, as a Go duration such as 30s. A value that does not parse, is 0 or less, or is over one minute gives 25 seconds.",
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "default": "25s",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            },
+            "description": "A turn placed on the client."
+          },
+          "204": {
+            "description": "No turn was placed on the client while it waited."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Wait for a turn placed on a client"
+      }
+    },
+    "/v1/clients/{id}/turns/{turn}/result": {
+      "post": {
+        "operationId": "reportTurnResult",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The turn's identifier.",
+            "in": "path",
+            "name": "turn",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutcomeInput"
+              }
+            }
+          },
+          "description": "How the session ended. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The result is recorded."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Report the end of a placed turn's session"
+      }
+    },
+    "/v1/clients/{id}/turns/{turn}/tool": {
+      "post": {
+        "operationId": "callTurnTool",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The turn's identifier.",
+            "in": "path",
+            "name": "turn",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolRequestInput"
+              }
+            }
+          },
+          "description": "The tool to call and its input. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolReply"
+                }
+              }
+            },
+            "description": "The text the agent reads."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Run one tool call of a placed turn"
+      }
+    },
+    "/v1/clients/{id}/turns/{turn}/view": {
+      "get": {
+        "operationId": "downloadTurnView",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The turn's identifier.",
+            "in": "path",
+            "name": "turn",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The view's files as a gzipped tar archive."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Download a placed turn's view as an archive"
+      },
+      "put": {
+        "operationId": "returnTurnView",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The turn's identifier.",
+            "in": "path",
+            "name": "turn",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "The view's files as a gzipped tar archive. The body is at most 4096 MiB.",
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The view is taken back."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Return a writable turn's view as an archive"
+      }
+    },
+    "/v1/decisions/{id}/answer": {
+      "post": {
+        "operationId": "answerDecision",
+        "parameters": [
+          {
+            "description": "The decision's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRequestInput"
+              }
+            }
+          },
+          "description": "The owner's answer. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionAck"
+                }
+              }
+            },
+            "description": "The decision is answered."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Answer an open decision as the owner"
+      }
+    },
+    "/v1/design": {
+      "post": {
+        "operationId": "openDesign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesignRequestInput"
+              }
+            }
+          },
+          "description": "The project to open the session in. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The design session."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Open a design session in a project"
+      }
+    },
+    "/v1/design/{id}/conversation": {
+      "get": {
+        "operationId": "getDesignConversation",
+        "parameters": [
+          {
+            "description": "The design session's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read the owner's conversation with a design session's designer"
+      }
+    },
+    "/v1/design/{id}/message": {
+      "post": {
+        "operationId": "messageDesign",
+        "parameters": [
+          {
+            "description": "The design session's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequestInput"
+              }
+            }
+          },
+          "description": "The owner's message. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignAck"
+                }
+              }
+            },
+            "description": "The message is queued for the designer."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Send a design session's designer a message"
+      }
+    },
+    "/v1/design/{id}/start": {
+      "post": {
+        "operationId": "startDesign",
+        "parameters": [
+          {
+            "description": "The design session's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDesignRequestInput"
+              }
+            }
+          },
+          "description": "The brief revision to start from. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignAck"
+                }
+              }
+            },
+            "description": "The work is being started."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Start the work a design session's brief describes"
+      }
+    },
+    "/v1/documents/{scope}": {
+      "get": {
+        "operationId": "listDocuments",
+        "parameters": [
+          {
+            "description": "The subject whose documents to list.",
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Documents"
+                }
+              }
+            },
+            "description": "The latest revision of each document, without content."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List a scope's documents"
+      }
+    },
+    "/v1/documents/{scope}/{path}": {
+      "get": {
+        "operationId": "getDocument",
+        "parameters": [
+          {
+            "description": "The subject the document belongs to.",
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The document's path within its scope. It may contain slashes.",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The revision to read. 0 or less, absent, or a value that does not parse as an integer means the latest revision.",
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "default": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            },
+            "description": "The document revision with its content."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read a document revision"
+      },
+      "put": {
+        "operationId": "putDocument",
+        "parameters": [
+          {
+            "description": "The subject the document belongs to.",
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The document's path within its scope. It may contain slashes.",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentRequestInput"
+              }
+            }
+          },
+          "description": "The content and the revision the writer read. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            },
+            "description": "The written revision, with an empty content."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Write the next revision of a document as the owner"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "followEvents",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "description": "Server-sent events: board.",
+                  "type": "string"
+                },
+                "x-events": {
+                  "board": {
+                    "data": {
+                      "$ref": "#/components/schemas/BoardEvent"
+                    },
+                    "description": "The board may have changed. The data names the commit the current board is as of."
+                  }
+                }
+              }
+            },
+            "description": "A stream that sends a board event on connecting and again after the board changes. Changes close together may share one event, and each event names the board current when it is sent."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Follow board changes as server-sent events"
+      }
+    },
+    "/v1/handin": {
+      "post": {
+        "operationId": "handIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandInInput"
+              }
+            }
+          },
+          "description": "The work to hand in. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandInResponse"
+                }
+              }
+            },
+            "description": "The workgroup and workstreams the hand-in created or already had."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Hand in work to one project or an ordered list of projects"
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthReply"
+                }
+              }
+            },
+            "description": "The API answers."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Report that the API answers, with the age of the board"
+      }
+    },
+    "/v1/history/{scope}": {
+      "get": {
+        "operationId": "getHistory",
+        "parameters": [
+          {
+            "description": "The workstream or workgroup whose history to read.",
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The history position to read after. A value that does not parse as an integer is read as 0.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "default": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The most entries to return, 1 to 200. Any other value, or one that does not parse as an integer, gives 200.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Filters the page to entries of this one kind when given.",
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            },
+            "description": "The page, oldest entry first."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read one page of a workstream's or workgroup's history, of one kind when kind is given"
+      }
+    },
+    "/v1/inbox": {
+      "get": {
+        "operationId": "getInbox",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Inbox"
+                }
+              }
+            },
+            "description": "The open decisions the owner answers."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List the open decisions that wait on the owner"
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenAPI",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The OpenAPI 3.1 document that describes every route the service serves."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Describe the HTTP API as an OpenAPI 3.1 document"
+      }
+    },
+    "/v1/pause": {
+      "delete": {
+        "operationId": "resume",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PauseReply"
+                }
+              }
+            },
+            "description": "The factory runs."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Resume the factory"
+      },
+      "put": {
+        "operationId": "pause",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PauseReply"
+                }
+              }
+            },
+            "description": "The factory is paused."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Pause the factory"
+      }
+    },
+    "/v1/projects": {
+      "post": {
+        "operationId": "registerProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectRequestInput"
+              }
+            }
+          },
+          "description": "The project to register. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The registered project."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Register a project"
+      }
+    },
+    "/v1/transcribe": {
+      "post": {
+        "operationId": "transcribe",
+        "requestBody": {
+          "content": {
+            "audio/*": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "One audio clip, sent with its content type. The body is at most 25 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transcript"
+                }
+              }
+            },
+            "description": "The clip's text."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Transcribe one recorded audio clip, sent as the request body with its content type"
+      }
+    },
+    "/v1/transition": {
+      "post": {
+        "operationId": "transitionSubject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransitionRequestInput"
+              }
+            }
+          },
+          "description": "The subject and the state to move it to. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The moved subject."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Move a subject to another state as the owner"
+      }
+    },
+    "/v1/workgroups/{id}/conversation": {
+      "get": {
+        "operationId": "getWorkgroupConversation",
+        "parameters": [
+          {
+            "description": "The workgroup's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read the owner's conversation with a workgroup's manager"
+      }
+    },
+    "/v1/workgroups/{id}/message": {
+      "post": {
+        "operationId": "messageWorkgroup",
+        "parameters": [
+          {
+            "description": "The workgroup's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequestInput"
+              }
+            }
+          },
+          "description": "The owner's message. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkgroupAck"
+                }
+              }
+            },
+            "description": "The message is queued for the manager."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Send the workgroup's manager a message"
+      }
+    },
+    "/v1/workstreams/{id}/rebase": {
+      "post": {
+        "operationId": "rebaseWorkstream",
+        "parameters": [
+          {
+            "description": "The workstream's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkstreamAck"
+                }
+              }
+            },
+            "description": "The rebase is started."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Rebase a workstream's feature branch onto upstream"
+      }
+    },
+    "/v1/workstreams/{id}/revise": {
+      "post": {
+        "operationId": "reviseWorkstream",
+        "parameters": [
+          {
+            "description": "The workstream's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviseRequestInput"
+              }
+            }
+          },
+          "description": "Why to revise, and whether the project's charter is revised. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The revision."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Open a revision of a workstream's plan or spec, or of its project's charter"
+      }
+    }
+  }
+}

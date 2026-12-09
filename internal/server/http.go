@@ -54,6 +54,10 @@ var Routes = []Route{
 		Responses: responses{http.StatusOK: jsonReply[HealthReply]("The API answers.")},
 	}, (*Server).health},
 	{openapi.Operation{
+		Method: http.MethodGet, Path: "/openapi.json", Summary: "Describe the HTTP API as an OpenAPI 3.1 document", ID: "getOpenAPI",
+		Responses: responses{http.StatusOK: jsonReply[map[string]any]("The OpenAPI 3.1 document that describes every route the service serves.")},
+	}, (*Server).openAPI},
+	{openapi.Operation{
 		Method: http.MethodGet, Path: "/board", Summary: "Read current state: every subject, open decision, active turn and active operation", ID: "getBoard",
 		Responses: responses{http.StatusOK: jsonReply[Board]("The board.")},
 	}, (*Server).getBoard},
@@ -383,6 +387,19 @@ type HealthReply struct {
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) error {
 	b := s.Current()
 	reply(w, http.StatusOK, HealthReply{API: "ok", AsOf: b.AsOf, AgeSeconds: s.now().Sub(b.AsOf).Seconds(), Paused: b.Paused, Dictation: s.Config.Transcribe.URL != ""})
+	return nil
+}
+
+func (s *Server) openAPI(w http.ResponseWriter, _ *http.Request) error {
+	doc, err := s.describe()
+	if err != nil {
+		message := "the API description cannot be built: " + err.Error()
+		s.log.Error("request failed", "error", message)
+		reply(w, http.StatusInternalServerError, ErrorReply{APIError{"internal", message}})
+		return nil
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(doc)
 	return nil
 }
 

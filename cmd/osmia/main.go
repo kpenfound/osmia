@@ -52,9 +52,12 @@ const usage = `osmia runs a personal software factory.
   osmia sandbox build | osmia sandbox check build or check the sbx template
   osmia doctor                              check what this machine needs to run the service
   osmia config validate [--config <file>]   check a configuration file without starting anything
+  osmia openapi                             print the OpenAPI document that describes the HTTP API
 
 Every command takes --root <dir>; the default is ~/.local/share/osmia.
 `
+
+var buildOpenAPI = func() ([]byte, error) { return server.BuildOpenAPI(server.Routes) }
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -146,6 +149,17 @@ func run(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "%s is valid.\n", path)
 		return nil
+	}
+	if command == "openapi" {
+		if len(positional) != 0 {
+			return errors.New("usage: osmia openapi")
+		}
+		doc, err := buildOpenAPI()
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(doc)
+		return err
 	}
 	if command == "doctor" {
 		return doctor(ctx, *root, out)

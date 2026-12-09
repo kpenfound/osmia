@@ -54,6 +54,22 @@ transaction, and their results come back as further transactions.
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` sandbox template. |
 
+## The API description
+
+An OpenAPI 3.1 document describes the HTTP API. The service serves it at
+`GET /v1/openapi.json`, `osmia openapi` prints it without a running service
+or a configuration file, and [openapi.json](openapi.json) is a committed copy
+for citing the contract at a given commit. All three are generated from
+`server.Routes` and the Go types the handlers decode and encode, so nobody
+edits the document by hand. After changing a route, regenerate the committed
+copy with:
+
+```sh
+go run ./cmd/osmia openapi > docs/openapi.json
+```
+
+A test fails when the committed copy differs from the generated document.
+
 ## Reads
 
 `server` keeps the board in memory: every subject, open decision, active turn
