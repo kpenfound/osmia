@@ -115,7 +115,10 @@ A failed turn or operation runs again until `retries` is spent. A unit whose
 checks fail or whose reviewer has findings returns to its builder until
 `send_backs` is spent. Either one then opens a decision for the manager, and a
 decision the manager leaves for `stall_after` moves to you
-([design](design.md#45-one-stuck-policy)).
+([design](design.md#45-one-stuck-policy)). A unit the manager sends back
+from that decision gets one more round: its next send-back opens a decision
+whose every option is yours. Sending the unit back yourself gives it its
+`send_backs` again.
 
 ## Check selection
 

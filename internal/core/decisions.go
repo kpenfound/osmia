@@ -22,6 +22,9 @@ type Ask struct {
 	Asker string
 	// SkipJev opens the decision at the first answerer after Jev.
 	SkipJev bool
+	// Owner makes every option the owner's to pick, so that the answerers
+	// before the owner can only pass the decision on with a recommendation.
+	Owner bool
 }
 
 const movePrefix = "move:"
@@ -74,9 +77,15 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 	if answerer == machine.AnswerJev && (ask.SkipJev || !c.Jev) {
 		answerer = spec.Chain[1]
 	}
+	options := c.options(spec, s)
+	if ask.Owner {
+		for i := range options {
+			options[i].Needs = string(machine.Owner)
+		}
+	}
 	d, err := tx.OpenDecision(store.Decision{
 		ID: NewID("d"), Kind: string(ask.Kind), Subject: s.ID, Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream,
-		Answerer: string(answerer), Question: ask.Question, Detail: ask.Detail, Options: c.options(spec, s), Recommendation: ask.Recommendation, Asker: ask.Asker,
+		Answerer: string(answerer), Question: ask.Question, Detail: ask.Detail, Options: options, Recommendation: ask.Recommendation, Asker: ask.Asker,
 	})
 	if err != nil {
 		return d, err

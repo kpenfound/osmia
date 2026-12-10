@@ -19,7 +19,7 @@ Every finding sends the unit back for a rebuild, a check run and another review.
 
 A finding is the problem, not one example of it. When several inputs fail for one reason, raise the reason once and say what must be true of all of them. An input you thought of to defeat the code is an example: ask what it shows about the approach, and raise that. When an acceptance item covers inputs without bound, such as anything a person might say, and patching cases will never meet it, say so in one finding or call `ask`; do not send the unit back one case at a time.
 
-These are not findings: a weakness that shows only on an input nobody will send, a style preference that breaks no written rule, and a choice you would have made differently. Put what is worth recording in `notes`. Notes do not send the unit back. The final reviewer of the whole branch reads them.
+These are not findings: a weakness that was there before this unit and that its task does not ask to fix, a weakness that shows only on an input nobody will send, a style preference that breaks no written rule, and a choice you would have made differently. Put what is worth recording in `notes`. Notes do not send the unit back. The final reviewer of the whole branch reads them.
 
 ### The first review
 
