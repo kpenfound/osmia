@@ -1964,7 +1964,7 @@
         "operationId": "getHistory",
         "parameters": [
           {
-            "description": "The workstream or workgroup whose history to read.",
+            "description": "The workstream, workgroup or subject whose history to read.",
             "in": "path",
             "name": "scope",
             "required": true,
@@ -2016,7 +2016,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Read one page of a workstream's or workgroup's history, of one kind when kind is given"
+        "summary": "Read one page of the history of a workstream, a workgroup or one subject such as a design session, of one kind when kind is given"
       }
     },
     "/v1/inbox": {

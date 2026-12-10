@@ -68,6 +68,11 @@ owner_threshold = 0.9      # the same for the owner's own decisions
 check_threshold = 0.5      # probability a check needs to be selected for a change
 check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 runs all
 
+[research]
+url = ""                   # the Exa API; empty is https://api.exa.ai
+api_key_env = ""           # the variable holding the Exa key; empty is EXA_API_KEY.
+                           # Web tools are off while that variable is unset
+
 [hearsay]
 url = ""
 token_env = ""             # the factory's own Hearsay token; required with url
@@ -153,6 +158,7 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 | --- | --- |
 | `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
+| The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`. Without it the turn types that have web access are told they have none. |
 
 ## Projects
 

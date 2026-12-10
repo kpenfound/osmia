@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/outbox"
 	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/research"
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/telemetry"
@@ -109,6 +110,9 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	placement := fleet.New(o.Sessions, slots, o.Now)
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement}
+	if web := research.New(o.Config.Research, o.HTTP); web != nil {
+		runner.Research = web
+	}
 	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)

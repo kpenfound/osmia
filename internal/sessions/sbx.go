@@ -75,18 +75,12 @@ func nativeTools(backend string, t turns.Type, withSkills bool) []string {
 		if withSkills {
 			tools = append(tools, "Skill")
 		}
-		if t.Web {
-			tools = append(tools, "WebSearch", "WebFetch")
-		}
 	case agent.AgentCodex:
 		if t.Writable {
 			tools = append(tools, "apply_patch")
 			if t.Execute {
 				tools = append(tools, "shell")
 			}
-		}
-		if t.Web {
-			tools = append(tools, "web_search")
 		}
 	}
 	return tools
@@ -256,11 +250,6 @@ func (s *Sbx) Run(ctx context.Context, req turns.Request) (turns.Result, error) 
 		return result, err
 	}
 	result, err := run(req.Type, prompt)
-	if err != nil && req.Type.Web && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)) {
-		reduced := req.Type
-		reduced.Web = false
-		result, err = run(reduced, "Web search and page fetching are not available on this turn. Work without them, and cite no URL you did not read.\n\n"+prompt)
-	}
 	if errors.Is(err, agent.ErrRegistryRateLimited) {
 		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
 	}
