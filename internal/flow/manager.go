@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/kpenfound/osmia/internal/checkreport"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
@@ -54,6 +56,10 @@ func (f *Factory) Say(tx *store.Tx, workgroup, message string) error {
 	return f.wakeManager(tx, workgroup, ownerWrote+message, "owner")
 }
 
+// managerCheckOutput bounds the failed check output of one subject in a
+// manager's view.
+const managerCheckOutput = 48 << 10
+
 func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]string, error) {
 	files := map[string]string{}
 	var status strings.Builder
@@ -93,6 +99,12 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 			fmt.Fprintf(&status, "- %s `%s` (%s): %s\n", s.Kind, s.ID, s.Name, s.State)
 			if len(s.Data) > 2 {
 				files[fmt.Sprintf("%s/%s/%s.json", m.ID, s.Kind, firstNonEmpty(s.Name, s.ID))] = string(s.Data)
+			}
+			var held struct{ Checks *CheckResult }
+			if json.Unmarshal(s.Data, &held) == nil && held.Checks != nil && held.Checks.State == "failed" && held.Checks.Output != "" {
+				if output, err := f.Store.Blob(held.Checks.Output); err == nil {
+					files[fmt.Sprintf("%s/%s/%s.checks.txt", m.ID, s.Kind, firstNonEmpty(s.Name, s.ID))] = checkreport.Failures(string(output), managerCheckOutput)
+				}
 			}
 		}
 		status.WriteString("\n")
@@ -193,6 +205,15 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 					s, err := f.inGroup(tx.Reader(), group, in.Subject)
 					if err != nil {
 						return "", err
+					}
+					open, err := tx.Reader().OpenDecisionsOn(s.ID)
+					if err != nil {
+						return "", err
+					}
+					for _, d := range open {
+						if !slices.ContainsFunc(d.Options, func(o store.Option) bool { return o.Needs != string(machine.Owner) }) {
+							return "", &core.Refused{Reason: fmt.Sprintf("decision %s on this %s is the owner's: every option is theirs to pick. Pass it to them with what you recommend", d.ID, s.Kind)}
+						}
 					}
 					moved, err := f.Core.Transition(tx, s.ID, machine.State(in.To), core.ManagerActor, in.Note)
 					if err != nil {

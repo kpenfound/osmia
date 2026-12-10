@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kpenfound/agentcore/vcs"
+	"github.com/kpenfound/osmia/internal/checkreport"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -61,7 +62,6 @@ const UnitStuck machine.DecisionKind = "unit-stuck"
 const sinceLastReview = "since-last-review.patch"
 
 // checkOutputLimit bounds how much of a failed check run a builder is shown.
-// A run's failures are reported at its end, so the end is what is kept.
 const checkOutputLimit = 48 << 10
 
 // Verdict is a unit reviewer's verdict.
@@ -89,6 +89,8 @@ type UnitData struct {
 	CheckedCandidate string   `json:"checked_candidate,omitempty"`
 	Verdict          *Verdict `json:"verdict,omitempty"`
 	SendBacks        int      `json:"send_backs,omitempty"`
+	// Stuck counts the times the unit ran out of send-backs.
+	Stuck int `json:"stuck,omitempty"`
 	// Notes are the remarks of every review of the unit that did not send
 	// it back.
 	Notes []string `json:"notes,omitempty"`
@@ -160,8 +162,8 @@ func Register(f *flow.Factory) *Kind {
 		if err != nil {
 			return err
 		}
-		if in.Actor.Authority != machine.Service && data.SendBacks != 0 {
-			data.SendBacks = 0
+		if in.Actor.Authority == machine.Owner && (data.SendBacks != 0 || data.Stuck != 0) {
+			data.SendBacks, data.Stuck = 0, 0
 			if _, err := tx.SetData(in.Subject, data); err != nil {
 				return err
 			}
@@ -688,11 +690,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 			release()
 			return turns.Prepared{}, fmt.Errorf("read the failed checks' output: %w", err)
 		}
-		text := "The whole output:"
-		if len(output) > checkOutputLimit {
-			output, text = output[len(output)-checkOutputLimit:], "The end of the output; the start is left out:"
-		}
-		fmt.Fprintf(&b, "## Output of the checks that failed\n\nThe service ran the project's checks on your last candidate and they failed. %s\n\n```text\n%s\n```\n\n", text, strings.ToValidUTF8(string(output), ""))
+		fmt.Fprintf(&b, "## Output of the checks that failed\n\nThe service ran the project's checks on your last candidate and they failed. This is their output, without the lines of the checks that passed:\n\n```text\n%s\n```\n\n", checkreport.Failures(string(output), checkOutputLimit))
 	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Build the unit."))
 	done := turns.Tool{
@@ -778,12 +776,19 @@ func (k *Kind) implemented(tx *store.Tx, turn store.Turn) error {
 
 func (k *Kind) sendBack(tx *store.Tx, s store.Subject, data UnitData, why, note string) error {
 	data.SendBacks++
+	stuck := data.SendBacks > k.f.Config.Budget.SendBacks
+	if stuck {
+		data.Stuck++
+	}
 	if _, err := tx.SetData(s, data); err != nil {
 		return err
 	}
-	if data.SendBacks > k.f.Config.Budget.SendBacks {
-		_, err := k.f.Core.Open(tx, core.Ask{Kind: UnitStuck, Subject: s.ID,
-			Question: fmt.Sprintf("Unit %s was sent back %d times, most recently because %s. What should happen to it?", s.Name, data.SendBacks, why), Detail: note})
+	if stuck {
+		question := fmt.Sprintf("Unit %s was sent back %d times, most recently because %s. What should happen to it?", s.Name, data.SendBacks, why)
+		if data.Stuck > 1 {
+			question = fmt.Sprintf("Unit %s is stuck again after %d send-backs, most recently because %s. It is the owner's to say whether it lands as it is, is built again or changes.", s.Name, data.SendBacks, why)
+		}
+		_, err := k.f.Core.Open(tx, core.Ask{Kind: UnitStuck, Subject: s.ID, Question: question, Detail: note, Owner: data.Stuck > 1})
 		return err
 	}
 	_, err := k.f.Core.Transition(tx, s.ID, Implementing, core.ServiceActor("feature"), note)

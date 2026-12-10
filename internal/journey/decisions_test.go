@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -177,5 +178,74 @@ func TestTheManagerIsRefusedAnOwnerMoveAndToldWhatItMayDo(t *testing.T) {
 	}
 	if s, _ := subject(f.board(), "workstream", ""); s.ID != workstream || s.State != "in-shed" {
 		t.Fatalf("after the refused move the workstream is %+v", s)
+	}
+}
+
+func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 1 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	var builds atomic.Int32
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name, text := "dedupe.txt", "the dedupe file\n"
+		if strings.HasSuffix(req.Turn.Thread, "/resume") {
+			name, text = "resume.txt", fmt.Sprintf("build %d of the resume file\n", builds.Add(1))
+		}
+		if err := os.WriteFile(filepath.Join(req.View, name), []byte(text), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + "."})
+		return "Done.", nil
+	})
+	var reviews atomic.Int32
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if !strings.HasSuffix(req.Turn.Thread, "/resume") {
+			call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists."})
+			return "Approved.", nil
+		}
+		finding := map[string]any{"what": "The file does not name the upload.", "where": "resume.txt", "action": "Name the upload."}
+		if reviews.Add(1) > 1 {
+			finding["earlier"] = 1
+		}
+		call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.", "findings": []map[string]any{finding}})
+		return "Findings.", nil
+	})
+	var stuck atomic.Int32
+	var answered, moved string
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "unit-stuck":
+				if stuck.Add(1) == 1 {
+					call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:implementing", "text": "Name the upload."})
+					continue
+				}
+				unit, _ := subject(f.board(), "unit", "resume")
+				answered = call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:implementing", "text": "Once more."})
+				moved = call(t, req, "transition", map[string]string{"subject": unit.ID, "to": "implementing", "note": "Once more."})
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Naming the upload is outside the brief.", "recommendation": "Land it as it is.", "option": "move:approved"}})
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-stuck-twice")
+	f.answer(f.card("ratify"), "ratify", "")
+
+	card := f.card("unit-stuck")
+	for _, refusal := range []string{answered, moved} {
+		if !strings.HasPrefix(refusal, "Refused: ") || !strings.Contains(refusal, "owner") {
+			t.Fatalf("the manager sending a unit back that was stuck a second time was answered %q", refusal)
+		}
+	}
+	if card.Recommended != "move:approved" || !strings.Contains(card.Question, "stuck again") || reviews.Load() != 3 {
+		t.Fatalf("after %d reviews the owner's card is %+v", reviews.Load(), card)
+	}
+	f.answer(card, "move:approved", "Land it.")
+	f.card("deliver")
+	if unit, _ := subject(f.board(), "unit", "resume"); unit.State != "merged" || builds.Load() != 3 {
+		t.Fatalf("the unit the owner landed is %s after %d builds", unit.State, builds.Load())
 	}
 }
