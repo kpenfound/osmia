@@ -1,8 +1,8 @@
 id: js-field-needs-name
 valid:
-  - "el(\"textarea\", { name: \"message\", \"aria-label\": \"Message\" });"
-  - "el(\"input\", { type: \"text\", id, name: id });"
+  - "el(\"ftl-input\", { name: \"message\", label: \"Message\", multiline: true });"
+  - "el(\"select\", { id, name: id });"
 invalid:
-  - "el(\"textarea\", { \"aria-label\": \"Message\" });"
+  - "el(\"ftl-input\", { label: \"Message\" });"
   - "el(\"select\", { id: \"project\" });"
-  - "el(\"input\", { type: \"checkbox\", id: \"skip\" });"
+  - "el(\"ftl-checkbox\", { id: \"skip\" });"

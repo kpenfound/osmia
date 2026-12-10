@@ -1,0 +1,100 @@
+/*
+ * FTLUI design tokens.
+ *
+ * Components read these custom properties through their shadow roots.
+ * Importing `ftlui` installs them automatically; import this file directly
+ * when you need them before JS runs (SSR, no-JS pages, plain CSS usage).
+ *
+ * Fonts are not bundled. For the intended look, load from Google Fonts:
+ *   Jersey 10 (display), Pixelify Sans (body), VT323 (mono)
+ */
+:root {
+  /* Type */
+  --ftl-font-display: "Jersey 10", "Oswald", Impact, "Arial Narrow", sans-serif;
+  --ftl-font-body: "Pixelify Sans", "Trebuchet MS", system-ui, sans-serif;
+  --ftl-font-mono: "VT323", ui-monospace, "SF Mono", Menlo, monospace;
+  --ftl-text-size: 17px;
+  --ftl-label-tracking: 0.08em;
+
+  /* Space and surfaces */
+  --ftl-space: #06080d;
+  --ftl-surface: #1a1e25;
+  --ftl-surface-raised: #252a32;
+  --ftl-surface-sunken: #0f1217;
+  --ftl-surface-event: #16232f;
+  --ftl-overlay: rgb(2 4 8 / 0.72);
+
+  /* Frame lines: the bright, rounded hull-plate border */
+  --ftl-line: #dde4e6;
+  --ftl-line-dim: #5f6870;
+  --ftl-outline: #000000;
+  --ftl-border-width: 3px;
+  --ftl-radius: 7px;
+  --ftl-radius-sm: 4px;
+
+  /* Text */
+  --ftl-text: #f0f3f4;
+  --ftl-text-dim: #98a2aa;
+  --ftl-text-invert: #0e1116;
+
+  /* Signal colors */
+  --ftl-accent: #ffc21a;        /* hover, selection, focus */
+  --ftl-accent-glow: rgb(255 194 26 / 0.35);
+  --ftl-green: #79ee55;         /* hull, power, ready */
+  --ftl-green-glow: rgb(121 238 85 / 0.35);
+  --ftl-yellow: #f3d33b;        /* caution */
+  --ftl-red: #ff4433;           /* damage, danger */
+  --ftl-red-glow: rgb(255 68 51 / 0.4);
+  --ftl-blue: #45b6ff;          /* shields, special options */
+  --ftl-blue-glow: rgb(69 182 255 / 0.4);
+  --ftl-ion: #8be0ff;           /* ion / disabled-by-effect */
+  --ftl-purple: #a066e0;        /* nebula */
+  --ftl-unpowered: #3a4047;
+
+  /* Rhythm */
+  --ftl-gap: 12px;
+  --ftl-pad: 16px;
+  --ftl-duration: 120ms;
+}
+
+/* ---- Themes: set data-ftl-theme on <html> or any ancestor ---- */
+
+[data-ftl-theme="nebula"] {
+  --ftl-surface: #1c1726;
+  --ftl-surface-raised: #282036;
+  --ftl-surface-sunken: #110d18;
+  --ftl-surface-event: #221a33;
+  --ftl-line: #e4dcf0;
+  --ftl-accent: #ff9de2;
+  --ftl-accent-glow: rgb(255 157 226 / 0.35);
+}
+
+[data-ftl-theme="crimson"] {
+  --ftl-surface: #241819;
+  --ftl-surface-raised: #312122;
+  --ftl-surface-sunken: #160e0f;
+  --ftl-surface-event: #2c1719;
+  --ftl-line: #efdcd9;
+  --ftl-accent: #ff8a3d;
+  --ftl-accent-glow: rgb(255 138 61 / 0.35);
+}
+
+[data-ftl-theme="verdant"] {
+  --ftl-surface: #142019;
+  --ftl-surface-raised: #1d2c23;
+  --ftl-surface-sunken: #0b130e;
+  --ftl-surface-event: #13261d;
+  --ftl-line: #d8ecdf;
+  --ftl-accent: #b6ff4a;
+  --ftl-accent-glow: rgb(182 255 74 / 0.35);
+}
+
+[data-ftl-theme="ion"] {
+  --ftl-surface: #121b26;
+  --ftl-surface-raised: #1a2735;
+  --ftl-surface-sunken: #0a1018;
+  --ftl-surface-event: #102236;
+  --ftl-line: #d6e9f5;
+  --ftl-accent: #7fe3ff;
+  --ftl-accent-glow: rgb(127 227 255 / 0.35);
+}

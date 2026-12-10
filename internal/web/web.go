@@ -2,6 +2,9 @@
 // a client of the /v1 API like the command line: it reads the views and the
 // event stream, acts through the same endpoints, and needs no handler of its
 // own.
+//
+// The page is built from the ftlui custom elements. The file ftlui.js under
+// ftlui is the library's standalone build, copied in unchanged.
 package web
 
 import (
@@ -10,7 +13,7 @@ import (
 	"strconv"
 )
 
-//go:embed index.html app.js style.css favicon.svg fonts/instrument-sans/InstrumentSans-Variable.woff2 fonts/instrument-sans/OFL.txt fonts/jetbrains-mono/JetBrainsMono-Variable.woff2 fonts/jetbrains-mono/OFL.txt
+//go:embed index.html app.js style.css favicon.svg fonts ftlui
 var assets embed.FS
 
 type asset struct {
@@ -24,6 +27,11 @@ var paths = map[string]asset{
 	"/style.css":   {"style.css", "text/css; charset=utf-8"},
 	"/favicon.svg": {"favicon.svg", "image/svg+xml"},
 
+	"/ftlui.js":         {"ftlui/ftlui.js", "text/javascript; charset=utf-8"},
+	"/ftlui-tokens.css": {"ftlui/tokens.css", "text/css; charset=utf-8"},
+
+	"/fonts/Jersey10-Regular.woff2":        {"fonts/jersey-10/Jersey10-Regular.woff2", "font/woff2"},
+	"/fonts/PixelifySans-Variable.woff2":   {"fonts/pixelify-sans/PixelifySans-Variable.woff2", "font/woff2"},
 	"/fonts/InstrumentSans-Variable.woff2": {"fonts/instrument-sans/InstrumentSans-Variable.woff2", "font/woff2"},
 	"/fonts/JetBrainsMono-Variable.woff2":  {"fonts/jetbrains-mono/JetBrainsMono-Variable.woff2", "font/woff2"},
 }

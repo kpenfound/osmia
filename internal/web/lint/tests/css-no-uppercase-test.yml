@@ -1,6 +1,0 @@
-id: css-no-uppercase
-valid:
-  - "h2 { font-weight: 600; }"
-invalid:
-  - "h2 { text-transform: uppercase; }"
-  - "label { text-transform: capitalize; }"
