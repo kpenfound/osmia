@@ -9,7 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -32,7 +35,22 @@ type ProjectData struct {
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery   string `json:"delivery,omitempty"`
 	FlakeFixes bool   `json:"flake_fixes,omitempty"`
+	// Checks names what checks a unit's candidate: AgentChecks, or a check
+	// runner the service has.
+	Checks string `json:"checks,omitempty"`
+	// CI names the service whose statuses on the pushed commit the final
+	// review waits for: NoCI, or a status reader the service has.
+	CI string `json:"ci,omitempty"`
 }
+
+const (
+	// AgentChecks is the check provider of a project whose candidates are
+	// checked by an agent session that runs the project's tests and reports
+	// the result.
+	AgentChecks = "agent"
+	// NoCI is the CI of a project nothing checks after the push.
+	NoCI = "none"
+)
 
 // WorkgroupData is what a workgroup subject holds.
 type WorkgroupData struct {
@@ -76,6 +94,9 @@ type CheckResult struct {
 	Output string `json:"output,omitempty"`
 	// Selection says which checks ran and why, when fewer than all did.
 	Selection string `json:"selection,omitempty"`
+	// Reported is true when an agent session ran the checks and reported
+	// the result. The service read no exit status of its own.
+	Reported bool `json:"reported,omitempty"`
 }
 
 // Objection is one objection a committee member raised in debate.
@@ -205,14 +226,16 @@ func (l *Later) Error() string { return l.Why }
 
 // Factory holds what the spine needs.
 type Factory struct {
-	Root     string
-	Store    *store.Store
-	Core     *core.Core
-	Config   *config.Config
-	Turns    *turns.Runner
-	Pulls    pulls.Client
-	Checks   Checks
-	Statuses Statuses
+	Root   string
+	Store  *store.Store
+	Core   *core.Core
+	Config *config.Config
+	Turns  *turns.Runner
+	Pulls  pulls.Client
+	// Checks are the check runners the service has and Statuses the CI
+	// services it reads, each by the name a project chooses it with.
+	Checks   map[string]Checks
+	Statuses map[string]Statuses
 	Sign     Signer
 	Rerun    Rerunner
 	// Memory supplies the tools planning roles read project memory with;
@@ -322,6 +345,70 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 	}
 	p, err := decode[ProjectData](s)
 	return s, p, err
+}
+
+// ChecksOf returns the runner of a project's checks. It reports false for a
+// project whose checks an agent session runs, and for one that names a
+// runner this service does not have.
+func (f *Factory) ChecksOf(p ProjectData) (Checks, bool) {
+	runner, ok := f.Checks[p.Checks]
+	return runner, ok
+}
+
+// Settle fills in the choices a project being registered leaves out and
+// checks the ones it makes: agent checks and no CI unless it says otherwise.
+func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
+	if p.Checks == "" {
+		p.Checks = AgentChecks
+	}
+	if p.CI == "" {
+		p.CI = NoCI
+	}
+	if _, ok := f.Checks[p.Checks]; !ok && p.Checks != AgentChecks {
+		return p, &core.Refused{Reason: fmt.Sprintf("checks is %s", choices(AgentChecks, f.Checks))}
+	}
+	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
+		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
+	}
+	if p.FlakeFixes && p.Checks == AgentChecks {
+		return p, &core.Refused{Reason: "flake fixes need checks the service runs and reruns; an agent's check run is not rerun"}
+	}
+	return p, nil
+}
+
+func choices[T any](first string, rest map[string]T) string {
+	names := slices.Sorted(maps.Keys(rest))
+	return strings.Join(append([]string{first}, names...), " or ")
+}
+
+// Adopt gives every project that names no check provider the given one, and
+// every project that names no CI the given one.
+func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
+	return f.Store.Update(ctx, func(tx *store.Tx) error {
+		projects, err := tx.Reader().ByKind(string(machine.Project))
+		if err != nil {
+			return err
+		}
+		for _, s := range projects {
+			p, err := decode[ProjectData](s)
+			if err != nil {
+				return err
+			}
+			if p.Checks != "" && p.CI != "" {
+				continue
+			}
+			if p.Checks == "" {
+				p.Checks = checks
+			}
+			if p.CI == "" {
+				p.CI = ci
+			}
+			if _, err := tx.SetData(s, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Git returns the workspace provider of a project.

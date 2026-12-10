@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +82,12 @@ var Routes = []Route{
 		Request:   jsonBody[ProjectRequest]("The project to register.", "name", "upstream", "clone", "base_branch"),
 		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
 	}, (*Server).addProject},
+	{openapi.Operation{
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes", ID: "setProject",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name."}},
+		Request:    jsonBody[ProjectSettings]("The settings to change. A setting left out keeps its value."),
+		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
+	}, (*Server).setProject},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/handin", Summary: "Hand in work to one project or an ordered list of projects", ID: "handIn",
 		Request:   jsonBody[flow.HandIn]("The work to hand in.", "key", "projects", "brief"),
@@ -180,7 +188,7 @@ var Routes = []Route{
 	}, (*Server).clients},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/clients/connect", Summary: "Connect a machine that runs sessions for the service", ID: "connectClient",
-		Request:   jsonBody[ConnectRequest]("The client's name and how many sessions it runs at once.", "name", "slots"),
+		Request:   jsonBody[ConnectRequest]("The client's name, how many sessions it runs at once and the sandbox it runs them in.", "name", "slots", "sandbox"),
 		Responses: responses{http.StatusOK: jsonReply[ConnectReply]("The client is connected.")},
 	}, (*Server).clientConnect},
 	{openapi.Operation{
@@ -374,11 +382,18 @@ type HealthReply struct {
 }
 
 // Components names what provides each part of the factory. A part the
-// service runs without is "off". Sandbox, Checks and Web always name a
-// provider, because the factory cannot run without one.
+// service runs without is "off".
 type Components struct {
-	// Checks is what runs a unit's checks: "dagger".
+	// Checks is what checks a unit's candidate, which each project chooses:
+	// "agent" for an agent session that runs the project's tests and
+	// reports the result, or the name of a check runner. It lists every
+	// choice the registered projects make, and with no project the one a
+	// new project gets.
 	Checks string `json:"checks"`
+	// CI is the service whose statuses a final review waits for, which each
+	// project chooses. It lists every one the registered projects name, and
+	// is "off" when none names one.
+	CI string `json:"ci"`
 	// Delivery is "github" when a token lets the service push and open pull
 	// requests.
 	Delivery string `json:"delivery"`
@@ -391,13 +406,14 @@ type Components struct {
 	Memory string `json:"memory"`
 	// Notify is "webhook" when decisions that need the owner are announced.
 	Notify string `json:"notify"`
-	// Sandbox is what sessions run in: "sbx".
+	// Sandbox is what sessions on the service's machine run in: "confined",
+	// "sbx" or "none". A connected client names its own.
 	Sandbox string `json:"sandbox"`
 	// Telemetry is "otlp" when history is exported as spans.
 	Telemetry string `json:"telemetry"`
-	// Web is where a session's web access comes from: "exa" for the
-	// service's own search and page reader, "agent" for the agent
-	// backend's web tools.
+	// Web is where a session's web access comes from: "agent" for the
+	// agent backend's web tools, or the provider of the service's own
+	// search and page reader.
 	Web string `json:"web"`
 }
 
@@ -410,20 +426,35 @@ func provided(on bool, by string) string {
 
 func (s *Server) components() Components {
 	c := s.Config
-	web := "agent"
-	if s.Flow.Turns.Research != nil {
-		web = "exa"
+	checks, ci := map[string]bool{}, map[string]bool{}
+	for _, subject := range s.Current().Subjects {
+		if subject.Kind != string(machine.Project) {
+			continue
+		}
+		var project flow.ProjectData
+		if subject.Decode(&project) != nil {
+			continue
+		}
+		checks[project.Checks] = true
+		if project.CI != flow.NoCI {
+			ci[project.CI] = true
+		}
 	}
+	if len(checks) == 0 {
+		checks[flow.AgentChecks] = true
+	}
+	list := func(names map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(names)), ", ") }
 	return Components{
-		Checks:    "dagger",
+		Checks:    list(checks),
+		CI:        provided(len(ci) != 0, list(ci)),
 		Delivery:  provided(pulls.Credentialed(s.Flow.Pulls), "github"),
 		Dictation: provided(c.Transcribe.URL != "", "on"),
 		Jev:       provided(s.Decider.Enabled(), "on"),
 		Memory:    provided(c.Hearsay.URL != "" && c.Hearsay.TokenEnv != "", "hearsay"),
 		Notify:    provided(c.Notify.Webhook != "", "webhook"),
-		Sandbox:   "sbx",
+		Sandbox:   c.Sandbox.Provider,
 		Telemetry: provided(c.Telemetry.Endpoint != "", "otlp"),
-		Web:       web,
+		Web:       c.Research.Provider,
 	}
 }
 
@@ -519,8 +550,12 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	if in.ID != "" && !projectID.MatchString(in.ID) {
 		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
 	}
+	settled, err := s.Flow.Settle(in.ProjectData)
+	if err != nil {
+		return err
+	}
 	var project store.Subject
-	err := s.write(r, func(tx *store.Tx) error {
+	err = s.write(r, func(tx *store.Tx) error {
 		existing, err := tx.Reader().ByKind(string(machine.Project))
 		if err != nil {
 			return err
@@ -534,13 +569,63 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 		if id == "" {
 			id = core.NewID("p")
 		}
-		project, err = tx.Create(store.Subject{ID: id, Kind: string(machine.Project), Project: id, Name: in.Name, State: "active"}, in.ProjectData)
+		project, err = tx.Create(store.Subject{ID: id, Kind: string(machine.Project), Project: id, Name: in.Name, State: "active"}, settled)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	reply(w, http.StatusCreated, project)
+	return nil
+}
+
+// ProjectSettings changes what a project chose. A setting left out keeps its
+// value. Checks is "agent" or the name of a check runner the service has, and
+// CI is "none" or the name of a CI service it reads.
+type ProjectSettings struct {
+	Checks     string `json:"checks,omitempty"`
+	CI         string `json:"ci,omitempty"`
+	FlakeFixes *bool  `json:"flake_fixes,omitempty"`
+}
+
+func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
+	var in ProjectSettings
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var project store.Subject
+	err := s.write(r, func(tx *store.Tx) error {
+		projects, err := tx.Reader().ByKind(string(machine.Project))
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(projects, func(p store.Subject) bool { return p.ID == r.PathValue("id") || p.Name == r.PathValue("id") })
+		if at < 0 {
+			return store.ErrNotFound
+		}
+		var data flow.ProjectData
+		if err := projects[at].Decode(&data); err != nil {
+			return err
+		}
+		if in.Checks != "" {
+			data.Checks = in.Checks
+		}
+		if in.CI != "" {
+			data.CI = in.CI
+		}
+		if in.FlakeFixes != nil {
+			data.FlakeFixes = *in.FlakeFixes
+		}
+		if data, err = s.Flow.Settle(data); err != nil {
+			return err
+		}
+		project, err = tx.SetData(projects[at], data)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, project)
 	return nil
 }
 
@@ -921,10 +1006,12 @@ func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
-// ConnectRequest connects a client that runs up to Slots sessions at once.
+// ConnectRequest connects a client that runs up to Slots sessions at once,
+// each in the sandbox it names.
 type ConnectRequest struct {
-	Name  string `json:"name"`
-	Slots int    `json:"slots"`
+	Name    string `json:"name"`
+	Sandbox string `json:"sandbox"`
+	Slots   int    `json:"slots"`
 }
 
 // ConnectReply names the connected client.
@@ -937,7 +1024,7 @@ func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	id, err := s.Fleet.Connect(in.Name, in.Slots)
+	id, err := s.Fleet.Connect(in.Name, in.Slots, in.Sandbox)
 	if err != nil {
 		return err
 	}

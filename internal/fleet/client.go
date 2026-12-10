@@ -23,9 +23,12 @@ import (
 type Worker struct {
 	// Server is the service's base URL, Name this machine's name and Slots
 	// how many sessions it runs at once.
-	Server   string
-	Name     string
-	Slots    int
+	Server string
+	Name   string
+	Slots  int
+	// Sandbox names what Sessions runs a session in. The service shows it
+	// beside the machine.
+	Sandbox  string
 	Root     string
 	Sessions turns.Sessions
 	HTTP     *http.Client
@@ -84,7 +87,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		Client string `json:"client"`
 	}
 	connect := func() error {
-		return w.post(ctx, "/connect", map[string]any{"name": w.Name, "slots": w.Slots}, &connected)
+		return w.post(ctx, "/connect", map[string]any{"name": w.Name, "slots": w.Slots, "sandbox": w.Sandbox}, &connected)
 	}
 	if err := connect(); err != nil {
 		return err

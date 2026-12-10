@@ -1,0 +1,318 @@
+package sessions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/agentcore/agent/agenttest"
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/sandbox"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+type fixture struct {
+	runner *Runner
+	bin    string
+	view   string
+}
+
+func newFixture(t *testing.T, cfg config.Sandbox, backend string, turn agenttest.Turn) fixture {
+	t.Helper()
+	path := []string{agenttest.Session(t, backend, turn).Dir, os.Getenv("PATH")}
+	bin := ""
+	if cfg.Provider == config.SandboxSbx {
+		bin = filepath.Dir(agenttest.Sbx(t, "PWD"))
+		path = append([]string{bin}, path...)
+	}
+	t.Setenv("PATH", strings.Join(path, string(os.PathListSeparator)))
+	view := t.TempDir()
+	if err := os.WriteFile(filepath.Join(view, "readme.txt"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := New(t.TempDir(), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixture{runner: runner, bin: bin, view: view}
+}
+
+func newHost(t *testing.T, backend string, turn agenttest.Turn) fixture {
+	t.Helper()
+	return newFixture(t, config.Sandbox{Provider: config.SandboxSbx}, backend, turn)
+}
+
+func (h fixture) request(backend string, kind turns.Type) turns.Request {
+	return turns.Request{
+		Turn: store.Turn{ID: "turn-1", Attempt: 1}, Type: kind, System: "You review one unit.", Prompt: "Review the unit.", View: h.view,
+		Tools:   []turns.Tool{{Name: "verdict", Description: "Record the verdict.", Schema: json.RawMessage(`{"type":"object"}`), Call: func(context.Context, json.RawMessage) (string, error) { return "ok", nil }}},
+		Profile: config.Profile{Agent: backend, Timeout: config.Duration(time.Minute)},
+		Role:    config.Role{Profile: "default"},
+	}
+}
+
+func (h fixture) recorded(t *testing.T, name string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.bin, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestAReadOnlyTurnAsksForTheTemplateAndAReadOnlyViewAndReturnsItsReply(t *testing.T) {
+	for _, backend := range []string{"claude", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			h := newHost(t, backend, agenttest.Turn{ResultText: "The unit holds.", SessionID: "session-7", CostUSD: 0.5})
+			result, err := h.runner.Run(context.Background(), h.request(backend, turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Reply != "The unit holds." || result.Session != "session-7" || result.Backend != backend {
+				t.Fatalf("result %+v", result)
+			}
+			view, _ := filepath.EvalSymlinks(h.view)
+			create := h.recorded(t, "sbx-create.txt")
+			if i := slices.Index(create, "--template"); i < 0 || create[i+1] != sandbox.Template {
+				t.Errorf("sbx create does not name the template %s: %q", sandbox.Template, create)
+			}
+			if !slices.Contains(create, view+":ro") {
+				t.Errorf("sbx create does not bind the view read-only: %q", create)
+			}
+		})
+	}
+}
+
+func TestABuilderIsGivenTheServicesEngineAndAViewDaggerCanUse(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{ResultText: "Built.", Files: map[string]string{"built.txt": "done\n"}})
+	h.runner.boundary = sbx{engine: func(context.Context) (string, string, error) {
+		return "docker-container://dagger-engine-v1.2.3", "v1.2.3", nil
+	}}
+	if _, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(h.view, "built.txt")); err != nil {
+		t.Errorf("the session's file is not in the view: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.view, ".git")); err != nil {
+		t.Errorf("the view is not a Dagger workspace: %v", err)
+	}
+	var engine string
+	for _, root := range []string{filepath.Dir(h.runner.Directory), h.view, h.bin, "."} {
+		filepath.WalkDir(root, func(path string, _ os.DirEntry, _ error) error {
+			if filepath.Base(path) == "sbx-exec-env.txt" {
+				data, _ := os.ReadFile(path)
+				for _, line := range strings.Split(string(data), "\n") {
+					if value, ok := strings.CutPrefix(line, "DAGGER_ENGINE="); ok {
+						engine = value
+					}
+				}
+			}
+			return nil
+		})
+	}
+	if engine == "" {
+		t.Fatal("the session was started without a Dagger engine")
+	}
+}
+
+func TestAProvidersUsageLimitIsReportedWithItsResetTime(t *testing.T) {
+	reset := time.Now().Add(3 * time.Hour).Truncate(time.Second)
+	h := newHost(t, "claude", agenttest.Turn{End: agenttest.TurnRateLimited, ResetAt: reset})
+	_, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+	var limited *turns.Limited
+	if !errors.As(err, &limited) {
+		t.Fatalf("a rate-limited session returned %v, want a limit", err)
+	}
+	if !limited.Until.Equal(reset) || limited.Profile != "default" {
+		t.Fatalf("limit %+v, want profile default until %s", limited, reset)
+	}
+}
+
+func TestASessionThatEndsInErrorFailsTheTurn(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{End: agenttest.TurnError, ErrorSubtype: "error_during_execution", ExitCode: 1})
+	_, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+	var limited *turns.Limited
+	if err == nil || errors.As(err, &limited) {
+		t.Fatalf("a session that ended in error returned %v", err)
+	}
+}
+
+func TestASessionReportsTheTokensAgentcoreCounted(t *testing.T) {
+	spent := &agenttest.Usage{Input: 120, CacheRead: 3400, CacheWrite: 560, Output: 78}
+	for _, backend := range []string{"claude", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			h := newHost(t, backend, agenttest.Turn{ResultText: "The unit holds.", Usage: spent})
+			result, err := h.runner.Run(context.Background(), h.request(backend, turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := result.Usage
+			if u.Sessions != 1 || u.Unreported != 0 || u.Total() != 120+3400+560+78 || u.CacheRead != 3400 || u.Output != 78 {
+				t.Fatalf("usage %+v, want one session reporting %+v", u, *spent)
+			}
+		})
+	}
+}
+
+func TestASessionWithoutUsageCountsAsOneUnreportedSession(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	result, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Usage != (store.Usage{Sessions: 1, Unreported: 1}) {
+		t.Fatalf("usage %+v, want one session of unknown usage", result.Usage)
+	}
+}
+
+func TestASessionThatEndsInErrorOrAtItsLimitKeepsItsTokens(t *testing.T) {
+	spent := &agenttest.Usage{Input: 90, CacheRead: 1000, CacheWrite: 10, Output: 40}
+	want := store.Usage{Input: 90, CacheRead: 1000, CacheWrite: 10, Output: 40, Sessions: 1}
+	for name, turn := range map[string]agenttest.Turn{
+		"error":   {End: agenttest.TurnError, ErrorSubtype: "error_during_execution", ExitCode: 1, Usage: spent},
+		"limited": {End: agenttest.TurnRateLimited, ResetAt: time.Now().Add(time.Hour), Usage: spent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, "claude", turn)
+			result, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err == nil {
+				t.Fatal("the session succeeded")
+			}
+			if result.Usage != want {
+				t.Fatalf("usage %+v, want %+v", result.Usage, want)
+			}
+		})
+	}
+}
+
+func TestAnAgentThatIsNotRunCountsNoSession(t *testing.T) {
+	h := newHost(t, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	req := h.request("opencode", turns.Type{Name: "review-unit", Role: "reviewer"})
+	result, err := h.runner.Run(context.Background(), req)
+	if err == nil || result.Usage != (store.Usage{}) {
+		t.Fatalf("usage %+v and error %v, want no session and an error", result.Usage, err)
+	}
+}
+
+type confiner struct {
+	refuse error
+	held   []agent.Confinement
+}
+
+func (c *confiner) Check(agent.Confinement) error { return c.refuse }
+
+func (c *confiner) Start(cmd *exec.Cmd, held agent.Confinement) error {
+	c.held = append(c.held, held)
+	return cmd.Start()
+}
+
+func access(mounts []agent.Mount, path string) agent.Access {
+	resolved, _ := filepath.EvalSymlinks(path)
+	for _, m := range mounts {
+		if m.Path == resolved {
+			return m.Access
+		}
+	}
+	return ""
+}
+
+func TestAConfinedSessionIsHeldToItsViewTheAgentsFilesAndTheConfiguredPaths(t *testing.T) {
+	for _, backend := range []string{"claude", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			home, toolchain, cache := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			for _, dir := range []string{".claude", ".codex", ".ssh"} {
+				if err := os.Mkdir(filepath.Join(home, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := newFixture(t, config.Sandbox{Provider: config.SandboxConfined, Read: []string{toolchain}, Write: []string{cache}}, backend, agenttest.Turn{ResultText: "The unit holds."})
+			held := &confiner{}
+			h.runner.Confiner = held
+			result, err := h.runner.Run(context.Background(), h.request(backend, turns.Type{Name: "review-unit", Role: "reviewer"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Reply != "The unit holds." || len(held.held) == 0 {
+				t.Fatalf("result %+v after %d confined starts", result, len(held.held))
+			}
+			mounts := held.held[len(held.held)-1].Mounts
+			own := map[string]string{"claude": ".claude", "codex": ".codex"}[backend]
+			for path, want := range map[string]agent.Access{h.view: agent.ReadOnly, toolchain: agent.ReadOnly, cache: agent.ReadWrite, filepath.Join(home, own): agent.ReadWrite, filepath.Join(home, ".ssh"): "", home: "", "/": ""} {
+				if got := access(mounts, path); got != want {
+					t.Errorf("the session is held to %s with access %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAConfinedBuilderWritesItsView(t *testing.T) {
+	h := newFixture(t, config.Sandbox{Provider: config.SandboxConfined}, "claude", agenttest.Turn{ResultText: "Built.", Files: map[string]string{"built.txt": "done\n"}})
+	held := &confiner{}
+	h.runner.Confiner = held
+	if _, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(h.view, "built.txt")); err != nil {
+		t.Errorf("the session's file is not in the view: %v", err)
+	}
+	if len(held.held) == 0 || access(held.held[len(held.held)-1].Mounts, h.view) != agent.ReadWrite {
+		t.Errorf("the builder's view was not held writable: %+v", held.held)
+	}
+}
+
+func TestAMachineThatCannotConfineRunsNoConfinedSession(t *testing.T) {
+	h := newFixture(t, config.Sandbox{Provider: config.SandboxConfined}, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	held := &confiner{refuse: fmt.Errorf("%w: this kernel has no Landlock", agent.ErrUnsupported)}
+	h.runner.Confiner = held
+	if err := h.runner.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "cannot confine") {
+		t.Fatalf("the check of a machine that cannot confine returned %v", err)
+	}
+	result, err := h.runner.Run(context.Background(), h.request("claude", turns.Type{Name: "review-unit", Role: "reviewer"}))
+	if err == nil || result.Reply != "" || len(held.held) != 0 {
+		t.Fatalf("a session ran on a machine that cannot confine it: %+v, %v", result, err)
+	}
+}
+
+func TestAConfiguredPathTheMachineLacksFailsTheCheck(t *testing.T) {
+	h := newFixture(t, config.Sandbox{Provider: config.SandboxConfined, Read: []string{filepath.Join(t.TempDir(), "missing")}}, "claude", agenttest.Turn{ResultText: "The unit holds."})
+	h.runner.Confiner = &confiner{}
+	if err := h.runner.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "sandbox.read") {
+		t.Fatalf("the check with a missing sandbox.read path returned %v", err)
+	}
+}
+
+func TestASessionWithNoSandboxRunsUnconfinedAndReturnsItsReply(t *testing.T) {
+	for _, backend := range []string{"claude", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			h := newFixture(t, config.Sandbox{Provider: config.SandboxNone}, backend, agenttest.Turn{ResultText: "Built.", Files: map[string]string{"built.txt": "done\n"}})
+			held := &confiner{}
+			h.runner.Confiner = held
+			if err := h.runner.Check(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			result, err := h.runner.Run(context.Background(), h.request(backend, turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Reply != "Built." || len(held.held) != 0 {
+				t.Fatalf("result %+v after %d confined starts, want the reply and none", result, len(held.held))
+			}
+			if _, err := os.Stat(filepath.Join(h.view, "built.txt")); err != nil {
+				t.Errorf("the session's file is not in the view: %v", err)
+			}
+		})
+	}
+}

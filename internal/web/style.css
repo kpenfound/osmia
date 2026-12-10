@@ -332,6 +332,15 @@ a.running-work:hover {
   color: var(--ftl-accent);
 }
 
+.running-machines .unsandboxed {
+  color: var(--ftl-red);
+}
+
+#unsandboxed {
+  flex: none;
+  white-space: nowrap;
+}
+
 #connection {
   display: inline-flex;
   align-items: center;
@@ -958,6 +967,10 @@ ftl-power {
   }
 
   body[data-connection="live"] #connection {
+    display: none;
+  }
+
+  body[data-sandbox="none"] .bar h1 {
     display: none;
   }
 

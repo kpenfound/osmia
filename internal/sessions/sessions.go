@@ -1,0 +1,307 @@
+// Package sessions runs a turn's agent session through agentcore, in the
+// sandbox this machine is configured with. It is the boundary between the
+// service and the model: the session is given its view, its skills and one
+// MCP endpoint that serves the turn's tools. What else it can reach is the
+// sandbox's to say.
+package sessions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/kpenfound/agentcore/agent"
+	"github.com/kpenfound/agentcore/mcphost"
+	"github.com/kpenfound/agentcore/vcs"
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/skills"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	serverName       = "osmia"
+	tokenEnvironment = "OSMIA_MCP_TOKEN"
+	scratch          = "work"
+)
+
+// Engine returns the address and release of the Dagger engine a session
+// that executes code is given.
+type Engine func(context.Context) (address, release string, err error)
+
+type boundary interface {
+	check(ctx context.Context, r agent.Runner) error
+	reap(ctx context.Context, sessions string) error
+	run(ctx context.Context, r agent.Runner, in invocation) (*agent.Result, error)
+}
+
+type invocation struct {
+	request  agent.Request
+	grants   agent.Grants
+	endpoint mcphost.Endpoint
+	view     string
+	writable bool
+	execute  bool
+	native   []string
+	role     config.Role
+}
+
+// Runner runs sessions in one sandbox.
+type Runner struct {
+	// Directory holds one directory per session attempt.
+	Directory string
+	Skills    *skills.Manager
+	// Confiner, when set, confines a confined session in place of the
+	// operating system's own confinement.
+	Confiner agent.Confiner
+
+	provider string
+	boundary boundary
+}
+
+// New returns a runner of sessions in the sandbox cfg names, which keeps
+// its files under root. Engine, when not nil, is the Dagger engine an sbx
+// session that executes code is given.
+func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
+	r := &Runner{Directory: filepath.Join(root, "sessions"), Skills: skills.NewManager(filepath.Join(root, "skills")), provider: cfg.Provider}
+	switch cfg.Provider {
+	case config.SandboxSbx:
+		r.boundary = sbx{engine: engine}
+	case config.SandboxConfined:
+		r.boundary = host{confined: true, cfg: cfg}
+	case config.SandboxNone:
+		r.boundary = host{cfg: cfg}
+	default:
+		return nil, fmt.Errorf("sandbox %q is not one this build runs sessions in", cfg.Provider)
+	}
+	return r, nil
+}
+
+// Sandbox names the sandbox the runner's sessions run in.
+func (r *Runner) Sandbox() string { return r.provider }
+
+// Check reports whether this machine can run sessions in the runner's
+// sandbox. It starts no agent.
+func (r *Runner) Check(ctx context.Context) error {
+	if err := os.MkdirAll(r.Directory, 0700); err != nil {
+		return err
+	}
+	return r.boundary.check(ctx, r.runner())
+}
+
+// Reap removes what sessions of a stopped process left running. It must run
+// before any session starts, so that everything it finds belongs to a
+// process that is gone.
+func (r *Runner) Reap(ctx context.Context) error {
+	return r.boundary.reap(ctx, r.Directory)
+}
+
+func (r *Runner) runner() agent.Runner {
+	return agent.Runner{SessionsDir: r.Directory, Skills: r.Skills, SkillMountDirs: []string{r.Skills.Dir}, NamePrefix: "osmia", Confiner: r.Confiner}
+}
+
+func nativeTools(backend string, t turns.Type, withSkills bool) []string {
+	tools := []string{}
+	switch backend {
+	case agent.AgentClaude:
+		tools = append(tools, "Read", "Glob", "Grep")
+		if t.Writable {
+			tools = append(tools, "Write", "Edit")
+			if t.Execute {
+				tools = append(tools, "Bash")
+			}
+		}
+		if withSkills {
+			tools = append(tools, "Skill")
+		}
+		if t.Web {
+			tools = append(tools, "WebSearch", "WebFetch")
+		}
+	case agent.AgentCodex:
+		if t.Writable {
+			tools = append(tools, "apply_patch")
+			if t.Execute {
+				tools = append(tools, "shell")
+			}
+		}
+		if t.Web {
+			tools = append(tools, "web_search")
+		}
+	}
+	return tools
+}
+
+func server(req turns.Request) (*mcp.Server, error) {
+	registry := mcphost.NewRegistry([]string{req.Type.Role}, mcphost.RejectRole, mcphost.RejectRole)
+	for _, tool := range req.Tools {
+		var schema map[string]any
+		if err := json.Unmarshal(tool.Schema, &schema); err != nil || schema == nil {
+			return nil, fmt.Errorf("tool %s has no object schema", tool.Name)
+		}
+		mcphost.AddTool(registry, &mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema},
+			func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
+				raw, err := json.Marshal(input)
+				if err != nil {
+					return nil, nil, err
+				}
+				out, err := tool.Call(ctx, raw)
+				if err != nil {
+					return nil, nil, err
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: out}}}, nil, nil
+			}, req.Type.Role)
+	}
+	return registry.NewServer(req.Type.Role, mcp.Implementation{Name: serverName, Version: "1"})
+}
+
+func checkPolicy(p agent.Policy, grants agent.Grants, in invocation) error {
+	problem := func(what string) error {
+		return fmt.Errorf("the prepared sandbox does not match the turn's grant: %s", what)
+	}
+	switch {
+	case !p.Reads(in.view) || p.Writes(in.view) != in.writable:
+		return problem("its access to the view differs")
+	case p.VCS:
+		return problem("it grants version control")
+	case p.Tools == nil || !slices.Equal(p.Tools, in.native):
+		return problem("its built-in tools differ")
+	case !slices.Equal(p.MCPServers, []string{serverName}):
+		return problem("its MCP servers differ")
+	}
+	for _, mount := range grants.Mounts {
+		if !p.Reads(mount.Path) || p.Writes(mount.Path) != (mount.Access == agent.ReadWrite) {
+			return problem("its access to " + mount.Path + " differs")
+		}
+	}
+	for _, name := range agent.VCSExecutables {
+		if !slices.Contains(p.DeniedExecutables, name) {
+			return problem("it does not deny " + name)
+		}
+	}
+	return nil
+}
+
+// Run runs one session to its end.
+func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
+	backend := req.Profile.Agent
+	if backend != agent.AgentClaude && backend != agent.AgentCodex {
+		return turns.Result{}, fmt.Errorf("profile agent %q is not run yet; use claude or codex", backend)
+	}
+	view, err := filepath.EvalSymlinks(req.View)
+	if err != nil {
+		return turns.Result{}, err
+	}
+	sessionDir, err := filepath.Abs(filepath.Join(r.Directory, fmt.Sprintf("%s-%d", req.Turn.ID, req.Turn.Attempt)))
+	if err != nil {
+		return turns.Result{}, err
+	}
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		return turns.Result{}, err
+	}
+	hosted, err := server(req)
+	if err != nil {
+		return turns.Result{}, err
+	}
+	endpoint, lease, err := mcphost.Start(ctx, hosted)
+	if err != nil {
+		return turns.Result{}, fmt.Errorf("host the turn's tools: %w", err)
+	}
+	defer lease.Close()
+	access := agent.ReadOnly
+	if req.Type.Writable {
+		access = agent.ReadWrite
+	}
+	grants := agent.Grants{
+		Env:    []string{tokenEnvironment},
+		Mounts: []agent.Mount{{Path: view, Access: access}, {Path: sessionDir, Access: agent.ReadOnly}},
+	}
+	prompt := req.Prompt
+	workspace := vcs.Directory(view)
+	if !req.Type.Writable {
+		work := filepath.Join(sessionDir, scratch)
+		if err := os.MkdirAll(work, 0700); err != nil {
+			return turns.Result{}, err
+		}
+		grants.Mounts = append(grants.Mounts, agent.Mount{Path: work, Access: agent.ReadWrite})
+		workspace = vcs.Directory(work)
+		prompt = fmt.Sprintf("Your view is the read-only directory %s. The paths your task names are relative to it. You start in a separate, empty scratch directory.\n\n%s", view, prompt)
+	}
+	if len(req.Skills) != 0 {
+		if err := os.MkdirAll(r.Skills.Dir, 0700); err != nil {
+			return turns.Result{}, err
+		}
+		grants.Mounts = append(grants.Mounts, agent.Mount{Path: r.Skills.Dir, Access: agent.ReadOnly})
+	}
+	profile := agent.Profile{
+		Name: req.Type.Role, Agent: backend, Model: req.Profile.Model, Effort: req.Profile.Effort, Timeout: req.Profile.Timeout.D(),
+		Skills: slices.Clone(req.Skills),
+	}
+	for _, tool := range req.Tools {
+		profile.AllowedTools = append(profile.AllowedTools, "mcp__"+serverName+"__"+tool.Name)
+	}
+	if len(req.Skills) != 0 && backend == agent.AgentClaude {
+		profile.AllowedTools = append(profile.AllowedTools, "Skill")
+	}
+	if req.History != "" {
+		prompt = "Earlier turns of this conversation:\n\n" + req.History + "\n\n---\n\n" + prompt
+	}
+	var usage store.Usage
+	run := func(t turns.Type, prompt string) (*agent.Result, error) {
+		native := nativeTools(backend, t, len(req.Skills) != 0)
+		granted := grants
+		granted.Mounts = slices.Clone(grants.Mounts)
+		granted.Tools = append(slices.Clone(native), "mcp__"+serverName)
+		result, err := r.boundary.run(ctx, r.runner(), invocation{
+			request: agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: map[string]string{tokenEnvironment: endpoint.Token}, SessionDir: sessionDir},
+			grants:  granted, endpoint: endpoint, view: view, writable: t.Writable, execute: t.Execute, native: native, role: req.Role,
+		})
+		usage = usage.Add(usageOf(result, err))
+		return result, err
+	}
+	result, err := run(req.Type, prompt)
+	if err != nil && req.Type.Web && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)) {
+		reduced := req.Type
+		reduced.Web = false
+		result, err = run(reduced, turns.NoWeb+prompt)
+	}
+	if errors.Is(err, agent.ErrRegistryRateLimited) {
+		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
+	}
+	if err != nil {
+		return turns.Result{Usage: usage}, err
+	}
+	out := turns.Result{Reply: result.ResultText, Session: result.ClaudeID, Backend: backend, CostUSD: result.CostUSD, Usage: usage}
+	if until, limited := result.SessionLimited(); limited {
+		return out, &turns.Limited{Profile: req.Role.Profile, Until: until, Why: "the provider's usage limit was reached"}
+	}
+	if result.IsError {
+		return out, fmt.Errorf("the session ended in error: %s", firstNonEmpty(result.ErrorSubtype, "unknown"))
+	}
+	return out, nil
+}
+
+func usageOf(result *agent.Result, err error) store.Usage {
+	switch {
+	case result != nil && result.UsageKnown:
+		u := result.Usage
+		return store.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output, Sessions: 1}
+	case result == nil && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)):
+		return store.Usage{}
+	default:
+		return store.Usage{Sessions: 1, Unreported: 1}
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

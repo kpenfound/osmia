@@ -70,7 +70,7 @@ func (f *Factory) registerEffects() {
 
 	c.On(machine.RunRerunChecks, func(tx *store.Tx, in core.Entered) error {
 		if f.Rerun == nil {
-			return &core.Refused{Reason: "this service has no Dagger Cloud API token, so it cannot ask for a rerun; keep waiting or pass the decision to the owner"}
+			return &core.Refused{Reason: "this service cannot ask the project's CI for a rerun; keep waiting or pass the decision to the owner"}
 		}
 		_, err := f.Start(tx, in.Subject, "rerun-checks", nil)
 		return err

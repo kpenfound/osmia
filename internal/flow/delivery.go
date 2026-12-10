@@ -200,6 +200,8 @@ func renderChecks(c *CheckResult, unchecked bool) string {
 		return "No check results exist for this commit. The owner chose to continue without them."
 	case c == nil:
 		return ""
+	case c.State == "none":
+		return "This project names no CI, so nothing checked the pushed commit."
 	case c.State == "passed":
 		out := "The pull request's checks passed on the pushed commit."
 		if len(c.Flaky) != 0 {
@@ -278,10 +280,11 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return nil, err
 		}
-		if f.Statuses == nil {
+		statuses, ok := f.Statuses[project.CI]
+		if !ok {
 			return CheckResult{State: "none"}, nil
 		}
-		result, err := f.Statuses.Statuses(ctx, project.Upstream, in.Commit)
+		result, err := statuses.Statuses(ctx, project.Upstream, in.Commit)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +311,11 @@ func (f *Factory) registerDelivery() {
 		if ws.State != string(machine.Assembled) {
 			return nil
 		}
-		if result.State == "none" {
+		_, project, err := f.Project(tx.Reader(), ws.Project)
+		if err != nil {
+			return err
+		}
+		if result.State == "none" && project.CI != NoCI {
 			_, err := f.Core.Open(tx, core.Ask{Kind: machine.ChecksMissing, Subject: ws.ID,
 				Question: fmt.Sprintf("No check status arrived for the current push of %q.", ws.Name),
 				Detail:   "Keep waiting, or continue the final review without check results. Only the owner can continue without them."})

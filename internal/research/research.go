@@ -1,6 +1,7 @@
 // Package research gives sessions the open web through the service: a search
-// and a page reader that call the Exa API with the service's own key, so no
-// session needs a network path or a credential of its own to read the web.
+// and a page reader that call a provider's API with the service's own key,
+// so no session needs a network path or a credential of its own to read the
+// web. Exa is the one provider.
 package research
 
 import (
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/turns"
 )
 
 const (
@@ -37,16 +39,25 @@ type Exa struct {
 	HTTP *http.Client
 }
 
-// New returns the web tools' client, or nil when the API key's variable is
-// unset, which turns the tools off.
-func New(cfg config.Research, client *http.Client) *Exa {
+// New returns the web tools of the provider the configuration names. It
+// returns nil for the agent provider, which leaves the web to each agent
+// backend's own tools. A provider whose API key variable is unset is an
+// error: the service does not fall back to another one.
+func New(cfg config.Research, client *http.Client) (turns.Research, error) {
+	switch cfg.Provider {
+	case config.ResearchAgent:
+		return nil, nil
+	case config.ResearchExa:
+	default:
+		return nil, fmt.Errorf("research provider %q is not one this build has", cfg.Provider)
+	}
 	name := cfg.APIKeyEnv
 	if name == "" {
 		name = DefaultKeyEnv
 	}
 	key := os.Getenv(name)
 	if key == "" {
-		return nil
+		return nil, fmt.Errorf("research.provider is exa and %s, which holds its API key, is not set", name)
 	}
 	base := strings.TrimRight(cfg.URL, "/")
 	if base == "" {
@@ -55,7 +66,7 @@ func New(cfg config.Research, client *http.Client) *Exa {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Exa{URL: base, Key: key, HTTP: client}
+	return &Exa{URL: base, Key: key, HTTP: client}, nil
 }
 
 type result struct {

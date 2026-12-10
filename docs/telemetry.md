@@ -28,7 +28,7 @@ time; every other span is instantaneous.
 | `osmia.turn-fallback` | A session's provider had no capacity and the turn starts again on the fallback profile, within the same attempt. Written when the fallback starts, it covers the limited session. | none | `turn`, `type`, `role`, `attempt`, and the limited session's `profile`, `model`, `agent`, `client`, and its `tokens_total`, `tokens_input`, `tokens_cache_read`, `tokens_cache_write`, `tokens_output`, `tokens_sessions`, `tokens_unreported`, `tokens_known`; no `cost_usd`, `cost_known`, `outcome` or `wait_ms` |
 | `osmia.operation` | An operation succeeded. | from its start | `operation`, `action`, `attempt`, `outcome` |
 | `osmia.operation-retry`, `osmia.operation-failed` | An attempt failed, or the retry budget is spent. | from its start | as `osmia.operation` |
-| `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `attempt` |
+| `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `reported`, `attempt` |
 | `osmia.decision-open` | A decision opened. | none | `decision`, `decision_kind`, `answerer` |
 | `osmia.decision-passed` | A decision moved to its next answerer. | the time the answerer held it | `decision`, `decision_kind`, `by`, `answerer`, `why` |
 | `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `question`, `text` |

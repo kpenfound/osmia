@@ -54,7 +54,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | planned | ready | manager | Every unit it depends on has merged, and so has every project it names in `after`. | |
 | ready | planned | manager | | |
 | ready | implementing | service | Readiness check passes (footprints, capacity, pause, budget). | Queue an `implement` turn. |
-| implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate. |
+| implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate, or queue a `check-unit` turn when the project's checks are an agent's. |
 | checking | reviewing | service | Checks passed on the candidate. | Queue a `review-unit` turn. |
 | checking | implementing | service | Checks failed. Send-back budget remains. | Queue an `implement` turn with the failures. |
 | reviewing | approved | service | The verdict is satisfactory for the current candidate. | Start the landing operation. |
@@ -62,7 +62,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | approved | reviewing | service | A rebase changed the candidate. | Queue a `review-unit` turn. |
 | approved | merged | service | The landing operation succeeded. | Rebase units in flight. |
 | implementing, checking, reviewing, approved | implementing | manager | | Queue an `implement` turn with the note and a fresh send-back budget. |
-| implementing, checking, reviewing, approved | checking | manager | | Start the unit-checks operation again. |
+| implementing, checking, reviewing, approved | checking | manager | | Check the candidate again, the same way. |
 | implementing, checking, reviewing, approved | reviewing | manager | A completed check run exists for the candidate. | Queue a `review-unit` turn with the note. |
 | implementing, checking, reviewing | approved | owner | | Record the owner's approval in place of a verdict. Start the landing operation. |
 | planned, ready, implementing, checking, reviewing | removed | service | An applied revision dropped the unit. | |
@@ -158,7 +158,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
 | `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
-| `checks-missing` | No check status arrived for the current push. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
+| `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A workstream's cost budget is spent. | Workstream | owner | Raise the budget. Pause. Abandon. |
 | `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |

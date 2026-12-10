@@ -144,7 +144,9 @@ func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
 	}))
 	t.Cleanup(exa.Close)
 	t.Setenv("JOURNEY_EXA_KEY", "exa-secret")
-	f := newFactory(t, func(c *config.Config) { c.Research = config.Research{URL: exa.URL, APIKeyEnv: "JOURNEY_EXA_KEY"} })
+	f := newFactory(t, func(c *config.Config) {
+		c.Research = config.Research{Provider: config.ResearchExa, URL: exa.URL, APIKeyEnv: "JOURNEY_EXA_KEY"}
+	})
 	var found, page, missing string
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
 		if req.Type.Web {
@@ -188,8 +190,8 @@ func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
 	}
 }
 
-func TestWithoutAWebKeyATurnWithWebAccessIsLeftToItsAgentsOwnWebTools(t *testing.T) {
-	t.Setenv("EXA_API_KEY", "")
+func TestWithTheAgentWebProviderATurnWithWebAccessIsLeftToItsAgentsOwnWebTools(t *testing.T) {
+	t.Setenv("EXA_API_KEY", "an-unused-key")
 	f := newFactory(t, nil)
 	var web bool
 	var offered []string
@@ -206,9 +208,9 @@ func TestWithoutAWebKeyATurnWithWebAccessIsLeftToItsAgentsOwnWebTools(t *testing
 		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "Searched with my own tools.")
 	})
 	if !web || slices.Contains(offered, "web_search") || slices.Contains(offered, "web_read") {
-		t.Fatalf("without a key the session was asked for its agent's web tools = %v and offered %v", web, offered)
+		t.Fatalf("with the agent web provider the session was asked for its agent's web tools = %v and offered %v", web, offered)
 	}
-	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"web":"agent"`) || !strings.Contains(health, `"sandbox":"sbx"`) || !strings.Contains(health, `"jev":"off"`) {
-		t.Fatalf("the health of a factory with no web key and no Jev: %s", health)
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"web":"agent"`) || !strings.Contains(health, `"sandbox":"confined"`) || !strings.Contains(health, `"jev":"off"`) {
+		t.Fatalf("the health of a factory that sets no provider and no Jev: %s", health)
 	}
 }

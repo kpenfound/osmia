@@ -12,7 +12,7 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
-const climbSpec = `{"version":1,"goal":"Make uploads faster.","evaluator":"measure","metric":{"name":"latency","direction":"lower","min_improvement":5},"protected":{"fixtures":["fixtures"]},"stop":{"max_attempts":4}}`
+const climbSpec = `{"version":2,"goal":"Make uploads faster.","evaluator":"./measure.sh","metric":{"name":"latency","direction":"lower","min_improvement":5},"protected":{"evaluator":["measure.sh"],"fixtures":["fixtures"]},"stop":{"max_attempts":4}}`
 
 func TestAHillClimbKeepsOnlyAttemptsThatImproveTheMeasuredNumber(t *testing.T) {
 	f := newFactory(t, nil)

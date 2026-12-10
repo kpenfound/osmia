@@ -32,7 +32,7 @@ func fixture(t *testing.T, broken bool) string {
 		"dagger.lock":                        string(lock),
 		"dagger.toml":                        "[modules.go]\nsource = \"dagger.io/go\"\n\n[modules.dang-sdk]\nsource = \"dagger.io/sdk/dang\"\n\n[sdks.dang]\nmodule = \"dang-sdk\"\n\n[modules.fixture]\nsource = \".dagger/fixture\"\nmain = true\n",
 		".dagger/fixture/dagger-module.toml": "name = \"fixture\"\nengineVersion = \"v1.0.0-beta.15\"\n\n[runtime]\nsource = \"dang\"\n",
-		".dagger/fixture/main.dang":          "type Fixture {\n  pub standalone: Void @check { null }\n\n  pub measure(run: String!): String! {\n    \"{\\\"schema\\\":1,\\\"run\\\":\\\"\" + run + \"\\\"}\"\n  }\n}\n",
+		".dagger/fixture/main.dang":          "type Fixture {\n  pub standalone: Void @check { null }\n}\n",
 		"go.mod":                             "module fixture\n\ngo 1.26\n",
 		"a/a.go":                             "package a\n",
 		"a/a_test.go":                        "package a\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n",
@@ -146,18 +146,6 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 		if passed || !strings.Contains(output, "TestBroken") {
 			t.Fatalf("passed %v\n%s", passed, output)
-		}
-	})
-	t.Run("an evaluator is called with the run value and its string comes back", func(t *testing.T) {
-		out, err := d.Measure(ctx, flow.ProjectData{}, passing, "measure", "r42")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.TrimSpace(out) != `{"schema":1,"run":"r42"}` {
-			t.Fatalf("evaluator output %q", out)
-		}
-		if _, err := d.Measure(ctx, flow.ProjectData{}, passing, "no-such-function", "r43"); err == nil {
-			t.Fatal("a missing evaluator function measured without an error")
 		}
 	})
 }

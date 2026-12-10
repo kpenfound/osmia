@@ -1,13 +1,21 @@
 # Configuration of a machine that runs `osmia client`.
 #
 # Copy this file to ~/.config/osmia/config.toml on the client. A client reads
-# only the [dagger] table. Roles, profiles, skills and budgets come from the
-# service with each session.
+# only the [sandbox] and [dagger] tables. Roles, profiles, skills and budgets
+# come from the service with each session.
+
+[sandbox]
+# What this machine's sessions run in: "confined", "sbx" or "none". The
+# service shows each client's choice beside its name. This file uses Docker
+# Sandboxes because only that sandbox can be given the Dagger engine below.
+# Leave the table out to run confined by the operating system.
+provider = "sbx"
 
 [dagger]
 # Give each builder session the Dagger engine this machine's `dagger` CLI
-# manages, so a builder can run the project's checks while it works. Leave it
-# false on a machine with no Docker.
+# manages, so a builder can run a project's Dagger checks while it works.
+# It needs sandbox.provider = "sbx". Leave it false on a machine with no
+# Docker.
 builders = true
 
 # The Docker endpoint that engine runs on. Leave it out to use DOCKER_HOST

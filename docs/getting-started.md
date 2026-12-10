@@ -6,28 +6,36 @@ what it gives you, what you run without, and how to tell it is on.
 
 ## What the factory needs
 
-Three parts are required. The factory does not run without them, and each has
-one supported provider.
+The factory needs Git, one agent (Claude Code or Codex, with an account for
+it) and a GitHub token. Nothing else has to be installed or signed up for.
 
-| Part | Provider | What it means for you |
-| --- | --- | --- |
-| Sandbox | [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), the `sbx` command | Every agent session runs in a sandbox `sbx` creates. You need a Docker account to sign `sbx` in. |
-| Checks | [Dagger](https://dagger.io) | Each project you register must have a Dagger module whose `dagger check` passes at the root of the repository. The service runs it on every unit. |
-| Delivery | GitHub | The service pushes a branch and opens a pull request with a token of yours, and signs the commits with your Git signing key. |
+Four parts have a provider you choose. Each starts on a choice that needs no
+outside service, and [Choosing providers](#choosing-providers) covers the
+others.
 
-Everything else is optional and is listed under [Optional parts](#optional-parts).
+| Part | It starts on | You can choose instead | Chosen |
+| --- | --- | --- | --- |
+| Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
+| Checks: what checks each unit | `agent`, a session that runs the project's own tests and reports | `dagger`, the project's [Dagger](https://dagger.io) checks, run by the service | per project |
+| CI: what the final review waits for | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
+| Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
-You also need an agent: Claude Code or Codex, with an account for it.
+Delivery has one provider, GitHub: the service pushes a branch and opens a
+pull request with a token of yours, and signs the commits with your Git
+signing key. Everything else is optional and is listed under
+[Optional parts](#optional-parts).
 
 ## 1. Install what the service starts
 
-Install these on the machine that runs the service, and make sure all of them
-are on the `PATH` the service runs with:
+Install these on the machine that runs the service, and make sure both are on
+the `PATH` the service runs with:
 
 - `git`
-- `sbx`, signed in with `sbx login`
-- `dagger`, and a Docker endpoint it can start its engine on
-- `docker`, when builders are given the Dagger engine (`dagger.builders`)
+- `claude` or `codex`, logged in as the user the service runs as
+
+The `confined` sandbox needs Linux 6.2 or later, or macOS. On any other
+machine, choose another sandbox before you start
+([Sandbox](#sandbox)).
 
 ## 2. Build Osmia
 
@@ -42,15 +50,10 @@ osmia --version
 
 ## 3. Give the service its credentials
 
-**The agents' logins.** A session never sees a credential. The sandbox's
-proxy adds it to the agent's requests, from the secrets `sbx` holds on the
-host. Store one for each agent you use and list them to check:
-
-```sh
-sbx secret set anthropic     # for Claude
-sbx secret set openai        # for Codex
-sbx secret ls
-```
+**The agents' logins.** Log each agent you use in once, as the user the
+service runs as: run `claude` or `codex` and follow its login. A confined
+session uses that login, and can read it. The `sbx` sandbox keeps the login
+out of the session instead ([Sandbox](#sandbox)).
 
 **A GitHub token**, in the environment the service starts in:
 
@@ -87,16 +90,19 @@ cp docs/examples/config.toml ~/.config/osmia/config.toml
 osmia config validate
 ```
 
-## 5. Build the sandbox and check the machine
+A confined session reaches its own files and the system's directories. When a
+project's tests need a toolchain or a cache that lives somewhere else, add the
+paths under `[sandbox]`, as the example file shows.
+
+## 5. Check the machine
 
 ```sh
-osmia sandbox build     # builds the osmia:latest template; a few minutes, once
 osmia doctor
 ```
 
 `osmia doctor` reports each thing the service needs and how to fix what is
-missing. Build the template again after you upgrade the Dagger CLI or an
-agent, because the template holds its own copy of each.
+missing, and marks each optional part `ok` or `off`. It fails when this
+machine cannot provide the sandbox the configuration names.
 
 ## 6. Start the service
 
@@ -106,8 +112,8 @@ osmia serve
 
 Open `http://127.0.0.1:8080`. The Projects view ends with a panel, "This
 factory", that shows what each part runs on. With this guide so far it reads
-`sbx`, `dagger` and `github` for the required parts, `agent` for web access,
-and `off` for the rest.
+`confined` for the sandbox, `agent` for checks and for web access, `github`
+for delivery, and `off` for the rest.
 
 To run the service in the background, see
 [examples/osmia.service](examples/osmia.service), a systemd user unit.
@@ -119,7 +125,9 @@ osmia project add widgets acme/widgets ~/src/widgets
 ```
 
 The three arguments are a name, the GitHub repository, and a clone of it on
-this machine. Add `--fork you/widgets` to deliver through a fork. The factory
+this machine. Add `--fork you/widgets` to deliver through a fork. The project
+starts with `agent` checks and no CI; `--checks` and `--ci` choose others, and
+`osmia project set` changes them later ([Checks and CI](#checks-and-ci)). The factory
 uses the clone's Git repository for its branches and works in worktrees of its
 own under its root, `~/.local/share/osmia`, so your working tree is left alone.
 
@@ -136,13 +144,59 @@ and `osmia inbox` and `osmia answer` do the same from the command line. You
 will be asked to ratify the plan, and to mark the pull request ready.
 [Design](design.md) describes every stage.
 
+### What to expect while it builds
+
+Each unit is built by one session, checked, and read by a reviewer. With
+`agent` checks the check is a session of its own: it runs the project's tests
+on the builder's exact work and reports each command with its exit code. A
+failure goes back to the builder with the output. The reviewer and the pull
+request are told that the result is an agent's report and that the service
+ran nothing itself.
+
 ### What to expect at the end
 
 When the units have landed, the service pushes the branch and opens a draft
-pull request. It then waits for check statuses on the pushed commit, and reads
-the ones [Dagger Cloud](https://dagger.io/cloud) posts. A repository with no
-Dagger Cloud checks posts none, and after `poll.checks_grace` you get a card
-that asks whether to keep waiting or continue without check results.
+pull request. With no CI the final review starts at once, and its reviewer is
+told that nothing checked the pushed commit. You are then asked to mark the
+pull request ready.
+
+## Choosing providers
+
+### Sandbox
+
+| Provider | Use it when | Set it up |
+| --- | --- | --- |
+| `confined` | You want a boundary with nothing to install. A session reads and writes only its view, the agent's own files and the paths you add, and cannot run Git. It does reach the network, and it can read the agent's login. | Nothing. Add toolchain and cache paths under `[sandbox]`. |
+| `sbx` | You want the session to hold no credential and no network path of its own. Each session runs in a Docker Sandbox, and the sandbox's proxy adds the agent's login to its requests. | Install `sbx` and run `sbx login`. Store a login for each agent with `sbx secret set anthropic` or `sbx secret set openai`. Set `sandbox.provider = "sbx"`, then run `osmia sandbox build`, which needs the `dagger` CLI and takes a few minutes. Build the template again after you upgrade the Dagger CLI or an agent, because the template holds its own copy of each. |
+| `none` | The agents are already trusted with everything on the machine, such as a throwaway virtual machine. A session can read every file the service's user can, use its Git credentials and push. | Set `sandbox.provider = "none"`. |
+
+The service does not start on a machine that cannot provide the sandbox its
+configuration names, and nothing falls back to a weaker one. **On:** `sandbox`
+in "This factory" names the provider. While any machine runs `none`, the top
+bar of the page shows "No sandbox".
+
+### Checks and CI
+
+```sh
+osmia project set widgets --checks dagger --ci dagger-cloud
+```
+
+| Setting | Provider | What it means for you |
+| --- | --- | --- |
+| `--checks` | `agent` | Nothing to set up. The check result is what an agent reported, and is marked so. |
+| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it runs only the checks a change can affect. |
+| `--ci` | `none` | The final review does not wait. |
+| | `dagger-cloud` | The service reads the statuses Dagger Cloud posts on the pushed commit and gives the result to the final reviewer. When none arrives within `poll.checks_grace` you get a card that asks whether to keep waiting or continue without check results. |
+
+**On:** each project's panel in the Projects view shows its checks and its CI,
+and `checks` and `ci` in "This factory" list what the registered projects use.
+
+### Web
+
+With `research.provider = "exa"` and `EXA_API_KEY` set, planning roles get
+`web_search` and `web_read` from the service: the same tools on every agent,
+with each call in the history, and no network path needed in the session. The
+service does not start when the key is missing. **On:** `web` reads `exa`.
 
 ## Optional parts
 
@@ -151,15 +205,14 @@ Each part is off until you configure it. `GET /v1/health` lists them under
 
 | Part | What it gives you | Without it | Turn it on |
 | --- | --- | --- | --- |
-| Web search by the service | `web_search` and `web_read` for planning roles, the same on every agent, with each call in the history | Sessions use their agent's own web tools | Set `EXA_API_KEY`, an [Exa](https://exa.ai) key |
-| Jev | Answers decisions that have set options, and selects the checks a small change needs | The manager or you answer every decision, and every unit runs every check | `[jev]` and its API key |
+| Jev | Answers decisions that have set options, and selects the Dagger checks a small change needs | The manager or you answer every decision, and every unit runs every check | `[jev]` and its API key |
 | Memory | Planning roles read your earlier decisions; your answers and approved documents are kept | No memory between pieces of work beyond each project's charter | `[hearsay]`, a running [Hearsay](https://github.com/kpenfound/hearsay) |
 | Telemetry | The history as OpenTelemetry spans: turns, checks, decisions, cost | No export. The page and the API still show everything | `telemetry.endpoint`, any OTLP/HTTP collector |
 | Dictation | Speak a message on the page | Type it | `[transcribe]`, an OpenAI-compatible transcription service |
 | Notifications | A webhook call when a decision waits on you | Watch the page | `notify.webhook` |
 | The page on other devices | The page and API on your tailnet, over HTTPS | The page on this machine only | `listen.tailnet` |
 | More machines | Sessions run on other machines too | Sessions run on the service's machine | `osmia client` on each |
-| Dagger for builders | A builder runs the project's checks while it works | A builder cannot run `dagger check`; only the service's run after it finishes counts | `dagger.builders = true` |
+| Dagger for builders | A builder in an `sbx` sandbox runs the project's Dagger checks while it works | A builder cannot run `dagger check`; only the service's run after it finishes counts | `dagger.builders = true`, with `sandbox.provider = "sbx"` |
 
 ### Jev
 
@@ -189,11 +242,12 @@ decision.
 ### More machines
 
 Another machine runs sessions for the service with
-`osmia client --server <url> --slots <n>`. It needs the same Osmia build,
-`sbx` with the agents' secrets, and the sandbox template. It reads its own
-configuration, for which [client.toml](client.toml) is a template.
+`osmia client --server <url> --slots <n>`. It needs the same Osmia build, the
+agents with their logins, and whatever its sandbox needs. It reads its own
+configuration, its sandbox included, for which [client.toml](client.toml) is
+a template.
 [Clients](configuration.md#clients) has the details. **On:** the sessions
-strip in the page's top bar lists the machine and its slots.
+strip in the page's top bar lists the machine, its slots and its sandbox.
 
 ### Telemetry
 

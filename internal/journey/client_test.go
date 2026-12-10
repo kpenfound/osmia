@@ -25,7 +25,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	worker := &fleet.Worker{Server: f.url, Name: "workshop", Slots: 2, Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	worker := &fleet.Worker{Server: f.url, Name: "workshop", Slots: 2, Sandbox: "none", Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	go func() { done <- worker.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
 
@@ -38,7 +38,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 		}
 	}
 	clients := string(f.request(http.MethodGet, "/clients", nil, http.StatusOK))
-	if !strings.Contains(clients, `"name":"workshop","slots":2`) || !strings.Contains(clients, `"limit":2`) {
+	if !strings.Contains(clients, `"name":"local","sandbox":"confined"`) || !strings.Contains(clients, `"name":"workshop","sandbox":"none","slots":2`) || !strings.Contains(clients, `"limit":2`) {
 		t.Fatalf("the client list: %s", clients)
 	}
 	for _, req := range f.agents.turnsOf("implement") {
