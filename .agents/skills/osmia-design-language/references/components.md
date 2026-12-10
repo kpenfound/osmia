@@ -55,11 +55,11 @@ One hierarchy per view, in `ftl-button` variants:
 - **Decisions.** The panel's heading is the kind of decision. The question comes first, in prose. The recommendation sits under it with a blue rule. Options are numbered choices: the recommended one is `variant="special"` and carries a "Recommended" badge, a destructive one is `variant="danger"`. An option that carries text opens the "Your words" field first. Revision, commit and "what was asked" details are a footnote that opens in place, the same on every card.
 - **Needs you.** Anything waiting on the owner shows the amber "needs you" badge, filled. The home view lists these decisions across all work. Sidebar rows show a state glyph and an amber count.
 - **State.** A state shows as a badge with a word: blue for work in progress, yellow for waiting, amber for needs you, red for failed. A workstream panel carries its badge opposite the heading and its identifier in the footer. The connection is a badge in the top bar, and adds a sentence only when it is lost.
-- **Units.** Units appear as the units meter, wherever a workstream is shown.
+- **Units.** Units appear as the units meter. The list of units is one step away, folded.
 
 ## The units meter
 
-One horizontal `ftl-power` per workstream, a bar per unit, grouped by state rather than plan order:
+One horizontal `ftl-power` per workstream, labelled with the project, a bar per unit, grouped by state rather than plan order:
 
 | Bar | Units |
 | --- | --- |
@@ -70,6 +70,15 @@ One horizontal `ftl-power` per workstream, a bar per unit, grouped by state rath
 
 Removed units have no bar.
 
-- A legend beside the meter gives each count with its word, so the meter never reads by colour alone.
-- Under the meter, the units are listed in plan order, each with a swatch, its name and its state in words. A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
+- The meters live in the overview, one row per workstream. A legend beside each gives the counts with their words, so the meter never reads by colour alone. On a phone the legend is dropped and the meter's own accessible text carries the counts.
+- The summary is the default. The units themselves are a folded list in the workstream's panel, titled with their count, in plan order, each with a swatch, its name and its state in words. The fold opens by itself when the URL names one of its units, and stays as the owner left it while the board changes.
+- A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
 - The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
+
+## The overview
+
+A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier and the meters.
+
+- "Hide overview" collapses it to one line with the name, and hides the workstream panels with it. "Show overview" brings both back.
+- The choice is the owner's and is kept in the browser. Until they choose, the overview starts hidden on a phone and shown on anything wider.
+- Nothing taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.

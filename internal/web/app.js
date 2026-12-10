@@ -427,19 +427,37 @@ function unitPower(unit, pending) {
   return ["off", awaited.length ? `waits for ${awaited.join(" and ")} to merge` : unit.state];
 }
 
-function unitsMeter(workstream, selected) {
+function unitSummary(workstream) {
   const units = board.subjects.filter((s) => s.kind === "unit" && s.workstream === workstream.id);
-  if (!units.length) return null;
   const pending = board.subjects.filter((s) => s.kind === "edge" && s.workstream === workstream.id && s.state === "waiting").map((s) => s.data?.project);
   const counts = { powered: 0, ion: 0, off: 0, damaged: 0 };
-  const rows = units.map((u) => {
-    const [power, word] = unitPower(u, pending);
+  const rows = units.map((unit) => {
+    const [power, word] = unitPower(unit, pending);
     if (power in counts) counts[power]++;
-    return el("li", {}, el("a", { class: "unit", href: link({ ...route(), tab: "activity", unit: u.name, entry: "" }), "data-power": power, "aria-current": selected === u.name ? "true" : false }, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { class: "unit-name", text: u.name }), el("span", { class: "unit-state", text: word })));
+    return { unit, power, word };
   });
-  const meter = el("ftl-power", { orientation: "horizontal", label: "Units", capacity: counts.powered + counts.ion + counts.off + counts.damaged, power: counts.powered + counts.ion, ion: counts.ion, damaged: counts.damaged });
-  const legend = el("ul", { class: "legend" }, Object.entries(counts).filter(([, count]) => count).map(([power, count]) => el("li", { "data-power": power }, el("span", { class: "swatch", "aria-hidden": "true" }), `${count} ${meterWords[power]}`)));
-  return el("div", { class: "units-meter" }, el("div", { class: "meter-row" }, meter, legend), el("ul", { class: "units", "aria-label": "Units, in plan order" }, rows));
+  return { counts, rows };
+}
+
+function meterRow(workstream) {
+  const project = byID(workstream.project);
+  const { counts, rows } = unitSummary(workstream);
+  const meter = el("ftl-power", { orientation: "horizontal", label: project ? project.name : workstream.name, capacity: counts.powered + counts.ion + counts.off + counts.damaged, power: counts.powered + counts.ion, ion: counts.ion, damaged: counts.damaged });
+  const legend = rows.length
+    ? el("ul", { class: "legend" }, Object.entries(counts).filter(([, count]) => count).map(([power, count]) => el("li", { "data-power": power }, el("span", { class: "swatch", "aria-hidden": "true" }), `${count} ${meterWords[power]}`)))
+    : el("span", { class: "hint", text: "No units yet" });
+  return el("div", { class: "meter-row", "data-meter": workstream.id }, meter, legend);
+}
+
+const unitsOpen = new Set();
+
+function unitList(workstream, selected) {
+  const { rows } = unitSummary(workstream);
+  if (!rows.length) return null;
+  const items = rows.map(({ unit, power, word }) => el("li", {}, el("a", { class: "unit", href: link({ ...route(), tab: "activity", unit: unit.name, entry: "" }), "data-power": power, "aria-current": selected === unit.name ? "true" : false }, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { class: "unit-name", text: unit.name }), el("span", { class: "unit-state", text: word }))));
+  const fold = el("details", { class: "units-fold", open: unitsOpen.has(workstream.id) || rows.some((row) => row.unit.name === selected) }, el("summary", { text: rows.length === 1 ? "1 unit" : `${rows.length} units` }), el("ul", { class: "units", "aria-label": "Units, in plan order" }, items));
+  fold.addEventListener("toggle", () => (fold.open ? unitsOpen.add(workstream.id) : unitsOpen.delete(workstream.id)));
+  return fold;
 }
 
 function waitsOn(subject) {
@@ -475,7 +493,7 @@ function workstreamBlock(ws, selectedUnit) {
       statePill(ws, "actions"),
       waits && el("p", { class: "hint", text: waits }),
       ws.data?.status && el("p", { class: "status", text: ws.data.status }),
-      unitsMeter(ws, selectedUnit),
+      unitList(ws, selectedUnit),
       error,
       el("span", { slot: "footer", class: "mono subject-id", translate: "no", text: ws.id }),
       pr && el("ftl-button", { slot: "footer", size: "sm", href: pr.url, target: "_blank", text: `Pull request ${pr.number}${pr.ready ? "" : " (draft)"}` }),
@@ -653,6 +671,11 @@ function gone(id, text) {
   return { node: el("div", { class: "view" }, el("p", { class: "hint", text })), update: () => byID(id) && render(true) };
 }
 
+function overviewHidden() {
+  const stored = localStorage.getItem("overview");
+  return stored ? stored === "hidden" : matchMedia("(max-width: 720px)").matches;
+}
+
 function workgroupView(r) {
   const group = byID(r.id);
   if (!group) return gone(r.id, "This work is finished and has been deleted.");
@@ -661,10 +684,21 @@ function workgroupView(r) {
     const current = byID(group.id) || group;
     return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current), el("span", { class: "mono", translate: "no", text: current.id })));
   });
-  const blocks = region(
-    () => members().map((m) => workstreamBlock(m, r.unit)),
-    () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state, o.error])])
-  );
+  const changes = () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state, o.error])]);
+  const meters = region(() => el("div", { class: "meters" }, members().map(meterRow)), changes);
+  const blocks = region(() => members().map((m) => workstreamBlock(m, r.unit)), changes);
+  const toggle = el("ftl-button", { class: "overview-toggle", size: "sm", variant: "ghost" });
+  const overview = el("div", { class: "overview" }, head.node, toggle, meters.node);
+  const showOverview = () => {
+    overview.dataset.collapsed = overviewHidden() ? "true" : "false";
+    blocks.node.hidden = overviewHidden();
+    toggle.textContent = overviewHidden() ? "Show overview" : "Hide overview";
+  };
+  toggle.addEventListener("click", () => {
+    localStorage.setItem("overview", overviewHidden() ? "shown" : "hidden");
+    showOverview();
+  });
+  showOverview();
   const decisions = decisionsRegion(group.id);
   const shownTab = r.tab === "activity" ? "activity" : "conversation";
   const milestones = async () => {
@@ -681,10 +715,11 @@ function workgroupView(r) {
   const tabs = el("ftl-tabs", { class: "tabs", value: shownTab }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
   tabs.addEventListener("ftl-tab-show", (e) => go({ ...r, tab: e.detail.name, unit: "", entry: "" }));
   return {
-    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node, blocks.node), tabs),
+    node: el("div", { class: "view" }, overview, blocks.node, tabs),
     update: () => {
       if (!byID(group.id)) return render(true);
       head.update();
+      meters.update();
       blocks.update();
       decisions.update();
       body.update();
