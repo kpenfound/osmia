@@ -305,8 +305,8 @@ body[data-connection="lost"] #connection {
 }
 
 .row .glyph {
-  color: var(--ftl-line-dim);
-  text-align: center;
+  color: var(--ftl-text-dim);
+  font-size: 1rem;
 }
 
 .row[data-tone="live"] .glyph {

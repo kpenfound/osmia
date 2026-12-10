@@ -18,6 +18,7 @@
 | Any other action | `ftl-button` |
 | Conversation and Activity | `ftl-tabs` with one `ftl-tab-panel` for the tab in the URL |
 | A state, a count, the connection | `ftl-badge` |
+| The glyph on a sidebar row | `ftl-icon` |
 | Units of a workstream | `ftl-power orientation="horizontal"` |
 | A text field, short or long | `ftl-input`, with `multiline` for long text |
 | A yes or no setting on a form | `ftl-checkbox` |
@@ -53,7 +54,7 @@ One hierarchy per view, in `ftl-button` variants:
 ## Showing decisions, state and units
 
 - **Decisions.** The panel's heading is the kind of decision. The question comes first, in prose. The recommendation sits under it with a blue rule. Options are numbered choices: the recommended one is `variant="special"` and carries a "Recommended" badge, a destructive one is `variant="danger"`. An option that carries text opens the "Your words" field first. Revision, commit and "what was asked" details are a footnote that opens in place, the same on every card.
-- **Needs you.** Anything waiting on the owner shows the amber "needs you" badge, filled. The home view lists these decisions across all work. Sidebar rows show a state glyph and an amber count.
+- **Needs you.** Anything waiting on the owner shows the amber "needs you" badge, filled. The home view lists these decisions across all work. Sidebar rows show a state icon and an amber count: `bolt` for work in progress, `check` for a pull request that is open, `standby` for an open design session, `warning` for needs you. The icon repeats the row's state, which its title gives in words.
 - **State.** A state shows as a badge with a word: blue for work in progress, yellow for waiting, amber for needs you, red for failed. A workstream panel carries its badge opposite the heading and its identifier in the footer. The connection is a badge in the top bar, and adds a sentence only when it is lost.
 - **Units.** Units appear as the units meter. The list of units is one step away, folded.
 

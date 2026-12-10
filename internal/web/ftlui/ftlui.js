@@ -545,7 +545,10 @@ var U = (e) => j`
     <path d="M7 1h2l7 14H0z"/>
     <path fill="var(--ftl-surface-sunken, #000)" d="M7 5h2v5H7zM7 11h2v2H7z"/>`),
 	bolt: U(j`<path d="M9 0h3L9 6h4L5 16l2-7H3z"/>`),
-	shield: U(j`<path d="M3 1h10l1 1v6l-2 4-4 3-4-3-2-4V2z"/>`)
+	shield: U(j`<path d="M3 1h10l1 1v6l-2 4-4 3-4-3-2-4V2z"/>`),
+	standby: U(j`<path fill-rule="evenodd" d="M5 2h6v1h2v2h1v6h-1v2h-2v1H5v-1H3v-2H2V5h1V3h2zM6 5v1H5v4h1v1h4v-1h1V6h-1V5z"/>`),
+	plus: U(j`<path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z"/>`),
+	grid: U(j`<path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"/>`)
 }, G = o`
   :host {
     box-sizing: border-box;
@@ -2080,6 +2083,38 @@ var Ee = class extends H {
 }, qe = class extends H {
 	static {
 		this.properties = {
+			name: {
+				type: String,
+				reflect: !0
+			},
+			label: { type: String }
+		};
+	}
+	constructor() {
+		super(), this.name = "bolt", this.label = "";
+	}
+	static {
+		this.styles = [G, o`
+      :host {
+        display: inline-block;
+        vertical-align: -0.125em;
+        line-height: 0;
+        color: inherit;
+        font-size: inherit;
+      }
+      span {
+        display: inline-block;
+        line-height: 0;
+      }
+    `];
+	}
+	render() {
+		let e = W[this.name];
+		return e ? this.label ? A`<span role="img" aria-label=${this.label}>${e}</span>` : A`<span aria-hidden="true">${e}</span>` : N;
+	}
+}, Je = class extends H {
+	static {
+		this.properties = {
 			heading: { type: String },
 			variant: {
 				type: String,
@@ -2190,7 +2225,7 @@ var Ee = class extends H {
       </section>
     `;
 	}
-}, Je = class extends H {
+}, $ = class extends H {
 	static {
 		this.properties = {
 			capacity: { type: Number },
@@ -2356,7 +2391,7 @@ var Ee = class extends H {
       ${this.label ? A`<div class="name label">${this.label}</div>` : N}
     `;
 	}
-}, $ = class extends H {
+}, Ye = class extends H {
 	static {
 		this.properties = {
 			kind: {
@@ -2452,7 +2487,7 @@ var Ee = class extends H {
       </span>
     `;
 	}
-}, Ye = class extends H {
+}, Xe = class extends H {
 	static {
 		this.properties = {
 			layers: { type: Number },
@@ -2512,7 +2547,7 @@ var Ee = class extends H {
       ${Array.from({ length: e }, (e, r) => r < t ? A`<div class="pip on" part="layer"></div>` : r === t && n > 0 ? A`<div class="pip" part="layer"><div class="charge" style=${X({ width: `${n * 100}%` })}></div></div>` : A`<div class="pip" part="layer"></div>`)}
     </div>`;
 	}
-}, Xe = class extends H {
+}, Ze = class extends H {
 	static {
 		this.properties = {
 			density: { type: Number },
@@ -2609,7 +2644,7 @@ var Ee = class extends H {
       <div class="content"><slot></slot></div>
     `;
 	}
-}, Ze = class extends H {
+}, Qe = class extends H {
 	static {
 		this.properties = {
 			panel: {
@@ -2693,7 +2728,7 @@ var Ee = class extends H {
 	render() {
 		return A`<span class="tab label"><slot></slot></span>`;
 	}
-}, Qe = class extends H {
+}, $e = class extends H {
 	static {
 		this.properties = {
 			name: {
@@ -2725,7 +2760,7 @@ var Ee = class extends H {
 	render() {
 		return A`<slot></slot>`;
 	}
-}, $e = class e extends H {
+}, et = class e extends H {
 	static {
 		this.properties = { value: {
 			type: String,
@@ -2815,7 +2850,7 @@ var Ee = class extends H {
       <div class="frame"><slot @slotchange=${this._onSlotChange}></slot></div>
     `;
 	}
-}, et = class e extends H {
+}, tt = class e extends H {
 	static {
 		this.properties = {
 			content: { type: String },
@@ -2922,7 +2957,7 @@ var Ee = class extends H {
       </div>
     `;
 	}
-}, tt = class extends H {
+}, nt = class extends H {
 	static {
 		this.properties = {
 			name: { type: String },
@@ -3078,7 +3113,7 @@ var Ee = class extends H {
       </div>
     </button>`;
 	}
-}, nt = {
+}, rt = {
 	"ftl-alert": Ee,
 	"ftl-badge": De,
 	"ftl-bar": Me,
@@ -3088,27 +3123,28 @@ var Ee = class extends H {
 	"ftl-choice-list": Ie,
 	"ftl-crew": Le,
 	"ftl-dialog": Re,
+	"ftl-icon": qe,
 	"ftl-input": Ke,
-	"ftl-panel": qe,
-	"ftl-power": Je,
-	"ftl-resource": $,
-	"ftl-shields": Ye,
+	"ftl-panel": Je,
+	"ftl-power": $,
+	"ftl-resource": Ye,
+	"ftl-shields": Xe,
 	"ftl-slider": Ge,
-	"ftl-starfield": Xe,
-	"ftl-tab": Ze,
-	"ftl-tab-panel": Qe,
-	"ftl-tabs": $e,
+	"ftl-starfield": Ze,
+	"ftl-tab": Qe,
+	"ftl-tab-panel": $e,
+	"ftl-tabs": et,
 	"ftl-toggle": We,
-	"ftl-tooltip": et,
-	"ftl-weapon": tt
+	"ftl-tooltip": tt,
+	"ftl-weapon": nt
 };
-function rt() {
+function it() {
 	if (typeof document > "u") return;
 	let e = "__ftluiTokens", t = window;
 	if (t[e]) return;
 	let n = new CSSStyleSheet();
 	n.replaceSync(":root{--ftl-font-display:\"Jersey 10\", \"Oswald\", Impact, \"Arial Narrow\", sans-serif;--ftl-font-body:\"Pixelify Sans\", \"Trebuchet MS\", system-ui, sans-serif;--ftl-font-mono:\"VT323\", ui-monospace, \"SF Mono\", Menlo, monospace;--ftl-text-size:17px;--ftl-label-tracking:.08em;--ftl-space:#06080d;--ftl-surface:#1a1e25;--ftl-surface-raised:#252a32;--ftl-surface-sunken:#0f1217;--ftl-surface-event:#16232f;--ftl-overlay:#020408b8;--ftl-line:#dde4e6;--ftl-line-dim:#5f6870;--ftl-outline:#000;--ftl-border-width:3px;--ftl-radius:7px;--ftl-radius-sm:4px;--ftl-text:#f0f3f4;--ftl-text-dim:#98a2aa;--ftl-text-invert:#0e1116;--ftl-accent:#ffc21a;--ftl-accent-glow:#ffc21a59;--ftl-green:#79ee55;--ftl-green-glow:#79ee5559;--ftl-yellow:#f3d33b;--ftl-red:#f43;--ftl-red-glow:#f436;--ftl-blue:#45b6ff;--ftl-blue-glow:#45b6ff66;--ftl-ion:#8be0ff;--ftl-purple:#a066e0;--ftl-unpowered:#3a4047;--ftl-gap:12px;--ftl-pad:16px;--ftl-duration:.12s}[data-ftl-theme=nebula]{--ftl-surface:#1c1726;--ftl-surface-raised:#282036;--ftl-surface-sunken:#110d18;--ftl-surface-event:#221a33;--ftl-line:#e4dcf0;--ftl-accent:#ff9de2;--ftl-accent-glow:#ff9de259}[data-ftl-theme=crimson]{--ftl-surface:#241819;--ftl-surface-raised:#312122;--ftl-surface-sunken:#160e0f;--ftl-surface-event:#2c1719;--ftl-line:#efdcd9;--ftl-accent:#ff8a3d;--ftl-accent-glow:#ff8a3d59}[data-ftl-theme=verdant]{--ftl-surface:#142019;--ftl-surface-raised:#1d2c23;--ftl-surface-sunken:#0b130e;--ftl-surface-event:#13261d;--ftl-line:#d8ecdf;--ftl-accent:#b6ff4a;--ftl-accent-glow:#b6ff4a59}[data-ftl-theme=ion]{--ftl-surface:#121b26;--ftl-surface-raised:#1a2735;--ftl-surface-sunken:#0a1018;--ftl-surface-event:#102236;--ftl-line:#d6e9f5;--ftl-accent:#7fe3ff;--ftl-accent-glow:#7fe3ff59}"), document.adoptedStyleSheets = [n, ...document.adoptedStyleSheets], t[e] = n;
 }
-rt();
-for (let [e, t] of Object.entries(nt)) customElements.get(e) || customElements.define(e, t);
-export { Ee as FtlAlert, De as FtlBadge, Me as FtlBar, Pe as FtlButton, Ue as FtlCheckbox, Fe as FtlChoice, Ie as FtlChoiceList, Le as FtlCrew, Re as FtlDialog, Ke as FtlInput, qe as FtlPanel, Je as FtlPower, $ as FtlResource, Ye as FtlShields, Ge as FtlSlider, Xe as FtlStarfield, Ze as FtlTab, Qe as FtlTabPanel, $e as FtlTabs, We as FtlToggle, et as FtlTooltip, tt as FtlWeapon, W as icons };
+it();
+for (let [e, t] of Object.entries(rt)) customElements.get(e) || customElements.define(e, t);
+export { Ee as FtlAlert, De as FtlBadge, Me as FtlBar, Pe as FtlButton, Ue as FtlCheckbox, Fe as FtlChoice, Ie as FtlChoiceList, Le as FtlCrew, Re as FtlDialog, qe as FtlIcon, Ke as FtlInput, Je as FtlPanel, $ as FtlPower, Ye as FtlResource, Xe as FtlShields, Ge as FtlSlider, Ze as FtlStarfield, Qe as FtlTab, $e as FtlTabPanel, et as FtlTabs, We as FtlToggle, tt as FtlTooltip, nt as FtlWeapon, W as icons };

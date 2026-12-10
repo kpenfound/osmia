@@ -13,7 +13,7 @@ Each entry gives the pick and the reasons. A later change updates the record her
 `internal/web/ftlui/ftlui.js` is ftlui's standalone build: the library with Lit inlined, so the page loads one module and needs no bundler or import map. `internal/web/ftlui/tokens.css` is the library's token sheet. Both are copied in unchanged, are embedded in `web.go`, and are served as `/ftlui.js` and `/ftlui-tokens.css`. `LICENSE` beside them is ftlui's (Apache 2.0) and `LIT-LICENSE` is Lit's (BSD 3-Clause).
 
 - Source: `https://github.com/kpenfound/ftlui`, package version 0.1.0.
-- Shipped files: `ftlui.js`, 91,195 bytes, SHA-256 `fd7ed3ecd0686c7f4691404bd0e411880a7e19607b0b3d73c47b555f0151fe98`; `tokens.css`, 2,966 bytes, SHA-256 `26ed2084980533694546e7c712b6a7ed7a62a996972debcd14a0bf8abca80735`.
+- Shipped files: `ftlui.js`, 92,144 bytes, SHA-256 `2c6bd2de322812144887e81af79a17e2e1b4dface961748632ff773db3e2036e`; `tokens.css`, 2,966 bytes, SHA-256 `26ed2084980533694546e7c712b6a7ed7a62a996972debcd14a0bf8abca80735`.
 - To refresh: in an ftlui checkout run `pnpm install` and `pnpm build`, copy `dist/ftlui.standalone.js` to `internal/web/ftlui/ftlui.js` and `dist/tokens.css` to `internal/web/ftlui/tokens.css`, and update the hashes here.
 - The page's policy is `style-src 'self'`. ftlui styles its elements with constructable stylesheets and sets dynamic styles through the CSS object model, which the policy allows. A build that writes a `style` attribute would show as a policy error in the console and an unstyled part.
 - The `web-lint` check does not read the copied files.

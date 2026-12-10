@@ -299,15 +299,15 @@ function failure(text) {
 }
 
 const tones = {
-  handed: ["live", "●", "drafting"],
-  sketched: ["live", "●", "sketched"],
-  "in-shed": ["live", "●", "in debate"],
-  ratified: ["live", "●", "sealing"],
-  building: ["live", "●", "building"],
-  assembled: ["live", "●", "in final review"],
-  delivered: ["waiting", "◐", "pull request open"],
-  open: ["waiting", "◐", "open"],
-  started: ["live", "●", "started"],
+  handed: ["live", "bolt", "drafting"],
+  sketched: ["live", "bolt", "sketched"],
+  "in-shed": ["live", "bolt", "in debate"],
+  ratified: ["live", "bolt", "sealing"],
+  building: ["live", "bolt", "building"],
+  assembled: ["live", "bolt", "in final review"],
+  delivered: ["waiting", "check", "pull request open"],
+  open: ["waiting", "standby", "open"],
+  started: ["live", "bolt", "started"],
 };
 
 const badgeVariants = { live: "blue", waiting: "yellow", needs: "accent", failed: "red" };
@@ -317,8 +317,8 @@ function needsOwner(subject) {
 }
 
 function tone(subject) {
-  if (needsOwner(subject)) return ["needs", "◆", "needs you"];
-  return tones[subject.state] || ["", "○", subject.state];
+  if (needsOwner(subject)) return ["needs", "warning", "needs you"];
+  return tones[subject.state] || ["", "standby", subject.state];
 }
 
 function statePill(subject, slot) {
@@ -876,8 +876,8 @@ function sidebar() {
   count.textContent = needs;
   const row = (subject, view) => {
     const waiting = ownerDecisions(subject.id).length;
-    const [name, glyph, word] = tone(subject);
-    return el("a", { class: "row", href: link({ view, id: subject.id }), "aria-current": r.id === subject.id ? "page" : false, "data-tone": name, title: word }, el("span", { class: "glyph", "aria-hidden": "true", text: glyph }), el("span", { class: "title", text: subject.name }), waiting ? el("ftl-badge", { class: "count", variant: "accent", solid: true }, String(waiting), el("span", { class: "sr", text: " decisions wait on you" })) : el("span"));
+    const [name, icon, word] = tone(subject);
+    return el("a", { class: "row", href: link({ view, id: subject.id }), "aria-current": r.id === subject.id ? "page" : false, "data-tone": name, title: word }, el("ftl-icon", { class: "glyph", name: icon }), el("span", { class: "title", text: subject.name }), waiting ? el("ftl-badge", { class: "count", variant: "accent", solid: true }, String(waiting), el("span", { class: "sr", text: " decisions wait on you" })) : el("span"));
   };
   document.getElementById("workgroups").replaceChildren(...subjects("workgroup").map((g) => row(g, "workgroup")));
   document.getElementById("designs").replaceChildren(...subjects("design").filter((s) => s.state === "open").map((s) => row(s, "design")));
