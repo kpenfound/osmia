@@ -56,6 +56,10 @@ const (
 // UnitStuck is the decision of a unit whose send-back budget is spent.
 const UnitStuck machine.DecisionKind = "unit-stuck"
 
+// checkOutputLimit bounds how much of a failed check run a builder is shown.
+// A run's failures are reported at its end, so the end is what is kept.
+const checkOutputLimit = 48 << 10
+
 // Verdict is a unit reviewer's verdict.
 type Verdict struct {
 	Decision string         `json:"decision"`
@@ -645,6 +649,18 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 	if len(conflicts) != 0 {
 		fmt.Fprintf(&b, "## Conflicts to resolve first\n\nThe feature branch moved under this unit and these files hold conflict markers: %s. Resolve them so that both the landed work and yours stand, and remove every marker.\n\n", strings.Join(conflicts, ", "))
 	}
+	if checks := c.data.Checks; checks != nil && checks.State == "failed" && checks.Output != "" {
+		output, err := k.f.Store.Blob(checks.Output)
+		if err != nil {
+			release()
+			return turns.Prepared{}, fmt.Errorf("read the failed checks' output: %w", err)
+		}
+		text := "The whole output:"
+		if len(output) > checkOutputLimit {
+			output, text = output[len(output)-checkOutputLimit:], "The end of the output; the start is left out:"
+		}
+		fmt.Fprintf(&b, "## Output of the checks that failed\n\nThe service ran the project's checks on your last candidate and they failed. %s\n\n```text\n%s\n```\n\n", text, strings.ToValidUTF8(string(output), ""))
+	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Build the unit."))
 	done := turns.Tool{
 		Name:        "done",
@@ -820,7 +836,7 @@ func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
 		_, err = k.f.Core.Transition(tx, s.ID, Reviewing, core.ServiceActor("feature"), "")
 		return err
 	}
-	note := fmt.Sprintf("The project's checks failed on your candidate: %s. The full output is in the workstream's records.", strings.Join(out.Result.Failed, ", "))
+	note := fmt.Sprintf("The project's checks failed on your candidate: %s. Their output is given with your task.", strings.Join(out.Result.Failed, ", "))
 	return k.sendBack(tx, s, data, "its checks failed", note)
 }
 
