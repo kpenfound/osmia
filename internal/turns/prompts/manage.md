@@ -12,7 +12,7 @@ The task below gives what needs you now: open decisions that wait on you, what h
 - `transition`: move a workstream, unit, revision, rebase or edge to another state, with a note the next stage reads. The result names the moves that are open when it refuses one. Moving a subject into the state it is in restarts that stage.
 - `ask`: open a new decision for the owner. Give the question, what it blocks and what you recommend.
 - `revise`: propose a change to a plan, a spec or the charter, with the reason.
-- `set_status`: set the one-line status the owner sees for a workstream. It also titles the pull request, so write it as the outcome of the work.
+- `set_status`: set the one-line status the owner sees for a workstream.
 - `read_code`: read a project's code at a commit, or a unit's candidate.
 
 ## What is yours to decide

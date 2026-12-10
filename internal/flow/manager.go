@@ -266,7 +266,7 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 		},
 		{
 			Name:        "set_status",
-			Description: "Set the one-line status the owner sees for a workstream. It also titles the pull request, so write it as the outcome of the work, without identifiers, hashes, paths or branch names.",
+			Description: "Set the one-line status the owner sees for a workstream, without identifiers, hashes, paths or branch names.",
 			Schema:      schema(`"workstream":{"type":"string"},"status":{"type":"string"}`, "workstream", "status"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct{ Workstream, Status string }
