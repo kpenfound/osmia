@@ -42,6 +42,7 @@ transaction, and their results come back as further transactions.
 | [fleet](../internal/fleet) | Placement of sessions on the local machine and on connected clients, the client protocol and `osmia client`. |
 | [outbox](../internal/outbox) | Sending queued posts to Hearsay and the notification webhook. |
 | [memory](../internal/memory) | The tools planning roles read Hearsay with. |
+| [research](../internal/research) | The web search and page reader the service runs for sessions, against the Exa API. |
 | [telemetry](../internal/telemetry) | Exporting history rows as OpenTelemetry spans. |
 | [web](../internal/web) | The page, a client of the API. |
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |

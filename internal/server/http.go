@@ -140,8 +140,8 @@ var Routes = []Route{
 		Responses:  responses{http.StatusAccepted: jsonReply[store.Subject]("The revision.")},
 	}, (*Server).revise},
 	{openapi.Operation{
-		Method: http.MethodGet, Path: "/history/{scope}", Summary: "Read one page of a workstream's or workgroup's history, of one kind when kind is given", ID: "getHistory",
-		PathParams: []openapi.PathParam{{Name: "scope", Description: "The workstream or workgroup whose history to read."}},
+		Method: http.MethodGet, Path: "/history/{scope}", Summary: "Read one page of the history of a workstream, a workgroup or one subject such as a design session, of one kind when kind is given", ID: "getHistory",
+		PathParams: []openapi.PathParam{{Name: "scope", Description: "The workstream, workgroup or subject whose history to read."}},
 		Query: []openapi.QueryParam{
 			{Name: "after", Type: "integer", Default: 0, Description: "The history position to read after. A value that does not parse as an integer is read as 0."},
 			{Name: "limit", Type: "integer", Default: 200, Minimum: bound(1), Maximum: bound(200), Description: "The most entries to return, 1 to 200. Any other value, or one that does not parse as an integer, gives 200."},

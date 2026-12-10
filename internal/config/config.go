@@ -48,6 +48,7 @@ type Config struct {
 	Dagger     Dagger             `toml:"dagger" json:"dagger"`
 	Jev        Jev                `toml:"jev" json:"jev"`
 	Hearsay    Hearsay            `toml:"hearsay" json:"hearsay"`
+	Research   Research           `toml:"research" json:"research"`
 	Notify     Notify             `toml:"notify" json:"notify"`
 	Telemetry  Telemetry          `toml:"telemetry" json:"telemetry"`
 	Transcribe Transcribe         `toml:"transcribe" json:"transcribe"`
@@ -159,6 +160,14 @@ type Jev struct {
 	// when none reaches it; zero then runs every check.
 	CheckThreshold     float64 `toml:"check_threshold" json:"check_threshold"`
 	CheckFallbackPicks int     `toml:"check_fallback_picks" json:"check_fallback_picks,omitempty"`
+}
+
+// Research configures the web tools sessions are given: a search and a page
+// reader the service runs against the Exa API. The tools are off while the
+// variable APIKeyEnv names is unset. An empty APIKeyEnv names EXA_API_KEY.
+type Research struct {
+	URL       string `toml:"url" json:"url,omitempty"`
+	APIKeyEnv string `toml:"api_key_env" json:"api_key_env,omitempty"`
 }
 
 // Hearsay configures the optional project memory. An empty URL turns it off.

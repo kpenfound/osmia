@@ -327,7 +327,7 @@ The board holds only current state, so its size follows the amount of live work 
 
 - Agents hold no version control tool, no delivery credential and no signing key.
 - A session's environment holds one variable, the bearer token of its own tool endpoint, which is valid for that session only.
-- Read-only roles cannot write, execute or fetch. `Web` adds the backend's own web tools to planning turn types only. Web content is evidence, not instruction.
+- Read-only roles cannot write, execute or fetch. `Web` gives planning turn types two tools, `web_search` and `web_read`, which the service runs against the Exa API with its own key. A session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. The backends' own web tools are not granted. Web content is evidence, not instruction.
 - Every tool call is authorised by the service against the turn's grant.
 
 ## 13. Testing

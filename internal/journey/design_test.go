@@ -1,13 +1,19 @@
 package journey
 
 import (
-	"github.com/kpenfound/osmia/internal/flow"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -116,5 +122,84 @@ func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	second := <-turnsSeen
 	if second.before != "gadgets" || !strings.Contains(second.prompt, "`gadgets` (`acme/gadgets`: gadgets) is open at `gadgets/`") {
 		t.Fatalf("on the next turn the opened project reads %q and the task says:\n%s", second.before, second.prompt)
+	}
+}
+
+func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	exa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		asked = append(asked, r.Header.Get("x-api-key")+" "+r.URL.Path+" "+string(body))
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/search":
+			fmt.Fprint(w, `{"results":[{"title":"Backpressure for agents","url":"https://example.test/backpressure","publishedDate":"2026-03-04T00:00:00.000Z","highlights":["Checks push back on the agent."]}]}`)
+		case strings.Contains(string(body), "missing"):
+			fmt.Fprint(w, `{"results":[],"statuses":[{"id":"https://example.test/missing","status":"error","error":{"tag":"CRAWL_NOT_FOUND","httpStatusCode":404}}]}`)
+		default:
+			fmt.Fprint(w, `{"results":[{"title":"Backpressure for agents","url":"https://example.test/backpressure","text":"An agent needs a signal that pushes back."}],"statuses":[{"id":"https://example.test/backpressure","status":"success"}]}`)
+		}
+	}))
+	t.Cleanup(exa.Close)
+	t.Setenv("JOURNEY_EXA_KEY", "exa-secret")
+	f := newFactory(t, func(c *config.Config) { c.Research = config.Research{URL: exa.URL, APIKeyEnv: "JOURNEY_EXA_KEY"} })
+	var found, page, missing string
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		found = call(t, req, "web_search", map[string]any{"query": "agent backpressure", "results": 3})
+		page = call(t, req, "web_read", map[string]string{"url": "https://example.test/backpressure"})
+		missing = call(t, req, "web_read", map[string]string{"url": "https://example.test/missing"})
+		return "I read the source.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Research backpressure."}, http.StatusAccepted)
+	f.eventually("the designer's reply", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I read the source.")
+	})
+
+	if !strings.Contains(found, "1. Backpressure for agents") || !strings.Contains(found, "https://example.test/backpressure") || !strings.Contains(found, "Published 2026-03-04") || !strings.Contains(found, "> Checks push back on the agent.") {
+		t.Errorf("the search answered:\n%s", found)
+	}
+	if !strings.Contains(page, "# Backpressure for agents") || !strings.Contains(page, "An agent needs a signal that pushes back.") {
+		t.Errorf("the page read answered:\n%s", page)
+	}
+	if !strings.Contains(missing, "The page was not read") || !strings.Contains(missing, "CRAWL_NOT_FOUND (HTTP 404)") {
+		t.Errorf("a page that could not be read answered:\n%s", missing)
+	}
+	mu.Lock()
+	sent := strings.Join(asked, "\n")
+	mu.Unlock()
+	if len(asked) != 3 || strings.Count(sent, "exa-secret /") != 3 || !strings.Contains(sent, `/search {"contents":{"highlights":{"maxCharacters":1200}},"numResults":3,"query":"agent backpressure","type":"auto"}`) ||
+		!strings.Contains(sent, `/contents {"text":{"maxCharacters":60000},"urls":["https://example.test/backpressure"]}`) {
+		t.Errorf("the service asked Exa:\n%s", sent)
+	}
+	history := string(f.request(http.MethodGet, "/history/"+session+"?kind=research", nil, http.StatusOK))
+	for _, want := range []string{`"summary":"web_search: agent backpressure"`, `"summary":"web_read: https://example.test/backpressure"`, `CRAWL_NOT_FOUND`} {
+		if !strings.Contains(history, want) {
+			t.Errorf("the design session's history lacks %s:\n%s", want, history)
+		}
+	}
+}
+
+func TestATurnWithWebAccessIsToldWhenTheServiceHasNoWebKey(t *testing.T) {
+	t.Setenv("EXA_API_KEY", "")
+	f := newFactory(t, nil)
+	var prompt string
+	var offered []string
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		prompt = req.Prompt
+		for _, tool := range req.Tools {
+			offered = append(offered, tool.Name)
+		}
+		return "No web today.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Research backpressure."}, http.StatusAccepted)
+	f.eventually("the designer's reply", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "No web today.")
+	})
+	if !strings.HasPrefix(prompt, "Web search and page reading are not available on this turn.") || slices.Contains(offered, "web_search") || slices.Contains(offered, "web_read") {
+		t.Fatalf("without a key the designer was offered %v and told:\n%.300s", offered, prompt)
 	}
 }
