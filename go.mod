@@ -5,7 +5,7 @@ go 1.27.1
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/google/jsonschema-go v0.4.3
-	github.com/kpenfound/agentcore v1.2.5-0.20261208171711-b31e7e7e4757
+	github.com/kpenfound/agentcore v1.2.5-0.20261210190034-c4d0f34de2c9
 	github.com/kpenfound/hearsay v0.11.2-0.20261209021931-3e3af9baf73d
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	modernc.org/sqlite v1.60.1

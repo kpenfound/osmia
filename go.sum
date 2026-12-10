@@ -131,8 +131,8 @@ github.com/klauspost/compress v1.19.2 h1:hMRETovs/pu/dVWN7zIT1PGG8t509MwT6bO7XSi
 github.com/klauspost/compress v1.19.2/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
 github.com/kortschak/wol v0.0.0-20200729010619-da482cc4850a h1:+RR6SqnTkDLWyICxS1xpjCi/3dhyV+TgZwA6Ww3KncQ=
 github.com/kortschak/wol v0.0.0-20200729010619-da482cc4850a/go.mod h1:YTtCCM3ryyfiu4F7t8HQ1mxvp1UBdWM2r6Xa+nGWvDk=
-github.com/kpenfound/agentcore v1.2.5-0.20261208171711-b31e7e7e4757 h1:ct47Kn/r5fEJYy2dzuXhGxgk/fUV+f6q4ILV7nr2y0w=
-github.com/kpenfound/agentcore v1.2.5-0.20261208171711-b31e7e7e4757/go.mod h1:Z+xlS1Lv9Te3GJKaX3M5CotKILGU97/kcmsbRyGQ6x0=
+github.com/kpenfound/agentcore v1.2.5-0.20261210190034-c4d0f34de2c9 h1:FMKlrNlFR860YqQuWVrCoxhruioqom2AW39kDCU5+Wk=
+github.com/kpenfound/agentcore v1.2.5-0.20261210190034-c4d0f34de2c9/go.mod h1:Z+xlS1Lv9Te3GJKaX3M5CotKILGU97/kcmsbRyGQ6x0=
 github.com/kpenfound/hearsay v0.11.2-0.20261209021931-3e3af9baf73d h1:Q+c0AYugW8VP2jTxXY6PgTC6yRnBySRwkUXw4Vm0n18=
 github.com/kpenfound/hearsay v0.11.2-0.20261209021931-3e3af9baf73d/go.mod h1:M9WlwmnT+2oCGgUuLPQc8DEf1kYj3aCAKzB58LQBDl4=
 github.com/kr/fs v0.1.0 h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8=
