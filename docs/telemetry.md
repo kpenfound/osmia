@@ -31,7 +31,7 @@ time; every other span is instantaneous.
 | `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `attempt` |
 | `osmia.decision-open` | A decision opened. | none | `decision`, `decision_kind`, `answerer` |
 | `osmia.decision-passed` | A decision moved to its next answerer. | the time the answerer held it | `decision`, `decision_kind`, `by`, `answerer`, `why` |
-| `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `by`, `confidence` |
+| `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `question`, `text` |
 | `osmia.decision-void` | A decision was voided by a move of its subject. | none | `decision`, `decision_kind`, `answerer` |
 
 `wait_ms` is how long the turn was queued before its session started.

@@ -429,17 +429,7 @@ func (f *Factory) registerDelivery() {
 		if err != nil || data.Review == nil {
 			return err
 		}
-		if data.PullRequest != nil {
-			if _, err := f.Start(tx, ws, "describe-pull-request", nil); err != nil {
-				return err
-			}
-		}
-		question := fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", data.Review.Number, ws.Name)
-		if n := blocking(report.Findings); n > 0 {
-			question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", data.Review.Number, ws.Name, n)
-		}
-		detail := report.Summary + "\n\n" + renderFindings(report.Findings) + "\n" + renderChecks(data.Review.Checks, data.Review.Unchecked)
-		_, err = f.Core.Open(tx, core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Question: question, Detail: strings.TrimSpace(detail)})
+		_, err = f.Start(tx, ws, "describe-pull-request", nil)
 		return err
 	})
 
@@ -484,7 +474,23 @@ func (f *Factory) registerDelivery() {
 	f.Act("describe-pull-request", func(ctx context.Context, op store.Operation) (any, error) {
 		_, _, err := describe(ctx, op)
 		return nil, err
-	}, nil)
+	}, func(tx *store.Tx, op store.Operation) error {
+		ws, err := tx.Reader().Subject(op.Subject)
+		if err != nil {
+			return err
+		}
+		data, err := Workstream(ws)
+		if err != nil || data.Review == nil {
+			return err
+		}
+		question := fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", data.Review.Number, ws.Name)
+		if n := blocking(data.Review.Findings); n > 0 {
+			question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", data.Review.Number, ws.Name, n)
+		}
+		detail := data.Review.Summary + "\n\n" + renderFindings(data.Review.Findings) + "\n" + renderChecks(data.Review.Checks, data.Review.Unchecked)
+		_, err = f.Core.Open(tx, core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Question: question, Detail: strings.TrimSpace(detail)})
+		return err
+	})
 	c.On(machine.EnterMarkReady, func(tx *store.Tx, in core.Entered) error {
 		_, err := f.Start(tx, in.Subject, "mark-ready", nil)
 		return err

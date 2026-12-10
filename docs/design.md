@@ -204,7 +204,7 @@ Every role's tools are scoped to its turn. The manager has six:
 | `answer` | Answer an open decision the manager may answer: pick an option, write an answer, or pass it to the owner with options and a recommendation. |
 | `ask` | Open a new decision for the owner. |
 | `revise` | Propose a revision to a plan, a spec or the charter (section 5.2). A charter revision is an owner decision. |
-| `set_status` | Set the one-line status you see for the work, which also titles the pull request. |
+| `set_status` | Set the one-line status you see for the work. |
 | `read_code` | Read a workstream's feature branch, or a unit's candidate. |
 
 The manager needs no tool to read factory records. Its read-only view holds the documents of every member of its workgroup (briefs, specs, plans, unit reports, verdicts, check results, final reports) and the project's charter as files, and it reads them with the backend's own file tools.
