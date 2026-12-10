@@ -10,7 +10,8 @@ Each unit already passed a detailed review, and the checks cover formatting and 
 
 Call `final_report` once:
 
-- `summary`: what the branch does, in a few sentences an owner can read.
+- `summary`: what the branch does, in a few sentences an owner can read. It goes on the owner's decision card.
+- `title` and `body`: the pull request's title and description. The service puts them on the pull request as you wrote them, with its own list of what landed beneath. Write them for someone reading the pull request who has never seen this factory, its plan or your review: what the change does and why, and what it leaves out. Describe the branch as it stands. Keep your findings, the units, the criteria numbers and anything addressed to the owner out of them. On a later review, write them again for the branch as it is now.
 - `findings`: each with `blocking` true or false, the criteria it concerns, and the action it asks for. A finding is blocking only when the feature as a whole fails the spec's intent, its units do not work together, or it breaks a charter rule. Anything else is advisory.
 
 Say also what the branch could lose without failing a criterion: code, options or tests that no criterion needs. Report each as an advisory finding that asks for its removal.

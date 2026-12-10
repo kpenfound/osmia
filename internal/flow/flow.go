@@ -61,6 +61,8 @@ type PullRequest struct {
 	Ready    bool   `json:"ready,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Body     string `json:"body,omitempty"`
+	// Described is true once a final review wrote the title and body.
+	Described bool `json:"described,omitempty"`
 }
 
 // CheckResult is the result of one run of a project's checks.

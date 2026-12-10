@@ -156,7 +156,7 @@ A revision changes one workstream's documents, or its project's charter.
 
 ### 5.3 Final review and delivery
 
-At assembled, the service opens the draft pull request and waits for the project's Dagger Cloud statuses on the pushed commit. One committee member reads the whole branch against the spec and the charter and reports findings as blocking or advisory. The manager turns blocking findings that need code into a revision, or leaves them to you.
+At assembled, the service opens the draft pull request and waits for the project's Dagger Cloud statuses on the pushed commit. One reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. It also writes the pull request's title and description, which the service puts on the draft with its list of what landed beneath. The manager's brief stays on your decision card. The manager turns blocking findings that need code into a revision, or leaves them to you.
 
 When the final review is recorded, the manager gets a decision: deliver or keep working. Answering deliver passes it to the owner with the manager's brief, a short account of whether what was built matches what you asked for and what deploying it needs. Delivery approval is that owner decision. It pins the reviewed commit and the pull request text. A changed commit or text needs a fresh approval. Every push is signed with your key on the service host, and agent co-author trailers are removed.
 

@@ -26,13 +26,13 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 	var finals atomic.Int32
 	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
 		if finals.Add(1) == 1 {
-			call(t, req, "final_report", map[string]any{"summary": "Uploads resume, but nothing reports progress.", "findings": []map[string]any{{"blocking": true, "what": "A resumed upload reports no progress.", "action": "Report progress after a resume.", "criteria": []int{1}}}})
+			call(t, req, "final_report", map[string]any{"summary": "Uploads resume, but nothing reports progress.", "title": "Resume uploads", "body": "Uploads resume.", "findings": []map[string]any{{"blocking": true, "what": "A resumed upload reports no progress.", "action": "Report progress after a resume.", "criteria": []int{1}}}})
 			return "Blocking.", nil
 		}
 		if !strings.Contains(req.Prompt, "Add progress (criteria 1)") {
 			t.Errorf("the second final review does not list the revision's unit:\n%s", req.Prompt)
 		}
-		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and report progress."})
+		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and report progress.", "title": "Resume uploads and report progress", "body": "Uploads resume and report their progress."})
 		return "Clean.", nil
 	})
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {

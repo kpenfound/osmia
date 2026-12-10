@@ -39,12 +39,18 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	if deliver.Subject != workstream || !strings.Contains(deliver.Recommendation, "Uploads resume after a dropped connection") {
 		t.Fatalf("deliver card %+v", deliver)
 	}
+	f.eventually("the draft pull request carrying the final reviewer's title and description", func(server.Board) bool {
+		return f.host.pull(1).Title == "Resume interrupted uploads"
+	})
 	pr := f.host.pull(1)
-	if pr.Number != 1 || !pr.Draft || pr.Base != "main" || pr.Title != "Resumable uploads" {
+	if pr.Number != 1 || !pr.Draft || pr.Base != "main" {
 		t.Fatalf("draft pull request %+v", pr)
 	}
-	if !strings.Contains(pr.Body, "Add resume (criteria 1)") || !strings.Contains(pr.Body, "Add dedupe (criteria 2)") {
+	if !strings.HasPrefix(pr.Body, "An interrupted upload resumes from its last acknowledged chunk.") || !strings.Contains(pr.Body, "Add resume (criteria 1)") || !strings.Contains(pr.Body, "Add dedupe (criteria 2)") {
 		t.Fatalf("pull request body %q", pr.Body)
+	}
+	if final := f.agents.turnsOf("review-final"); len(final) != 1 || final[0].Turn.Role != "reviewer" {
+		t.Fatalf("the final review ran as %+v, not as one reviewer turn", final)
 	}
 	log := git(t, "-C", f.upstream, "log", "--format=%s", "main.."+pr.Head)
 	if log != "Add dedupe\nAdd resume" {
@@ -71,8 +77,8 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
-	if body := f.host.pull(1).Body; !strings.Contains(body, "Nothing to configure before shipping") {
-		t.Fatalf("ready pull request body %q", body)
+	if ready := f.host.pull(1); ready.Title != pr.Title || ready.Body != pr.Body {
+		t.Fatalf("marking the pull request ready changed its text to %q:\n%s", ready.Title, ready.Body)
 	}
 
 	f.host.merge(1)

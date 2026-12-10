@@ -575,7 +575,7 @@ func (f *factory) builders(planText string) {
 		return "Approved.", nil
 	})
 	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
-		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and duplicates are dropped."})
+		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and duplicates are dropped.", "title": "Resume interrupted uploads", "body": "An interrupted upload resumes from its last acknowledged chunk."})
 		return "Reviewed.", nil
 	})
 	f.agents.on("manage", manager(map[string][2]string{
