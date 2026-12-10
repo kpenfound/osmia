@@ -895,6 +895,29 @@ function newView() {
   };
 }
 
+const factoryParts = [
+  ["sandbox", "Sandbox", "Where every agent session runs."],
+  ["checks", "Checks", "What runs a unit's checks."],
+  ["delivery", "Delivery", "Pushes feature branches and opens pull requests. While it is off nothing is pushed."],
+  ["web", "Web", "Where sessions search and read the web: the service's own tools, or the agent's."],
+  ["jev", "Jev", "Answers decisions that have set options and selects the checks a change needs. While it is off the manager or you decide, and every unit runs every check."],
+  ["memory", "Memory", "What planning roles read of earlier decisions, and where yours are kept."],
+  ["telemetry", "Telemetry", "Exports the history as spans."],
+  ["dictation", "Dictation", "Lets you speak a message."],
+  ["notify", "Notifications", "Announces a decision that waits on you."],
+];
+
+function factoryPanel() {
+  const body = el("div", { class: "parts" }, el("p", { class: "hint", text: "Loading…" }));
+  call("GET", "/health")
+    .then((health) => {
+      const parts = health.components || {};
+      body.replaceChildren(...factoryParts.filter(([key]) => parts[key]).map(([key, name, about]) => el("div", { class: "part", "data-part": key }, el("span", { class: "label", text: name }), el("ftl-badge", { variant: parts[key] === "off" ? "default" : "green", text: parts[key] }), el("span", { class: "hint", text: about }))));
+    })
+    .catch((e) => body.replaceChildren(failure(`${e.message} Open this view again to read it.`)));
+  return el("ftl-panel", { heading: "This factory" }, body);
+}
+
 function projectsView() {
   const error = el("p", { class: "field-error", role: "alert" });
   const field = (id, label, hint) => el("ftl-input", { id, name: id, label, placeholder: hint, autocomplete: "off" });
@@ -926,7 +949,7 @@ function projectsView() {
     },
     () => JSON.stringify(subjects("project"))
   );
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, clone, base, error, add)), update: list.update };
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, clone, base, error, add), factoryPanel()), update: list.update };
 }
 
 function sidebar() {

@@ -71,7 +71,7 @@ check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 run
 [research]
 url = ""                   # the Exa API; empty is https://api.exa.ai
 api_key_env = ""           # the variable holding the Exa key; empty is EXA_API_KEY.
-                           # Web tools are off while that variable is unset
+                           # While it is unset, sessions use their agent's own web tools
 
 [hearsay]
 url = ""
@@ -158,7 +158,25 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 | --- | --- |
 | `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
-| The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`. Without it the turn types that have web access are told they have none. |
+| The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`. Without it the turn types that have web access are granted their agent backend's own web tools. |
+
+## What is on
+
+`GET /v1/health` lists what each part of the factory runs on, under
+`components`, and the Projects view of the page shows the same list. A part
+the service runs without is `off`.
+
+| Part | Values | Set by |
+| --- | --- | --- |
+| `sandbox` | `sbx` | Always Docker Sandboxes. |
+| `checks` | `dagger` | Always the project's Dagger checks. |
+| `delivery` | `github`, `off` | `GITHUB_TOKEN`. |
+| `web` | `exa`, `agent` | The Exa key; without it, the agent backend's web tools. |
+| `jev` | `on`, `off` | Jev's API key. |
+| `memory` | `hearsay`, `off` | `[hearsay]`. |
+| `telemetry` | `otlp`, `off` | `telemetry.endpoint`. |
+| `dictation` | `on`, `off` | `transcribe.url`. |
+| `notify` | `webhook`, `off` | `notify.webhook`. |
 
 ## Projects
 

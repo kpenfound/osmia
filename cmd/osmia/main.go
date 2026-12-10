@@ -528,7 +528,11 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	if cfg != nil {
 		jev := decide.NewJudge(cfg.Jev, nil) != nil
 		report(jev, "Jev API key", "set Jev's API key variable; without it every decision goes to the manager or to you")
-		report(research.New(cfg.Research, nil) != nil, "web tools' API key", "set the Exa API key variable research.api_key_env names; without it no session can search the web or read a page")
+		web := "web access through the agent's own tools; set the Exa API key to give sessions the service's search and page reader"
+		if research.New(cfg.Research, nil) != nil {
+			web = "web access through the service's Exa search and page reader"
+		}
+		report(true, web, "")
 		if _, err := exec.LookPath("sbx"); err == nil {
 			report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
 		}

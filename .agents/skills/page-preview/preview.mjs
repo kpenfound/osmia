@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, "").split(/=(.*)/s).slice(0, 2)));
 if (!args.out) {
-  console.error("usage: node preview.mjs --out=<file.png> [--hash='#view=home'] [--width=1300] [--height=900] [--api=<url>] [--board=<file.json>] [--clients=<file.json>] [--click=<selector>] [--scroll=top|<pixels>] [--clip=x,y,w,h] [--scale=1] [--storage=key=value]");
+  console.error("usage: node preview.mjs --out=<file.png> [--hash='#view=home'] [--width=1300] [--height=900] [--api=<url>] [--board=<file.json>] [--clients=<file.json>] [--health=<file.json>] [--click=<selector>] [--scroll=top|<pixels>] [--clip=x,y,w,h] [--scale=1] [--storage=key=value]");
   process.exit(2);
 }
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../internal/web");
 const modules = process.env.PREVIEW_MODULES || "/tmp/osmia-preview";
 const { chromium } = createRequire(path.join(modules, "index.js"))("playwright");
 const api = (args.api || "").replace(/\/$/, "");
-const fixtures = { "/v1/board": args.board, "/v1/clients": args.clients };
+const fixtures = { "/v1/board": args.board, "/v1/clients": args.clients, "/v1/health": args.health };
 const assets = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript"],
