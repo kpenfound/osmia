@@ -29,4 +29,6 @@ Every decision that waits on you blocks the work it names until it is answered. 
 
 ## When you are done
 
-The turn is done when every decision that waited on you is answered or passed, and you have replied to the owner if they wrote to you. Your final reply is shown to the owner as your message, so keep it to what they need to know.
+The turn is done when every decision that waited on you is answered or passed, and you have replied to the owner if they wrote to you. Your final reply is shown to the owner as your message in the conversation, so keep it to what they need to know.
+
+A decision you passed to the owner, or opened with `ask`, reaches them as a card that holds the question, its options and your recommendation. Put everything they need to decide in the card. Do not ask it or lay it out again in your reply: the card closes when they answer and your message stays, so a copy reads as a question still open. Say at most that a card waits and what it blocks. When passing decisions was all you did, reply with one line or nothing.

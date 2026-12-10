@@ -631,6 +631,10 @@ ftl-power {
   overflow-wrap: anywhere;
 }
 
+.entry .asked {
+  color: var(--ftl-text-dim);
+}
+
 .milestone {
   display: flex;
   flex-wrap: wrap;

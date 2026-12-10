@@ -152,7 +152,7 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 		return err
 	}
 	actor := Actor{authority, string(by)}
-	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text})); err != nil {
+	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text, "question": d.Question, "label": chosen.Label})); err != nil {
 		return err
 	}
 	if c.Answered != nil {

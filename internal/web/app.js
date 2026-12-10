@@ -553,6 +553,16 @@ function atLatest() {
   return main.scrollHeight - main.scrollTop - main.clientHeight < 160;
 }
 
+function answered(m) {
+  return el(
+    "div",
+    { class: "entry", "data-from": "owner", "data-answered": m.answer.decision },
+    el("div", { class: "who" }, el("span", { class: "from", text: "owner" }), el("span", { text: clock(m.at) }), el("span", { text: "answered" })),
+    el("div", { class: "text asked" }, renderMarkdown(m.answer.question || "")),
+    el("div", { class: "text" }, el("strong", { text: m.answer.label || m.answer.option }), m.answer.text && renderMarkdown(m.answer.text)),
+  );
+}
+
 function conversation({ path, sendPath, to, milestones, above }) {
   const thread = el("div", { class: "thread", "aria-live": "polite" }, el("p", { class: "hint", text: "Loading…" }));
   const input = el("ftl-input", { class: "prose-field", name: "message", label: `Message to the ${to}`, placeholder: `Write to the ${to}…`, multiline: true, rows: 3, autocomplete: "off" });
@@ -573,7 +583,7 @@ function conversation({ path, sendPath, to, milestones, above }) {
           at: m.at,
           node: el("div", { class: "entry", "data-from": m.from }, el("div", { class: "who" }, el("span", { class: "from", text: m.from }), el("span", { text: clock(m.at) }), (m.state === "queued" || m.state === "running") && el("span", { text: "not read yet" })), el("div", { class: "text" }, renderMarkdown(m.text || ""))),
         })),
-        ...marks.map((m) => ({ at: m.at, node: el("a", { class: "milestone", href: m.href }, el("span", { text: m.text }), el("span", { text: clock(m.at) })) })),
+        ...marks.map((m) => ({ at: m.at, node: m.answer ? answered(m) : el("a", { class: "milestone", href: m.href }, el("span", { text: m.text }), el("span", { text: clock(m.at) })) })),
       ].sort((a, b) => new Date(a.at) - new Date(b.at));
       thread.replaceChildren(...(entries.length ? entries.map((e) => e.node) : [el("p", { class: "hint", text: `Nothing has been said yet. Write to the ${to} to start.` })]));
       if (follow) main.scrollTop = main.scrollHeight;
@@ -702,14 +712,17 @@ function workgroupView(r) {
   const decisions = decisionsRegion(group.id);
   const shownTab = r.tab === "activity" ? "activity" : "conversation";
   const milestones = async () => {
-    const data = await call("GET", `/history/${group.id}?kind=transition&limit=200`);
-    return data.events
-      .filter((e) => e.body?.subject_kind === "workstream" && e.body.from)
-      .map((e) => {
-        const project = byID(e.project);
-        const word = (tones[e.body.to] || ["", "", e.body.to === "gone" ? "finished" : e.body.to])[2];
-        return { seq: e.seq, at: e.at, text: `${project ? project.name : "The workstream"}: ${word}`, href: link({ ...r, tab: "activity", unit: "", entry: String(e.seq) }) };
-      });
+    const [moves, answers] = await Promise.all([call("GET", `/history/${group.id}?kind=transition&limit=200`), call("GET", `/history/${group.id}?kind=decision-answered&limit=200`)]);
+    return [
+      ...moves.events
+        .filter((e) => e.body?.subject_kind === "workstream" && e.body.from)
+        .map((e) => {
+          const project = byID(e.project);
+          const word = (tones[e.body.to] || ["", "", e.body.to === "gone" ? "finished" : e.body.to])[2];
+          return { seq: e.seq, at: e.at, text: `${project ? project.name : "The workstream"}: ${word}`, href: link({ ...r, tab: "activity", unit: "", entry: String(e.seq) }) };
+        }),
+      ...answers.events.filter((e) => e.body?.by === "owner").map((e) => ({ seq: e.seq, at: e.at, answer: e.body })),
+    ];
   };
   const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
   const tabs = el("ftl-tabs", { class: "tabs", value: shownTab }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));

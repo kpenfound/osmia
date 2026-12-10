@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -79,6 +80,23 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
 	if ready := f.host.pull(1); ready.Title != pr.Title || ready.Body != pr.Body {
 		t.Fatalf("marking the pull request ready changed its text to %q:\n%s", ready.Title, ready.Body)
+	}
+	var answers struct {
+		Events []struct {
+			Body struct{ Decision, By, Question, Label string }
+		}
+	}
+	if err := json.Unmarshal(f.request(http.MethodGet, "/history/"+workstream+"?kind=decision-answered", nil, http.StatusOK), &answers); err != nil {
+		t.Fatal(err)
+	}
+	recorded := false
+	for _, e := range answers.Events {
+		if e.Body.Decision == deliver.ID && e.Body.By == "owner" {
+			recorded = e.Body.Question == deliver.Question && e.Body.Label != ""
+		}
+	}
+	if !recorded {
+		t.Fatalf("the history does not say what the owner was asked and chose at delivery: %+v", answers.Events)
 	}
 
 	f.host.merge(1)
