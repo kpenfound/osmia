@@ -3,6 +3,7 @@
 const api = "/v1";
 const main = document.getElementById("main");
 let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [] };
+let fleet = { clients: [], limit: 0 };
 let drafts = {};
 
 function el(tag, attrs, ...children) {
@@ -418,7 +419,7 @@ function unitPower(unit, pending) {
   if (unit.state === "removed") return ["removed", "removed"];
   const decision = board.decisions.find((d) => d.subject === unit.id);
   const failed = board.operations.find((o) => o.subject === unit.id && o.error);
-  if (decision && stuckKinds.has(decision.kind)) return ["damaged", "stuck, waits on a decision"];
+  if (decision && (stuckKinds.has(decision.kind) || decision.kind === "unit-stuck")) return ["damaged", "stuck, waits on a decision"];
   if (failed) return ["damaged", failed.error];
   if (decision) return ["ion", "waits on a decision"];
   if (unit.state === "merged") return ["powered", "merged"];
@@ -950,6 +951,7 @@ let shown = { key: "", update: null };
 function render(force) {
   const r = route();
   sidebar();
+  running();
   const pause = document.getElementById("pause-button");
   pause.textContent = board.paused ? "Resume" : "Pause";
   pause.variant = board.paused ? "primary" : "default";
@@ -965,13 +967,75 @@ function render(force) {
   main.scrollTop = 0;
 }
 
+const runningButton = document.getElementById("running-button");
+const runningPanel = document.getElementById("running-panel");
+const minutes = new Intl.NumberFormat([], { style: "unit", unit: "minute", unitDisplay: "short" });
+const roleNames = { designer: "designers", manager: "managers", architect: "architects", committee: "committee", builder: "builders", reviewer: "reviewers", integrator: "integrators" };
+
+function elapsed(started) {
+  return started ? minutes.format(Math.max(0, Math.round((Date.now() - new Date(started)) / 60000))) : "";
+}
+
+function workOf(item) {
+  const subject = byID(item.subject);
+  const project = byID(item.project);
+  const where = project && subject?.kind !== "design" ? project.name : "";
+  if (subject?.kind === "unit") return { name: subject.name, where, href: link({ view: "workgroup", id: subject.workgroup, tab: "activity", unit: subject.name }) };
+  if (subject?.kind === "design") return { name: subject.name, where, href: link({ view: "design", id: subject.id }) };
+  const group = byID(item.workgroup);
+  return { name: (group || subject)?.name || item.subject, where, href: group ? link({ view: "workgroup", id: group.id }) : "" };
+}
+
+function running() {
+  const sessions = board.turns.filter((t) => t.state === "running");
+  const checks = board.operations.filter((o) => o.state === "running" && o.action.endsWith("checks") && !o.action.startsWith("watch-"));
+  const roles = Object.keys(roleNames).filter((role) => sessions.some((t) => t.role === role));
+  const limit = Math.max(fleet.limit ?? (fleet.clients || []).reduce((sum, c) => sum + c.slots, 0), sessions.length);
+  const count = (n, one, many) => el("ftl-badge", { class: "running-count", variant: "blue", text: `${n} ${n === 1 ? one : many}` });
+  runningButton.replaceChildren(
+    el(
+      "span",
+      { class: "running-strip" },
+      el("ftl-power", { class: "running-meter", orientation: "horizontal", label: "Sessions", capacity: limit, power: sessions.length }),
+      el("ftl-badge", { class: "running-total", variant: sessions.length ? "blue" : "default" }, el("ftl-icon", { name: "crew", "aria-hidden": "true" }), String(sessions.length)),
+      roles.map((role) => count(sessions.filter((t) => t.role === role).length, role, roleNames[role])),
+      checks.length > 0 && count(checks.length, "check run", "check runs"),
+    ),
+  );
+  runningButton.setAttribute("aria-label", `${sessions.length} of ${limit} sessions running. Show what is running.`);
+  const row = (item, role) => {
+    const work = workOf(item);
+    return el(
+      "li",
+      { class: "running-row" },
+      el("span", { class: "unit-state", text: role }),
+      work.href ? el("a", { class: "running-work", href: work.href, text: work.name }) : el("span", { class: "running-work", text: work.name }),
+      el("span", { class: "running-meta" }, work.where && el("span", { text: work.where }), el("span", { text: elapsed(item.started) }), item.client && item.client !== "local" && el("span", { text: `on ${item.client}` })),
+    );
+  };
+  const rows = [...sessions.map((t) => row(t, t.role)), ...checks.map((o) => row(o, "checks"))];
+  const machines = (fleet.clients || []).filter((c) => c.name !== "local" || fleet.clients.length > 1);
+  runningPanel.replaceChildren(
+    el(
+      "ftl-panel",
+      { heading: "Running" },
+      rows.length ? el("ul", { class: "running-list" }, rows) : el("p", { class: "hint", text: board.paused ? "The factory is paused, so nothing starts." : "Nothing is running. Sessions start when work needs them." }),
+      machines.length > 0 && el("ul", { class: "running-machines", "aria-label": "Machines" }, machines.map((c) => el("li", {}, el("span", { class: "unit-state", text: c.name }), el("span", { class: "progress-detail", text: `${c.running} of ${c.slots} slots` })))),
+    ),
+  );
+}
+
+runningButton.addEventListener("click", () => runningPanel.togglePopover());
+runningPanel.addEventListener("toggle", (e) => runningButton.setAttribute("aria-expanded", String(e.newState === "open")));
+runningPanel.addEventListener("click", (e) => e.target.closest("a") && runningPanel.hidePopover());
+
 const connection = document.getElementById("connection");
 const connectionState = document.getElementById("connection-state");
 const connectionLabel = document.getElementById("connection-label");
 
 async function refresh() {
   try {
-    board = await call("GET", "/board");
+    [board, fleet] = await Promise.all([call("GET", "/board"), call("GET", "/clients").catch(() => fleet)]);
     document.body.dataset.connection = "live";
     connectionState.variant = "green";
     connectionState.textContent = "Live";

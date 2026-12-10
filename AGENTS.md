@@ -25,7 +25,9 @@ This file holds the rules for changing this repository that the code cannot tell
 
 ## Web page design
 
-Before you change or review the web page, read the three skills under [.agents/skills](.agents/skills), so the page stays one design and every review reads the same.
+Before you change or review the web page, read the design skills under [.agents/skills](.agents/skills), so the page stays one design and every review reads the same.
+
+Look at a change to the page before you report it: the `page-preview` skill there renders the page in a headless browser and saves a screenshot. Layout cannot be judged from the source, so a change nobody looked at is reported as unseen.
 
 ## Checks
 

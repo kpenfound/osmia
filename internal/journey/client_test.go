@@ -38,7 +38,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 		}
 	}
 	clients := string(f.request(http.MethodGet, "/clients", nil, http.StatusOK))
-	if !strings.Contains(clients, `"name":"workshop","slots":2`) {
+	if !strings.Contains(clients, `"name":"workshop","slots":2`) || !strings.Contains(clients, `"limit":2`) {
 		t.Fatalf("the client list: %s", clients)
 	}
 	for _, req := range f.agents.turnsOf("implement") {
