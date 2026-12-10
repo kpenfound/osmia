@@ -23,9 +23,10 @@ osmia inbox
 osmia answer <decision> <option>
 ```
 
-`GITHUB_TOKEN` lets the service push the feature branch and open the pull
-request. Without it nothing is pushed. `osmia doctor` checks what the machine
-needs, and setting `listen.web` or `listen.tailnet` serves the page.
+[Getting started](docs/getting-started.md) takes a machine from nothing to a
+first pull request: what the factory needs, the credentials it uses, a
+starting configuration, and the optional parts with what each one gives you.
+`osmia doctor` checks what the machine needs.
 
 ## How it works
 
@@ -47,6 +48,7 @@ manager, then you, and answering it is the only way the work resumes.
 
 | Need | Read |
 | --- | --- |
+| Setting up a factory | [Getting started](docs/getting-started.md) |
 | What the factory does and why | [Design](docs/design.md) |
 | Every state, move and decision | [Transition table](docs/transitions.md) |
 | Where the code lives | [Architecture](docs/architecture.md) |

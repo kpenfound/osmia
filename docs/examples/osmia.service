@@ -1,0 +1,32 @@
+# A systemd user unit for the Osmia service.
+#
+# Copy it to ~/.config/systemd/user/osmia.service, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now osmia.service
+#   loginctl enable-linger "$USER"    # keep it running after you log out
+
+[Unit]
+Description=Osmia factory service
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/osmia serve
+
+# The service starts git, sbx, dagger, docker and the agent programs, so its
+# PATH has to hold all of them. A user unit does not read your shell's PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+# One KEY=value per line: GITHUB_TOKEN, and the key of each optional part you
+# use. Keep the file readable by you alone. The leading "-" lets the service
+# start when the file is absent.
+EnvironmentFile=-%h/.config/osmia/osmia.env
+
+Restart=on-failure
+RestartSec=5
+# A stop waits for running sessions to be wound down.
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

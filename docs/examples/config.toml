@@ -1,0 +1,49 @@
+# A starting configuration for the Osmia service.
+#
+# Copy it to ~/.config/osmia/config.toml and change what you need.
+# docs/configuration.md lists every setting and its default.
+
+[listen]
+# Serve the page and the API on this machine only. Leave it out to use the
+# command line alone.
+web = "127.0.0.1:8080"
+# Join your tailnet under this name and serve the same there, so your other
+# devices and client machines reach it. See docs/getting-started.md.
+# tailnet = "osmia"
+
+[capacity]
+turns = 4            # agent sessions at once
+checks = 2           # unit check runs at once
+per_workstream = 2   # sessions one workstream may hold
+
+# One profile is one agent with a model and an effort. `default` is the
+# profile every role uses unless a role names another, and the one a busy
+# profile falls back to.
+[profiles.default]
+agent = "claude"
+
+# Further profiles let a role use a different agent or model. A model name is
+# passed to the agent as written.
+# [profiles.codex_high]
+# agent = "codex"
+# effort = "high"
+# fallback = "default"
+
+# [roles.reviewer]
+# profile = "codex_high"
+
+# A role loads the skills named here on every turn. A skill is a git
+# reference: <url>[@<ref>][#<sub/dir>].
+# [roles.builder]
+# skills = ["https://github.com/kpenfound/skills#simple-code"]
+
+# Each table below is one optional part of the factory. Leave a table out to
+# run without that part. GET /v1/health and the page's Projects view show
+# which parts are on.
+
+# [jev]              # answers decisions and selects checks; needs an API key
+# [research]         # the service's own web search; needs EXA_API_KEY
+# [hearsay]          # project memory
+# [telemetry]        # export of history as OpenTelemetry spans
+# [transcribe]       # dictation on the page
+# [notify]           # a webhook for decisions that wait on you
