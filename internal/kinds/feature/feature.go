@@ -56,6 +56,10 @@ const (
 // UnitStuck is the decision of a unit whose send-back budget is spent.
 const UnitStuck machine.DecisionKind = "unit-stuck"
 
+// sinceLastReview is the file of a follow-up reviewer's view that holds what
+// the builder changed since the last review.
+const sinceLastReview = "since-last-review.patch"
+
 // checkOutputLimit bounds how much of a failed check run a builder is shown.
 // A run's failures are reported at its end, so the end is what is kept.
 const checkOutputLimit = 48 << 10
@@ -65,8 +69,12 @@ type Verdict struct {
 	Decision string         `json:"decision"`
 	Summary  string         `json:"summary"`
 	Findings []flow.Finding `json:"findings,omitempty"`
-	// Candidate is the commit the verdict is about.
+	// Notes are remarks that do not send the unit back.
+	Notes []string `json:"notes,omitempty"`
+	// Candidate is the commit the verdict is about, and Base the feature
+	// branch commit that candidate was built on.
 	Candidate string `json:"candidate"`
+	Base      string `json:"base,omitempty"`
 }
 
 // UnitData is what a unit subject holds.
@@ -81,6 +89,9 @@ type UnitData struct {
 	CheckedCandidate string   `json:"checked_candidate,omitempty"`
 	Verdict          *Verdict `json:"verdict,omitempty"`
 	SendBacks        int      `json:"send_backs,omitempty"`
+	// Notes are the remarks of every review of the unit that did not send
+	// it back.
+	Notes []string `json:"notes,omitempty"`
 	// Approval names who approved the candidate in place of a verdict.
 	Approval string `json:"approval,omitempty"`
 	Merged   string `json:"merged,omitempty"`
@@ -443,6 +454,28 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 			criteria = append(criteria, fmt.Sprint(n))
 		}
 		fmt.Fprintf(&b, "- %s (criteria %s)\n", data.Title, strings.Join(criteria, ", "))
+	}
+	return b.String(), nil
+}
+
+// Notes lists what the unit reviewers recorded without sending a unit back.
+func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, error) {
+	units, err := k.units(r, ws.ID)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, u := range units {
+		data, err := unit(u)
+		if err != nil {
+			return "", err
+		}
+		if u.State != string(Merged) {
+			continue
+		}
+		for _, note := range data.Notes {
+			fmt.Fprintf(&b, "- %s: %s\n", data.Title, note)
+		}
 	}
 	return b.String(), nil
 }
@@ -852,7 +885,23 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	if err != nil {
 		return turns.Prepared{}, err
 	}
-	view, release, err := k.f.ExportView(ctx, c.git, turn, c.data.Candidate, map[string]string{"diff.patch": diff})
+	files := map[string]string{"diff.patch": diff}
+	var earlier []flow.Finding
+	var changed []string
+	if last := c.data.Verdict; last != nil && len(last.Findings) != 0 && last.Candidate != c.data.Candidate {
+		earlier = last.Findings
+		from := c.data.Base
+		if last.Base == c.data.Base {
+			from = last.Candidate
+			if files[sinceLastReview], err = c.git.Diff(ctx, from, c.data.Candidate); err != nil {
+				return turns.Prepared{}, err
+			}
+		}
+		if changed, err = c.git.ChangedPaths(ctx, from, c.data.Candidate); err != nil {
+			return turns.Prepared{}, err
+		}
+	}
+	view, release, err := k.f.ExportView(ctx, c.git, turn, c.data.Candidate, files)
 	if err != nil {
 		return turns.Prepared{}, err
 	}
@@ -869,19 +918,26 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		}
 		b.WriteString("\n\n")
 	}
-	if c.data.Verdict != nil && len(c.data.Verdict.Findings) != 0 {
+	purpose := "This is the first review of the unit, and its only full one. Review the candidate."
+	if len(earlier) != 0 {
 		b.WriteString("## Your earlier findings\n\n")
-		for _, finding := range c.data.Verdict.Findings {
-			fmt.Fprintf(&b, "- %s Asked: %s\n", finding.What, finding.Action)
+		for i, finding := range earlier {
+			fmt.Fprintf(&b, "%d. %s Asked: %s\n", i+1, finding.What, finding.Action)
 		}
 		b.WriteString("\n")
+		purpose = "This is a follow-up review. Judge whether each earlier finding is resolved, and whether what the builder changed since broke anything."
+		if _, ok := files[sinceLastReview]; ok {
+			purpose += " `" + sinceLastReview + "` in your view holds what changed since your last review."
+		} else {
+			purpose += " The feature branch moved under the unit since your last review, so no separate diff of the builder's changes exists; judge from `diff.patch`."
+		}
 	}
-	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Review the candidate."))
-	candidate := c.data.Candidate
+	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", strings.TrimSpace(purpose+"\n\n"+turn.Note))
+	candidate, base := c.data.Candidate, c.data.Base
 	verdict := turns.Tool{
 		Name:        "verdict",
-		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the task is done and every acceptance item holds, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what the builder should do.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"}},"required":["what","action"]}}},"required":["decision","summary"]}`),
+		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the unit can land, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what must be true once it is fixed; on a follow-up it gives the number of the earlier finding it continues, or concerns a file changed since your last review. notes holds what is worth recording and does not send the unit back.",
+		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"earlier":{"type":"integer"}},"required":["what","action"]}},"notes":{"type":"array","items":{"type":"string"}}},"required":["decision","summary"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in Verdict
 			if err := json.Unmarshal(input, &in); err != nil {
@@ -893,16 +949,25 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 			case strings.TrimSpace(in.Summary) == "":
 				return "", &core.Refused{Reason: "summary says how you verified each acceptance item"}
 			case in.Decision == "satisfactory" && len(in.Findings) != 0:
-				return "", &core.Refused{Reason: "a satisfactory verdict has no findings; put a remark that blocks nothing in the summary"}
+				return "", &core.Refused{Reason: "a satisfactory verdict has no findings; put a remark that blocks nothing in notes"}
 			case in.Decision == "findings" && len(in.Findings) == 0:
 				return "", &core.Refused{Reason: "a findings verdict lists at least one finding"}
 			}
 			for _, finding := range in.Findings {
 				if strings.TrimSpace(finding.What) == "" || strings.TrimSpace(finding.Action) == "" {
-					return "", &core.Refused{Reason: "each finding says what is wrong and what the builder should do"}
+					return "", &core.Refused{Reason: "each finding says what is wrong and what must be true once it is fixed"}
+				}
+				if len(earlier) == 0 || finding.Earlier >= 1 && finding.Earlier <= len(earlier) {
+					continue
+				}
+				if finding.Earlier != 0 {
+					return "", &core.Refused{Reason: fmt.Sprintf("there is no earlier finding %d; they are numbered 1 to %d", finding.Earlier, len(earlier))}
+				}
+				if !slices.ContainsFunc(changed, func(path string) bool { return strings.Contains(finding.Where, path) }) {
+					return "", &core.Refused{Reason: fmt.Sprintf("this is a follow-up review, and the finding %q is new and names no file changed since your last review (%s). Give the number of the earlier finding it continues in earlier, put it in notes, or call ask when it cannot wait", clip(finding.What, 80), strings.Join(changed, ", "))}
 				}
 			}
-			in.Candidate = candidate
+			in.Candidate, in.Base = candidate, base
 			if err := k.f.Store.Update(ctx, func(tx *store.Tx) error { return turns.Record(tx, turn.ID, "verdict", in) }); err != nil {
 				return "", err
 			}
@@ -937,6 +1002,11 @@ func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
 		return err
 	}
 	data.Verdict = &verdict
+	for _, note := range verdict.Notes {
+		if note = strings.TrimSpace(note); note != "" && !slices.Contains(data.Notes, note) {
+			data.Notes = append(data.Notes, note)
+		}
+	}
 	if verdict.Decision == "satisfactory" {
 		if _, err := tx.SetData(s, data); err != nil {
 			return err
