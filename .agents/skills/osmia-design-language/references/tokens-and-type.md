@@ -7,25 +7,29 @@
 
 ## Tokens
 
-All colour lives in custom properties at the top of `internal/web/style.css`. A component never holds a literal colour; it names a token. A second palette must be able to override the tokens without touching a component rule. This skill states no hex values: colours are OKLCH, and the chosen values live in `style.css` and in [records.md](records.md).
+Colour, frame and rhythm come from ftlui's tokens, the `--ftl-*` custom properties. The page links `ftlui/tokens.css` so they exist before the script runs, and the library installs the same values when it loads. `style.css` adds only what ftlui has no word for, in the `:root` block at its top: the two prose fonts, the type sizes, and the hover and selected tints.
 
-- **Colour space.** OKLCH everywhere, so a step in lightness reads as the same step on every hue. Tune lightness and chroma by hand; do not eyeball hex.
-- **One tinted neutral.** Every grey (surfaces, text, borders) shares a single hue with very low chroma. No pure black or pure white, and no second neutral family.
-- **Surface ramp.** Depth is a ladder of lightness steps, not shadows. Name the steps by role (sunken, base, raised, overlay) and keep the gap between neighbours small but visible. The sidebar sits one step below the main area; a card or control sits one step above what it rests on; a menu or dialog sits on the top step. Nest at most three steps deep.
-- **Text ramp.** Primary, secondary and muted text on the same hue. Body text meets contrast on every surface step it sits on. Muted text still meets contrast for anything the owner must read.
-- **Accent.** One cool, metallic blue after the blue orchard mason bee. It marks the primary action, the current selection, links and focus. If more than a few things on a screen are accent-coloured, none of them stand out.
-- **Secondary.** A warm clay, for rare emphasis that must not read as an action. It never fills a button.
-- **Status set.** Four states, each its own token (and a soft background variant): live, waiting, failed and needs-you. They are separate from the accent and from each other. Live is calm and settled, waiting is neutral to warm, failed is the one hard red, needs-you is the most attention-grabbing and is used only for things the owner must answer. Never carry meaning by colour alone: pair each state with a glyph or a word.
-- **Borders.** A hairline in the tinted neutral at low contrast. A border stays only where it carries meaning: an input's edge, a focused or selected item, a contested unit, a divider between truly separate regions.
-- **Radius and shadow.** Two or three radii by role (small for controls, larger for surfaces, round for pills and dots). Shadow only for things that float above the page, such as menus and dialogs.
+- **Surfaces.** `--ftl-space` is the page behind everything. `--ftl-surface` is a panel, `--ftl-surface-raised` a control or the owner's message, `--ftl-surface-sunken` a well: the top bar, inputs, code, a brief. `--ftl-surface-event` is the blue-black of a decision.
+- **Lines.** `--ftl-line` is the bright hull border of a panel or a control. `--ftl-line-dim` is every quieter line: dividers, wells, unlit things. A bright border belongs to ftlui's own frames; the page's own lines are dim.
+- **Text.** `--ftl-text` and `--ftl-text-dim`. Dim is for hints, labels and metadata, and still has to be readable.
+- **Signals.** `--ftl-green` merged or ready, `--ftl-ion` and `--ftl-blue` in progress and links, `--ftl-yellow` waiting, `--ftl-red` stuck or destructive, `--ftl-accent` (amber) for what needs the owner, hover, selection and focus.
+- **Overriding a token.** ftlui installs its tokens after the page's stylesheets, so a value set on `:root` in `style.css` loses. Set an override on `body` or on the element that needs it, as the page does for `--ftl-font-mono` and for the font of a prose field.
+- A second palette is one of ftlui's themes, set with `data-ftl-theme` on `<html>`. No rule in `style.css` should need to change for it.
 
 ## Type and density
 
-- One sans and one mono, bundled as woff2 and served from the embedded assets. Never Inter, Roboto or a system default; never a silent fallback to system fonts.
-- UI text is about 14px. Conversation prose is about 15–16px with generous line height. Inputs are 16px on touch devices so browsers do not zoom.
-- Prose lines are capped at about 70ch. Tables and code may be wider and scroll inside their own box.
-- Mono is for identifiers, commits, paths, code and anything the owner may copy. One monospace stack serves every ID, commit and code element. The mono must tell 0 from O and 1 from l.
-- Hierarchy comes from size, weight and the text ramp, not from capitals. Sentence case everywhere: headings, buttons, labels, menu items, tabs. No all-caps.
+Four faces, bundled as woff2 and served from the embedded assets. Never a font from another host, and never a silent fallback to a system font.
+
+| Face | Token | Used for |
+| --- | --- | --- |
+| Jersey 10 | `--ftl-font-display` | Headings, panel tabs, buttons, labels, badges. Always capitals, tracked by `--ftl-label-tracking`. |
+| Pixelify Sans | `--ftl-font-body` | The rest of the chrome: sidebar rows, hints, unit names, decision options, legends. Sentence case. |
+| Instrument Sans | `--font-prose` | Everything someone wrote: messages, questions, detail, briefs, markdown, activity summaries. |
+| JetBrains Mono | `--font-code` | Identifiers, commits, paths, code, timestamps in the activity log. Zero is slashed and ligatures are off. |
+
+- Capitals belong to the display face only. Body chrome and prose are sentence case, and so is every string in the markup and script: the stylesheet makes the capitals.
+- Prose is about 15px with generous line height, capped at about 70ch. Tables and code may be wider and scroll inside their own box.
+- A text field a person writes prose in takes the class `prose-field`, which sets it in the sans. A field for a short value such as a name or a path stays in the pixel face.
+- Inputs are 16px on touch devices so browsers do not zoom, and touch targets are 44px on phones.
 - Numbers that line up or change use tabular figures.
-- Density: tight vertical rhythm, compact controls on desktop, and 44px touch targets on phones. Space groups related things; large gaps separate regions.
 - Metadata is laid out, not strung together. Use label and value pairs, a small grid, or a row of separate elements with a gap. Never join fields with a separator character.

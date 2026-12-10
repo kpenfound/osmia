@@ -1,0 +1,7 @@
+id: js-no-native-button
+valid:
+  - "el(\"ftl-button\", { variant: \"primary\", text: \"Send\" });"
+  - "el(\"ftl-choice\", { value: \"retry\" }, \"Retry\");"
+invalid:
+  - "el(\"button\", { type: \"button\", class: \"primary\", text: \"Send\" });"
+  - "el(\"button\", {}, \"Save\");"

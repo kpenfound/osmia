@@ -14,7 +14,7 @@ rule:
           - has:
               nthChild: 1
               kind: string
-              regex: ^["'`](input|textarea|select)["'`]$
+              regex: ^["'`](input|textarea|select|ftl-input|ftl-checkbox|ftl-toggle|ftl-slider)["'`]$
           - has:
               nthChild: 2
               kind: object

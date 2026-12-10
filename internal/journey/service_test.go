@@ -125,7 +125,7 @@ func TestThePageIsServedBesideTheAPIAndAnEmptyBoardIsStillLists(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("GET / = %d with policy %q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"))
 	}
-	for _, path := range []string{"/app.js", "/style.css", "/fonts/InstrumentSans-Variable.woff2"} {
+	for _, path := range []string{"/app.js", "/style.css", "/ftlui.js", "/ftlui-tokens.css", "/fonts/Jersey10-Regular.woff2", "/fonts/PixelifySans-Variable.woff2", "/fonts/InstrumentSans-Variable.woff2", "/fonts/JetBrainsMono-Variable.woff2"} {
 		asset, err := http.Get(f.url + path)
 		if err != nil || asset.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s: %v %v", path, asset, err)

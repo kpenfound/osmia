@@ -1,48 +1,85 @@
-# Components, decisions and the nest tube
+# Components, decisions and the units meter
 
 ## Contents
 
+- Which element for what
 - Buttons
 - Component rules
 - Showing decisions, state and units
-- The nest tube
+- The units meter
+
+## Which element for what
+
+| Part of the page | Element |
+| --- | --- |
+| Sidebar, a workstream, a project, a form | `ftl-panel`, the heading naming the thing |
+| A decision card | `ftl-panel variant="event"`; `variant="danger"` when the decision says work is stuck (`work-stuck`, `stalled`, `budget`) |
+| The options on a decision | `ftl-choice-list` of `ftl-choice` |
+| Any other action | `ftl-button` |
+| Conversation and Activity | `ftl-tabs` with one `ftl-tab-panel` for the tab in the URL |
+| A state, a count, the connection | `ftl-badge` |
+| The glyph on a sidebar row | `ftl-icon` |
+| Units of a workstream | `ftl-power orientation="horizontal"` |
+| A text field, short or long | `ftl-input`, with `multiline` for long text |
+| A yes or no setting on a form | `ftl-checkbox` |
+| Confirming something destructive | `ftl-dialog variant="danger"` |
+| A read that failed | `ftl-alert variant="danger"` |
+| A project picker | A native `select`, styled to match `ftl-input`. ftlui has no select. |
+
+Text that changes in place under a control, such as a form's error, is a plain `p.field-error` with `role="alert"`, so it is announced when it fills.
+
+`ftl-bar`, `ftl-shields`, `ftl-weapon`, `ftl-crew`, `ftl-resource`, `ftl-slider`, `ftl-toggle`, `ftl-tooltip` and `ftl-starfield` are in the build and unused. Use one when the page gains something it fits, not to decorate.
 
 ## Buttons
 
-Four button styles, one hierarchy per view:
+One hierarchy per view, in `ftl-button` variants:
 
-- **Primary.** Accent fill. The one action the view wants. At most one per region, and in a decision card it is the recommended option.
-- **Secondary.** A raised surface with a quiet edge. The other real choices.
-- **Quiet.** Text with a hover surface. Navigation, dismiss, copy, expand and the long tail.
-- **Danger.** The failed colour. Destroy, Abandon, Archive permanently and Remove project, always behind a confirmation that names the consequence. Danger is never the default button.
+- **Primary** (`variant="primary"`, green). The one action the view wants: Send, Start this work, Register project. At most one per region.
+- **Default.** The other real choices.
+- **Ghost** (`variant="ghost"`). Cancel and dismiss.
+- **Danger** (`variant="danger"`). Abandon and other destruction, always behind a confirmation that names the consequence. Danger is never the default button.
+
+`size="sm"` is for the top bar and a panel's footer. `pulse` marks a button that is waiting on the owner to undo a held state: Resume while the factory is paused, Stop while recording.
 
 ## Component rules
 
-- Every interactive element has a visible `:focus-visible` state in the accent. Never remove an outline without a replacement. Hover and active states are more prominent than rest.
-- Use `<button>` for actions and `<a href>` for navigation. Icon-only buttons carry an `aria-label`.
-- Transitions list named properties and are short. Honour `prefers-reduced-motion`. Motion answers an action (opening, expanding, confirming); nothing animates on load.
-- Native controls follow the theme: `color-scheme: dark`, dark selects, styled scrollbars.
-- Containers earn their surface. Do not chop content into a row of identical cards. Group by surface step and spacing, vary the shape of things that differ in importance, and let a list be a list.
-- Menus and dialogs are real elements (a native `<dialog>` is fine), trap and return focus, and close on Escape. A dialog names the consequence in plain words and puts the danger button beside a quiet cancel.
+- An action is an `ftl-button` or an `ftl-choice`; navigation is an `<a href>`. A panel's footer holds its actions, with the subject's identifier at the far side.
+- Transitions list named properties and are short. Honour `prefers-reduced-motion`. Motion answers an action; nothing animates on load.
+- A dialog names the consequence in plain words and puts the danger button beside a ghost cancel. It closes on Escape as a cancel.
 - Empty, loading and error states are designed. An empty state says what belongs here and what to do. A loading state keeps the layout from jumping. An error says what went wrong and how to fix it, without apologising.
-- Forms share one layout: label above control, hint and error below, actions at the end.
-- Keep every existing test hook (ids, `data-field`, `data-kind`, `aria-label`) under its original name when markup changes.
+- Forms share one layout: a panel, each field with its label above, the error at the end of the body, the action in the footer.
+- An ftlui element's inner parts are styled only through its tokens, its documented custom properties and its `::part` names.
+- Keep every existing test hook under its original name when markup changes.
 
 ## Showing decisions, state and units
 
-- **Decisions.** A decision card puts the question first. The recommendation is the primary button and the other options are secondary buttons. Revision, commit and "what was asked" details are a small mono footnote that opens in place, treated the same way on every card. "Decided by" reads the same way once answered. On a ratification card each objection carries its own Sustain and Overrule buttons. The delivery card reads as a release note: brief, findings, criteria, preview, and the publish button last.
-- **Needs you.** Anything waiting on the owner shows the needs-you status and a count. The home view leads with a cross-workstream list of these, above the project cards. Sidebar rows show a state glyph and the count, not a text string of kind, project and state.
-- **State.** A state shows as a glyph plus a word, in a status token. A workstream header carries a real state pill and a copyable mono ID. The connection is a dot, and only becomes a message when it is lost. Capacity, pauses and activity in the header share one visual language: small, quiet, same shape.
-- **Units.** Units appear as the nest tube, not as counts or tags. A count such as "planned 2" is not a substitute.
+- **Decisions.** The panel's heading is the kind of decision. The question comes first, in prose. The recommendation sits under it with a blue rule. Options are numbered choices: the recommended one is `variant="special"` and carries a "Recommended" badge, a destructive one is `variant="danger"`. An option that carries text opens the "Your words" field first. Revision, commit and "what was asked" details are a footnote that opens in place, the same on every card.
+- **Needs you.** Anything waiting on the owner shows the amber "needs you" badge, filled. The home view lists these decisions across all work. Sidebar rows show a state icon and an amber count: `bolt` for work in progress, `check` for a pull request that is open, `standby` for an open design session, `warning` for needs you. The icon repeats the row's state, which its title gives in words.
+- **State.** A state shows as a badge with a word: blue for work in progress, yellow for waiting, amber for needs you, red for failed. A workstream panel carries its badge opposite the heading and its identifier in the footer. The connection is a badge in the top bar, and adds a sentence only when it is lost.
+- **Units.** Units appear as the units meter. The list of units is one step away, folded.
 
+## The units meter
 
-## The nest tube
+One horizontal `ftl-power` per workstream, labelled with the project, a bar per unit, grouped by state rather than plan order:
 
-The signature element: a bee's nest tube divided into cells.
+| Bar | Units |
+| --- | --- |
+| Powered, green | Merged |
+| Ion, blue | Implementing, checking, reviewing or approved, and any unit waiting on a decision |
+| Unpowered | Planned |
+| Damaged, red hatch | A unit whose decision says it is stuck, or whose operation failed |
 
-- One cell per unit, in plan order, in a single row that wraps or scrolls on narrow screens rather than shrinking below a tappable size.
-- A cell is coloured by unit state from the status tokens. Unstarted units are the quiet neutral.
-- A failing or contested unit is distinctly marked, with a shape or ring as well as colour, so it reads without colour vision.
-- The unit's name shows on hover, on tap and as the cell's accessible name (`aria-label`), together with its state.
-- A cell is a button. Activating it opens Activity filtered to that unit, through the URL state.
-- The tube is the only decorative-looking thing in the header. No gradients, no glow. It is information, and it reappears wherever unit tags used to appear if it fits.
+Removed units have no bar.
+
+- The meters live in the overview, one row per workstream. A legend beside each gives the counts with their words, so the meter never reads by colour alone. On a phone the legend is dropped and the meter's own accessible text carries the counts.
+- The summary is the default. The units themselves are a folded list in the workstream's panel, titled with their count, in plan order, each with a swatch, its name and its state in words. The fold opens by itself when the URL names one of its units, and stays as the owner left it while the board changes.
+- A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
+- The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
+
+## The overview
+
+A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier and the meters.
+
+- "Hide overview" collapses it to one line with the name, and hides the workstream panels with it. "Show overview" brings both back.
+- The choice is the owner's and is kept in the browser. Until they choose, the overview starts hidden on a phone and shown on anything wider.
+- Nothing taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.

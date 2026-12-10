@@ -1,7 +1,0 @@
-id: js-button-needs-type
-valid:
-  - "el(\"button\", { type: \"button\", class: \"primary\", text: \"Send\" });"
-  - "el(\"button\", { type: \"submit\" }, \"Save\");"
-invalid:
-  - "el(\"button\", { class: \"primary\", text: \"Send\" });"
-  - "el(\"button\", {}, \"Save\");"

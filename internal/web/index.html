@@ -4,45 +4,45 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="oklch(0.175 0.014 258)">
+<meta name="theme-color" content="#0f1217">
 <title>Osmia</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preload" href="/fonts/Jersey10-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/InstrumentSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/ftlui-tokens.css">
 <link rel="stylesheet" href="/style.css">
+<script type="module" src="/ftlui.js"></script>
 <script src="/app.js" defer></script>
 </head>
 <body data-connection="connecting" data-menu="closed">
 <a class="skip" href="#main">Skip to the work</a>
 <header class="bar">
-  <button type="button" id="menu-button" class="quiet" aria-expanded="false" aria-controls="sidebar">Work</button>
+  <ftl-button id="menu-button" size="sm">Work</ftl-button>
   <h1 translate="no">Osmia</h1>
-  <span id="connection" role="status"><span class="dot" aria-hidden="true"></span><span id="connection-label">Connecting…</span></span>
+  <span id="connection" role="status"><ftl-badge id="connection-state" variant="yellow">Connecting</ftl-badge><span id="connection-label"></span></span>
   <div class="tools">
     <span id="bar-error" class="field-error" role="alert"></span>
-    <button type="button" id="pause-button" class="quiet" aria-pressed="false">Pause</button>
+    <ftl-button id="pause-button" size="sm">Pause</ftl-button>
   </div>
 </header>
 <div class="shell">
   <nav id="sidebar" aria-label="Work">
-    <a class="row" href="#view=home" data-view="home"><span class="glyph" aria-hidden="true">◆</span><span class="title">Needs you</span><span id="needs-count" class="count" hidden></span></a>
-    <h2>Workgroups</h2>
-    <div id="workgroups"></div>
-    <h2>Design sessions</h2>
-    <div id="designs"></div>
-    <a class="row quiet" href="#view=new" data-view="new"><span class="glyph" aria-hidden="true">+</span><span class="title">New work</span><span></span></a>
-    <a class="row quiet" href="#view=projects" data-view="projects"><span class="glyph" aria-hidden="true">▣</span><span class="title">Projects</span><span></span></a>
+    <ftl-panel heading="Work" flush>
+      <a class="row" href="#view=home" data-view="home"><ftl-icon class="glyph" name="warning"></ftl-icon><span class="title">Needs you</span><ftl-badge id="needs-count" class="count" variant="accent" solid hidden></ftl-badge></a>
+      <h2>Workgroups</h2>
+      <div id="workgroups"></div>
+      <h2>Design sessions</h2>
+      <div id="designs"></div>
+      <a class="row" href="#view=new" data-view="new"><ftl-icon class="glyph" name="plus"></ftl-icon><span class="title">New work</span><span></span></a>
+      <a class="row" href="#view=projects" data-view="projects"><ftl-icon class="glyph" name="grid"></ftl-icon><span class="title">Projects</span><span></span></a>
+    </ftl-panel>
   </nav>
   <main id="main" tabindex="-1"></main>
 </div>
-<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-consequence">
-  <form method="dialog" class="form">
-    <h3 id="confirm-title"></h3>
-    <p id="confirm-consequence" class="hint"></p>
-    <div class="form-actions">
-      <button value="cancel" class="quiet">Cancel</button>
-      <button value="confirm" id="confirm-action" class="danger"></button>
-    </div>
-  </form>
-</dialog>
+<ftl-dialog id="confirm" variant="danger" dismissible>
+  <p id="confirm-consequence"></p>
+  <ftl-button slot="footer" id="confirm-cancel" variant="ghost">Cancel</ftl-button>
+  <ftl-button slot="footer" id="confirm-action" variant="danger"></ftl-button>
+</ftl-dialog>
 </body>
 </html>

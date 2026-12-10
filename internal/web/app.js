@@ -278,7 +278,7 @@ function clock(value) {
 
 function typingIn(node) {
   const active = document.activeElement;
-  return node.contains(active) && ["TEXTAREA", "INPUT", "SELECT"].includes(active.tagName);
+  return node.contains(active) && ["TEXTAREA", "INPUT", "SELECT", "FTL-INPUT"].includes(active.tagName);
 }
 
 function region(build, key) {
@@ -294,56 +294,66 @@ function region(build, key) {
   return { node, update };
 }
 
+function failure(text) {
+  return el("ftl-alert", { variant: "danger", text });
+}
+
 const tones = {
-  handed: ["live", "●", "drafting"],
-  sketched: ["live", "●", "sketched"],
-  "in-shed": ["live", "●", "in debate"],
-  ratified: ["live", "●", "sealing"],
-  building: ["live", "●", "building"],
-  assembled: ["live", "●", "in final review"],
-  delivered: ["waiting", "◐", "pull request open"],
-  open: ["waiting", "◐", "open"],
-  started: ["live", "●", "started"],
+  handed: ["live", "bolt", "drafting"],
+  sketched: ["live", "bolt", "sketched"],
+  "in-shed": ["live", "bolt", "in debate"],
+  ratified: ["live", "bolt", "sealing"],
+  building: ["live", "bolt", "building"],
+  assembled: ["live", "bolt", "in final review"],
+  delivered: ["waiting", "check", "pull request open"],
+  open: ["waiting", "standby", "open"],
+  started: ["live", "bolt", "started"],
 };
+
+const badgeVariants = { live: "blue", waiting: "yellow", needs: "accent", failed: "red" };
 
 function needsOwner(subject) {
   return ownerDecisions().some((d) => d.subject === subject.id || (subject.kind === "workstream" && d.workstream === subject.id) || (subject.kind === "workgroup" && d.workgroup === subject.id));
 }
 
 function tone(subject) {
-  if (needsOwner(subject)) return ["needs", "◆", "needs you"];
-  return tones[subject.state] || ["", "○", subject.state];
+  if (needsOwner(subject)) return ["needs", "warning", "needs you"];
+  return tones[subject.state] || ["", "standby", subject.state];
 }
 
-function statePill(subject) {
-  const [name, glyph, word] = tone(subject);
-  return el("span", { class: "state", "data-tone": name }, el("span", { "aria-hidden": "true", text: glyph }), word);
+function statePill(subject, slot) {
+  const [name, , word] = tone(subject);
+  return el("ftl-badge", { class: "state", slot, "data-tone": name, variant: badgeVariants[name] || false, solid: name === "needs", text: word });
 }
+
+const confirmDialog = document.getElementById("confirm");
+document.getElementById("confirm-cancel").addEventListener("click", () => confirmDialog.close("cancel"));
+document.getElementById("confirm-action").addEventListener("click", () => confirmDialog.close("confirm"));
 
 function confirmDanger(title, consequence, action) {
-  const dialog = document.getElementById("confirm");
-  document.getElementById("confirm-title").textContent = title;
+  confirmDialog.heading = title;
   document.getElementById("confirm-consequence").textContent = consequence;
   document.getElementById("confirm-action").textContent = action;
-  dialog.returnValue = "";
-  dialog.showModal();
-  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true }));
+  confirmDialog.show();
+  return new Promise((resolve) => confirmDialog.addEventListener("ftl-close", (e) => resolve(e.detail.value === "confirm"), { once: true }));
 }
 
 const abandonConsequence = "The workstream and everything the factory recorded for it are deleted. Your branch and pull request are left as they are.";
+const stuckKinds = new Set(["work-stuck", "stalled", "budget"]);
 
 function decisionCard(d) {
   const subject = byID(d.subject);
   const error = el("p", { class: "field-error", role: "alert" });
-  const note = el("textarea", { name: "answer", "aria-label": "Your words", placeholder: "Write your answer or note…", autocomplete: "off", hidden: true });
+  const note = el("ftl-input", { class: "prose-field", name: "answer", label: "Your words", placeholder: "Write your answer or note…", multiline: true, rows: 3, autocomplete: "off" });
   note.value = drafts[d.id] || "";
   note.hidden = !note.value;
   note.addEventListener("input", () => (drafts[d.id] = note.value));
-  const choices = el("div", { class: "choices" });
+  const choices = el("ftl-choice-list", { class: "choices" });
   for (const o of d.options || []) {
     const destroys = o.move === "gone" || o.name === "abandon";
-    const button = el("button", { type: "button", class: destroys ? "danger" : o.name === d.recommended ? "primary" : "", "data-option": o.name, text: o.label });
-    button.addEventListener("click", async () => {
+    const recommended = o.name === d.recommended;
+    const choice = el("ftl-choice", { value: o.name, variant: destroys ? "danger" : recommended ? "special" : false, "data-option": o.name }, o.label, recommended && el("ftl-badge", { class: "recommended", variant: "blue", text: "Recommended" }));
+    choice.addEventListener("ftl-choose", async () => {
       if (o.text && note.hidden) {
         note.hidden = false;
         note.focus();
@@ -355,34 +365,38 @@ function decisionCard(d) {
         return;
       }
       if (destroys && !(await confirmDanger("Abandon this work?", abandonConsequence, "Abandon"))) return;
-      button.disabled = true;
+      choice.disabled = true;
       try {
         await call("POST", `/decisions/${d.id}/answer`, { option: o.name, text: note.value.trim() });
         delete drafts[d.id];
       } catch (e) {
         error.textContent = e.message;
-        button.disabled = false;
+        choice.disabled = false;
       }
     });
-    choices.append(button);
+    choices.append(choice);
   }
   const passed = (d.passed || []).map((p) => el("div", { class: "pair" }, el("span", { class: "label", text: p.by === "jev" ? "Passed by Jev" : `Passed by the ${p.by}` }), el("span", { text: p.why })));
   return el(
     "article",
     { class: "decision", "data-kind": d.kind, "data-decision": d.id },
-    el("p", { class: "question", text: d.question }),
-    d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)),
-    d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation)),
-    note,
-    choices,
-    error,
     el(
-      "details",
-      { class: "footnote" },
-      el("summary", { text: "How this reached you" }),
-      passed,
-      subject && el("div", { class: "pair" }, el("span", { class: "label", text: `About the ${subject.kind}` }), el("span", { text: subject.name })),
-      el("div", { class: "pair" }, el("span", { class: "label", text: "Decision" }), el("span", { class: "mono", translate: "no", text: d.id }))
+      "ftl-panel",
+      { heading: d.kind.replaceAll("-", " "), variant: stuckKinds.has(d.kind) ? "danger" : "event" },
+      el("p", { class: "question", text: d.question }),
+      d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)),
+      d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation)),
+      note,
+      choices,
+      error,
+      el(
+        "details",
+        { class: "footnote" },
+        el("summary", { text: "How this reached you" }),
+        passed,
+        subject && el("div", { class: "pair" }, el("span", { class: "label", text: `About the ${subject.kind}` }), el("span", { text: subject.name })),
+        el("div", { class: "pair" }, el("span", { class: "label", text: "Decision" }), el("span", { class: "mono", translate: "no", text: d.id }))
+      )
     )
   );
 }
@@ -397,21 +411,53 @@ function decisionsRegion(scope) {
   );
 }
 
-function tube(workstream, selected) {
+const inProgress = new Set(["implementing", "checking", "reviewing", "approved"]);
+const meterWords = { powered: "merged", ion: "in progress", off: "planned", damaged: "stuck" };
+
+function unitPower(unit, pending) {
+  if (unit.state === "removed") return ["removed", "removed"];
+  const decision = board.decisions.find((d) => d.subject === unit.id);
+  const failed = board.operations.find((o) => o.subject === unit.id && o.error);
+  if (decision && stuckKinds.has(decision.kind)) return ["damaged", "stuck, waits on a decision"];
+  if (failed) return ["damaged", failed.error];
+  if (decision) return ["ion", "waits on a decision"];
+  if (unit.state === "merged") return ["powered", "merged"];
+  if (inProgress.has(unit.state)) return ["ion", unit.state];
+  const awaited = unit.state === "planned" ? (unit.data?.after || []).filter((p) => pending.includes(p)) : [];
+  return ["off", awaited.length ? `waits for ${awaited.join(" and ")} to merge` : unit.state];
+}
+
+function unitSummary(workstream) {
   const units = board.subjects.filter((s) => s.kind === "unit" && s.workstream === workstream.id);
-  if (!units.length) return null;
-  const readout = el("p", { class: "tube-readout", "aria-live": "polite" });
   const pending = board.subjects.filter((s) => s.kind === "edge" && s.workstream === workstream.id && s.state === "waiting").map((s) => s.data?.project);
-  const cells = units.map((u) => {
-    const needs = board.decisions.some((d) => d.subject === u.id);
-    const awaited = u.state === "planned" ? (u.data?.after || []).filter((p) => pending.includes(p)) : [];
-    const label = `${u.name}: ${needs ? "waits on a decision" : awaited.length ? `waits for ${awaited.join(" and ")} to merge` : u.state}`;
-    const cell = el("a", { class: "cell", href: link({ ...route(), tab: "activity", unit: u.name, entry: "" }), "data-state": u.state, "data-needs": needs ? "true" : false, "aria-label": label, title: label, "aria-current": selected === u.name ? "true" : false });
-    cell.addEventListener("mouseenter", () => (readout.textContent = label));
-    cell.addEventListener("focus", () => (readout.textContent = label));
-    return cell;
+  const counts = { powered: 0, ion: 0, off: 0, damaged: 0 };
+  const rows = units.map((unit) => {
+    const [power, word] = unitPower(unit, pending);
+    if (power in counts) counts[power]++;
+    return { unit, power, word };
   });
-  return el("div", {}, el("div", { class: "nest-tube", role: "group", "aria-label": "Units" }, cells), readout);
+  return { counts, rows };
+}
+
+function meterRow(workstream) {
+  const project = byID(workstream.project);
+  const { counts, rows } = unitSummary(workstream);
+  const meter = el("ftl-power", { orientation: "horizontal", label: project ? project.name : workstream.name, capacity: counts.powered + counts.ion + counts.off + counts.damaged, power: counts.powered + counts.ion, ion: counts.ion, damaged: counts.damaged });
+  const legend = rows.length
+    ? el("ul", { class: "legend" }, Object.entries(counts).filter(([, count]) => count).map(([power, count]) => el("li", { "data-power": power }, el("span", { class: "swatch", "aria-hidden": "true" }), `${count} ${meterWords[power]}`)))
+    : el("span", { class: "hint", text: "No units yet" });
+  return el("div", { class: "meter-row", "data-meter": workstream.id }, meter, legend);
+}
+
+const unitsOpen = new Set();
+
+function unitList(workstream, selected) {
+  const { rows } = unitSummary(workstream);
+  if (!rows.length) return null;
+  const items = rows.map(({ unit, power, word }) => el("li", {}, el("a", { class: "unit", href: link({ ...route(), tab: "activity", unit: unit.name, entry: "" }), "data-power": power, "aria-current": selected === unit.name ? "true" : false }, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { class: "unit-name", text: unit.name }), el("span", { class: "unit-state", text: word }))));
+  const fold = el("details", { class: "units-fold", open: unitsOpen.has(workstream.id) || rows.some((row) => row.unit.name === selected) }, el("summary", { text: rows.length === 1 ? "1 unit" : `${rows.length} units` }), el("ul", { class: "units", "aria-label": "Units, in plan order" }, items));
+  fold.addEventListener("toggle", () => (fold.open ? unitsOpen.add(workstream.id) : unitsOpen.delete(workstream.id)));
+  return fold;
 }
 
 function waitsOn(subject) {
@@ -427,7 +473,7 @@ function waitsOn(subject) {
 function workstreamBlock(ws, selectedUnit) {
   const pr = ws.data?.pull_request;
   const error = el("p", { class: "field-error", role: "alert" });
-  const abandon = el("button", { type: "button", class: "danger", text: "Abandon" });
+  const abandon = el("ftl-button", { slot: "footer", size: "sm", variant: "danger", text: "Abandon" });
   abandon.addEventListener("click", async () => {
     if (!(await confirmDanger(`Abandon ${ws.name}?`, abandonConsequence, "Abandon"))) return;
     try {
@@ -437,14 +483,22 @@ function workstreamBlock(ws, selectedUnit) {
     }
   });
   const project = byID(ws.project);
+  const waits = waitsOn(ws);
   return el(
     "section",
     { class: "workstream", "data-workstream": ws.id },
-    el("div", { class: "workstream-head" }, el("h3", { text: project ? project.name : ws.name }), statePill(ws), el("span", { class: "hint", text: waitsOn(ws) })),
-    ws.data?.status && el("p", { text: ws.data.status }),
-    tube(ws, selectedUnit),
-    el("div", { class: "meta" }, pr && el("a", { href: pr.url, rel: "noopener noreferrer", target: "_blank", text: `Pull request ${pr.number}${pr.ready ? "" : " (draft)"}` }), el("span", { class: "mono", translate: "no", text: ws.id }), abandon),
-    error
+    el(
+      "ftl-panel",
+      { heading: project ? project.name : ws.name },
+      statePill(ws, "actions"),
+      waits && el("p", { class: "hint", text: waits }),
+      ws.data?.status && el("p", { class: "status", text: ws.data.status }),
+      unitList(ws, selectedUnit),
+      error,
+      el("span", { slot: "footer", class: "mono subject-id", translate: "no", text: ws.id }),
+      pr && el("ftl-button", { slot: "footer", size: "sm", href: pr.url, target: "_blank", text: `Pull request ${pr.number}${pr.ready ? "" : " (draft)"}` }),
+      abandon
+    )
   );
 }
 
@@ -453,7 +507,7 @@ call("GET", "/health").then((h) => (dictation = !!h.dictation)).catch(() => {});
 
 function dictate(input, error) {
   if (!dictation || !navigator.mediaDevices || !window.MediaRecorder) return null;
-  const button = el("button", { type: "button", class: "quiet", "aria-pressed": "false", text: "Dictate" });
+  const button = el("ftl-button", { text: "Dictate" });
   let recorder = null;
   button.addEventListener("click", async () => {
     if (recorder) {
@@ -469,7 +523,7 @@ function dictate(input, error) {
         stream.getTracks().forEach((track) => track.stop());
         const type = recorder.mimeType || "audio/webm";
         recorder = null;
-        button.setAttribute("aria-pressed", "false");
+        button.pulse = false;
         button.textContent = "Transcribing…";
         button.disabled = true;
         try {
@@ -486,7 +540,7 @@ function dictate(input, error) {
         button.disabled = false;
       });
       recorder.start();
-      button.setAttribute("aria-pressed", "true");
+      button.pulse = true;
       button.textContent = "Stop";
     } catch (e) {
       error.textContent = "The microphone is not available: " + e.message;
@@ -501,11 +555,11 @@ function atLatest() {
 
 function conversation({ path, sendPath, to, milestones, above }) {
   const thread = el("div", { class: "thread", "aria-live": "polite" }, el("p", { class: "hint", text: "Loading…" }));
-  const input = el("textarea", { name: "message", "aria-label": `Message to the ${to}`, placeholder: `Write to the ${to}…`, autocomplete: "off" });
+  const input = el("ftl-input", { class: "prose-field", name: "message", label: `Message to the ${to}`, placeholder: `Write to the ${to}…`, multiline: true, rows: 3, autocomplete: "off" });
   input.value = drafts[sendPath] || "";
   input.addEventListener("input", () => (drafts[sendPath] = input.value));
   const error = el("p", { class: "field-error", role: "alert" });
-  const send = el("button", { type: "button", class: "primary", text: "Send" });
+  const send = el("ftl-button", { variant: "primary", text: "Send" });
   let shown = null;
   async function update() {
     try {
@@ -517,14 +571,14 @@ function conversation({ path, sendPath, to, milestones, above }) {
       const entries = [
         ...data.messages.map((m) => ({
           at: m.at,
-          node: el("div", { class: "entry", "data-from": m.from }, el("div", { class: "who" }, el("span", { text: m.from }), el("span", { text: clock(m.at) }), (m.state === "queued" || m.state === "running") && el("span", { text: "not read yet" })), el("div", { class: "text" }, renderMarkdown(m.text || ""))),
+          node: el("div", { class: "entry", "data-from": m.from }, el("div", { class: "who" }, el("span", { class: "from", text: m.from }), el("span", { text: clock(m.at) }), (m.state === "queued" || m.state === "running") && el("span", { text: "not read yet" })), el("div", { class: "text" }, renderMarkdown(m.text || ""))),
         })),
         ...marks.map((m) => ({ at: m.at, node: el("a", { class: "milestone", href: m.href }, el("span", { text: m.text }), el("span", { text: clock(m.at) })) })),
       ].sort((a, b) => new Date(a.at) - new Date(b.at));
       thread.replaceChildren(...(entries.length ? entries.map((e) => e.node) : [el("p", { class: "hint", text: `Nothing has been said yet. Write to the ${to} to start.` })]));
       if (follow) main.scrollTop = main.scrollHeight;
     } catch (e) {
-      thread.replaceChildren(el("p", { class: "field-error", text: `${e.message} The conversation is read again when the board changes.` }));
+      thread.replaceChildren(failure(`${e.message} The conversation is read again when the board changes.`));
     }
   }
   async function submit() {
@@ -556,7 +610,7 @@ function activity(members, unit, entry) {
   const unitSubject = unit && board.subjects.find((s) => s.kind === "unit" && s.name === unit && members.some((m) => m.id === s.workstream));
   const logs = members.map((m) => {
     const log = el("div", { class: "activity-log" }, el("p", { class: "hint", text: "Loading…" }));
-    const more = el("button", { type: "button", class: "quiet", text: "Load more", hidden: true });
+    const more = el("ftl-button", { size: "sm", text: "Load more", hidden: true });
     const events = [];
     let after = 0;
     let loading = false;
@@ -569,7 +623,7 @@ function activity(members, unit, entry) {
         run = [];
       };
       for (const e of events) {
-        const row = el("div", { class: "event", id: `entry-${e.seq}`, "data-seq": String(e.seq), "data-current": String(e.seq) === entry ? "true" : false }, el("span", { class: "at", text: clock(e.at) }), el("span", { text: e.actor || e.kind }), el("span", { class: "what", text: e.summary }));
+        const row = el("div", { class: "event", id: `entry-${e.seq}`, "data-seq": String(e.seq), "data-current": String(e.seq) === entry ? "true" : false }, el("span", { class: "at", text: clock(e.at) }), el("span", { class: "actor", text: e.actor || e.kind }), el("span", { class: "what", text: e.summary }));
         if (folded.has(e.kind)) run.push(row);
         else {
           flush();
@@ -591,7 +645,7 @@ function activity(members, unit, entry) {
         more.hidden = data.events.length < 200;
         if (data.events.length || !log.querySelector(".event, .fold")) draw();
       } catch (e) {
-        log.replaceChildren(el("p", { class: "field-error", text: `${e.message} Reload the page to read the activity again.` }));
+        log.replaceChildren(failure(`${e.message} Reload the page to read the activity again.`));
       }
       loading = false;
     }
@@ -617,6 +671,11 @@ function gone(id, text) {
   return { node: el("div", { class: "view" }, el("p", { class: "hint", text })), update: () => byID(id) && render(true) };
 }
 
+function overviewHidden() {
+  const stored = localStorage.getItem("overview");
+  return stored ? stored === "hidden" : matchMedia("(max-width: 720px)").matches;
+}
+
 function workgroupView(r) {
   const group = byID(r.id);
   if (!group) return gone(r.id, "This work is finished and has been deleted.");
@@ -625,13 +684,23 @@ function workgroupView(r) {
     const current = byID(group.id) || group;
     return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current), el("span", { class: "mono", translate: "no", text: current.id })));
   });
-  const blocks = region(
-    () => members().map((m) => workstreamBlock(m, r.unit)),
-    () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state])])
-  );
+  const changes = () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state, o.error])]);
+  const meters = region(() => el("div", { class: "meters" }, members().map(meterRow)), changes);
+  const blocks = region(() => members().map((m) => workstreamBlock(m, r.unit)), changes);
+  const toggle = el("ftl-button", { class: "overview-toggle", size: "sm", variant: "ghost" });
+  const overview = el("div", { class: "overview" }, head.node, toggle, meters.node);
+  const showOverview = () => {
+    overview.dataset.collapsed = overviewHidden() ? "true" : "false";
+    blocks.node.hidden = overviewHidden();
+    toggle.textContent = overviewHidden() ? "Show overview" : "Hide overview";
+  };
+  toggle.addEventListener("click", () => {
+    localStorage.setItem("overview", overviewHidden() ? "shown" : "hidden");
+    showOverview();
+  });
+  showOverview();
   const decisions = decisionsRegion(group.id);
-  const tab = (name, label) => el("a", { href: link({ ...r, tab: name, unit: "", entry: "" }), "aria-current": r.tab === name ? "page" : false, text: label });
-  const tabs = el("nav", { class: "tabs", "aria-label": "Views of this work" }, tab("conversation", "Conversation"), tab("activity", "Activity"));
+  const shownTab = r.tab === "activity" ? "activity" : "conversation";
   const milestones = async () => {
     const data = await call("GET", `/history/${group.id}?kind=transition&limit=200`);
     return data.events
@@ -642,12 +711,15 @@ function workgroupView(r) {
         return { seq: e.seq, at: e.at, text: `${project ? project.name : "The workstream"}: ${word}`, href: link({ ...r, tab: "activity", unit: "", entry: String(e.seq) }) };
       });
   };
-  const body = r.tab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
+  const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
+  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
+  tabs.addEventListener("ftl-tab-show", (e) => go({ ...r, tab: e.detail.name, unit: "", entry: "" }));
   return {
-    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node, blocks.node, tabs), r.tab === "activity" && decisions.node, body.node),
+    node: el("div", { class: "view" }, overview, blocks.node, tabs),
     update: () => {
       if (!byID(group.id)) return render(true);
       head.update();
+      meters.update();
       blocks.update();
       decisions.update();
       body.update();
@@ -667,7 +739,7 @@ function designView(r) {
       const d = await call("GET", `/documents/${session.id}/brief.md`);
       if (d.revision === revision) return;
       revision = d.revision;
-      const start = el("button", { type: "button", class: "primary", text: "Start this work", disabled: (byID(session.id) || session).state !== "open" });
+      const start = el("ftl-button", { variant: "primary", text: "Start this work", disabled: (byID(session.id) || session).state !== "open" });
       start.addEventListener("click", async () => {
         start.disabled = true;
         try {
@@ -689,7 +761,7 @@ function designView(r) {
   });
   const talk = conversation({ path: `/design/${session.id}/conversation`, sendPath: `/design/${session.id}/message`, to: "designer", above: brief });
   return {
-    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node), talk.node),
+    node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node), el("ftl-panel", { heading: "Conversation" }, talk.node)),
     update: () => {
       if (!byID(session.id)) return render(true);
       head.update();
@@ -710,7 +782,7 @@ function newView() {
   const designError = el("p", { class: "field-error", role: "alert" });
   const handError = el("p", { class: "field-error", role: "alert" });
   const designProject = projectOptions(el("select", { id: "design-project", name: "project" }));
-  const design = el("button", { type: "button", class: "primary", text: "Open a design session" });
+  const design = el("ftl-button", { slot: "footer", variant: "primary", text: "Open a design session" });
   design.addEventListener("click", async () => {
     design.disabled = true;
     try {
@@ -723,11 +795,11 @@ function newView() {
     }
   });
   const handProject = projectOptions(el("select", { id: "handin-project", name: "projects", multiple: true, size: Math.min(4, projects.length) }));
-  const brief = el("textarea", { id: "handin-brief", name: "brief", rows: 8, autocomplete: "off", placeholder: "What should be true when this is done…" });
+  const brief = el("ftl-input", { class: "prose-field", id: "handin-brief", name: "brief", label: "Brief", multiline: true, rows: 8, autocomplete: "off", placeholder: "What should be true when this is done…" });
   brief.value = drafts.handin || "";
   brief.addEventListener("input", () => (drafts.handin = brief.value));
-  const skip = el("input", { type: "checkbox", id: "handin-skip", name: "skip_debate" });
-  const hand = el("button", { type: "button", text: "Hand in the brief" });
+  const skip = el("ftl-checkbox", { id: "handin-skip", name: "skip_debate", text: "Skip debate" });
+  const hand = el("ftl-button", { slot: "footer", text: "Hand in the brief" });
   hand.addEventListener("click", async () => {
     const chosen = [...handProject.selectedOptions].map((o) => o.value);
     if (!chosen.length) {
@@ -756,24 +828,21 @@ function newView() {
       "div",
       { class: "view" },
       el("h2", { text: "New work" }),
-      el("div", { class: "form" }, el("h3", { text: "Talk it through first" }), el("label", {}, "Project", designProject), el("div", { class: "form-actions" }, design), designError),
-      el("div", { class: "form" }, el("h3", { text: "Or hand in a brief you already have" }), el("label", {}, "Projects, the first is home", handProject), el("label", {}, "Brief", brief), el("label", { class: "check" }, skip, "Skip debate"), el("div", { class: "form-actions" }, hand), handError)
+      el("ftl-panel", { class: "form", heading: "Talk it through first" }, el("label", {}, "Project", designProject), designError, design),
+      el("ftl-panel", { class: "form", heading: "Hand in a brief" }, el("label", {}, "Projects, the first is home", handProject), brief, skip, handError, hand)
     ),
   };
 }
 
 function projectsView() {
   const error = el("p", { class: "field-error", role: "alert" });
-  const field = (id, label, hint) => {
-    const input = el("input", { type: "text", id, name: id, placeholder: hint, autocomplete: "off", spellcheck: "false" });
-    return [el("label", {}, label, input), input];
-  };
-  const [nameLabel, name] = field("project-name", "Name", "widgets…");
-  const [upstreamLabel, upstream] = field("project-upstream", "Upstream repository", "owner/repo…");
-  const [forkLabel, fork] = field("project-fork", "Fork, when you deliver through one", "you/repo…");
-  const [cloneLabel, clone] = field("project-clone", "Clone on the service's machine", "/home/you/src/repo…");
-  const [baseLabel, base] = field("project-base", "Base branch", "main…");
-  const add = el("button", { type: "button", class: "primary", text: "Register project" });
+  const field = (id, label, hint) => el("ftl-input", { id, name: id, label, placeholder: hint, autocomplete: "off" });
+  const name = field("project-name", "Name", "widgets…");
+  const upstream = field("project-upstream", "Upstream repository", "owner/repo…");
+  const fork = field("project-fork", "Fork, when you deliver through one", "you/repo…");
+  const clone = field("project-clone", "Clone on the service's machine", "/home/you/src/repo…");
+  const base = field("project-base", "Base branch", "main…");
+  const add = el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
   add.addEventListener("click", async () => {
     add.disabled = true;
     error.textContent = "";
@@ -791,12 +860,12 @@ function projectsView() {
       const projects = subjects("project");
       if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
       return projects.map((p) =>
-        el("section", { class: "workstream" }, el("h3", { text: p.name }), el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), p.data.flake_fixes && pair("Flake fixes", "on")))
+        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), p.data.flake_fixes && pair("Flake fixes", "on"))))
       );
     },
     () => JSON.stringify(subjects("project"))
   );
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("div", { class: "form" }, el("h3", { text: "Register a project" }), nameLabel, upstreamLabel, forkLabel, cloneLabel, baseLabel, el("div", { class: "form-actions" }, add), error)), update: list.update };
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, clone, base, error, add)), update: list.update };
 }
 
 function sidebar() {
@@ -807,8 +876,8 @@ function sidebar() {
   count.textContent = needs;
   const row = (subject, view) => {
     const waiting = ownerDecisions(subject.id).length;
-    const [name, glyph, word] = tone(subject);
-    return el("a", { class: "row", href: link({ view, id: subject.id }), "aria-current": r.id === subject.id ? "page" : false, "data-tone": name, title: word }, el("span", { class: "glyph", "aria-hidden": "true", text: glyph }), el("span", { class: "title", text: subject.name }), waiting ? el("span", { class: "count", "aria-label": `${waiting} decisions wait on you`, text: waiting }) : el("span"));
+    const [name, icon, word] = tone(subject);
+    return el("a", { class: "row", href: link({ view, id: subject.id }), "aria-current": r.id === subject.id ? "page" : false, "data-tone": name, title: word }, el("ftl-icon", { class: "glyph", name: icon }), el("span", { class: "title", text: subject.name }), waiting ? el("ftl-badge", { class: "count", variant: "accent", solid: true }, String(waiting), el("span", { class: "sr", text: " decisions wait on you" })) : el("span"));
   };
   document.getElementById("workgroups").replaceChildren(...subjects("workgroup").map((g) => row(g, "workgroup")));
   document.getElementById("designs").replaceChildren(...subjects("design").filter((s) => s.state === "open").map((s) => row(s, "design")));
@@ -823,7 +892,8 @@ function render(force) {
   sidebar();
   const pause = document.getElementById("pause-button");
   pause.textContent = board.paused ? "Resume" : "Pause";
-  pause.setAttribute("aria-pressed", board.paused ? "true" : "false");
+  pause.variant = board.paused ? "primary" : "default";
+  pause.pulse = !!board.paused;
   const key = JSON.stringify(r);
   if (!force && key === shown.key) {
     shown.update?.();
@@ -836,12 +906,15 @@ function render(force) {
 }
 
 const connection = document.getElementById("connection");
+const connectionState = document.getElementById("connection-state");
 const connectionLabel = document.getElementById("connection-label");
 
 async function refresh() {
   try {
     board = await call("GET", "/board");
     document.body.dataset.connection = "live";
+    connectionState.variant = "green";
+    connectionState.textContent = "Live";
     connectionLabel.textContent = "";
     connection.title = `Live. The board is as of ${clock(board.as_of)}.`;
     render(false);
@@ -852,8 +925,10 @@ async function refresh() {
 
 function lost() {
   document.body.dataset.connection = "lost";
+  connectionState.variant = "red";
+  connectionState.textContent = "Lost";
   connection.title = "";
-  connectionLabel.textContent = board.as_of ? `Connection lost. Showing the board from ${clock(board.as_of)}.` : "Connection lost. Retrying…";
+  connectionLabel.textContent = board.as_of ? `Showing the board from ${clock(board.as_of)}.` : "Retrying…";
 }
 
 function follow() {
@@ -866,11 +941,8 @@ document.querySelector(".skip").addEventListener("click", (e) => {
   e.preventDefault();
   main.focus();
 });
-const menu = document.getElementById("menu-button");
-menu.addEventListener("click", () => {
-  const open = document.body.dataset.menu !== "open";
-  document.body.dataset.menu = open ? "open" : "closed";
-  menu.setAttribute("aria-expanded", open ? "true" : "false");
+document.getElementById("menu-button").addEventListener("click", () => {
+  document.body.dataset.menu = document.body.dataset.menu === "open" ? "closed" : "open";
 });
 document.getElementById("pause-button").addEventListener("click", async () => {
   const error = document.getElementById("bar-error");
@@ -883,12 +955,11 @@ document.getElementById("pause-button").addEventListener("click", async () => {
 });
 window.addEventListener("hashchange", () => {
   document.body.dataset.menu = "closed";
-  menu.setAttribute("aria-expanded", "false");
   render(false);
   main.focus({ preventScroll: true });
 });
 window.addEventListener("beforeunload", (e) => {
   if (Object.values(drafts).some((text) => text && text.trim())) e.preventDefault();
 });
-refresh().then(follow);
+customElements.whenDefined("ftl-dialog").then(() => refresh().then(follow));
 setInterval(refresh, 15000);
