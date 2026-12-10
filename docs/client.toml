@@ -1,0 +1,15 @@
+# Configuration of a machine that runs `osmia client`.
+#
+# Copy this file to ~/.config/osmia/config.toml on the client. A client reads
+# only the [dagger] table. Roles, profiles, skills and budgets come from the
+# service with each session.
+
+[dagger]
+# Give each builder session the Dagger engine this machine's `dagger` CLI
+# manages, so a builder can run the project's checks while it works. Leave it
+# false on a machine with no Docker.
+builders = true
+
+# The Docker endpoint that engine runs on. Leave it out to use DOCKER_HOST
+# from the environment `osmia client` starts in, or Docker's own default.
+# docker_host = "tcp://docker.example:2375"

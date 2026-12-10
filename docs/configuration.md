@@ -107,7 +107,7 @@ service's release; `osmia sandbox build` puts it in the template.
 The engine's container is privileged and its cache is shared with the
 service's checks, so a builder that has it is trusted with both. `osmia
 doctor` reports whether the engine is reachable. A remote client forwards the
-engine from its own machine and needs the same `dagger.docker_host`.
+engine from its own machine, as [Clients](#clients) describes.
 
 ## What each budget does
 
@@ -171,7 +171,24 @@ must let the factory's agent read and post to that source.
 ## Clients
 
 Another machine runs sessions for the service with
-`osmia client --server <url> --slots <n>`. It needs `sbx`, the agent
-programs and their logins, and no configuration of its own. The service
-places a new session on whichever machine has a free slot and sends a session
-that resumes a saved one back to the machine that holds it.
+`osmia client --server <url> --slots <n>`. The service places a new session
+on whichever machine has a free slot and sends a session that resumes a saved
+one back to the machine that holds it.
+
+A client needs `sbx`, the sandbox template (`osmia sandbox build`), and the
+agent programs with their logins. The service sends the role, profile, skills
+and prompt with each session, so none of those are configured on the client.
+
+A client reads one table of its own configuration file, `[dagger]`.
+[client.toml](client.toml) is that file, ready to copy to
+`~/.config/osmia/config.toml`. The service's `[dagger]` settings do not reach
+a client: a client whose file leaves `dagger.builders` false gives its
+builders no engine, whatever the service's file says. With it true, the
+client needs the Dagger and Docker CLIs, and its builders use the engine on
+the client's Docker endpoint, which is a different engine and cache from the
+one the service runs unit checks on. `osmia doctor` on the client reports
+whether that engine is reachable.
+
+`osmia client` reads the environment it is started in and no environment
+file. Start it from a shell or a unit that sets what it needs, such as
+`DOCKER_HOST`.
