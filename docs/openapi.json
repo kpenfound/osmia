@@ -150,10 +150,14 @@
               "array",
               "null"
             ]
+          },
+          "limit": {
+            "type": "integer"
           }
         },
         "required": [
-          "clients"
+          "clients",
+          "limit"
         ],
         "type": "object"
       },

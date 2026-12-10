@@ -22,9 +22,11 @@
   <span id="connection" role="status"><ftl-badge id="connection-state" variant="yellow">Connecting</ftl-badge><span id="connection-label"></span></span>
   <div class="tools">
     <span id="bar-error" class="field-error" role="alert"></span>
+    <ftl-button id="running-button" variant="ghost" size="sm" aria-haspopup="dialog" aria-controls="running-panel" aria-expanded="false"></ftl-button>
     <ftl-button id="pause-button" size="sm">Pause</ftl-button>
   </div>
 </header>
+<div id="running-panel" popover aria-label="What is running"></div>
 <div class="shell">
   <nav id="sidebar" aria-label="Work">
     <ftl-panel heading="Work" flush>

@@ -3,6 +3,7 @@
 const api = "/v1";
 const main = document.getElementById("main");
 let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [] };
+let fleet = { clients: [], limit: 0 };
 let drafts = {};
 
 function el(tag, attrs, ...children) {
@@ -418,7 +419,7 @@ function unitPower(unit, pending) {
   if (unit.state === "removed") return ["removed", "removed"];
   const decision = board.decisions.find((d) => d.subject === unit.id);
   const failed = board.operations.find((o) => o.subject === unit.id && o.error);
-  if (decision && stuckKinds.has(decision.kind)) return ["damaged", "stuck, waits on a decision"];
+  if (decision && (stuckKinds.has(decision.kind) || decision.kind === "unit-stuck")) return ["damaged", "stuck, waits on a decision"];
   if (failed) return ["damaged", failed.error];
   if (decision) return ["ion", "waits on a decision"];
   if (unit.state === "merged") return ["powered", "merged"];
@@ -447,6 +448,43 @@ function meterRow(workstream) {
     ? el("ul", { class: "legend" }, Object.entries(counts).filter(([, count]) => count).map(([power, count]) => el("li", { "data-power": power }, el("span", { class: "swatch", "aria-hidden": "true" }), `${count} ${meterWords[power]}`)))
     : el("span", { class: "hint", text: "No units yet" });
   return el("div", { class: "meter-row", "data-meter": workstream.id }, meter, legend);
+}
+
+function unitWaitsOn(unit) {
+  const decision = board.decisions.find((d) => d.subject === unit.id);
+  if (decision) return `${decision.kind === "unit-stuck" ? "stuck, waits on" : "waits on"} ${decision.answerer === "owner" ? "you" : `the ${decision.answerer}`}`;
+  const failed = board.operations.find((o) => o.subject === unit.id && o.error);
+  if (failed) return failed.error;
+  const turns = board.turns.filter((t) => t.subject === unit.id);
+  const running = turns.find((t) => t.state === "running");
+  if (running) return `${running.role} is working`;
+  if (turns.length) return `waits for a free ${turns[0].role} session`;
+  const operation = board.operations.find((o) => o.subject === unit.id);
+  if (operation) return operation.action === "unit-checks" ? "checks are running" : operation.action.replaceAll("-", " ");
+  return "";
+}
+
+function unitsInProgress(members) {
+  const items = members.flatMap((workstream) => {
+    const project = byID(workstream.project);
+    return unitSummary(workstream)
+      .rows.filter((row) => row.power === "ion" || row.power === "damaged")
+      .map(({ unit, power }) => {
+        const sent = unit.data?.send_backs || 0;
+        return el(
+          "li",
+          { class: "progress-row", "data-power": power, "data-unit": unit.id },
+          el("span", { class: "swatch", "aria-hidden": "true" }),
+          members.length > 1 && el("span", { class: "progress-project", text: project ? project.name : workstream.name }),
+          el("a", { class: "progress-unit", href: link({ ...route(), tab: "activity", unit: unit.name, entry: "" }), text: unit.name }),
+          el("span", { class: "unit-state", text: unit.state }),
+          unitWaitsOn(unit) && el("span", { class: "progress-detail", text: unitWaitsOn(unit) }),
+          sent > 0 && el("span", { class: "progress-detail", text: sent === 1 ? "sent back once" : `sent back ${sent} times` }),
+        );
+      });
+  });
+  if (!items.length) return null;
+  return el("section", { class: "in-progress", "aria-label": "Units in progress" }, el("h3", { text: "In progress" }), el("ul", {}, items));
 }
 
 const unitsOpen = new Set();
@@ -563,6 +601,11 @@ function answered(m) {
   );
 }
 
+function toLatest(tries) {
+  main.scrollTop = main.scrollHeight;
+  if (tries > 0) requestAnimationFrame(() => toLatest(tries - 1));
+}
+
 function conversation({ path, sendPath, to, milestones, above }) {
   const thread = el("div", { class: "thread", "aria-live": "polite" }, el("p", { class: "hint", text: "Loading…" }));
   const input = el("ftl-input", { class: "prose-field", name: "message", label: `Message to the ${to}`, placeholder: `Write to the ${to}…`, multiline: true, rows: 3, autocomplete: "off" });
@@ -661,13 +704,16 @@ function activity(members, unit, entry) {
     }
     more.addEventListener("click", load);
     const ready = load().then(async () => {
-      for (let pages = 0; entry && !more.hidden && !events.some((e) => String(e.seq) === entry) && pages < 20; pages++) await load();
+      for (let pages = 0; !more.hidden && !events.some((e) => String(e.seq) === entry) && pages < 20; pages++) await load();
     });
     const project = byID(m.project);
     return { node: el("section", { class: "member-activity" }, members.length > 1 && el("h3", { text: project ? project.name : m.name }), log, more), ready, update: () => more.hidden && load() };
   });
   const showing = unit && el("p", { class: "hint" }, `Showing unit ${unit}. `, el("a", { href: link({ ...route(), unit: "", entry: "" }), text: "Show everything" }));
-  if (entry) Promise.all(logs.map((l) => l.ready)).then(() => document.getElementById(`entry-${entry}`)?.scrollIntoView({ block: "center" }));
+  Promise.all([...logs.map((l) => l.ready), document.fonts.ready]).then(() => {
+    if (entry) document.getElementById(`entry-${entry}`)?.scrollIntoView({ block: "center" });
+    else if (logs.some((l) => l.node.isConnected)) toLatest(12);
+  });
   return { node: el("div", { class: "activity" }, showing, logs.map((l) => l.node)), update: () => logs.forEach((l) => l.update()) };
 }
 
@@ -695,7 +741,7 @@ function workgroupView(r) {
     return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current), el("span", { class: "mono", translate: "no", text: current.id })));
   });
   const changes = () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state, o.error])]);
-  const meters = region(() => el("div", { class: "meters" }, members().map(meterRow)), changes);
+  const meters = region(() => [el("div", { class: "meters" }, members().map(meterRow)), unitsInProgress(members())], changes);
   const blocks = region(() => members().map((m) => workstreamBlock(m, r.unit)), changes);
   const toggle = el("ftl-button", { class: "overview-toggle", size: "sm", variant: "ghost" });
   const overview = el("div", { class: "overview" }, head.node, toggle, meters.node);
@@ -725,10 +771,12 @@ function workgroupView(r) {
     ];
   };
   const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
-  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
+  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab, sticky: true }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
   tabs.addEventListener("ftl-tab-show", (e) => go({ ...r, tab: e.detail.name, unit: "", entry: "" }));
+  const view = el("div", { class: "view" }, overview, blocks.node, tabs);
+  new ResizeObserver(([entry]) => view.style.setProperty("--overview-height", `${Math.floor(entry.borderBoxSize[0].blockSize)}px`)).observe(overview);
   return {
-    node: el("div", { class: "view" }, overview, blocks.node, tabs),
+    node: view,
     update: () => {
       if (!byID(group.id)) return render(true);
       head.update();
@@ -903,6 +951,7 @@ let shown = { key: "", update: null };
 function render(force) {
   const r = route();
   sidebar();
+  running();
   const pause = document.getElementById("pause-button");
   pause.textContent = board.paused ? "Resume" : "Pause";
   pause.variant = board.paused ? "primary" : "default";
@@ -918,13 +967,72 @@ function render(force) {
   main.scrollTop = 0;
 }
 
+const runningButton = document.getElementById("running-button");
+const runningPanel = document.getElementById("running-panel");
+const minutes = new Intl.NumberFormat([], { style: "unit", unit: "minute", unitDisplay: "short" });
+
+function elapsed(started) {
+  return started ? minutes.format(Math.max(0, Math.round((Date.now() - new Date(started)) / 60000))) : "";
+}
+
+function workOf(item) {
+  const subject = byID(item.subject);
+  const project = byID(item.project);
+  const where = project && subject?.kind !== "design" ? project.name : "";
+  if (subject?.kind === "unit") return { name: subject.name, where, href: link({ view: "workgroup", id: subject.workgroup, tab: "activity", unit: subject.name }) };
+  if (subject?.kind === "design") return { name: subject.name, where, href: link({ view: "design", id: subject.id }) };
+  const group = byID(item.workgroup);
+  return { name: (group || subject)?.name || item.subject, where, href: group ? link({ view: "workgroup", id: group.id }) : "" };
+}
+
+function running() {
+  const sessions = board.turns.filter((t) => t.state === "running");
+  const checks = board.operations.filter((o) => o.state === "running" && o.action.endsWith("checks") && !o.action.startsWith("watch-"));
+  const limit = Math.max(fleet.limit ?? (fleet.clients || []).reduce((sum, c) => sum + c.slots, 0), sessions.length);
+  runningButton.replaceChildren(
+    el(
+      "span",
+      { class: "running-strip" },
+      el("span", { class: "running-label", text: "Sessions" }),
+      el("ftl-bar", { class: "running-meter", color: "blue", value: sessions.length, max: Math.max(limit, 1), "aria-hidden": "true" }),
+      el("span", { class: "running-of", text: `${sessions.length} of ${limit}` }),
+      el("ftl-badge", { class: "running-total", variant: sessions.length ? "blue" : "default" }, el("ftl-icon", { name: "crew", "aria-hidden": "true" }), String(sessions.length)),
+    ),
+  );
+  runningButton.setAttribute("aria-label", `${sessions.length} of ${limit} sessions running. Show what is running.`);
+  const row = (item, role) => {
+    const work = workOf(item);
+    return el(
+      "li",
+      { class: "running-row" },
+      el("span", { class: "unit-state", text: role }),
+      work.href ? el("a", { class: "running-work", href: work.href, text: work.name }) : el("span", { class: "running-work", text: work.name }),
+      el("span", { class: "running-meta" }, work.where && el("span", { text: work.where }), el("span", { text: elapsed(item.started) }), item.client && item.client !== "local" && el("span", { text: `on ${item.client}` })),
+    );
+  };
+  const rows = [...sessions.map((t) => row(t, t.role)), ...checks.map((o) => row(o, "checks"))];
+  const machines = (fleet.clients || []).filter((c) => c.name !== "local" || fleet.clients.length > 1);
+  runningPanel.replaceChildren(
+    el(
+      "ftl-panel",
+      { heading: "Running" },
+      rows.length ? el("ul", { class: "running-list" }, rows) : el("p", { class: "hint", text: board.paused ? "The factory is paused, so nothing starts." : "Nothing is running. Sessions start when work needs them." }),
+      machines.length > 0 && el("ul", { class: "running-machines", "aria-label": "Machines" }, machines.map((c) => el("li", {}, el("span", { class: "unit-state", text: c.name }), el("span", { class: "progress-detail", text: `${c.running} of ${c.slots} slots` })))),
+    ),
+  );
+}
+
+runningButton.addEventListener("click", () => runningPanel.togglePopover());
+runningPanel.addEventListener("toggle", (e) => runningButton.setAttribute("aria-expanded", String(e.newState === "open")));
+runningPanel.addEventListener("click", (e) => e.target.closest("a") && runningPanel.hidePopover());
+
 const connection = document.getElementById("connection");
 const connectionState = document.getElementById("connection-state");
 const connectionLabel = document.getElementById("connection-label");
 
 async function refresh() {
   try {
-    board = await call("GET", "/board");
+    [board, fleet] = await Promise.all([call("GET", "/board"), call("GET", "/clients").catch(() => fleet)]);
     document.body.dataset.connection = "live";
     connectionState.variant = "green";
     connectionState.textContent = "Live";

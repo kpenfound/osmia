@@ -846,13 +846,21 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// Clients lists the machines that run sessions.
+// Clients lists the machines that run sessions. Limit is the most sessions
+// the service runs at once: the machines' slots together, capped by
+// capacity.turns.
 type Clients struct {
 	Clients []fleet.Status `json:"clients"`
+	Limit   int            `json:"limit"`
 }
 
 func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
-	reply(w, http.StatusOK, Clients{Clients: s.Fleet.Clients()})
+	out := Clients{Clients: s.Fleet.Clients()}
+	for _, c := range out.Clients {
+		out.Limit += c.Slots
+	}
+	out.Limit = min(out.Limit, s.Config.Capacity.Turns)
+	reply(w, http.StatusOK, out)
 	return nil
 }
 

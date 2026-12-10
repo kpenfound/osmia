@@ -20,6 +20,7 @@
 | A state, a count, the connection | `ftl-badge` |
 | The glyph on a sidebar row | `ftl-icon` |
 | Units of a workstream | `ftl-power orientation="horizontal"` |
+| What is running, in the top bar | A ghost `ftl-button` holding an `ftl-bar` for sessions against their limit; it opens a `popover` that holds an `ftl-panel` |
 | A text field, short or long | `ftl-input`, with `multiline` for long text |
 | A yes or no setting on a form | `ftl-checkbox` |
 | Confirming something destructive | `ftl-dialog variant="danger"` |
@@ -76,10 +77,21 @@ Removed units have no bar.
 - A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
 - The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
 
+## What is running
+
+The top bar shows the sessions that are running now, beside Pause. Queued work is not counted.
+
+- The strip is the hull bar, `ftl-bar`: one segment for each session the service can run at once, lit in blue for each one running, with the count in words beside it. Its colour is fixed, because an idle factory is not a damaged one. Roles are not shown in the strip. `ftl-power` stays the units meter, so the two gauges never read as the same thing.
+- The strip is a button. It opens a panel, "Running", with a row for each session and check run: the role in the display face, what it works on as a link, and under it the project, how long it has run and the machine when it is not the service's own. Below the rows, each machine with its slots, once a second machine is connected.
+- The panel is a `popover`, so Escape and a click outside close it, and following a link in it closes it.
+- On a phone the hull bar is too wide, so the strip is one badge with the count, and the connection badge shows only when the connection is not live, so the top bar fits.
+
 ## The overview
 
-A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier and the meters.
+A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier, the meters and the units in progress. The tab strip is pinned directly under it.
 
 - "Hide overview" collapses it to one line with the name, and hides the workstream panels with it. "Show overview" brings both back.
 - The choice is the owner's and is kept in the browser. Until they choose, the overview starts hidden on a phone and shown on anything wider.
-- Nothing taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.
+- Under the meters, "In progress" lists each unit that is being built, checked or reviewed, or that waits on a decision: its name as a link to its activity, its state in the display face, what it waits on, and how often it was sent back. The section is absent when no unit is in progress. The meter's legend keeps its counts.
+- Nothing else taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.
+- The tab strip is `ftl-tabs` with `sticky`. The page measures the overview and gives the strip its resting place through `--ftl-tabs-sticky-top`, so the strip also stays when the overview is collapsed to one line.
