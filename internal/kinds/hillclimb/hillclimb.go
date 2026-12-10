@@ -389,6 +389,9 @@ func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) 
 }
 
 // Summary lists the baseline, the best score and every attempt.
+// Notes is empty: a Hill Climb has no reviews that leave notes.
+func (k *Kind) Notes(*store.Reader, store.Subject) (string, error) { return "", nil }
+
 func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 	s, found, err := k.climb(r, ws.ID)
 	if err != nil || !found {

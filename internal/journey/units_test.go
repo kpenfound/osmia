@@ -2,6 +2,7 @@ package journey
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,69 @@ func TestARevisionThatDropsAUnitThatCannotBeBuiltRemovesItAndItsCard(t *testing.
 		if d.Kind != "deliver" {
 			t.Fatalf("a %s card is still open for the owner after the unit it was about was removed: %s", d.Kind, d.Question)
 		}
+	}
+}
+
+func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	var builds atomic.Int32
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name, text := "dedupe.txt", "the dedupe file\n"
+		if strings.HasSuffix(req.Turn.Thread, "/resume") {
+			name, text = "resume.txt", fmt.Sprintf("build %d of the resume file\n", builds.Add(1))
+		}
+		if err := os.WriteFile(filepath.Join(req.View, name), []byte(text), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + "."})
+		return "Done.", nil
+	})
+	var reviews atomic.Int32
+	var refusal string
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if !strings.HasSuffix(req.Turn.Thread, "/resume") {
+			call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists."})
+			return "Approved.", nil
+		}
+		since, err := os.ReadFile(filepath.Join(req.View, "since-last-review.patch"))
+		if reviews.Add(1) == 1 {
+			if err == nil || !strings.Contains(req.Prompt, "its only full one") {
+				t.Errorf("the first review was not given as the one full review:\n%s", req.Prompt)
+			}
+			call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.",
+				"findings": []map[string]any{{"what": "The file does not name the upload.", "where": "resume.txt", "action": "Name the upload."}},
+				"notes":    []string{"The file's format is not written down anywhere."}})
+			return "Findings.", nil
+		}
+		if err != nil || !strings.Contains(string(since), "+build 2 of the resume file") || strings.Contains(string(since), "README") {
+			t.Errorf("the follow-up reviewer's view does not hold what changed since the last review: %v\n%s", err, since)
+		}
+		if !strings.Contains(req.Prompt, "This is a follow-up review") || !strings.Contains(req.Prompt, "1. The file does not name the upload.") {
+			t.Errorf("the follow-up reviewer was not given its earlier finding by number:\n%s", req.Prompt)
+		}
+		refusal = call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.",
+			"findings": []map[string]any{{"what": "The README does not mention resuming.", "where": "README", "action": "Describe it."}}})
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload is named."})
+		return "Approved.", nil
+	})
+	var final string
+	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
+		final = req.Prompt
+		call(t, req, "final_report", map[string]any{"summary": "Uploads resume.", "title": "Resume uploads", "body": "Uploads resume."})
+		return "Reviewed.", nil
+	})
+	f.handIn("uploads-follow-up")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+
+	if reviews.Load() != 2 {
+		t.Fatalf("the unit was reviewed %d times, want a full review and one follow-up", reviews.Load())
+	}
+	if !strings.HasPrefix(refusal, "Refused: ") || !strings.Contains(refusal, "names no file changed since your last review (resume.txt)") {
+		t.Fatalf("a new finding about a file that did not change was answered %q", refusal)
+	}
+	if !strings.Contains(final, "## Notes from the unit reviews") || !strings.Contains(final, "The file's format is not written down anywhere.") {
+		t.Fatalf("the final reviewer was not given the unit reviewer's note:\n%s", final)
 	}
 }

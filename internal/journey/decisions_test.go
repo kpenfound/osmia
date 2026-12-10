@@ -131,6 +131,9 @@ func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
 	for _, req := range f.agents.turnsOf("implement") {
 		if strings.HasSuffix(req.Turn.Thread, "/resume") {
 			told = append(told, req.Turn.Note)
+			if shown := strings.Contains(req.Prompt, "FAIL: TestResume"); shown != (len(told) == 2) {
+				t.Errorf("build %d of the unit: shown the failed checks' output = %v, want it only on the build after the checks failed:\n%s", len(told), shown, req.Prompt)
+			}
 		}
 	}
 	if len(told) != 3 || !strings.Contains(told[1], "checks failed on your candidate: go:test") || told[2] != "Name the upload in the first line." {

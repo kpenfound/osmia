@@ -138,7 +138,7 @@ planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
 
 - **implementing.** A builder works in a writable copy of the unit's workspace and ends with `done`.
 - **checking.** The service runs the project's Dagger checks on the exact candidate commit. Failures send the unit back to implementing with the output.
-- **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, and records a verdict. Findings send the unit back.
+- **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
 - **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight.
 
 Send-backs count against the unit's budget (section 4.5). A question from a builder or reviewer opens a decision for the manager and ends the turn.

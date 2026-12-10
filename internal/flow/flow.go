@@ -93,6 +93,9 @@ type Finding struct {
 	Where    string `json:"where,omitempty"`
 	Action   string `json:"action"`
 	Criteria []int  `json:"criteria,omitempty"`
+	// Earlier is the number of the finding of the last review this one
+	// continues, on a follow-up review of a unit.
+	Earlier int `json:"earlier,omitempty"`
 }
 
 // FinalReview is one recorded final review.
@@ -157,6 +160,9 @@ type Kind interface {
 	// Summary lists what landed, for the final review and the pull
 	// request.
 	Summary(r *store.Reader, workstream store.Subject) (string, error)
+	// Notes lists what reviewers of the build recorded without sending
+	// work back, for the final review; empty when there is none.
+	Notes(r *store.Reader, workstream store.Subject) (string, error)
 	// PlanPath is the path of the document a revision may change without
 	// changing what the owner approved; empty when the kind has none.
 	PlanPath() string

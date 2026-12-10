@@ -363,7 +363,12 @@ func (f *Factory) registerDelivery() {
 			}
 			currentDocuments(&b, kind, docs)
 			summary, err := kind.Summary(r, ws)
+			if err != nil {
+				return err
+			}
 			section(&b, "What landed", summary)
+			notes, err := kind.Notes(r, ws)
+			section(&b, "Notes from the unit reviews", notes)
 			return err
 		})
 		if err != nil {
