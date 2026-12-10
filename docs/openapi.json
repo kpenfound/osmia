@@ -161,6 +161,49 @@
         ],
         "type": "object"
       },
+      "Components": {
+        "properties": {
+          "checks": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "dictation": {
+            "type": "string"
+          },
+          "jev": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "notify": {
+            "type": "string"
+          },
+          "sandbox": {
+            "type": "string"
+          },
+          "telemetry": {
+            "type": "string"
+          },
+          "web": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checks",
+          "delivery",
+          "dictation",
+          "jev",
+          "memory",
+          "notify",
+          "sandbox",
+          "telemetry",
+          "web"
+        ],
+        "type": "object"
+      },
       "ConnectReply": {
         "properties": {
           "client": {
@@ -510,6 +553,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "components": {
+            "$ref": "#/components/schemas/Components"
+          },
           "dictation": {
             "type": "boolean"
           },
@@ -521,6 +567,7 @@
           "age_seconds",
           "api",
           "as_of",
+          "components",
           "dictation",
           "paused"
         ],

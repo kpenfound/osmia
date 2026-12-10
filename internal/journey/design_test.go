@@ -147,6 +147,9 @@ func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
 	f := newFactory(t, func(c *config.Config) { c.Research = config.Research{URL: exa.URL, APIKeyEnv: "JOURNEY_EXA_KEY"} })
 	var found, page, missing string
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		if req.Type.Web {
+			t.Error("a session that has the service's web tools was also asked for its agent's own")
+		}
 		found = call(t, req, "web_search", map[string]any{"query": "agent backpressure", "results": 3})
 		page = call(t, req, "web_read", map[string]string{"url": "https://example.test/backpressure"})
 		missing = call(t, req, "web_read", map[string]string{"url": "https://example.test/missing"})
@@ -174,6 +177,9 @@ func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
 		!strings.Contains(sent, `/contents {"text":{"maxCharacters":60000},"urls":["https://example.test/backpressure"]}`) {
 		t.Errorf("the service asked Exa:\n%s", sent)
 	}
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"web":"exa"`) {
+		t.Errorf("the health of a factory with a web key: %s", health)
+	}
 	history := string(f.request(http.MethodGet, "/history/"+session+"?kind=research", nil, http.StatusOK))
 	for _, want := range []string{`"summary":"web_search: agent backpressure"`, `"summary":"web_read: https://example.test/backpressure"`, `CRAWL_NOT_FOUND`} {
 		if !strings.Contains(history, want) {
@@ -182,24 +188,27 @@ func TestADesignerSearchesTheWebAndReadsAPageThroughTheService(t *testing.T) {
 	}
 }
 
-func TestATurnWithWebAccessIsToldWhenTheServiceHasNoWebKey(t *testing.T) {
+func TestWithoutAWebKeyATurnWithWebAccessIsLeftToItsAgentsOwnWebTools(t *testing.T) {
 	t.Setenv("EXA_API_KEY", "")
 	f := newFactory(t, nil)
-	var prompt string
+	var web bool
 	var offered []string
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
-		prompt = req.Prompt
+		web = req.Type.Web
 		for _, tool := range req.Tools {
 			offered = append(offered, tool.Name)
 		}
-		return "No web today.", nil
+		return "Searched with my own tools.", nil
 	})
 	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
 	f.post("/design/"+session+"/message", map[string]string{"text": "Research backpressure."}, http.StatusAccepted)
 	f.eventually("the designer's reply", func(server.Board) bool {
-		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "No web today.")
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "Searched with my own tools.")
 	})
-	if !strings.HasPrefix(prompt, "Web search and page reading are not available on this turn.") || slices.Contains(offered, "web_search") || slices.Contains(offered, "web_read") {
-		t.Fatalf("without a key the designer was offered %v and told:\n%.300s", offered, prompt)
+	if !web || slices.Contains(offered, "web_search") || slices.Contains(offered, "web_read") {
+		t.Fatalf("without a key the session was asked for its agent's web tools = %v and offered %v", web, offered)
+	}
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"web":"agent"`) || !strings.Contains(health, `"sandbox":"sbx"`) || !strings.Contains(health, `"jev":"off"`) {
+		t.Fatalf("the health of a factory with no web key and no Jev: %s", health)
 	}
 }

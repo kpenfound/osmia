@@ -30,7 +30,7 @@ node .agents/skills/page-preview/preview.mjs --out=/tmp/page.png --hash='#view=h
 | `--hash` | The view, as the page's URL fragment. Read `route()` and `link()` in `app.js` for the keys: `view`, `id`, `tab`, `unit`, `entry`. |
 | `--width`, `--height` | The viewport. Take a wide one (1300 by 900) and a phone (400 by 800) for any layout change. |
 | `--api` | A running service to read, such as the owner's factory. Only `GET` requests are passed on, so the preview cannot answer a decision, send a message or pause anything. |
-| `--board`, `--clients` | A JSON file served as `/v1/board` or `/v1/clients` in place of the service's. Use one to show a state the running service is not in: many sessions, a stuck unit, an empty factory. |
+| `--board`, `--clients`, `--health` | A JSON file served as `/v1/board`, `/v1/clients` or `/v1/health` in place of the service's. Use one to show a state the running service is not in: many sessions, a stuck unit, an empty factory. |
 | `--click` | A selector to click before the screenshot, to open a panel or a fold. |
 | `--scroll` | `top`, or a pixel offset of the page's scrolling `main`. |
 | `--storage` | `key=value` for `localStorage`, such as `overview=shown`. |

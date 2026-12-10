@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
+	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/web"
 )
@@ -361,18 +362,74 @@ func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 }
 
 // HealthReply reports that the API answers. AgeSeconds is how old the board
-// is, and Dictation whether transcription is configured.
+// is, Dictation whether transcription is configured, and Components what
+// each part of the factory runs on.
 type HealthReply struct {
-	AgeSeconds float64   `json:"age_seconds"`
-	API        string    `json:"api"`
-	AsOf       time.Time `json:"as_of"`
-	Dictation  bool      `json:"dictation"`
-	Paused     bool      `json:"paused"`
+	AgeSeconds float64    `json:"age_seconds"`
+	API        string     `json:"api"`
+	AsOf       time.Time  `json:"as_of"`
+	Components Components `json:"components"`
+	Dictation  bool       `json:"dictation"`
+	Paused     bool       `json:"paused"`
+}
+
+// Components names what provides each part of the factory. A part the
+// service runs without is "off". Sandbox, Checks and Web always name a
+// provider, because the factory cannot run without one.
+type Components struct {
+	// Checks is what runs a unit's checks: "dagger".
+	Checks string `json:"checks"`
+	// Delivery is "github" when a token lets the service push and open pull
+	// requests.
+	Delivery string `json:"delivery"`
+	// Dictation is "on" when a transcription service is configured.
+	Dictation string `json:"dictation"`
+	// Jev is "on" when Jev answers decisions and selects checks.
+	Jev string `json:"jev"`
+	// Memory is "hearsay" when planning roles read and the service posts to
+	// project memory.
+	Memory string `json:"memory"`
+	// Notify is "webhook" when decisions that need the owner are announced.
+	Notify string `json:"notify"`
+	// Sandbox is what sessions run in: "sbx".
+	Sandbox string `json:"sandbox"`
+	// Telemetry is "otlp" when history is exported as spans.
+	Telemetry string `json:"telemetry"`
+	// Web is where a session's web access comes from: "exa" for the
+	// service's own search and page reader, "agent" for the agent
+	// backend's web tools.
+	Web string `json:"web"`
+}
+
+func provided(on bool, by string) string {
+	if on {
+		return by
+	}
+	return "off"
+}
+
+func (s *Server) components() Components {
+	c := s.Config
+	web := "agent"
+	if s.Flow.Turns.Research != nil {
+		web = "exa"
+	}
+	return Components{
+		Checks:    "dagger",
+		Delivery:  provided(pulls.Credentialed(s.Flow.Pulls), "github"),
+		Dictation: provided(c.Transcribe.URL != "", "on"),
+		Jev:       provided(s.Decider.Enabled(), "on"),
+		Memory:    provided(c.Hearsay.URL != "" && c.Hearsay.TokenEnv != "", "hearsay"),
+		Notify:    provided(c.Notify.Webhook != "", "webhook"),
+		Sandbox:   "sbx",
+		Telemetry: provided(c.Telemetry.Endpoint != "", "otlp"),
+		Web:       web,
+	}
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) error {
 	b := s.Current()
-	reply(w, http.StatusOK, HealthReply{API: "ok", AsOf: b.AsOf, AgeSeconds: s.now().Sub(b.AsOf).Seconds(), Paused: b.Paused, Dictation: s.Config.Transcribe.URL != ""})
+	reply(w, http.StatusOK, HealthReply{API: "ok", AsOf: b.AsOf, AgeSeconds: s.now().Sub(b.AsOf).Seconds(), Components: s.components(), Paused: b.Paused, Dictation: s.Config.Transcribe.URL != ""})
 	return nil
 }
 

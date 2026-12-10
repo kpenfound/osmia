@@ -493,6 +493,29 @@ main {
   gap: 0.4rem;
 }
 
+.parts {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.part {
+  display: grid;
+  grid-template-columns: 9rem 6rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.3rem 1rem;
+}
+
+.part .label {
+  font-family: var(--ftl-font-display);
+  font-size: var(--fs-label);
+  text-transform: uppercase;
+  letter-spacing: var(--ftl-label-tracking);
+}
+
+.part ftl-badge {
+  justify-self: start;
+}
+
 .in-progress {
   display: grid;
   gap: 0.3rem;
@@ -911,6 +934,14 @@ ftl-power {
 }
 
 @media (max-width: 720px) {
+  .part {
+    grid-template-columns: 1fr auto;
+  }
+
+  .part .hint {
+    grid-column: 1 / -1;
+  }
+
   .running-label,
   .running-meter,
   .running-of {

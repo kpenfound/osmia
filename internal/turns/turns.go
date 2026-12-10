@@ -60,7 +60,10 @@ type Type struct {
 	Name string
 	Role string
 	// Writable gives the session a view it may change. Execute lets it
-	// run commands, and Web gives it the service's web tools.
+	// run commands. Web gives it the web: the service's own search and
+	// page reader when the service has them, and otherwise the agent
+	// backend's web tools. A session's request carries Web only in the
+	// second case.
 	Writable bool
 	Execute  bool
 	Web      bool
@@ -135,7 +138,7 @@ type Runner struct {
 	Config   *config.Config
 	Sessions Sessions
 	// Research searches the web and reads pages for the turn types that
-	// have Web. Nil leaves those turns without web tools.
+	// have Web. Nil leaves those turns to the agent backend's web tools.
 	Research Research
 	Types    map[string]Type
 	// Ended is called in the transaction that records a turn's end, for a
@@ -149,7 +152,9 @@ type Research interface {
 	Read(ctx context.Context, address string) (string, error)
 }
 
-const noWeb = "Web search and page reading are not available on this turn. Work without them, cite no address you did not read, and say what you could not look up.\n\n"
+// NoWeb opens the task of a turn whose type has web access and whose
+// session could be given none.
+const NoWeb = "Web search and page reading are not available on this turn. Work without them, cite no address you did not read, and say what you could not look up.\n\n"
 
 // research returns the web tools of a turn. Each call is recorded in the
 // turn's history, and a call that fails answers with the reason so the
@@ -424,11 +429,10 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	}); err != nil {
 		return Result{}, "", nil, err
 	}
-	offered, prompt := prepared.Tools, prepared.Prompt
+	offered, prompt, given := prepared.Tools, prepared.Prompt, t
 	if t.Web && r.Research != nil {
 		offered = append(slices.Clone(offered), r.research(turn)...)
-	} else if t.Web {
-		prompt = noWeb + prompt
+		given.Web = false
 	}
 	tools := make([]Tool, len(offered))
 	for i, tool := range offered {
@@ -456,7 +460,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		return out, err
 	}
-	session := Request{Turn: turn, Type: t, System: system, Prompt: prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, History: history}
+	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, History: history}
 	used := role.Profile
 	result, err = run(session)
 	var limited *Limited

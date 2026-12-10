@@ -77,6 +77,10 @@ Removed units have no bar.
 - A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
 - The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
 
+## This factory
+
+The Projects view ends with a panel, "This factory", that lists what each part of the factory runs on, from `components` of `GET /v1/health`: the part's name, a badge with its provider in green or "off" in the default colour, and a sentence on what the part does and what is lost without it.
+
 ## What is running
 
 The top bar shows the sessions that are running now, beside Pause. Queued work is not counted.
