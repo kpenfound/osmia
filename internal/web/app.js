@@ -449,6 +449,43 @@ function meterRow(workstream) {
   return el("div", { class: "meter-row", "data-meter": workstream.id }, meter, legend);
 }
 
+function unitWaitsOn(unit) {
+  const decision = board.decisions.find((d) => d.subject === unit.id);
+  if (decision) return `${decision.kind === "unit-stuck" ? "stuck, waits on" : "waits on"} ${decision.answerer === "owner" ? "you" : `the ${decision.answerer}`}`;
+  const failed = board.operations.find((o) => o.subject === unit.id && o.error);
+  if (failed) return failed.error;
+  const turns = board.turns.filter((t) => t.subject === unit.id);
+  const running = turns.find((t) => t.state === "running");
+  if (running) return `${running.role} is working`;
+  if (turns.length) return `waits for a free ${turns[0].role} session`;
+  const operation = board.operations.find((o) => o.subject === unit.id);
+  if (operation) return operation.action === "unit-checks" ? "checks are running" : operation.action.replaceAll("-", " ");
+  return "";
+}
+
+function unitsInProgress(members) {
+  const items = members.flatMap((workstream) => {
+    const project = byID(workstream.project);
+    return unitSummary(workstream)
+      .rows.filter((row) => row.power === "ion" || row.power === "damaged")
+      .map(({ unit, power }) => {
+        const sent = unit.data?.send_backs || 0;
+        return el(
+          "li",
+          { class: "progress-row", "data-power": power, "data-unit": unit.id },
+          el("span", { class: "swatch", "aria-hidden": "true" }),
+          members.length > 1 && el("span", { class: "progress-project", text: project ? project.name : workstream.name }),
+          el("a", { class: "progress-unit", href: link({ ...route(), tab: "activity", unit: unit.name, entry: "" }), text: unit.name }),
+          el("span", { class: "unit-state", text: unit.state }),
+          unitWaitsOn(unit) && el("span", { class: "progress-detail", text: unitWaitsOn(unit) }),
+          sent > 0 && el("span", { class: "progress-detail", text: sent === 1 ? "sent back once" : `sent back ${sent} times` }),
+        );
+      });
+  });
+  if (!items.length) return null;
+  return el("section", { class: "in-progress", "aria-label": "Units in progress" }, el("h3", { text: "In progress" }), el("ul", {}, items));
+}
+
 const unitsOpen = new Set();
 
 function unitList(workstream, selected) {
@@ -563,6 +600,11 @@ function answered(m) {
   );
 }
 
+function toLatest(tries) {
+  main.scrollTop = main.scrollHeight;
+  if (tries > 0) requestAnimationFrame(() => toLatest(tries - 1));
+}
+
 function conversation({ path, sendPath, to, milestones, above }) {
   const thread = el("div", { class: "thread", "aria-live": "polite" }, el("p", { class: "hint", text: "Loading…" }));
   const input = el("ftl-input", { class: "prose-field", name: "message", label: `Message to the ${to}`, placeholder: `Write to the ${to}…`, multiline: true, rows: 3, autocomplete: "off" });
@@ -661,13 +703,16 @@ function activity(members, unit, entry) {
     }
     more.addEventListener("click", load);
     const ready = load().then(async () => {
-      for (let pages = 0; entry && !more.hidden && !events.some((e) => String(e.seq) === entry) && pages < 20; pages++) await load();
+      for (let pages = 0; !more.hidden && !events.some((e) => String(e.seq) === entry) && pages < 20; pages++) await load();
     });
     const project = byID(m.project);
     return { node: el("section", { class: "member-activity" }, members.length > 1 && el("h3", { text: project ? project.name : m.name }), log, more), ready, update: () => more.hidden && load() };
   });
   const showing = unit && el("p", { class: "hint" }, `Showing unit ${unit}. `, el("a", { href: link({ ...route(), unit: "", entry: "" }), text: "Show everything" }));
-  if (entry) Promise.all(logs.map((l) => l.ready)).then(() => document.getElementById(`entry-${entry}`)?.scrollIntoView({ block: "center" }));
+  Promise.all([...logs.map((l) => l.ready), document.fonts.ready]).then(() => {
+    if (entry) document.getElementById(`entry-${entry}`)?.scrollIntoView({ block: "center" });
+    else if (logs.some((l) => l.node.isConnected)) toLatest(12);
+  });
   return { node: el("div", { class: "activity" }, showing, logs.map((l) => l.node)), update: () => logs.forEach((l) => l.update()) };
 }
 
@@ -695,7 +740,7 @@ function workgroupView(r) {
     return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current), el("span", { class: "mono", translate: "no", text: current.id })));
   });
   const changes = () => JSON.stringify([members(), board.subjects.filter((s) => s.kind === "unit" && s.workgroup === group.id).map((u) => [u.id, u.state]), board.decisions.map((d) => [d.id, d.answerer]), board.turns.map((t) => [t.id, t.state]), board.operations.map((o) => [o.id, o.state, o.error])]);
-  const meters = region(() => el("div", { class: "meters" }, members().map(meterRow)), changes);
+  const meters = region(() => [el("div", { class: "meters" }, members().map(meterRow)), unitsInProgress(members())], changes);
   const blocks = region(() => members().map((m) => workstreamBlock(m, r.unit)), changes);
   const toggle = el("ftl-button", { class: "overview-toggle", size: "sm", variant: "ghost" });
   const overview = el("div", { class: "overview" }, head.node, toggle, meters.node);
@@ -725,10 +770,12 @@ function workgroupView(r) {
     ];
   };
   const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
-  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
+  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab, sticky: true }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
   tabs.addEventListener("ftl-tab-show", (e) => go({ ...r, tab: e.detail.name, unit: "", entry: "" }));
+  const view = el("div", { class: "view" }, overview, blocks.node, tabs);
+  new ResizeObserver(([entry]) => view.style.setProperty("--overview-height", `${Math.floor(entry.borderBoxSize[0].blockSize)}px`)).observe(overview);
   return {
-    node: el("div", { class: "view" }, overview, blocks.node, tabs),
+    node: view,
     update: () => {
       if (!byID(group.id)) return render(true);
       head.update();

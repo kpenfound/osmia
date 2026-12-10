@@ -367,6 +367,7 @@ main {
 
 .overview > .region:last-child {
   grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .overview[data-collapsed="true"] {
@@ -393,6 +394,65 @@ main {
 .meters {
   display: grid;
   gap: 0.4rem;
+}
+
+.in-progress {
+  display: grid;
+  gap: 0.3rem;
+  margin-top: 0.6rem;
+}
+
+.in-progress h3 {
+  color: var(--ftl-text-dim);
+  font-size: var(--fs-label);
+}
+
+.in-progress ul {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0;
+  list-style: none;
+}
+
+.progress-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.9rem;
+  min-width: 0;
+}
+
+.progress-row > .swatch {
+  align-self: center;
+}
+
+.progress-unit {
+  color: var(--ftl-text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition: color var(--ftl-duration);
+}
+
+.progress-unit:hover {
+  color: var(--ftl-accent);
+}
+
+.progress-row .unit-state {
+  color: var(--ftl-ion);
+}
+
+.progress-row[data-power="damaged"] .unit-state {
+  color: var(--ftl-red);
+}
+
+.progress-project,
+.progress-detail {
+  color: var(--ftl-text-dim);
+  font-size: var(--fs-small);
+}
+
+.tabs {
+  --ftl-tabs-sticky-top: calc(var(--overview-height, 0px) - 5px);
 }
 
 .view-head {

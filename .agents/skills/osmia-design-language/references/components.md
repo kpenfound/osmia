@@ -78,8 +78,10 @@ Removed units have no bar.
 
 ## The overview
 
-A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier and the meters.
+A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier, the meters and the units in progress. The tab strip is pinned directly under it.
 
 - "Hide overview" collapses it to one line with the name, and hides the workstream panels with it. "Show overview" brings both back.
 - The choice is the owner's and is kept in the browser. Until they choose, the overview starts hidden on a phone and shown on anything wider.
-- Nothing taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.
+- Under the meters, "In progress" lists each unit that is being built, checked or reviewed, or that waits on a decision: its name as a link to its activity, its state in the display face, what it waits on, and how often it was sent back. The section is absent when no unit is in progress. The meter's legend keeps its counts.
+- Nothing else taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.
+- The tab strip is `ftl-tabs` with `sticky`. The page measures the overview and gives the strip its resting place through `--ftl-tabs-sticky-top`, so the strip also stays when the overview is collapsed to one line.
