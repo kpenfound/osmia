@@ -242,10 +242,26 @@ summary:hover {
 }
 
 .running-meter,
-.running-count,
 .running-total {
   flex: none;
   pointer-events: none;
+}
+
+.running-meter {
+  width: 11rem;
+}
+
+.running-label {
+  font-family: var(--ftl-font-display);
+  text-transform: uppercase;
+  letter-spacing: var(--ftl-label-tracking);
+}
+
+.running-of {
+  color: var(--ftl-text-dim);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
 }
 
 .running-total {
@@ -895,8 +911,9 @@ ftl-power {
 }
 
 @media (max-width: 720px) {
-  .running-count,
-  .running-meter {
+  .running-label,
+  .running-meter,
+  .running-of {
     display: none;
   }
 

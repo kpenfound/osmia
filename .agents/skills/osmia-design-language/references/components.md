@@ -20,7 +20,7 @@
 | A state, a count, the connection | `ftl-badge` |
 | The glyph on a sidebar row | `ftl-icon` |
 | Units of a workstream | `ftl-power orientation="horizontal"` |
-| What is running, in the top bar | A ghost `ftl-button` holding an `ftl-power` for sessions against their limit and an `ftl-badge` per role; it opens a `popover` that holds an `ftl-panel` |
+| What is running, in the top bar | A ghost `ftl-button` holding an `ftl-bar` for sessions against their limit; it opens a `popover` that holds an `ftl-panel` |
 | A text field, short or long | `ftl-input`, with `multiline` for long text |
 | A yes or no setting on a form | `ftl-checkbox` |
 | Confirming something destructive | `ftl-dialog variant="danger"` |
@@ -81,10 +81,10 @@ Removed units have no bar.
 
 The top bar shows the sessions that are running now, beside Pause. Queued work is not counted.
 
-- The strip is a meter of running sessions against the most the service runs at once, then one blue badge for each role with a session, such as "2 builders", and one for check runs. A role with nothing running has no badge.
+- The strip is the hull bar, `ftl-bar`: one segment for each session the service can run at once, lit in blue for each one running, with the count in words beside it. Its colour is fixed, because an idle factory is not a damaged one. Roles are not shown in the strip. `ftl-power` stays the units meter, so the two gauges never read as the same thing.
 - The strip is a button. It opens a panel, "Running", with a row for each session and check run: the role in the display face, what it works on as a link, and under it the project, how long it has run and the machine when it is not the service's own. Below the rows, each machine with its slots, once a second machine is connected.
 - The panel is a `popover`, so Escape and a click outside close it, and following a link in it closes it.
-- On a phone the strip is one badge with the count, and the connection badge shows only when the connection is not live, so the bar fits.
+- On a phone the hull bar is too wide, so the strip is one badge with the count, and the connection badge shows only when the connection is not live, so the top bar fits.
 
 ## The overview
 
