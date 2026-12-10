@@ -34,6 +34,8 @@ type pullRequestResult struct {
 
 type finalReport struct {
 	Summary  string    `json:"summary"`
+	Title    string    `json:"title"`
+	Body     string    `json:"body"`
 	Findings []Finding `json:"findings,omitempty"`
 }
 
@@ -62,7 +64,10 @@ func headRepository(p ProjectData) string {
 }
 
 func (f *Factory) pullRequestText(ctx context.Context, ws store.Subject, data WorkstreamData) (title, body string, err error) {
-	title = firstNonEmpty(data.Status, ws.Name)
+	if pr := data.PullRequest; pr != nil && pr.Described {
+		return pr.Title, pr.Body, nil
+	}
+	title = ws.Name
 	err = f.Store.View(ctx, func(r *store.Reader) error {
 		kind, err := f.KindOf(ws)
 		if err != nil {
@@ -161,7 +166,8 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 		}
 	}
 	ready := data.PullRequest != nil && data.PullRequest.Ready
-	return publishResult{Head: rebased, PullRequest: PullRequest{Number: pr.Number, URL: pr.URL, Pushed: signed, Reviewed: rebased, Base: onto, Ready: ready, Title: title, Body: body}}, nil
+	described := data.PullRequest != nil && data.PullRequest.Described
+	return publishResult{Head: rebased, PullRequest: PullRequest{Number: pr.Number, URL: pr.URL, Pushed: signed, Reviewed: rebased, Base: onto, Ready: ready, Title: title, Body: body, Described: described}}, nil
 }
 
 func (f *Factory) watching(r *store.Reader, ws store.Subject, action string) (bool, error) {
@@ -184,7 +190,7 @@ func (f *Factory) queueFinalReview(tx *store.Tx, ws store.Subject, checks *Check
 	if err != nil {
 		return err
 	}
-	_, err = f.Queue(tx, ws, "review-final", "committee", finalThread(ws.ID), note, fmt.Sprintf("review-%d", data.Review.Number))
+	_, err = f.Queue(tx, ws, "review-final", "reviewer", finalThread(ws.ID), note, fmt.Sprintf("review-%d", data.Review.Number))
 	return err
 }
 
@@ -325,7 +331,7 @@ func (f *Factory) registerDelivery() {
 		return f.queueFinalReview(tx, in.Subject, nil, true, "")
 	})
 
-	f.Turns.Register(turns.Type{Name: "review-final", Role: "committee", Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		ws, data, projectID, project, err := f.workstreamContext(ctx, turn.Subject)
 		if err != nil {
 			return turns.Prepared{}, err
@@ -368,12 +374,15 @@ func (f *Factory) registerDelivery() {
 		section(&b, "What this turn is for", fmt.Sprintf("This is final review %d. %s", data.Review.Number, turn.Note))
 		tool := turns.Tool{
 			Name:        "final_report",
-			Description: "Record your final review: a summary of what the branch does and your findings. A finding is blocking only when the feature as a whole fails the spec's intent, its units do not work together, or it breaks a charter rule.",
-			Schema:      schema(`"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"blocking":{"type":"boolean"},"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"criteria":{"type":"array","items":{"type":"integer"}}},"required":["blocking","what","action"]}}`, "summary"),
+			Description: "Record your final review: a summary for the owner, the pull request's title and body, and your findings. A finding is blocking only when the feature as a whole fails the spec's intent, its units do not work together, or it breaks a charter rule.",
+			Schema:      schema(`"summary":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"blocking":{"type":"boolean"},"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"criteria":{"type":"array","items":{"type":"integer"}}},"required":["blocking","what","action"]}}`, "summary", "title", "body"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in finalReport
 				if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Summary) == "" {
 					return "", &core.Refused{Reason: "final_report needs a summary"}
+				}
+				if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == "" {
+					return "", &core.Refused{Reason: "final_report needs the pull request's title and body"}
 				}
 				for _, finding := range in.Findings {
 					if strings.TrimSpace(finding.What) == "" || strings.TrimSpace(finding.Action) == "" {
@@ -393,15 +402,37 @@ func (f *Factory) registerDelivery() {
 		if err := json.Unmarshal(turn.Report, &report); err != nil {
 			return err
 		}
+		subject, err := tx.Reader().Subject(turn.Subject)
+		if err != nil {
+			return err
+		}
+		kind, err := f.KindOf(subject)
+		if err != nil {
+			return err
+		}
+		landed, err := kind.Summary(tx.Reader(), subject)
+		if err != nil {
+			return err
+		}
 		ws, data, err := f.saveWorkstream(tx, turn.Subject, func(d *WorkstreamData) {
 			if d.Review == nil {
 				return
 			}
 			d.Review.Summary, d.Review.Findings = report.Summary, report.Findings
 			d.Reviews = d.Review.Number
+			if d.PullRequest != nil {
+				d.PullRequest.Title = strings.TrimSpace(report.Title)
+				d.PullRequest.Body = strings.TrimSpace(strings.TrimSpace(report.Body) + "\n\n---\n\n" + landed)
+				d.PullRequest.Described = true
+			}
 		})
 		if err != nil || data.Review == nil {
 			return err
+		}
+		if data.PullRequest != nil {
+			if _, err := f.Start(tx, ws, "describe-pull-request", nil); err != nil {
+				return err
+			}
 		}
 		question := fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", data.Review.Number, ws.Name)
 		if n := blocking(report.Findings); n > 0 {
@@ -438,46 +469,37 @@ func (f *Factory) registerDelivery() {
 		return true, "", nil
 	})
 
-	c.On(machine.EnterMarkReady, func(tx *store.Tx, in core.Entered) error {
-		brief := ""
-		if in.Decision != nil {
-			brief = in.Decision.Recommendation
-		}
-		_, err := f.Start(tx, in.Subject, "mark-ready", map[string]string{"brief": brief})
-		return err
-	})
-	f.Act("mark-ready", func(ctx context.Context, op store.Operation) (any, error) {
-		var in struct{ Brief string }
-		if err := json.Unmarshal(op.Input, &in); err != nil {
-			return nil, err
-		}
+	describe := func(ctx context.Context, op store.Operation) (*PullRequest, ProjectData, error) {
 		_, data, _, project, err := f.workstreamContext(ctx, op.Subject)
 		if err != nil {
-			return nil, err
+			return nil, project, err
 		}
 		pr := data.PullRequest
 		if pr == nil {
-			return nil, errors.New("the workstream has no pull request")
+			return nil, project, errors.New("the workstream has no pull request")
 		}
-		body := pr.Body
-		if strings.TrimSpace(in.Brief) != "" {
-			body = strings.TrimSpace(in.Brief) + "\n\n" + body
-		}
-		if _, err := f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: body}); err != nil {
+		_, err = f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: pr.Body})
+		return pr, project, err
+	}
+	f.Act("describe-pull-request", func(ctx context.Context, op store.Operation) (any, error) {
+		_, _, err := describe(ctx, op)
+		return nil, err
+	}, nil)
+	c.On(machine.EnterMarkReady, func(tx *store.Tx, in core.Entered) error {
+		_, err := f.Start(tx, in.Subject, "mark-ready", nil)
+		return err
+	})
+	f.Act("mark-ready", func(ctx context.Context, op store.Operation) (any, error) {
+		pr, project, err := describe(ctx, op)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := f.Pulls.Ready(ctx, project.Upstream, pr.Number); err != nil {
-			return nil, err
-		}
-		return map[string]string{"body": body}, nil
+		_, err = f.Pulls.Ready(ctx, project.Upstream, pr.Number)
+		return nil, err
 	}, func(tx *store.Tx, op store.Operation) error {
-		var result struct{ Body string }
-		if err := json.Unmarshal(op.Result, &result); err != nil {
-			return err
-		}
 		ws, _, err := f.saveWorkstream(tx, op.Subject, func(d *WorkstreamData) {
 			if d.PullRequest != nil {
-				d.PullRequest.Ready, d.PullRequest.Body = true, result.Body
+				d.PullRequest.Ready = true
 			}
 		})
 		if err != nil {
