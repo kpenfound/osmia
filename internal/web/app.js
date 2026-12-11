@@ -670,7 +670,10 @@ function conversation({ path, sendPath, to, milestones, above }) {
   }
   send.addEventListener("click", submit);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+    if (!e.metaKey && !e.ctrlKey && (e.shiftKey || e.altKey)) return;
+    e.preventDefault();
+    if (!e.repeat) submit();
   });
   update();
   return { node: el("div", { class: "conversation" }, thread, above, el("div", { class: "composer" }, input, el("div", { class: "form-actions" }, dictate(input, error), send)), error), update };
