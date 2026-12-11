@@ -6,6 +6,7 @@ package decide
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -142,10 +143,64 @@ func (d *Decider) recommend(ctx context.Context, decision store.Decision, why, o
 	return err
 }
 
+// The outcomes of one evaluation, as the history records them.
+const (
+	outcomeDecided     = "decided"
+	outcomeRecommended = "recommended"
+	outcomeDeferred    = "deferred"
+	outcomeRefused     = "refused"
+	outcomeUnavailable = "unavailable"
+	outcomeUnoffered   = "unoffered"
+	outcomeNotAsked    = "not-asked"
+)
+
+// evaluation is what one look at a decision came to: the outcome, the option
+// Jev picked when it picked one the decision offers, its confidence, the
+// threshold the pick was held to and how many options Jev was shown.
+type evaluation struct {
+	outcome    string
+	pick       string
+	confidence float64
+	threshold  float64
+	offered    int
+	started    time.Time
+}
+
+// record writes one evaluation to the history as a jev row, so that what Jev
+// was asked, what it picked and what became of the pick can be counted
+// without reading the sentences decisions are passed on with.
+func (d *Decider) record(ctx context.Context, decision store.Decision, e evaluation) {
+	body := map[string]any{"decision": decision.ID, "decision_kind": decision.Kind, "outcome": e.outcome, "threshold": e.threshold, "offered": e.offered}
+	if e.pick != "" {
+		body["pick"], body["confidence"] = e.pick, e.confidence
+	}
+	if !e.started.IsZero() {
+		body["started"] = e.started
+	}
+	data, _ := json.Marshal(body)
+	summary := fmt.Sprintf("jev %s on %s", e.outcome, decision.Kind)
+	if e.pick != "" {
+		summary += fmt.Sprintf(": %s at %.2f", e.pick, e.confidence)
+	}
+	err := d.Store.Update(ctx, func(tx *store.Tx) error {
+		return tx.Append(store.Event{Project: decision.Project, Workgroup: decision.Workgroup, Workstream: decision.Workstream, Subject: decision.Subject, Kind: "jev", Actor: string(machine.AnswerJev), Summary: summary, Body: data})
+	})
+	if err != nil && ctx.Err() == nil {
+		d.Log.Error("recording Jev's evaluation failed", "decision", decision.ID, "error", err.Error())
+	}
+}
+
 func (d *Decider) decide(ctx context.Context, decision store.Decision) error {
+	e, err := d.evaluate(ctx, decision)
+	d.record(ctx, decision, e)
+	return err
+}
+
+func (d *Decider) evaluate(ctx context.Context, decision store.Decision) (evaluation, error) {
+	e := evaluation{outcome: outcomeNotAsked}
 	spec, ok := d.Core.Table.Decision(machine.DecisionKind(decision.Kind))
 	if !ok {
-		return d.pass(ctx, decision, "Jev does not know this kind of decision.")
+		return e, d.pass(ctx, decision, "Jev does not know this kind of decision.")
 	}
 	options := []systemone.Option{}
 	labels := map[string]string{}
@@ -160,37 +215,49 @@ func (d *Decider) decide(ctx context.Context, decision store.Decision) error {
 		options = append(options, systemone.Option{Name: o.Name, Description: o.Label})
 		labels[o.Name] = o.Label
 	}
+	e.threshold, e.offered = d.Config.Threshold, len(options)
+	if spec.OwnerThreshold {
+		e.threshold = d.Config.OwnerThreshold
+	}
 	if len(options) == 0 {
-		return d.pass(ctx, decision, "Every option needs written words or the owner, so Jev did not decide.")
+		return e, d.pass(ctx, decision, "Every option needs written words or the owner, so Jev did not decide.")
 	}
 	options = append(options, systemone.Option{Name: deferOption, Description: "What is shown does not settle this. Leave it to the next answerer."})
 	instructions := "Choose the option the question, its detail and the recommendation support. Choose defer when they do not settle it; a recommendation alone is not a reason."
-	threshold := d.Config.Threshold
-	if spec.OwnerThreshold {
-		threshold = d.Config.OwnerThreshold
-	}
+	e.started = time.Now().UTC()
 	result := d.judge.Evaluate(ctx, systemone.Request{
 		State:     state{decision.Kind, decision.Question, decision.Detail, decision.Recommendation},
 		Questions: map[string]systemone.Question{questionID: systemone.Choice(instructions, options...)},
 	})
 	if result.Outcome != corejev.Accepted || result.Response == nil {
-		return d.pass(ctx, decision, fmt.Sprintf("Jev could not be asked (%s), so it did not decide.", result.Reason))
+		e.outcome = outcomeUnavailable
+		return e, d.pass(ctx, decision, fmt.Sprintf("Jev could not be asked (%s), so it did not decide.", result.Reason))
 	}
 	answer := result.Response.Answers[questionID]
 	switch {
 	case answer.Choice == deferOption:
-		return d.pass(ctx, decision, "Jev deferred this decision.")
+		e.outcome, e.confidence = outcomeDeferred, answer.Confidence
+		return e, d.pass(ctx, decision, "Jev deferred this decision.")
 	case labels[answer.Choice] == "":
-		return d.pass(ctx, decision, "Jev picked an option the decision does not offer, so it did not decide.")
-	case answer.Confidence < threshold:
-		return d.recommend(ctx, decision, fmt.Sprintf("Jev recommends %q with confidence %.2f, below the %.2f it needs to decide.", labels[answer.Choice], answer.Confidence, threshold), answer.Choice)
+		e.outcome = outcomeUnoffered
+		return e, d.pass(ctx, decision, "Jev picked an option the decision does not offer, so it did not decide.")
+	}
+	e.pick, e.confidence = answer.Choice, answer.Confidence
+	if answer.Confidence < e.threshold {
+		e.outcome = outcomeRecommended
+		return e, d.recommend(ctx, decision, fmt.Sprintf("Jev recommends %q with confidence %.2f, below the %.2f it needs to decide.", labels[answer.Choice], answer.Confidence, e.threshold), answer.Choice)
 	}
 	err := d.Store.Update(ctx, func(tx *store.Tx) error {
 		return d.Core.Answer(tx, decision.ID, machine.AnswerJev, answer.Choice, "", answer.Confidence)
 	})
 	var refused *core.Refused
 	if errors.As(err, &refused) {
-		return d.pass(ctx, decision, fmt.Sprintf("Jev decided %q with confidence %.2f, but the service refused it: %s", labels[answer.Choice], answer.Confidence, refused.Reason))
+		e.outcome = outcomeRefused
+		return e, d.pass(ctx, decision, fmt.Sprintf("Jev decided %q with confidence %.2f, but the service refused it: %s", labels[answer.Choice], answer.Confidence, refused.Reason))
 	}
-	return err
+	e.outcome = outcomeDecided
+	if err != nil {
+		e.outcome = outcomeUnavailable
+	}
+	return e, err
 }
