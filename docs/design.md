@@ -285,7 +285,17 @@ Readers query the rows they need. Nothing is replayed to learn current state, an
 
 ### 8.2 Documents
 
-The charter, brief, spec, plan and reports are revisions in the documents table. You edit the charter, spec and plan through `osmia edit` or the web page.
+The charter, brief, spec, plan and reports are revisions in the documents table. A document belongs to a scope: the brief to its workgroup, a spec and a plan to their workstream, the charter to its project.
+
+You read every document you decide on, on the page:
+
+- A workgroup's Documents tab shows its brief and, for each member under its project's name, the member's spec and plan, each with its path and current revision. A document not drafted yet is shown as such.
+- A `ratify` card holds the documents being ratified at the revisions ratifying seals, one closed fold per document, grouped by member when there are several.
+- A `revision` or `intent-revision` card shows each document the revision changes as a diff from its approved revision to the proposed text, one closed fold per document. A plan is compared unit by unit.
+
+Markdown is rendered, a plan is shown as its units in order, and other JSON as indented text. The tab and the folds follow the board, so a new revision shows without a reload.
+
+Any document can also be read through the API: `GET /v1/documents/{scope}` lists a scope's documents at their latest revisions, and `GET /v1/documents/{scope}/{path}` reads one, at a given `revision` or the latest.
 
 ### 8.3 History
 
@@ -337,7 +347,7 @@ Integrations subscribe to the history stream. The state core does not call them.
 
 One long-running process owns everything. The command line, the web page and `osmia client` machines are its clients. It serves a local socket and, optionally, a loopback listener and a tailnet node. Tailnet membership is the only access control on the remote page.
 
-The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, edits to documents, transitions, pause, priority, capacity and settings.
+The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, transitions, pause, priority, capacity and settings.
 
 ### 11.1 Reads always answer
 
