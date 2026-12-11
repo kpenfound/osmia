@@ -61,6 +61,18 @@ func order(items []flow.QueueItem) []string {
 	return ids
 }
 
+func (f *factory) move(item, after, before string) []string {
+	f.t.Helper()
+	var moved server.Queue
+	if err := json.Unmarshal(f.request(http.MethodPost, "/queue/"+item+"/move", server.MoveRequest{After: server.Neighbour(after), Before: server.Neighbour(before)}, http.StatusOK), &moved); err != nil {
+		f.t.Fatal(err)
+	}
+	if moved.AsOf.IsZero() {
+		f.t.Fatalf("moving %s answered a queue as of no time", item)
+	}
+	return order(moved.Items)
+}
+
 func byID(b server.Board, id string) (store.Subject, bool) {
 	at := slices.IndexFunc(b.Subjects, func(s store.Subject) bool { return s.ID == id })
 	if at < 0 {
@@ -334,30 +346,22 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	f.request(http.MethodPost, "/queue/"+b+"/ready", nil, http.StatusConflict)
 
 	moves := []struct {
-		item     string
-		position int
-		want     []string
+		item, after, before string
+		want                []string
 	}{
-		{d, 1, []string{d, a, b, c}},
-		{d, 4, []string{a, b, c, d}},
-		{a, 3, []string{b, c, a, d}},
-		{d, 2, []string{b, d, c, a}},
-		{d, 4, []string{b, c, a, d}},
+		{d, "", a, []string{d, a, b, c}},
+		{d, c, "", []string{a, b, c, d}},
+		{a, c, d, []string{b, c, a, d}},
+		{d, b, c, []string{b, d, c, a}},
+		{d, a, "", []string{b, c, a, d}},
 	}
 	for _, move := range moves {
-		var moved server.Queue
-		if err := json.Unmarshal(f.request(http.MethodPost, "/queue/"+move.item+"/move", server.MoveRequest{Position: move.position}, http.StatusOK), &moved); err != nil {
-			t.Fatal(err)
-		}
-		if got := order(moved.Items); !slices.Equal(got, move.want) || moved.AsOf.IsZero() {
-			t.Fatalf("moving %s to %d answered %v, want %v", move.item, move.position, got, move.want)
+		if got := f.move(move.item, move.after, move.before); !slices.Equal(got, move.want) {
+			t.Fatalf("moving %s between %q and %q answered %v, want %v", move.item, move.after, move.before, got, move.want)
 		}
 		if got := order(f.queue()); !slices.Equal(got, move.want) {
-			t.Fatalf("after moving %s to %d the board's queue is %v, want %v", move.item, move.position, got, move.want)
+			t.Fatalf("after moving %s between %q and %q the board's queue is %v, want %v", move.item, move.after, move.before, got, move.want)
 		}
-	}
-	for _, position := range []int{0, 5} {
-		f.request(http.MethodPost, "/queue/"+a+"/move", server.MoveRequest{Position: position}, http.StatusConflict)
 	}
 
 	f.stop()
@@ -385,6 +389,99 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	}
 	if got := order(board.Queue); !slices.Equal(got, []string{b, c, d, e}) {
 		t.Fatalf("after the start the queue is %v", got)
+	}
+}
+
+func TestAMoveWhosePlaceIsGoneIsRefusedAndChangesNothing(t *testing.T) {
+	f := newFactory(t, nil)
+	var a, b, c, d, e string
+	for i, id := range []*string{&a, &b, &c, &d, &e} {
+		*id = f.propose(flow.Proposal{Title: string(rune('A' + i)), Brief: "# Item", Projects: []string{f.project}})
+	}
+	refused := func(why, item, after, before string) {
+		t.Helper()
+		want := order(f.queue())
+		if reply := string(f.request(http.MethodPost, "/queue/"+item+"/move", server.MoveRequest{After: server.Neighbour(after), Before: server.Neighbour(before)}, http.StatusConflict)); !strings.Contains(reply, "the queue changed") {
+			t.Fatalf("%s: the move answered %s", why, reply)
+		}
+		if got := order(f.queue()); !slices.Equal(got, want) {
+			t.Fatalf("%s: the refused move left the queue %v, want %v", why, got, want)
+		}
+	}
+
+	if got := f.move(d, a, b); !slices.Equal(got, []string{a, d, b, c, e}) {
+		t.Fatalf("moving d between a and b answered %v", got)
+	}
+	refused("another move put d between a and b", e, a, b)
+
+	if got := f.move(d, "", a); !slices.Equal(got, []string{d, a, b, c, e}) {
+		t.Fatalf("moving d to the front answered %v", got)
+	}
+	refused("a and d are next to each other in the other order", e, a, d)
+	refused("a is no longer at the front", e, "", a)
+	refused("c is no longer at the back once e is set aside", a, c, "")
+
+	f.post("/queue/"+b+"/redesign", nil, http.StatusCreated)
+	refused("b left the queue", e, a, b)
+	refused("b left the queue, so nothing is behind it", e, b, "")
+	refused("an unknown design is named", e, "s_unknown", "")
+
+	if got := f.move(e, "", d); !slices.Equal(got, []string{e, d, a, c}) {
+		t.Fatalf("moving e to the front answered %v", got)
+	}
+	if got := f.move(e, c, ""); !slices.Equal(got, []string{d, a, c, e}) {
+		t.Fatalf("moving e to the back answered %v", got)
+	}
+	if reply := string(f.request(http.MethodPost, "/queue/"+e+"/move", server.MoveRequest{After: server.Neighbour(e)}, http.StatusConflict)); !strings.Contains(reply, "not by the design itself") {
+		t.Fatalf("naming the design itself as its neighbour answered %s", reply)
+	}
+	f.request(http.MethodPost, "/queue/"+e+"/move", map[string]int{"position": 1}, http.StatusBadRequest)
+	for _, body := range []string{`null`, `{"after":null}`, `{"after":"` + c + `","before":null}`} {
+		if reply := string(f.request(http.MethodPost, "/queue/"+e+"/move", json.RawMessage(body), http.StatusBadRequest)); !strings.Contains(reply, "null") {
+			t.Fatalf("the move request %s answered %s", body, reply)
+		}
+	}
+
+	f.stop()
+	f.start(journeyConfig(nil))
+	if got := order(f.queue()); !slices.Equal(got, []string{d, a, c, e}) {
+		t.Fatalf("after refused moves and a restart the stored queue is %v", got)
+	}
+}
+
+func TestAMoveAnswersTheOrderItsOwnChangeCommittedWhenTheBoardCannotBeRebuilt(t *testing.T) {
+	f := newFactory(t, nil)
+	a := f.propose(flow.Proposal{Title: "A", Brief: "# A", Projects: []string{f.project}})
+	b := f.propose(flow.Proposal{Title: "B", Brief: "# B", Projects: []string{f.project}})
+	c := f.propose(flow.Proposal{Title: "C", Brief: "# C", Projects: []string{f.project}})
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.root, "factory.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO subjects (id, kind, project, name, state, version, created_at, updated_at) VALUES ('s_unreadable', 'workgroup', ?, 'Unreadable', 'open', 'unreadable', 0, 0)`, f.project); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.move(c, "", a); !slices.Equal(got, []string{c, a, b}) {
+		t.Fatalf("moving c to the front answered %v", got)
+	}
+	if got := f.move(a, b, ""); !slices.Equal(got, []string{c, b, a}) {
+		t.Fatalf("moving a to the back answered %v", got)
+	}
+	if got := order(f.queue()); !slices.Equal(got, []string{a, b, c}) {
+		t.Fatalf("the board could not be rebuilt, yet its queue is %v", got)
+	}
+
+	if _, err := db.Exec(`DELETE FROM subjects WHERE id = 's_unreadable'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.move(b, "", c); !slices.Equal(got, []string{b, c, a}) {
+		t.Fatalf("moving b to the front answered %v", got)
+	}
+	if got := order(f.queue()); !slices.Equal(got, []string{b, c, a}) {
+		t.Fatalf("once the board is rebuilt its queue is %v", got)
 	}
 }
 

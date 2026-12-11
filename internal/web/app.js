@@ -1514,16 +1514,25 @@ function queueList(selected) {
     error.textContent = text;
     error.scrollIntoView({ block: "nearest" });
   }
-  async function move(id, to, refocus) {
+  function gapAt(id, to) {
+    const others = rows().map((r) => r.dataset.queued).filter((q) => q !== id);
+    return { after: others[to - 1], before: others[to] };
+  }
+  function gapStands(id, gap) {
+    const others = rows().map((r) => r.dataset.queued).filter((q) => q !== id);
+    const at = gap.after ? others.indexOf(gap.after) + 1 : 0;
+    return (!gap.after || at > 0) && others[at] === gap.before;
+  }
+  async function move(id, gap, refocus) {
     const row = anchorOf(id)?.parentElement;
-    if (!row || rows().indexOf(row) === to) return;
-    list.insertBefore(row, rows().filter((r) => r !== row)[to] || null);
+    if (!row || (row.previousElementSibling?.dataset.queued === gap.after && row.nextElementSibling?.dataset.queued === gap.before)) return;
+    list.insertBefore(row, gap.before ? anchorOf(gap.before).parentElement : null);
     if (refocus) anchorOf(id)?.focus();
     saving = true;
     error.textContent = "";
     let refused = "";
     try {
-      await call("POST", `/queue/${id}/move`, { position: to + 1 });
+      await call("POST", `/queue/${id}/move`, gap);
     } catch (e) {
       refused = e.message;
     }
@@ -1575,14 +1584,12 @@ function queueList(selected) {
     if (slot === null || slot === from || slot === from + 1) return null;
     const others = rows().filter((r) => r !== drag.row).map((r) => r.dataset.queued);
     const to = slot > from ? slot - 1 : slot;
-    return { prev: others[to - 1], next: others[to], end: to === 0 ? "front" : to === others.length ? "back" : "" };
+    return { after: others[to - 1], before: others[to] };
   }
-  function settle(id, dest) {
+  function settle(id, gap) {
     if (!anchorOf(id)) return refuse("That design left the queue while you dragged it.");
-    const others = rows().map((r) => r.dataset.queued).filter((q) => q !== id);
-    const to = dest.end === "front" ? 0 : dest.end === "back" ? others.length : others.includes(dest.next) ? others.indexOf(dest.next) : others.includes(dest.prev) ? others.indexOf(dest.prev) + 1 : -1;
-    if (to < 0) return refuse("The designs on either side of that place left the queue while you dragged, so the order is unchanged. Drag it again.");
-    move(id, to, false);
+    if (!gapStands(id, gap)) return refuse("The queue changed while you dragged, and the place you chose is no longer there, so the order is unchanged. Drag it again.");
+    move(id, gap, false);
   }
   function onKey(e) {
     if (e.key !== "Escape" || !drag?.active) return;
@@ -1643,7 +1650,7 @@ function queueList(selected) {
     if (!row || drag || saving || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
     const to = rows().indexOf(row) + (e.key === "ArrowUp" ? -1 : 1);
-    if (to >= 0 && to < rows().length) move(row.dataset.queued, to, true);
+    if (to >= 0 && to < rows().length) move(row.dataset.queued, gapAt(row.dataset.queued, to), true);
   });
   draw();
   const empty = region(() => (queued().length ? null : el("p", { class: "hint", text: "Nothing is queued. Queue a brief from a design session, and proposals the service accepts arrive here." })), () => String(queued().length > 0));
@@ -1706,7 +1713,11 @@ function queueDetail(id) {
       { "data-action": "move", name: "position" },
       items.map((_, i) => el("option", { value: i + 1, selected: i + 1 === at, text: i === 0 ? "1, the front" : i === items.length - 1 ? `${i + 1}, the back` : String(i + 1) })),
     );
-    select.addEventListener("change", () => run(select, "move", { position: Number(select.value) }));
+    select.addEventListener("change", () => {
+      const others = items.filter((i) => i.id !== item.id);
+      const to = Number(select.value) - 1;
+      run(select, "move", { after: others[to - 1]?.id, before: others[to]?.id });
+    });
     return el("label", { class: "queue-place" }, "Place in the queue", select);
   }
   function update() {

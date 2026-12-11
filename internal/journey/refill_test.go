@@ -163,7 +163,7 @@ func TestAReadyDesignThatCannotStartHoldsTheQueueUntilTheOwnerMovesIt(t *testing
 		t.Fatalf("starting the blank design answered %s", refused)
 	}
 
-	f.post("/queue/"+blank+"/move", server.MoveRequest{Position: 2}, http.StatusOK)
+	f.post("/queue/"+blank+"/move", server.MoveRequest{After: server.Neighbour(behind)}, http.StatusOK)
 	board := f.eventually("the design moved to the front started", func(b server.Board) bool { return slices.Equal(order(b.Queue), []string{blank}) })
 	if got := workgroups(board); !slices.Equal(got, []string{"Resumable uploads"}) {
 		t.Fatalf("the workgroups are %v", got)

@@ -285,43 +285,69 @@ func (f *Factory) WriteDocument(tx *store.Tx, scope, path, content string, revis
 	return tx.PutDocument(scope, path, content, "owner", revision)
 }
 
-// MoveQueued moves a queued item to a position in the factory queue, 1 being
-// the front and the number of queued items the back. The other items keep
-// their order. It renumbers the queue's stored positions 1 to n, so they stay
-// unique.
-func (f *Factory) MoveQueued(tx *store.Tx, item string, position int) error {
+// MoveQueued moves a queued item to the place the owner chose, named by its
+// neighbours there: after is the item it lands behind and before the item it
+// lands in front of, either empty at that end of the queue. The place is
+// checked against the queue as it stands in tx: with the moved item set
+// aside, after and before must still be queued and adjacent in that order,
+// or the one named must still be at its end. A place that no longer exists
+// is refused and nothing is written. The other items keep their order, and
+// the stored positions are renumbered 1 to n, so they stay unique. It
+// returns the queue order tx holds after the move, front first.
+func (f *Factory) MoveQueued(tx *store.Tx, item, after, before string) ([]QueueItem, error) {
 	r := tx.Reader()
 	if _, err := queuedDesign(r, item); err != nil {
-		return err
+		return nil, err
+	}
+	if after == item || before == item {
+		return nil, &core.Refused{Reason: "a design's place is named by the designs beside it, not by the design itself"}
 	}
 	items, err := ReadQueue(r)
 	if err != nil {
-		return err
-	}
-	if position < 1 || position > len(items) {
-		return &core.Refused{Reason: fmt.Sprintf("the queue holds %d designs, so a position is 1 to %d, not %d", len(items), len(items), position)}
+		return nil, err
 	}
 	from := slices.IndexFunc(items, func(i QueueItem) bool { return i.ID == item })
 	moved := items[from]
-	items = slices.Insert(slices.Delete(items, from, from+1), position-1, moved)
+	items = slices.Delete(items, from, from+1)
+	to, ok := gap(items, after, before)
+	if !ok {
+		return nil, &core.Refused{Reason: "the queue changed since you chose that place, so the order is unchanged: the designs named beside it are no longer queued next to each other in that order"}
+	}
+	items = slices.Insert(items, to, moved)
 	for i, it := range items {
 		s, err := r.Subject(it.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		data, err := decode[DesignData](s)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if data.Position == i+1 {
 			continue
 		}
 		data.Position = i + 1
 		if _, err := tx.SetData(s, data); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return ReadQueue(r)
+}
+
+func gap(items []QueueItem, after, before string) (int, bool) {
+	at := func(id string) int { return slices.IndexFunc(items, func(i QueueItem) bool { return i.ID == id }) }
+	to := 0
+	if after != "" {
+		i := at(after)
+		if i < 0 {
+			return 0, false
+		}
+		to = i + 1
+	}
+	if before == "" {
+		return to, to == len(items)
+	}
+	return to, to < len(items) && items[to].ID == before
 }
 
 // StartQueued starts a ready item: it leaves the queue and its brief is

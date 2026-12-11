@@ -678,13 +678,13 @@
       "MoveRequestInput": {
         "additionalProperties": false,
         "properties": {
-          "position": {
-            "type": "integer"
+          "after": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
           }
         },
-        "required": [
-          "position"
-        ],
         "type": "object"
       },
       "Offer": {
@@ -2528,7 +2528,7 @@
               }
             }
           },
-          "description": "The position to move the design to. The body is at most 4 MiB.",
+          "description": "The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null, and the body is a JSON object, never null. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -2540,13 +2540,13 @@
                 }
               }
             },
-            "description": "The factory queue in its new order."
+            "description": "The factory queue in the order the move's own change committed, read inside that change, as of its commit time."
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Move a queued design to a position in the factory queue; the other designs keep their order"
+        "summary": "Move a queued design to the place between the two designs named; the other designs keep their order, and a move whose named designs are no longer queued next to each other in that order is refused and changes nothing"
       }
     },
     "/v1/queue/{id}/ready": {

@@ -154,10 +154,10 @@ var Routes = []Route{
 		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The item, now ready.")},
 	}, (*Server).markReady},
 	{openapi.Operation{
-		Method: http.MethodPost, Path: "/queue/{id}/move", Summary: "Move a queued design to a position in the factory queue; the other designs keep their order", ID: "moveQueued",
+		Method: http.MethodPost, Path: "/queue/{id}/move", Summary: "Move a queued design to the place between the two designs named; the other designs keep their order, and a move whose named designs are no longer queued next to each other in that order is refused and changes nothing", ID: "moveQueued",
 		PathParams: []openapi.PathParam{queueParam},
-		Request:    jsonBody[MoveRequest]("The position to move the design to.", "position"),
-		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in its new order.")},
+		Request:    jsonBody[MoveRequest]("The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null, and the body is a JSON object, never null."),
+		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in the order the move's own change committed, read inside that change, as of its commit time.")},
 	}, (*Server).moveQueued},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/queue/{id}/start", Summary: "Start a ready design: it leaves the queue and its brief is handed in as one workgroup; starting a design that already started is refused, and the refusal's workgroup names the workgroup its start made", ID: "startQueued",
@@ -409,6 +409,21 @@ func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 	}
 	s.Scheduler.Wake()
 	return s.rebuild(ctx)
+}
+
+func (s *Server) commit(r *http.Request, fn func(tx *store.Tx) error) error {
+	ctx, cancel := context.WithTimeout(r.Context(), writeBound)
+	defer cancel()
+	if err := s.Store.Update(ctx, fn); err != nil {
+		return err
+	}
+	s.Scheduler.Wake()
+	rebuilt, stop := context.WithTimeout(context.WithoutCancel(r.Context()), writeBound)
+	defer stop()
+	if err := s.rebuild(rebuilt); err != nil {
+		s.log.Error("board rebuild after a committed change failed", "path", r.URL.Path, "error", err.Error())
+	}
+	return nil
 }
 
 // HealthReply reports that the API answers. AgeSeconds is how old the board
@@ -950,11 +965,6 @@ type Queue struct {
 	Items []flow.QueueItem `json:"items"`
 }
 
-func (s *Server) queue() Queue {
-	b := s.Current()
-	return Queue{AsOf: b.AsOf, Items: b.Queue}
-}
-
 func (s *Server) propose(w http.ResponseWriter, r *http.Request) error {
 	var in flow.Proposal
 	if err := decodeBody(r, &in); err != nil {
@@ -977,23 +987,46 @@ func (s *Server) markReady(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// MoveRequest moves a queued design to a position: 1 is the front of the
-// queue and the number of queued designs is the back.
+// MoveRequest names the place a queued design moves to by the designs on
+// either side of it there. After is the design it lands behind, left out at
+// the front of the queue; Before is the design it lands in front of, left
+// out at the back. The move is refused when they are no longer queued next
+// to each other in that order. The request is a JSON object, never null.
 type MoveRequest struct {
-	Position int `json:"position"`
+	After  Neighbour `json:"after,omitempty"`
+	Before Neighbour `json:"before,omitempty"`
+}
+
+// Neighbour is the ID of the queued design on one side of the place a move
+// names. It is a JSON string; an end of the queue is named by leaving the
+// neighbour out, and null is refused.
+type Neighbour string
+
+// UnmarshalJSON reads a neighbour's design ID and refuses null.
+func (n *Neighbour) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("a neighbour is a design ID, not null; leave it out to name an end of the queue")
+	}
+	return json.Unmarshal(data, (*string)(n))
 }
 
 func (s *Server) moveQueued(w http.ResponseWriter, r *http.Request) error {
-	var in MoveRequest
+	var in *MoveRequest
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	if err := s.write(r, func(tx *store.Tx) error {
-		return s.Flow.MoveQueued(tx, r.PathValue("id"), in.Position)
+	if in == nil {
+		return &badInput{"a move names its neighbours in a JSON object, not null"}
+	}
+	var moved Queue
+	if err := s.commit(r, func(tx *store.Tx) (err error) {
+		moved.AsOf = tx.Now()
+		moved.Items, err = s.Flow.MoveQueued(tx, r.PathValue("id"), string(in.After), string(in.Before))
+		return
 	}); err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, s.queue())
+	reply(w, http.StatusOK, moved)
 	return nil
 }
 
@@ -1026,16 +1059,8 @@ func (s *Server) startQueued(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) redesign(w http.ResponseWriter, r *http.Request) error {
 	var session store.Subject
-	ctx, cancel := context.WithTimeout(r.Context(), writeBound)
-	defer cancel()
-	if err := s.Store.Update(ctx, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
+	if err := s.commit(r, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
 		return err
-	}
-	s.Scheduler.Wake()
-	rebuilt, stop := context.WithTimeout(context.WithoutCancel(r.Context()), writeBound)
-	defer stop()
-	if err := s.rebuild(rebuilt); err != nil {
-		s.log.Error("board rebuild after a redesign failed", "session", session.ID, "error", err.Error())
 	}
 	reply(w, http.StatusCreated, session)
 	return nil
