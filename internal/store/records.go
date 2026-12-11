@@ -214,11 +214,20 @@ func (s *Store) PutBlob(scope string, data []byte) (string, error) {
 	return scope + "/" + name, os.Rename(temp.Name(), path)
 }
 
-// Blob reads a stored body by its reference.
+// Blob reads a stored body by its reference. A body is read only while the
+// subject it belongs to is held: once Forget removes that subject, its bodies
+// are not found, before RemoveBlobs or the sweep deletes their files.
 func (s *Store) Blob(ref string) ([]byte, error) {
 	scope, name, ok := strings.Cut(ref, "/")
 	if !ok || scope == "" || strings.ContainsAny(scope, `/\.`) || strings.ContainsAny(name, `/\.`) {
 		return nil, fmt.Errorf("invalid blob reference %q", ref)
+	}
+	var held int
+	if err := s.read.QueryRow(`SELECT count(*) FROM subjects WHERE id = ?`, scope).Scan(&held); err != nil {
+		return nil, err
+	}
+	if held == 0 {
+		return nil, fmt.Errorf("blob %s: %w", ref, ErrNotFound)
 	}
 	data, err := os.ReadFile(filepath.Join(blobDir(s.dir, scope), name))
 	if errors.Is(err, os.ErrNotExist) {
@@ -285,8 +294,9 @@ func (t *Tx) Postpone(id int64, retry time.Time) error {
 
 // Forget deletes every row that belongs to a scope: a workstream, a workgroup
 // or a design session. It removes subjects, decisions, turns, operations,
-// documents and history. Queued posts are kept. The scope's blobs are removed
-// by RemoveBlobs after the transaction commits.
+// documents and history. Queued posts are kept. The scope's blobs can no
+// longer be read once the transaction commits, and their files are removed by
+// RemoveBlobs or the sweep.
 func (t *Tx) Forget(scope string) error {
 	if scope == "" {
 		return errors.New("forget needs a scope")
@@ -300,7 +310,7 @@ func (t *Tx) Forget(scope string) error {
 		`DELETE FROM decisions WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
 		`DELETE FROM turns WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
 		`DELETE FROM operations WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
-		`DELETE FROM history WHERE workstream = ?1 OR (workgroup = ?1 AND workstream = '')`,
+		`DELETE FROM history WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
 		`DELETE FROM documents WHERE scope = ?1`,
 		`DELETE FROM subjects WHERE workstream = ?1 OR id = ?1`,
 	} {

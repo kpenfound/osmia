@@ -218,6 +218,25 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 	return nil
 }
 
+// Withdraw voids one open decision without moving its subject, for a cause
+// that is gone while the subject stays where it is. Why says what changed. A
+// decision that is not open is refused.
+func (c *Core) Withdraw(tx *store.Tx, id, why string) error {
+	r := tx.Reader()
+	d, err := r.Decision(id)
+	if err != nil {
+		return err
+	}
+	if d.State != store.DecisionOpen {
+		return refuse("decision %s is already %s", d.ID, d.State)
+	}
+	s, err := r.Subject(d.Subject)
+	if err != nil {
+		return err
+	}
+	return withdraw(tx, s, d, why)
+}
+
 // Pass hands an open decision to the next answerer in its chain. The current
 // answerer passes it, as does service code when the answerer did not answer
 // in time. Recommendation, when not empty, replaces the card's recommendation,

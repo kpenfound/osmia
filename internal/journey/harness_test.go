@@ -5,6 +5,7 @@ package journey
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -285,6 +286,9 @@ type factory struct {
 	http      *http.Client
 	now       func() time.Time
 	ahead     atomic.Int64
+	// sweep is how often the service removes the files of deleted work;
+	// zero is every 60 milliseconds.
+	sweep time.Duration
 }
 
 // upstreamCommit commits a file to the upstream base branch, as someone
@@ -372,7 +376,7 @@ func (f *factory) start(cfg *config.Config) {
 		Sign: func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
 			return head, nil
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: 60 * time.Millisecond}
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
 	}

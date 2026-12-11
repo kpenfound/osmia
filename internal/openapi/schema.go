@@ -166,6 +166,9 @@ func (g *generator) structSchema(t reflect.Type, m mode, required []string) (map
 				s = withNull(s)
 			}
 		}
+		if s, err = fieldOptions(t, f, s); err != nil {
+			return nil, err
+		}
 		properties[f.name] = s
 		if m == response && !omitted && !f.viaPointer {
 			always = append(always, f.name)
@@ -187,6 +190,29 @@ func (g *generator) structSchema(t reflect.Type, m mode, required []string) (map
 	}
 	if len(always) > 0 {
 		out["required"] = always
+	}
+	return out, nil
+}
+
+func fieldOptions(t reflect.Type, f field, s map[string]any) (map[string]any, error) {
+	switch f.openapi {
+	case "":
+		return s, nil
+	case "nonempty":
+	default:
+		return nil, fmt.Errorf("field %q of type %s has openapi tag %q: the one option is nonempty", f.name, t, f.openapi)
+	}
+	base := s["type"]
+	if types, ok := base.([]any); ok && len(types) > 0 {
+		base = types[0]
+	}
+	bound := map[any]string{"string": "minLength", "array": "minItems", "object": "minProperties"}[base]
+	if bound == "" {
+		return nil, fmt.Errorf("field %q of type %s is tagged nonempty but is not described as a string, array or object", f.name, t)
+	}
+	out := map[string]any{bound: 1}
+	for k, v := range s {
+		out[k] = v
 	}
 	return out, nil
 }

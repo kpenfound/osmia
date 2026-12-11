@@ -204,7 +204,12 @@ func responseSchema(t *testing.T, document []byte, path, method, status string) 
 	if schema == nil {
 		t.Fatalf("the document has no application/json schema for %s %s %s", method, path, status)
 	}
-	defs, err := json.Marshal(doc.Components.Schemas)
+	return resolveSchema(t, doc.Components.Schemas, schema)
+}
+
+func resolveSchema(t *testing.T, components map[string]json.RawMessage, schema json.RawMessage) *jsonschema.Resolved {
+	t.Helper()
+	defs, err := json.Marshal(components)
 	if err != nil {
 		t.Fatal(err)
 	}

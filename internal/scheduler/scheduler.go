@@ -1,6 +1,8 @@
 // Package scheduler starts work: it runs queued turns and pending operations
-// when the readiness check allows, within capacity, and applies the stuck
-// policy on a timer. It is the one place that decides whether work may run
+// when the readiness check allows, within capacity, starts ready designs from
+// the factory queue while fewer workgroups are active than the configured
+// minimum, holding the queue at a first ready design whose start is refused,
+// and applies the stuck policy on a timer. It is the one place that decides whether work may run
 // now.
 package scheduler
 
@@ -244,6 +246,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	if err := s.Flow.RefreshQueueHolds(ctx); err != nil {
+		return err
+	}
 	if s.paused != nil && s.paused() {
 		return nil
 	}
@@ -290,7 +295,33 @@ func (s *Scheduler) pass(ctx context.Context) error {
 			}
 		})
 	}
-	return nil
+	return s.refill(ctx)
+}
+
+func (s *Scheduler) refill(ctx context.Context) error {
+	minimum := s.Config.Capacity.MinActiveWorkgroups
+	for {
+		var due string
+		err := s.Store.View(ctx, func(r *store.Reader) (err error) {
+			due, err = flow.NextRefill(r, minimum)
+			return err
+		})
+		if err != nil || due == "" {
+			return err
+		}
+		var item string
+		err = s.Store.Update(ctx, func(tx *store.Tx) (err error) {
+			item, err = s.Flow.Refill(tx, minimum)
+			return err
+		})
+		var refused *core.Refused
+		switch {
+		case errors.As(err, &refused):
+			return s.Store.Update(ctx, func(tx *store.Tx) error { return s.Flow.HoldQueue(tx, item) })
+		case err != nil || item == "":
+			return err
+		}
+	}
 }
 
 func (s *Scheduler) launch(ctx context.Context, id string, run func(context.Context)) {

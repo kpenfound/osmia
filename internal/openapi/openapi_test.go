@@ -701,3 +701,58 @@ func TestTheSameInputGivesTheSameBytes(t *testing.T) {
 		}
 	}
 }
+
+type Narrowed struct {
+	Name   string         `json:"name,omitempty" openapi:"nonempty"`
+	Tags   []string       `json:"tags,omitempty" openapi:"nonempty"`
+	Loose  []string       `json:"loose" openapi:"nonempty"`
+	Counts map[string]int `json:"counts,omitempty" openapi:"nonempty"`
+	Level  level          `json:"level,omitempty" openapi:"nonempty"`
+	Fixed  [2]string      `json:"fixed,omitzero" openapi:"nonempty"`
+	Free   string         `json:"free,omitempty"`
+}
+
+func TestANonemptyFieldHoldsAtLeastOneCharacterItemOrMember(t *testing.T) {
+	doc := build(t, []openapi.Operation{{
+		Method: "POST", Path: "/v1/narrowed", ID: "narrowed",
+		Request:   &openapi.Request{ContentType: "application/json", Type: reflect.TypeFor[Narrowed]()},
+		Responses: map[int]openapi.Response{204: {}},
+	}})
+	schema := at(t, doc, "paths", "/v1/narrowed", "post", "requestBody", "content", "application/json", "schema")
+	properties := component(t, doc, schema)["properties"].(map[string]any)
+	checkValues(t, doc, properties, []valueCase{
+		{"name", []string{`"a"`}, []string{`""`, `null`}},
+		{"tags", []string{`["a"]`}, []string{`[]`, `null`}},
+		{"loose", []string{`null`, `["a"]`}, []string{`[]`}},
+		{"counts", []string{`{"a":1}`}, []string{`{}`, `null`}},
+		{"level", []string{`"high"`}, []string{`""`}},
+		{"fixed", []string{`["a","b"]`}, []string{`[]`}},
+		{"free", []string{`""`, `"a"`}, nil},
+	})
+	checkValues(t, doc, map[string]any{"body": schema}, []valueCase{
+		{"body", []string{`{}`, `{"name":"a"}`}, []string{`{"name":""}`, `{"tags":[]}`}},
+	})
+
+	type badOption struct {
+		Name string `json:"name" openapi:"nonblank"`
+	}
+	type notSized struct {
+		Count int `json:"count" openapi:"nonempty"`
+	}
+	for _, c := range []struct {
+		typ  reflect.Type
+		want string
+	}{
+		{reflect.TypeFor[badOption](), `"nonblank"`},
+		{reflect.TypeFor[notSized](), `"count"`},
+	} {
+		operations := []openapi.Operation{{
+			Method: "POST", Path: "/v1/x", ID: "x",
+			Request:   &openapi.Request{ContentType: "application/json", Type: c.typ},
+			Responses: map[int]openapi.Response{204: {}},
+		}}
+		if out, err := openapi.Build("v1", failure, operations); err == nil || !strings.Contains(err.Error(), c.want) || out != nil {
+			t.Errorf("build with %s = %q, %v; want an error naming %s", c.typ, out, err, c.want)
+		}
+	}
+}

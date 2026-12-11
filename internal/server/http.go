@@ -138,6 +138,39 @@ var Routes = []Route{
 		Responses:  responses{http.StatusAccepted: jsonReply[DesignAck]("The work is being started.")},
 	}, (*Server).startDesign},
 	{openapi.Operation{
+		Method: http.MethodPost, Path: "/design/{id}/queue", Summary: "Queue a design session's brief at the back of the factory queue, ready to start", ID: "queueDesign",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The design session's identifier."}},
+		Request:    jsonBody[QueueDesignRequest]("The brief revision to queue, and the plan choice.", "revision", "plan"),
+		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The queued item, which is the session in the queue.")},
+	}, (*Server).queueDesign},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue", Summary: "Propose a design: it joins the back of the factory queue as proposed", ID: "proposeDesign",
+		Request:   jsonBody[ProposalRequest]("The proposed design. Projects names at least one registered project, the primary project first, and no project twice. Kind and plan are each left out or given, never null: kind left out is an ordinary feature, and plan left out plans the work.", "title", "brief", "projects"),
+		Responses: responses{http.StatusCreated: jsonReply[flow.QueueItem]("The proposed item.")},
+	}, (*Server).propose},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/ready", Summary: "Mark a proposed design ready to start, keeping its place in the queue", ID: "markQueuedReady",
+		PathParams: []openapi.PathParam{queueParam},
+		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The item, now ready.")},
+	}, (*Server).markReady},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/move", Summary: "Move a queued design to the place between the two designs named; the other designs keep their order, and a move whose named designs are no longer queued next to each other in that order is refused and changes nothing", ID: "moveQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Request:    jsonBody[MoveRequest]("The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null or an empty string, and the body is a JSON object, never null."),
+		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in the order the move's own change committed, read inside that change, as of its commit time.")},
+	}, (*Server).moveQueued},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/start", Summary: "Start a ready design: it leaves the queue and its brief is handed in as one workgroup; starting a design that already started is refused, and the refusal's workgroup names the workgroup its start made", ID: "startQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Request:    jsonBody[StartQueuedRequest]("The brief revision to start from.", "revision"),
+		Responses:  responses{http.StatusAccepted: jsonReply[QueueStartAck]("The design is started.")},
+	}, (*Server).startQueued},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/redesign", Summary: "Take a queued design back into design: it leaves the queue and a new design session opens with its brief as revision 1 and an empty conversation", ID: "redesignQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Responses:  responses{http.StatusCreated: jsonReply[store.Subject]("The new design session.")},
+	}, (*Server).redesign},
+	{openapi.Operation{
 		Method: http.MethodPost, Path: "/workstreams/{id}/rebase", Summary: "Rebase a workstream's feature branch onto upstream", ID: "rebaseWorkstream",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The workstream's identifier."}},
 		Responses:  responses{http.StatusAccepted: jsonReply[WorkstreamAck]("The rebase is started.")},
@@ -241,6 +274,7 @@ var Routes = []Route{
 }
 
 var (
+	queueParam     = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
 	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
 	turnParam      = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
 	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
@@ -295,6 +329,10 @@ type ErrorReply struct {
 type APIError struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+	// Workgroup is the workgroup a queued design's start made, on a refusal
+	// because the design already started, so a retried start learns the
+	// workgroup its first attempt made.
+	Workgroup string `json:"workgroup,omitempty"`
 }
 
 // ErrorCode names the kind of failure an error reply reports. It is one of
@@ -337,7 +375,11 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	if status == http.StatusInternalServerError {
 		s.log.Error("request failed", "error", err.Error())
 	}
-	reply(w, status, ErrorReply{APIError{code, err.Error()}})
+	failure := APIError{Code: code, Message: err.Error()}
+	if started := (*flow.AlreadyStarted)(nil); errors.As(err, &started) {
+		failure.Workgroup = started.Workgroup
+	}
+	reply(w, status, ErrorReply{failure})
 }
 
 type badInput struct{ problem string }
@@ -367,6 +409,21 @@ func (s *Server) write(r *http.Request, fn func(tx *store.Tx) error) error {
 	}
 	s.Scheduler.Wake()
 	return s.rebuild(ctx)
+}
+
+func (s *Server) commit(r *http.Request, fn func(tx *store.Tx) error) error {
+	ctx, cancel := context.WithTimeout(r.Context(), writeBound)
+	defer cancel()
+	if err := s.Store.Update(ctx, fn); err != nil {
+		return err
+	}
+	s.Scheduler.Wake()
+	rebuilt, stop := context.WithTimeout(context.WithoutCancel(r.Context()), writeBound)
+	defer stop()
+	if err := s.rebuild(rebuilt); err != nil {
+		s.log.Error("board rebuild after a committed change failed", "path", r.URL.Path, "error", err.Error())
+	}
+	return nil
 }
 
 // HealthReply reports that the API answers. AgeSeconds is how old the board
@@ -469,7 +526,7 @@ func (s *Server) openAPI(w http.ResponseWriter, _ *http.Request) error {
 	if err != nil {
 		message := "the API description cannot be built: " + err.Error()
 		s.log.Error("request failed", "error", message)
-		reply(w, http.StatusInternalServerError, ErrorReply{APIError{"internal", message}})
+		reply(w, http.StatusInternalServerError, ErrorReply{APIError{Code: "internal", Message: message}})
 		return nil
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -873,6 +930,187 @@ func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// QueueDesignRequest queues a design session's brief from the brief revision
+// named. Plan is required and chooses whether the work gets a spec and a plan
+// of units first; the queued item keeps that choice until it starts. A
+// choice of no plan is refused for work in several projects and for a kind
+// that cannot be built straight from the brief.
+type QueueDesignRequest struct {
+	Revision int   `json:"revision"`
+	Plan     *bool `json:"plan,omitempty"`
+}
+
+func (s *Server) queueDesign(w http.ResponseWriter, r *http.Request) error {
+	var in QueueDesignRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if in.Plan == nil {
+		return &badInput{"queueing a brief names the plan choice"}
+	}
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) {
+		item, err = s.Flow.QueueDesign(tx, r.PathValue("id"), in.Revision, *in.Plan)
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, item)
+	return nil
+}
+
+// Queue is the factory queue, front first, as of one commit.
+type Queue struct {
+	AsOf  time.Time        `json:"as_of"`
+	Items []flow.QueueItem `json:"items"`
+}
+
+// ProposalRequest proposes a design from outside the factory. Projects
+// names at least one registered project, the primary project first. Kind is
+// left out for an ordinary feature, and Plan is left out to plan the work;
+// neither is null.
+type ProposalRequest struct {
+	Title    string     `json:"title"`
+	Brief    string     `json:"brief"`
+	Projects []string   `json:"projects,omitempty" openapi:"nonempty"`
+	Kind     KindChoice `json:"kind,omitempty"`
+	Plan     PlanChoice `json:"plan"`
+}
+
+// KindChoice is the kind of work a proposal names. It is a JSON string, and
+// null is refused.
+type KindChoice string
+
+// UnmarshalJSON reads a kind's name and refuses null.
+func (k *KindChoice) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("kind is a kind's name, not null; leave it out for an ordinary feature")
+	}
+	return json.Unmarshal(data, (*string)(k))
+}
+
+// PlanChoice is a proposal's plan choice. It is a JSON boolean, and null is
+// refused.
+type PlanChoice bool
+
+// UnmarshalJSON reads a plan choice and refuses null.
+func (p *PlanChoice) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("plan is true or false, not null; leave it out to plan the work")
+	}
+	return json.Unmarshal(data, (*bool)(p))
+}
+
+func (s *Server) propose(w http.ResponseWriter, r *http.Request) error {
+	in := ProposalRequest{Plan: true}
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	plan := bool(in.Plan)
+	proposal := flow.Proposal{Title: in.Title, Brief: in.Brief, Projects: in.Projects, Kind: string(in.Kind), Plan: &plan}
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.Propose(tx, proposal); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusCreated, item)
+	return nil
+}
+
+func (s *Server) markReady(w http.ResponseWriter, r *http.Request) error {
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.MarkReady(tx, r.PathValue("id")); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, item)
+	return nil
+}
+
+// MoveRequest names the place a queued design moves to by the designs on
+// either side of it there. After is the design it lands behind, left out at
+// the front of the queue; Before is the design it lands in front of, left
+// out at the back. The move is refused when they are no longer queued next
+// to each other in that order. The request is a JSON object, never null.
+type MoveRequest struct {
+	After  Neighbour `json:"after,omitempty" openapi:"nonempty"`
+	Before Neighbour `json:"before,omitempty" openapi:"nonempty"`
+}
+
+// Neighbour is the ID of the queued design on one side of the place a move
+// names. It is a JSON string; an end of the queue is named by leaving the
+// neighbour out, and null and the empty string are refused.
+type Neighbour string
+
+// UnmarshalJSON reads a neighbour's design ID and refuses null and the empty
+// string.
+func (n *Neighbour) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("a neighbour is a design ID, not null; leave it out to name an end of the queue")
+	}
+	if err := json.Unmarshal(data, (*string)(n)); err != nil {
+		return err
+	}
+	if *n == "" {
+		return errors.New("a neighbour is a design ID, not an empty string; leave it out to name an end of the queue")
+	}
+	return nil
+}
+
+func (s *Server) moveQueued(w http.ResponseWriter, r *http.Request) error {
+	var in *MoveRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if in == nil {
+		return &badInput{"a move names its neighbours in a JSON object, not null"}
+	}
+	var moved Queue
+	if err := s.commit(r, func(tx *store.Tx) (err error) {
+		moved.AsOf = tx.Now()
+		moved.Items, err = s.Flow.MoveQueued(tx, r.PathValue("id"), string(in.After), string(in.Before))
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, moved)
+	return nil
+}
+
+// StartQueuedRequest starts a ready design from the brief revision named.
+type StartQueuedRequest struct {
+	Revision int `json:"revision"`
+}
+
+// QueueStartAck names the started design and the workgroup it handed in.
+type QueueStartAck struct {
+	Design    string `json:"design"`
+	Workgroup string `json:"workgroup"`
+}
+
+func (s *Server) startQueued(w http.ResponseWriter, r *http.Request) error {
+	var in StartQueuedRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var group string
+	if err := s.write(r, func(tx *store.Tx) (err error) {
+		group, err = s.Flow.StartQueued(tx, r.PathValue("id"), in.Revision, core.OwnerActor)
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, QueueStartAck{Design: r.PathValue("id"), Workgroup: group})
+	return nil
+}
+
+func (s *Server) redesign(w http.ResponseWriter, r *http.Request) error {
+	var session store.Subject
+	if err := s.commit(r, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusCreated, session)
+	return nil
+}
+
 // History is one page of a scope's history.
 type History struct {
 	Events []store.Event `json:"events"`
@@ -945,10 +1183,7 @@ func (s *Server) putDocument(w http.ResponseWriter, r *http.Request) error {
 	}
 	var d store.Document
 	err := s.write(r, func(tx *store.Tx) (err error) {
-		if _, err = tx.Reader().Subject(r.PathValue("scope")); err != nil {
-			return err
-		}
-		d, err = tx.PutDocument(r.PathValue("scope"), r.PathValue("path"), in.Content, "owner", in.Revision)
+		d, err = s.Flow.WriteDocument(tx, r.PathValue("scope"), r.PathValue("path"), in.Content, in.Revision)
 		return err
 	})
 	if err != nil {

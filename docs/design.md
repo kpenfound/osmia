@@ -12,8 +12,8 @@ Every workstream follows one path.
 design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> delivered -> gone
 ```
 
-1. **Design.** You talk a feature through with the designer in a design session. The session produces a brief and a list of projects. The designer starts with the session's project and can open any other registered project to read its code at its upstream base. It may name a project in the brief only after opening it, so which projects the work touches is settled from the code. A project that cannot be read is reported as unread, and the designer says so.
-2. **Hand-in.** Start turns the brief into a workgroup with one workstream per project. A file, an issue link or a paragraph can be handed in directly without a session. Work a design session starts for one project is built straight from its brief, and skips steps 3 to 5 (section 1.1).
+1. **Design.** You talk a feature through with the designer in a design session. The session produces a brief and a list of projects. The designer starts with the session's project and can open any other registered project to read its code at its upstream base. It may name a project in the brief only after opening it, so which projects the work touches is settled from the code. A project that cannot be read is reported as unread, and the designer says so. You start the brief at once, or queue it to start later (section 1.2).
+2. **Hand-in.** Start turns the brief into a workgroup with one workstream per project, whether you start a session's brief or a design from the queue. A file, an issue link or a paragraph can be handed in directly without a session. Work a design session starts for one project is built straight from its brief, and skips steps 3 to 5 (section 1.1).
 3. **Sketch.** The architect drafts a spec (what must be true, as numbered criteria) and a plan (units of work with acceptance, dependencies and footprints).
 4. **Shed.** The committee argues against the spec and plan. The architect answers. Rounds are capped. When debate ends, the manager recommends ratification, a redraft or another round.
 5. **Ratify.** You approve the intent. The service records the seal and creates the feature branch.
@@ -34,10 +34,30 @@ The whole path is for work that is large: several components, or several project
 - **Keeping on working needs work to do.** A workstream whose plan is all built cannot be sent back to building: it would leave at once and be published and reviewed again as it stands. The move is refused with that reason. After a final review the answers are to deliver, to revise the plan, which adds the work, or to review again; the last two take words, so Jev gives neither. After a workstream's second final review, what happens next is the owner's decision alone.
 - **A debate cuts and sharpens a draft and does not enlarge it.** The service refuses an architect's reply to the committee that has more numbered criteria, more units or more acceptance items than the draft the committee read. Something the work needs that the brief did not ask for is said in the reply, for the owner to ask for.
 
+### 1.2 The queue
+
+The factory holds one queue of designs waiting to start, across every project. A design enters it in two ways:
+
+- you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions, and its conversation is kept with the item as the design transcript its workgroup gets when it starts;
+- the service accepts a design proposed from outside, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
+
+A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects, and a kind that is always planned such as `hill-climb`, are queued planned. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
+
+You work the queue from its view on the page or through the service's API:
+
+- **Mark ready.** A proposal becomes `ready` and keeps its place.
+- **Move.** Any item goes to any place, and the others keep their order. A move names its place by the items on either side of it, or by the one item beside it at the front or the back. If the queue changed so that those items are no longer next to each other in that order, the move is refused and the order stays as it is. A move answers with the order its own change committed.
+- **Start.** You name the brief revision you read, and a `ready` item starts whatever its place, with the plan choice it was queued with. It leaves the queue and its brief is handed in once, as starting a session does. A start always makes a workgroup of its own, whose identifier comes from the design and never from a hand-in key, so no hand-in takes its place; starting it again is refused, and the refusal carries that workgroup's identifier, so a start retried after a lost answer learns the workgroup it made. An item queued from a session gives its workgroup the design transcript kept when it was queued, the same text an immediate start of the session gives, so a start reads no conversation. The service writes that transcript; a document write to a design's transcript is refused. A proposal has no transcript, and does not start until you mark it ready.
+- **Redesign.** Either kind of item goes back into design. A new design session opens with an empty conversation, the item's title, projects, kind and plan choice, and the queued brief as its revision 1, and the item leaves the queue. The item is deleted in the same change: its history, its conversation, the designer's stored replies and its kept transcript can no longer be read once the redesign commits. The designer runs only when you write. Its first turn is given revision 1, is told that it came from the queue and that the empty conversation is expected, and takes that brief and its settled decisions as the starting point for the change you ask for. It runs only with every project the session lists open in its view: while one cannot be read, the turn is retried and then becomes stuck, as any turn does.
+
+Each action checks the item's state in its own transaction, so of two actions on one item that coincide, such as two starts or a start and a redesign, one takes effect and the other is refused.
+
+The service also starts `ready` items by itself, front first, while fewer workgroups are active than a configured minimum. When the first `ready` item cannot start, nothing behind it starts by itself and you get a decision that says why (section 7.5).
+
 ## 2. Principles
 
 1. **No factory state in the target repository.** The repository sees a feature branch and a pull request. Factory state lives under the Osmia root.
-2. **Work is handed, not mined.** The factory has no backlog. The one exception is a flake-fix workstream on a project that opted in (section 7.4).
+2. **Work is handed, not mined.** The factory holds only work you handed it, queued or accepted. Its one queue holds designs you queued and proposals the service accepted, and a proposal starts only after you mark it ready (section 1.2). The one exception is a flake-fix workstream on a project that opted in (section 7.4).
 3. **The owner talks to one role.** The manager faces you. No other agent addresses you.
 4. **The outer machine is Go.** States, transitions, readiness, capacity and landing order are code. Models work inside turns. Nothing on the scheduling path waits on a model.
 5. **Agents never touch version control or credentials.** A session gets a directory of files and scoped tools. The service commits, rebases, signs and pushes.
@@ -55,6 +75,7 @@ The whole path is for work that is large: several components, or several project
 | workgroup | One feature request across one or more projects, with one member workstream per project and one shared manager. A single-project request is a workgroup with one member. |
 | workstream | One project's share of a workgroup: a spec slice, a plan, units, one feature branch and one pull request. |
 | brief | The handoff from a design session, or the handed document. |
+| queue | The one factory-wide order of designs waiting to start, each `proposed` or `ready` (section 1.2). |
 | spec | What must be true when the work is done, with numbered criteria. |
 | plan | Units of work that realise the spec. The factory may revise it. |
 | unit | One whole component of the work: a part of the system with one job, reached through a boundary of its own, that a maintainer would point to as one thing. It has a task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it, one reviewer reviews it and it lands as one commit. A unit is never a layer or a step of a component, and a plan has no target size or number of units. Where it is unclear whether something is one component or two, it is one unit. |
@@ -95,9 +116,9 @@ When a subject cannot continue without an answer, the service writes one decisio
 
 - A subject is blocked on a decision exactly when an open decision names it. There is no other representation of "waiting on someone".
 - The inbox is a query over open decisions whose answerer is the owner. A blocked subject without a card cannot occur, because both are the same row.
-- Answering a decision is a transition. It is the only way a blocked subject resumes.
+- Answering a decision is a transition. Otherwise a decision is voided when its subject moves, unless its kind survives the move, or withdrawn when the cause it names is gone while its subject stays where it is: a stall whose subject meets its conditions again (section 4.5), or a `queue-blocked` design that can start again (section 7.5). Owner questions (`owner-question`), exhausted budgets (`budget`) and flakes (`flake`) survive a move, because what they ask about does not end when the subject moves. A `queue-blocked` decision needs no answer: it is voided when the design starts, by hand or by refill, or is redesigned, and withdrawn when its start no longer fails.
 
-Questions from agents, ratification, exhausted budgets, revisions that change intent, delivery approval, missing check results, a kind's own approvals and stalls all use this one record.
+Questions from agents, ratification, exhausted budgets, revisions that change intent, delivery approval, missing check results, a queued design that cannot start, a kind's own approvals and stalls all use this one record.
 
 ### 4.3 One readiness check
 
@@ -275,6 +296,10 @@ On a project with `flake_fixes` on, the service opens a decision for the workstr
 
 One scheduler serves every project from one pool of capacity. It starts queued work oldest first, within the limit on sessions, the limit per workstream, the limit on check runs and each client's slots. A thread runs one turn at a time, and a workstream runs one Git operation at a time. Pause is one switch for the whole factory: it starts nothing new and lets running work finish.
 
+The scheduler also keeps a minimum of workgroups active, `capacity.min_active_workgroups`, which is 0 unless set. A workgroup is active while any member is in a state before `delivered` now, whether it is building, held by its budget or waiting on a decision; a member sent back from `delivered` to an earlier state makes it active again. It counts once however many projects it spans, and a workgroup whose members are all `delivered` or `gone` does not count, even while a pull request is still open. Whenever the factory is not paused and fewer workgroups than the minimum are active, the scheduler's pass starts the first `ready` design in the queue (section 1.2) as the service, from the brief revision it holds, and repeats until the minimum is active or no ready design is left. The pass reads the pause and counts the active workgroups in the same transaction as each start, so a pause stops the next start, and when it starts a design you start or redesign at the same moment, one of the two takes effect. The pass runs after every change, on its tick and when the service starts, so a newly ready design, a delivered workgroup, a resume and a restart all start work without a step of their own. The minimum only decides when the service starts queued work by itself: it limits no start of yours and no running work.
+
+The queue is served head of line. The pass skips proposals only, which keep their places. When the start of the first `ready` design is refused, for example because one of its projects was unregistered after it was queued, the pass starts nothing behind it, then or on a later pass, and the design keeps its place; the pass keeps no list of designs to skip. The refusal opens one `queue-blocked` decision on the design for the owner, sent to you when it opens. It names the design and the reason, and a later pass that meets the same refusal keeps that one decision. Its one option, Pause the factory, pauses the factory as the pause switch does and leaves the design queued, `ready` and in its place; after you resume, a design whose start is still refused gets a new decision. You need not answer it: you can clear the cause, or redesign, move or start the design from the queue view, and moving another `ready` design in front of it lets that one start. The decision is withdrawn when the design starts, by you or by the pass, when it leaves the queue, and when its start no longer fails while it waits, whatever the minimum and the pause: every pass checks the open `queue-blocked` decisions and starts nothing in that check. While the design is the first `ready` one and its start is refused for another reason than its decision gives, the same check withdraws that decision and opens one for the current reason, which is sent to you. The check writes only when a decision changes.
+
 ## 8. Storage
 
 ### 8.1 State
@@ -312,11 +337,11 @@ A workstream is terminal when its pull request merged or closed, when you record
 On reaching a terminal state the service:
 
 1. records, on every dependent workstream, the fact that dependent needs (section 5.5);
-2. deletes the workstream's rows, history, blobs and workspaces.
+2. deletes the workstream's rows, history, blobs and workspaces. A stored body is no longer read once its subject is deleted, even before its file is removed.
 
 Deletion waits on nothing outside the service. A Hearsay post that has not been accepted yet is held in the project's publish queue with its full content, so it does not depend on the workstream that produced it (section 10).
 
-A workgroup is deleted with its last member. A design session is deleted with the workgroup it started, or when you discard it. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
+A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief: its history, conversation, stored replies and kept transcript go in the same change. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
 
 Project state outlives workstreams: the charter, the project's settings and its Hearsay publish queue.
 
@@ -347,13 +372,13 @@ Integrations subscribe to the history stream. The state core does not call them.
 
 One long-running process owns everything. The command line, the web page and `osmia client` machines are its clients. It serves a local socket and, optionally, a loopback listener and a tailnet node. Tailnet membership is the only access control on the remote page.
 
-The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, transitions, pause, priority, capacity and settings.
+The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, edits to documents, transitions, pause, priority, capacity and settings. The queue is worked from the web page and the service's API.
 
 ### 11.1 Reads always answer
 
 The page stays usable whatever the factory is doing. A read never waits on a turn, an operation, a writer or another read.
 
-- The service keeps a board in memory: every project, workgroup, workstream, unit, open decision, running turn and running operation, as current state rows. It rebuilds the board after each committed transaction.
+- The service keeps a board in memory: every project, workgroup, workstream, unit, queued design, open decision, running turn and running operation, as current state rows. It rebuilds the board after each committed transaction.
 - Status, the inbox, a workstream's page and the capacity view are served from the board. Serving one copies a pointer and takes no database or scheduler lock.
 - Every such response carries `as_of`, the commit time of the board it was read from. The page shows the board it has and its age, and keeps showing it when a refresh is late.
 - History pages, documents and blobs are read from a read-only database connection, one bounded page at a time. A slow history read delays only itself.

@@ -298,13 +298,17 @@ func (c *Core) void(tx *store.Tx, s store.Subject, except *store.Decision, why s
 		if spec, ok := c.Table.Decision(machine.DecisionKind(d.Kind)); ok && spec.Survives {
 			continue
 		}
-		d.State, d.Closed = store.DecisionVoid, tx.Now()
-		if err := tx.SaveDecision(d); err != nil {
-			return err
-		}
-		if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
+		if err := withdraw(tx, s, d, why); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func withdraw(tx *store.Tx, s store.Subject, d store.Decision, why string) error {
+	d.State, d.Closed = store.DecisionVoid, tx.Now()
+	if err := tx.SaveDecision(d); err != nil {
+		return err
+	}
+	return tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer}))
 }

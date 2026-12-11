@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	briefPath   = "brief.md"
-	charterPath = "charter.md"
+	briefPath      = "brief.md"
+	charterPath    = "charter.md"
+	transcriptPath = "design-transcript.md"
 )
 
 // HandIn is one piece of work handed to the factory.
@@ -57,25 +58,36 @@ func keyed(prefix, key string) string {
 // HandIn creates a workgroup with one workstream per project and starts
 // drafting.
 func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subject, error) {
-	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.Brief) == "" {
+	if strings.TrimSpace(in.Key) == "" {
+		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in needs a key and a brief"}
+	}
+	return f.handIn(tx, in, handInIDs{group: keyed("g", in.Key), member: func(i int, project string) string {
+		return keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
+	}, named: fmt.Sprintf("the key %q", in.Key)})
+}
+
+type handInIDs struct {
+	group  string
+	member func(i int, project string) string
+	named  string
+}
+
+func startIDs(design string) handInIDs {
+	return handInIDs{group: "g_" + design, member: func(i int, _ string) string { return fmt.Sprintf("w_%s_%d", design, i) }, named: "design " + design}
+}
+
+func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject, []store.Subject, error) {
+	if strings.TrimSpace(in.Brief) == "" {
 		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in needs a key and a brief"}
 	}
 	if in.Kind == "" {
 		in.Kind = "feature"
 	}
-	if _, ok := f.kinds[in.Kind]; !ok {
-		names := f.Kinds()
-		sort.Strings(names)
-		return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("kind %q is not registered; the kinds are %s", in.Kind, strings.Join(names, ", "))}
-	}
-	if len(in.Projects) == 0 {
-		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in names at least one project"}
-	}
-	if single, ok := f.kinds[in.Kind].(interface{ SingleProject() bool }); ok && single.SingleProject() && (len(in.Projects) != 1 || in.Base != "") {
-		return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("a %s workstream works in exactly one project and builds on no other workstream", in.Kind)}
+	if err := f.fits(in.Kind, in.Projects, in.Base); err != nil {
+		return store.Subject{}, nil, err
 	}
 	r := tx.Reader()
-	id := keyed("g", in.Key)
+	id := ids.group
 	if existing, err := r.Subject(id); err == nil {
 		members, err := r.Members(id)
 		if err != nil {
@@ -87,27 +99,16 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 			same = same && i < len(in.Projects) && slices.Contains(in.Projects, m.Project)
 		}
 		if !same {
-			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("the key %q was already used for a different hand-in; send the original request again or choose a new key", in.Key)}
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%s was already used for a different hand-in; send the original request again or choose a new key", ids.named)}
 		}
 		return existing, members, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return store.Subject{}, nil, err
 	}
-	seen := map[string]bool{}
-	for _, project := range in.Projects {
-		p, err := r.Subject(project)
-		if err != nil || p.Kind != string(machine.Project) {
-			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%q is not a registered project", project)}
-		}
-		if seen[project] {
-			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("project %s is listed twice", p.Name)}
-		}
-		seen[project] = true
+	if err := registered(r, in.Projects); err != nil {
+		return store.Subject{}, nil, err
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		title = firstLine(in.Brief)
-	}
+	title := handInTitle(in.Title, in.Brief)
 	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Kind: in.Kind, SkipDebate: in.SkipDebate})
 	if err != nil {
 		return store.Subject{}, nil, err
@@ -127,7 +128,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	}
 	var members []store.Subject
 	for i, project := range in.Projects {
-		wid := keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
+		wid := ids.member(i, project)
 		state := machine.Handed
 		if direct != nil {
 			state = machine.Ratified
@@ -146,11 +147,48 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	return group, members, nil
 }
 
+func (f *Factory) fits(kind string, projects []string, base string) error {
+	if _, ok := f.kinds[kind]; !ok {
+		names := f.Kinds()
+		sort.Strings(names)
+		return &core.Refused{Reason: fmt.Sprintf("kind %q is not registered; the kinds are %s", kind, strings.Join(names, ", "))}
+	}
+	if len(projects) == 0 {
+		return &core.Refused{Reason: "a hand-in names at least one project"}
+	}
+	if single, ok := f.kinds[kind].(interface{ SingleProject() bool }); ok && single.SingleProject() && (len(projects) != 1 || base != "") {
+		return &core.Refused{Reason: fmt.Sprintf("a %s workstream works in exactly one project and builds on no other workstream", kind)}
+	}
+	return nil
+}
+
+func registered(r *store.Reader, projects []string) error {
+	seen := map[string]bool{}
+	for _, project := range projects {
+		p, err := r.Subject(project)
+		if err != nil || p.Kind != string(machine.Project) {
+			return &core.Refused{Reason: fmt.Sprintf("%q is not a registered project", project)}
+		}
+		if seen[project] {
+			return &core.Refused{Reason: fmt.Sprintf("project %s is listed twice", p.Name)}
+		}
+		seen[project] = true
+	}
+	return nil
+}
+
 func base(in HandIn, member int) string {
 	if member == 0 {
 		return in.Base
 	}
 	return ""
+}
+
+func handInTitle(title, brief string) string {
+	if title = strings.TrimSpace(title); title != "" {
+		return title
+	}
+	return firstLine(brief)
 }
 
 func firstLine(text string) string {

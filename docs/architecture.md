@@ -33,7 +33,7 @@ transaction, and their results come back as further transactions.
 | [machine](../internal/machine) | The transition table: subjects, states, moves, decisions, and the check that every state has an exit. It reads and writes nothing. |
 | [store](../internal/store) | The database: current state rows, documents, the append-only history, stored bodies as files, and the queue of posts for Hearsay. |
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
-| [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, and design sessions. It calls a kind through the `Kind` interface. |
+| [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, design sessions and the factory queue. It calls a kind through the `Kind` interface. |
 | [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks by a runner or by an agent's `check-unit` turn, reviewers and landing. |
 | [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, running the evaluator's command, calibration and measured attempts. |
 | [turns](../internal/turns) | Turn types, their protocol prompts, the one request builder, retries and the `Sessions` boundary to the machine that runs the model. |
@@ -62,7 +62,9 @@ An OpenAPI 3.1 document describes the HTTP API. The service serves it at
 or a configuration file, and [openapi.json](openapi.json) is a committed copy
 for citing the contract at a given commit. All three are generated from
 `server.Routes` and the Go types the handlers decode and encode, so nobody
-edits the document by hand. After changing a route, regenerate the committed
+edits the document by hand. A struct field tagged `openapi:"nonempty"` is
+described as holding at least one character, item or member, for a value the
+handler refuses when it is empty. After changing a route, regenerate the committed
 copy with:
 
 ```sh
@@ -74,9 +76,9 @@ A test fails when the committed copy differs from the generated document.
 ## Reads
 
 `server` keeps the board in memory: every subject, open decision, active turn
-and active operation as of one commit. It rebuilds the board after each
-commit. `GET /v1/board`, `/v1/inbox` and `/v1/health` copy a pointer and carry
-`as_of`, so they answer while a writer holds the database. History, documents
+and active operation as of one commit, and the factory queue in its order. It
+rebuilds the board after each commit. `GET /v1/board`, `/v1/inbox` and
+`/v1/health` copy a pointer and carry `as_of`, so they answer while a writer holds the database. History, documents
 and stored bodies are read from a read-only connection one page at a time.
 
 ## Providers

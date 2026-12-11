@@ -2,9 +2,10 @@
 
 const api = "/v1";
 const main = document.getElementById("main");
-let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [] };
+let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [], queue: [] };
 let fleet = { clients: [], limit: 0 };
 let drafts = {};
+const known = { states: new Map(), left: new Set(), ready: new Set(), queued: [], subjects: [] };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -256,12 +257,19 @@ function go(next) {
   location.hash = link(next);
 }
 
+function current(subject) {
+  const to = known.states.get(subject.id);
+  return to && subject.state === "open" ? { ...subject, state: to } : subject;
+}
+
 function subjects(kind) {
-  return board.subjects.filter((s) => s.kind === kind);
+  return board.subjects.filter((s) => s.kind === kind).map(current);
 }
 
 function byID(id) {
-  return board.subjects.find((s) => s.id === id);
+  const subject = board.subjects.find((s) => s.id === id);
+  if (subject) return current(subject);
+  return known.subjects.find((k) => k.value.id === id && k.read >= reads.applied)?.value;
 }
 
 function ownerDecisions(scope) {
@@ -293,6 +301,10 @@ function region(build, key) {
   };
   update();
   return { node, update };
+}
+
+function focusDrawn(node) {
+  Promise.resolve(node.updateComplete).then(() => node.isConnected && node.focus());
 }
 
 function failure(text) {
@@ -1399,26 +1411,62 @@ function designView(r) {
   if (!session) return gone(r.id, "This design session is finished and has been deleted.");
   const error = el("p", { class: "field-error", role: "alert" });
   const brief = el("div", { class: "brief-bar" });
+  const planFirst = el("ftl-checkbox", { id: "design-plan", name: "plan", text: "Plan it first" });
+  const start = el("ftl-button", { variant: "primary", text: "Start this work" });
+  const queue = el("ftl-button", { id: "design-queue", text: "Queue this work" });
+  const controls = el("div", { class: "start-row" }, planFirst, queue, start);
   let revision = null;
+  let busy = false;
+  let recheck = -1;
+  let briefOpen = !!session.data?.from_queue;
+  function offer() {
+    const open = byID(session.id)?.state === "open";
+    controls.hidden = !open;
+    start.disabled = queue.disabled = busy || !open || revision === null || reads.applied <= recheck;
+  }
+  const act = (button, path, to, after) => async () => {
+    if (busy) return;
+    busy = true;
+    error.textContent = "";
+    offer();
+    try {
+      const out = await call("POST", `/design/${session.id}/${path}`, { revision, plan: planFirst.checked });
+      known.states.set(session.id, to);
+      after?.(out);
+      busy = false;
+      render(false);
+      refresh();
+      return;
+    } catch (e) {
+      error.textContent = e.message;
+      recheck = reads.started;
+      busy = false;
+      offer();
+      await refresh();
+    }
+    offer();
+    if (!button.disabled) button.focus();
+  };
+  start.addEventListener("click", act(start, "start", "started"));
+  queue.addEventListener(
+    "click",
+    act(queue, "queue", "ready", (item) => {
+      known.queued.push({ item, read: reads.started });
+      go({ view: "queue", id: session.id });
+    }),
+  );
   async function readBrief() {
     if (typingIn(brief)) return;
     try {
       const d = await call("GET", `/documents/${session.id}/brief.md`);
-      if (d.revision === revision) return;
+      if (revision !== null && d.revision <= revision) return;
       revision = d.revision;
       const current = byID(session.id) || session;
-      const planFirst = el("ftl-checkbox", { id: "design-plan", name: "plan", text: "Plan it first", checked: !!current.data?.plan || (current.data?.projects || []).length > 1 });
-      const start = el("ftl-button", { variant: "primary", text: "Start this work", disabled: current.state !== "open" });
-      start.addEventListener("click", async () => {
-        start.disabled = true;
-        try {
-          await call("POST", `/design/${session.id}/start`, { revision: d.revision, plan: planFirst.checked });
-        } catch (e) {
-          error.textContent = e.message;
-          start.disabled = false;
-        }
-      });
-      brief.replaceChildren(el("details", {}, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || ""))), el("div", { class: "start-row" }, planFirst, start), error);
+      planFirst.checked = !!current.data?.plan || (current.data?.projects || []).length > 1;
+      const fold = el("details", { open: briefOpen }, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || "")));
+      fold.addEventListener("toggle", () => (briefOpen = fold.open));
+      brief.replaceChildren(fold, controls, error);
+      offer();
     } catch (e) {
       if (revision === null) brief.replaceChildren(el("p", { class: "hint", text: "No brief yet. Talk the work through and the designer drafts one." }));
     }
@@ -1434,9 +1482,467 @@ function designView(r) {
     update: () => {
       if (!byID(session.id)) return render(true);
       head.update();
+      offer();
       readBrief();
       talk.update();
     },
+  };
+}
+
+function queued() {
+  const items = (board.queue || []).filter((i) => !known.left.has(i.id));
+  for (const k of known.queued) if (k.read >= reads.applied && !known.left.has(k.item.id) && !items.some((i) => i.id === k.item.id)) items.push(k.item);
+  return items.map((i) => (known.ready.has(i.id) && i.status !== "ready" ? { ...i, status: "ready" } : i));
+}
+
+async function moveQueued(id, gap) {
+  const read = ++reads.started;
+  try {
+    const out = await call("POST", `/queue/${id}/move`, gap);
+    if (read > reads.applied) {
+      reads.applied = read;
+      board = { ...board, queue: out.items || [] };
+      render(false);
+    }
+    return "";
+  } catch (e) {
+    return e.message;
+  } finally {
+    refresh();
+  }
+}
+
+function shortTitle(title) {
+  const chars = [...title];
+  return chars.length > 48 ? chars.slice(0, 47).join("") + "…" : title;
+}
+
+function projectNames(ids) {
+  return (ids || []).map((id) => byID(id)?.name || id);
+}
+
+function shortProjects(ids) {
+  const names = projectNames(ids);
+  return names.length > 3 ? `${names[0]}, ${names[1]}, …` : names.join(", ");
+}
+
+function queueBadge(item) {
+  return el("ftl-badge", { class: "queue-status", "data-status": item.status, variant: item.status === "ready" ? "green" : "default", text: item.status });
+}
+
+function queueList(initial) {
+  let selected = initial;
+  const list = el("ol", { class: "queue-list", "aria-label": "Queued designs, the front of the queue first" });
+  const indicator = el("div", { class: "queue-drop", "aria-hidden": "true", hidden: true });
+  const rowsBox = el("div", { class: "queue-rows" }, list, indicator);
+  const notice = el("p", { class: "field-error queue-notice", role: "alert" });
+  let noticeFor = "";
+  let drag = null;
+  let saving = false;
+  let dragged = false;
+  let shown = null;
+  const rows = () => [...list.querySelectorAll(":scope > li")];
+  const rowOf = (id) => list.querySelector(`:scope > li[data-queued="${CSS.escape(id)}"]`);
+  const same = (a, b) => a.after === b.after && a.before === b.before;
+  function row(item) {
+    return el(
+      "li",
+      { "data-queued": item.id },
+      el(
+        "a",
+        { class: "queue-row", href: link({ view: "queue", id: item.id }), draggable: "false", "aria-current": item.id === selected ? "true" : false, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown", title: item.title },
+        el("span", { class: "queue-title", text: shortTitle(item.title) }),
+        el("span", { class: "queue-projects", text: shortProjects(item.projects) }),
+        queueBadge(item),
+      ),
+      el("span", { class: "queue-keys", "aria-hidden": "true", text: "Alt+↑ or Alt+↓ moves it" }),
+    );
+  }
+  function place() {
+    const target = (noticeFor && rowOf(noticeFor)) || node;
+    if (notice.parentNode === target) return;
+    if (target === node) node.insertBefore(notice, rowsBox);
+    else target.append(notice);
+  }
+  function reveal() {
+    if (notice.textContent) (notice.parentNode === node ? notice : notice.parentNode).scrollIntoView({ block: "nearest" });
+  }
+  function say(id, text) {
+    noticeFor = id;
+    notice.textContent = text;
+    place();
+    reveal();
+  }
+  function draw() {
+    const items = queued();
+    const key = JSON.stringify([items, items.map((i) => projectNames(i.projects))]);
+    if (key === shown) return place();
+    shown = key;
+    const focused = list.contains(document.activeElement) && document.activeElement.closest("li[data-queued]")?.dataset.queued;
+    list.replaceChildren(...items.map(row));
+    rowsBox.hidden = !items.length;
+    if (focused) rowOf(focused)?.querySelector(".queue-row").focus({ preventScroll: true });
+    rebind();
+    place();
+    reveal();
+  }
+  function rebind() {
+    if (!drag) return;
+    const next = rowOf(drag.id);
+    if (!drag.active || !next) {
+      const left = drag.active && drag.id;
+      end();
+      if (left) say("", "That design left the queue while you dragged it, so the order is unchanged.");
+      return;
+    }
+    drag.row = next;
+    next.dataset.dragging = "true";
+    show();
+  }
+  function neighbours(id) {
+    const at = rowOf(id);
+    return { after: at?.previousElementSibling?.dataset.queued, before: at?.nextElementSibling?.dataset.queued };
+  }
+  function stands(id, gap) {
+    const ids = queued().map((i) => i.id);
+    const others = ids.filter((q) => q !== id);
+    if (others.length === ids.length) return false;
+    const at = gap.after ? others.indexOf(gap.after) + 1 : 0;
+    return (!gap.after || at > 0) && others[at] === gap.before;
+  }
+  async function move(id, gap) {
+    saving = true;
+    list.setAttribute("aria-busy", "true");
+    say(id, "");
+    const refused = await moveQueued(id, gap);
+    saving = false;
+    list.removeAttribute("aria-busy");
+    if (refused) say(id, refused);
+  }
+  function visible() {
+    const box = rowsBox.getBoundingClientRect();
+    const view = { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight), left: Math.max(box.left, 0), right: Math.min(box.right, innerWidth) };
+    for (const r of [node.getBoundingClientRect(), main.getBoundingClientRect()]) {
+      view.top = Math.max(view.top, r.top);
+      view.bottom = Math.min(view.bottom, r.bottom);
+      view.left = Math.max(view.left, r.left);
+      view.right = Math.min(view.right, r.right);
+    }
+    return view;
+  }
+  function locate() {
+    const { x, y } = drag;
+    const view = visible();
+    if (x < view.left || x > view.right || y < view.top || y > view.bottom) return null;
+    const all = rows();
+    const boxes = all.map((r) => r.getBoundingClientRect());
+    let slot = boxes.findIndex((r) => y < r.top + r.height / 2);
+    if (slot < 0) slot = boxes.length;
+    const spacing = boxes.length > 1 ? boxes[1].top - boxes[0].bottom : 0;
+    const at = slot === 0 ? boxes[0].top - spacing / 2 : slot === boxes.length ? boxes[slot - 1].bottom + spacing / 2 : (boxes[slot - 1].bottom + boxes[slot].top) / 2;
+    if (at < view.top || at > view.bottom) return null;
+    const ids = all.map((r) => r.dataset.queued);
+    const after = ids[slot - 1] === drag.id ? ids[slot - 2] : ids[slot - 1];
+    const before = ids[slot] === drag.id ? ids[slot + 1] : ids[slot];
+    return { after, before, at };
+  }
+  function show() {
+    const spot = locate();
+    drag.shown = spot && { after: spot.after, before: spot.before };
+    indicator.hidden = !spot;
+    if (spot) indicator.style.setProperty("--drop-at", `${spot.at - rowsBox.getBoundingClientRect().top}px`);
+  }
+  function autoscroll() {
+    const scroller = node.scrollHeight > node.clientHeight ? node : main;
+    const edge = scroller.getBoundingClientRect();
+    if (drag.y < edge.top + 32) scroller.scrollTop -= 8;
+    else if (drag.y > edge.bottom - 32) scroller.scrollTop += 8;
+  }
+  function frame() {
+    if (!drag?.active) return;
+    if (!list.isConnected) return end();
+    autoscroll();
+    show();
+    drag.frame = requestAnimationFrame(frame);
+  }
+  function begin(e) {
+    drag.active = true;
+    say("", "");
+    list.setPointerCapture(e.pointerId);
+    drag.row.dataset.dragging = "true";
+    rowsBox.dataset.dragging = "true";
+    drag.frame = requestAnimationFrame(frame);
+  }
+  function end() {
+    if (!drag) return;
+    window.removeEventListener("pointermove", onMove, true);
+    window.removeEventListener("pointerup", onUp, true);
+    window.removeEventListener("pointercancel", end, true);
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("blur", end);
+    if (drag.active) {
+      cancelAnimationFrame(drag.frame);
+      drag.row.removeAttribute("data-dragging");
+      rowsBox.removeAttribute("data-dragging");
+      indicator.hidden = true;
+      if (list.hasPointerCapture(drag.pointer)) list.releasePointerCapture(drag.pointer);
+      dragged = true;
+      setTimeout(() => (dragged = false));
+    }
+    drag = null;
+  }
+  function onMove(e) {
+    if (e.pointerId !== drag.pointer) return;
+    if (!(e.buttons & 1) || !drag.row.isConnected) return end();
+    if (!drag.active) {
+      if (Math.abs(e.clientY - drag.startY) < 5) return;
+      begin(e);
+    }
+    e.preventDefault();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    show();
+  }
+  function onUp(e) {
+    if (e.pointerId !== drag.pointer) return;
+    if (!drag.active) return end();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    const { id, shown: chosen } = drag;
+    const spot = locate();
+    end();
+    if (!chosen) return;
+    if (!spot || !same(spot, chosen)) return say(id, "The list moved under the pointer as you let go, so the order is unchanged. Drag the design again.");
+    if (same(chosen, neighbours(id))) return;
+    if (!stands(id, chosen)) return say(id, "The queue changed while you dragged, and the place shown is no longer there, so the order is unchanged. Drag the design again.");
+    move(id, chosen);
+  }
+  function onKey(e) {
+    if (e.key !== "Escape" || !drag?.active) return;
+    e.preventDefault();
+    end();
+  }
+  list.addEventListener("pointerdown", (e) => {
+    end();
+    const row = e.target.closest(".queue-row")?.parentElement;
+    if (!row || e.button !== 0 || e.pointerType === "touch" || saving) return;
+    drag = { id: row.dataset.queued, row, pointer: e.pointerId, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, shown: null, frame: 0 };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", end);
+  });
+  list.addEventListener("lostpointercapture", () => drag?.active && end());
+  list.addEventListener("click", (e) => dragged && (e.preventDefault(), e.stopPropagation()), true);
+  list.addEventListener("dragstart", (e) => e.preventDefault());
+  list.addEventListener("keydown", (e) => {
+    const row = e.target.closest(".queue-row")?.parentElement;
+    if (!row || drag?.active || saving || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const ids = rows().map((r) => r.dataset.queued);
+    const id = row.dataset.queued;
+    const to = ids.indexOf(id) + (e.key === "ArrowUp" ? -1 : 1);
+    if (to < 0 || to >= ids.length) return;
+    const others = ids.filter((q) => q !== id);
+    move(id, { after: others[to - 1], before: others[to] });
+  });
+  const empty = region(() => (queued().length ? null : el("p", { class: "hint", text: "Nothing is queued. Queue a brief from a design session, and proposals the service accepts arrive here." })), () => String(queued().length > 0));
+  const node = el("div", { class: "queue-side" }, rowsBox, empty.node);
+  draw();
+  return {
+    node,
+    update: () => {
+      draw();
+      empty.update();
+    },
+    select: (id) => {
+      selected = id;
+      say("", "");
+      for (const a of list.querySelectorAll(".queue-row")) {
+        if (a.parentElement.dataset.queued === id) a.setAttribute("aria-current", "true");
+        else a.removeAttribute("aria-current");
+      }
+    },
+  };
+}
+
+const redesignConsequence = "The design leaves the queue, and a new design session opens with this brief as its revision 1 and an empty conversation. Any earlier conversation and brief revisions of this design are deleted.";
+
+function queueDetail(id) {
+  const error = el("p", { class: "field-error", role: "alert" });
+  const briefBox = el("div", { class: "brief queue-brief" }, el("p", { class: "hint", text: "Loading the brief…" }));
+  const summary = el("div", { class: "region" });
+  const node = el("section", { class: "queue-detail", "aria-label": "Selected design" }, summary, error, briefBox);
+  let revision = null;
+  let failedAt = -1;
+  let reading = 0;
+  let shown = null;
+  let busy = false;
+  let recheck = -1;
+  let confirming = false;
+  let wanted = "";
+  const present = () => queued().some((i) => i.id === id);
+  function focusOn(action) {
+    const named = summary.querySelector(`[data-action="${action}"]`);
+    const target = named && !named.hasAttribute("disabled") ? named : (named?.closest(".queue-place") || summary).querySelector(".queue-actions [variant='primary']:not([disabled]), .queue-place [data-action]:not([disabled])");
+    wanted = target ? "" : action;
+    if (target) focusDrawn(target);
+  }
+  async function readBrief() {
+    const n = ++reading;
+    const since = reconnects;
+    const refocus = briefBox.contains(document.activeElement);
+    failedAt = -1;
+    briefBox.replaceChildren(el("p", { class: "hint", text: "Loading the brief…" }));
+    try {
+      const d = await call("GET", `/documents/${id}/brief.md`);
+      if (n !== reading) return;
+      revision = d.revision;
+      briefBox.replaceChildren(renderMarkdown(d.content || ""));
+    } catch (e) {
+      if (n !== reading) return;
+      failedAt = since;
+      const again = el("ftl-button", { size: "sm", "data-action": "read-brief", text: "Read the brief again" });
+      again.addEventListener("click", readBrief);
+      briefBox.replaceChildren(failure(`${e.message} The brief is read again when the connection recovers.`), again);
+      if (refocus) focusDrawn(again);
+    }
+    update();
+  }
+  function refused(text) {
+    error.textContent = text;
+    recheck = reads.started;
+    busy = false;
+    update();
+    error.scrollIntoView({ block: "nearest" });
+  }
+  async function run(action, body) {
+    if (busy || !present()) return;
+    busy = true;
+    error.textContent = "";
+    update();
+    try {
+      const out = await call("POST", `/queue/${id}/${action}`, body);
+      busy = false;
+      if (action === "ready") known.ready.add(id);
+      else known.left.add(id);
+      if (action === "redesign") {
+        known.subjects.push({ value: out, read: reads.started });
+        go({ view: "design", id: out.id });
+      }
+      render(false);
+      refresh();
+      if (action === "ready") focusOn("start");
+      return;
+    } catch (e) {
+      refused(e.message);
+      await refresh();
+    }
+    focusOn(action);
+  }
+  async function reorder(action, gap) {
+    if (busy || !present()) return;
+    busy = true;
+    error.textContent = "";
+    update();
+    const reason = await moveQueued(id, gap);
+    if (reason) refused(reason);
+    busy = false;
+    update();
+    focusOn(action);
+  }
+  async function redesign(item) {
+    if (busy || confirming) return;
+    confirming = true;
+    const confirmed = await confirmDanger(`Redesign ${shortTitle(item.title)}?`, redesignConsequence, "Redesign");
+    confirming = false;
+    if (confirmed && present() && node.isConnected) return run("redesign");
+    summary.querySelector('[data-action="redesign"]')?.focus();
+  }
+  function close() {
+    if (confirming) confirmDialog.close("cancel");
+  }
+  function placeIn(ids, locked) {
+    const at = ids.indexOf(id);
+    const others = ids.filter((q) => q !== id);
+    const button = (action, text, label, to) => {
+      const control = el("ftl-button", { size: "sm", variant: "ghost", "data-action": action, "aria-label": label, text, disabled: locked || to === at });
+      control.addEventListener("click", () => reorder(action, { after: others[to - 1], before: others[to] }));
+      return control;
+    };
+    return el(
+      "div",
+      { class: "queue-place", role: "group", "aria-label": "Place in the queue" },
+      el("span", { class: "queue-at", text: `${at + 1} of ${ids.length} in the queue` }),
+      button("first", "First", "Move first", 0),
+      button("up", "Up", "Move up", Math.max(at - 1, 0)),
+      button("down", "Down", "Move down", Math.min(at + 1, others.length)),
+      button("last", "Last", "Move last", others.length),
+    );
+  }
+  function update() {
+    const items = queued();
+    const item = items.find((i) => i.id === id);
+    if (!item) close();
+    if (item && failedAt >= 0 && failedAt !== reconnects) readBrief();
+    const locked = busy || reads.applied <= recheck;
+    const ids = items.map((i) => i.id);
+    const key = JSON.stringify([item, item && projectNames(item.projects), item && ids, revision, items.length > 0, locked]);
+    if (key === shown) return;
+    shown = key;
+    briefBox.hidden = !item;
+    if (!item) {
+      const text = id ? "This design is no longer in the queue." : items.length ? "Select a design in the queue to read its brief and act on it." : "";
+      summary.replaceChildren(...(text ? [el("p", { class: "hint", text })] : []));
+      return;
+    }
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const focused = (summary.contains(document.activeElement) && document.activeElement.dataset.action) || (lost && wanted);
+    const back = el("ftl-button", { "data-action": "redesign", text: "Redesign", disabled: locked });
+    back.addEventListener("click", () => redesign(item));
+    const ready = item.status === "ready";
+    const forward = el("ftl-button", { "data-action": ready ? "start" : "ready", variant: "primary", text: ready ? "Start" : "Mark ready", disabled: locked || (ready && revision === null) });
+    forward.addEventListener("click", () => run(forward.dataset.action, ready ? { revision } : null));
+    summary.replaceChildren(
+      el(
+        "div",
+        { class: "queue-summary", "data-queued": item.id },
+        el("div", { class: "queue-facts" }, el("h3", { text: item.title }), el("ul", { class: "queue-projects", "aria-label": "Projects" }, projectNames(item.projects).map((name) => el("li", { text: name }))), queueBadge(item)),
+        el("div", { class: "queue-actions" }, back, forward),
+        placeIn(ids, locked),
+      ),
+    );
+    if (focused) focusOn(focused);
+  }
+  if (id) readBrief();
+  else briefBox.replaceChildren();
+  update();
+  return { node, update, close };
+}
+
+function queueView(r) {
+  const list = queueList(r.id);
+  let detail = queueDetail(r.id);
+  const node = el("div", { class: "view queue-view", "data-selected": r.id ? "true" : false }, el("div", { class: "view-head" }, el("h2", { text: "Queue" })), list.node, detail.node);
+  return {
+    node,
+    update: () => {
+      list.update();
+      detail.update();
+    },
+    reroute: (next) => {
+      if (next.view !== "queue") return false;
+      detail.close();
+      const fresh = queueDetail(next.id);
+      detail.node.replaceWith(fresh.node);
+      detail = fresh;
+      list.select(next.id);
+      node.toggleAttribute("data-selected", !!next.id);
+      main.scrollTop = 0;
+      return true;
+    },
+    leave: () => detail.close(),
   };
 }
 
@@ -1583,7 +2089,7 @@ function sidebar() {
   for (const fixed of document.querySelectorAll("#sidebar [data-view]")) fixed.setAttribute("aria-current", r.view === fixed.dataset.view ? "page" : "false");
 }
 
-const views = { home, workgroup: workgroupView, design: designView, new: newView, projects: projectsView };
+const views = { home, workgroup: workgroupView, design: designView, queue: queueView, new: newView, projects: projectsView };
 let shown = { key: "", update: null };
 
 function render(force) {
@@ -1599,8 +2105,14 @@ function render(force) {
     shown.update?.();
     return;
   }
+  if (!force && shown.reroute?.(r)) {
+    shown.key = key;
+    shown.update?.();
+    return;
+  }
+  shown.leave?.();
   const view = (views[r.view] || home)(r);
-  shown = { key, update: view.update };
+  shown = { key, update: view.update, reroute: view.reroute, leave: view.leave };
   main.replaceChildren(view.node);
   main.scrollTop = 0;
 }
@@ -1673,10 +2185,20 @@ const connection = document.getElementById("connection");
 const connectionState = document.getElementById("connection-state");
 const connectionLabel = document.getElementById("connection-label");
 
+const reads = { started: 0, applied: 0 };
+let reconnects = 0;
+
 async function refresh() {
+  const read = ++reads.started;
   try {
-    [board, fleet] = await Promise.all([call("GET", "/board"), call("GET", "/clients").catch(() => fleet)]);
+    const [next, clients] = await Promise.all([call("GET", "/board"), call("GET", "/clients").catch(() => fleet)]);
+    if (read < reads.applied) return;
+    reads.applied = read;
+    [board, fleet] = [next, clients];
     boardTick++;
+    known.queued = known.queued.filter((k) => k.read >= read);
+    known.subjects = known.subjects.filter((k) => k.read >= read);
+    if (document.body.dataset.connection !== "live") reconnects++;
     document.body.dataset.connection = "live";
     connectionState.variant = "green";
     connectionState.textContent = "Live";
@@ -1684,7 +2206,7 @@ async function refresh() {
     connection.title = `Live. The board is as of ${clock(board.as_of)}.`;
     render(false);
   } catch (e) {
-    lost();
+    if (read > reads.applied) lost();
   }
 }
 

@@ -261,6 +261,46 @@ func TestAMoveVoidsTheSubjectsDecisionsExceptThoseThatSurvive(t *testing.T) {
 	}
 }
 
+func TestAWithdrawnDecisionIsVoidAndItsSubjectStaysWhereItIs(t *testing.T) {
+	f := newFixture(t)
+	w := f.workstream(machine.Building)
+	var d store.Decision
+	f.must(func(tx *store.Tx) (err error) {
+		d, err = f.core.Open(tx, Ask{Kind: machine.ChecksMissing, Subject: w.ID, Question: "No check results arrived for push 2."})
+		return
+	})
+	f.must(func(tx *store.Tx) error { return f.core.Withdraw(tx, d.ID, "the check results arrived") })
+	if open := f.open(); len(open) != 0 {
+		t.Fatalf("open after the withdrawal %+v", open)
+	}
+	if s := f.subject(w.ID); s.State != string(machine.Building) {
+		t.Fatalf("the workstream moved to %s", s.State)
+	}
+	var void []store.Event
+	for _, e := range f.history(w.ID) {
+		if e.Kind == "decision-void" {
+			void = append(void, e)
+		}
+	}
+	if len(void) != 1 || !strings.Contains(void[0].Summary, "the check results arrived") || !strings.Contains(string(void[0].Body), d.ID) {
+		t.Fatalf("void events %+v", void)
+	}
+	var refused *Refused
+	if err := f.update(func(tx *store.Tx) error { return f.core.Withdraw(tx, d.ID, "again") }); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "already void") {
+		t.Fatalf("withdrawing a void decision = %v", err)
+	}
+
+	var answered store.Decision
+	f.must(func(tx *store.Tx) (err error) {
+		answered, err = f.core.Open(tx, Ask{Kind: machine.ChecksMissing, Subject: w.ID, Question: "No check results arrived for push 3."})
+		return
+	})
+	f.must(func(tx *store.Tx) error { return f.core.Answer(tx, answered.ID, machine.AnswerManager, "wait", "", 0) })
+	if err := f.update(func(tx *store.Tx) error { return f.core.Withdraw(tx, answered.ID, "moot") }); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "already answered") {
+		t.Fatalf("withdrawing an answered decision = %v", err)
+	}
+}
+
 func TestOnlyTheRightAnswererPicksAnOption(t *testing.T) {
 	f := newFixture(t)
 	w := f.workstream(machine.Assembled)

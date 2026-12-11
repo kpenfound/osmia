@@ -309,6 +309,7 @@ func New(f *Factory) *Factory {
 	f.registerDelivery()
 	f.registerManager()
 	f.registerDesign()
+	f.registerQueue()
 	f.registerRevision()
 	f.registerEdges()
 	f.registerRebase()

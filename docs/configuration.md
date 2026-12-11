@@ -22,6 +22,7 @@ turns = 4                  # agent sessions at once, across every project
 checks = 2                 # unit check runs at once
 per_workstream = 3         # sessions one workstream may hold
 # local_slots = 0          # sessions on the service's own machine; unset is up to turns
+min_active_workgroups = 0  # workgroups kept active by starting ready designs from the queue; 0 starts none
 
 [budget]
 retries = 3                # times a failed turn or operation runs again
@@ -209,6 +210,31 @@ project's checks cannot be listed, when the change or the remaining checks do
 not fit one request, when the ranking falls back, and when nothing is
 selected and `check_fallback_picks` is 0. A failed breadth or depth step
 keeps what the step before it left.
+
+## Keeping workgroups active
+
+`capacity.min_active_workgroups` is how many workgroups the service keeps
+active by itself. A workgroup is active while any of its workstreams is in a
+state before `delivered`, including one held by its budget or waiting on a
+decision, and one sent back from `delivered` to an earlier state. It counts
+once however many projects it spans. Whenever the factory is not paused and
+fewer workgroups than this are active, the service starts the first `ready`
+design in the factory queue, as if you had started it from the brief revision
+it holds. It passes over proposals, which keep their places, and starts one
+design at a time until the minimum is active or no ready design is left. It
+also does this when the service starts and when the factory resumes.
+
+If the first ready design cannot start, for example because one of its
+projects was unregistered after it was queued, the service starts nothing
+behind it and it keeps its place. You get a `queue-blocked` decision that names
+the design and the reason. Its one option pauses the factory and leaves the
+design where it is. You need not answer it: it is withdrawn once the design
+starts, leaves the queue or can start again, and the queue view lets you
+redesign it, move another ready design in front of it or start it yourself.
+
+The default, 0, starts nothing by itself. A negative value is refused. The
+setting limits nothing that runs: you can start any ready design yourself
+however many workgroups are active.
 
 ## Capacity limits and fallbacks
 
