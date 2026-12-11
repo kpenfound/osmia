@@ -22,6 +22,9 @@ func TestJevsConfidentPickIsTheDecisionAndTheOwnerSeesNoCard(t *testing.T) {
 		pr := f.host.pull(1)
 		return pr.Number == 1 && !pr.Draft
 	})
+	if looked := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=jev", nil, http.StatusOK)); !strings.Contains(looked, `"outcome":"decided"`) || !strings.Contains(looked, `"pick":"deliver"`) {
+		t.Fatalf("the history does not record what Jev decided:\n%.1500s", looked)
+	}
 	history := string(f.request(http.MethodGet, "/history/"+workstream, nil, http.StatusOK))
 	if !strings.Contains(history, `"actor":"jev"`) || !strings.Contains(history, "jev answered deliver: Mark ready for review") {
 		t.Fatalf("the workstream's history does not record Jev as the one who decided:\n%.2000s", history)
@@ -43,6 +46,17 @@ func TestAPickBelowTheThresholdReachesTheOwnerWithJevsView(t *testing.T) {
 	}
 	if _, built := subject(f.board(), "unit", ""); built {
 		t.Fatal("work started on a pick below the threshold")
+	}
+	looked := string(f.request(http.MethodGet, "/history/"+ratify.Subject+"?kind=jev", nil, http.StatusOK))
+	for _, want := range []string{`"outcome":"recommended"`, `"pick":"ratify"`, `"confidence":0.62`, `"threshold":0.9`, `"decision_kind":"ratify"`} {
+		if !strings.Contains(looked, want) {
+			t.Fatalf("the history of Jev's look at the ratify decision lacks %s:\n%s", want, looked)
+		}
+	}
+	f.answer(ratify, "ratify", "")
+	answered := string(f.request(http.MethodGet, "/history/"+ratify.Subject+"?kind=decision-answered", nil, http.StatusOK))
+	if !strings.Contains(answered, `"option":"ratify"`) || !strings.Contains(answered, `"recommended":"ratify"`) || !strings.Contains(answered, `"recommended_by":"jev"`) {
+		t.Fatalf("the owner's answer is not recorded beside what Jev recommended:\n%s", answered)
 	}
 }
 
