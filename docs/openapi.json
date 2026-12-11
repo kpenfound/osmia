@@ -879,6 +879,9 @@
           "by": {
             "type": "string"
           },
+          "option": {
+            "type": "string"
+          },
           "why": {
             "type": "string"
           }

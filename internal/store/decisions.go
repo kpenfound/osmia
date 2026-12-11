@@ -75,9 +75,11 @@ type Decision struct {
 
 // Pass records an answerer handing a decision to the next one.
 type Pass struct {
-	By  string    `json:"by"`
-	Why string    `json:"why,omitempty"`
-	At  time.Time `json:"at"`
+	By  string `json:"by"`
+	Why string `json:"why,omitempty"`
+	// Option is the option the passer recommended, when it named one.
+	Option string    `json:"option,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // Scopes lists what a change to the decision touches.

@@ -55,7 +55,7 @@ func TestAPickBelowTheThresholdReachesTheOwnerWithJevsView(t *testing.T) {
 	}
 	f.answer(ratify, "ratify", "")
 	answered := string(f.request(http.MethodGet, "/history/"+ratify.Subject+"?kind=decision-answered", nil, http.StatusOK))
-	if !strings.Contains(answered, `"option":"ratify"`) || !strings.Contains(answered, `"recommended":"ratify"`) {
+	if !strings.Contains(answered, `"option":"ratify"`) || !strings.Contains(answered, `"recommended":"ratify"`) || !strings.Contains(answered, `"recommended_by":"jev"`) {
 		t.Fatalf("the owner's answer is not recorded beside what Jev recommended:\n%s", answered)
 	}
 }

@@ -29,6 +29,17 @@ type Ask struct {
 
 const movePrefix = "move:"
 
+// recommender names the answerer whose pass set the option a decision carries
+// as its recommendation, or "" when it carries none from a pass.
+func recommender(d store.Decision) string {
+	for i := len(d.Passed) - 1; i >= 0; i-- {
+		if d.Passed[i].Option != "" && d.Passed[i].Option == d.Recommended {
+			return d.Passed[i].By
+		}
+	}
+	return ""
+}
+
 func (c *Core) options(spec machine.DecisionSpec, s store.Subject) []store.Option {
 	var out []store.Option
 	for _, o := range spec.Options {
@@ -161,7 +172,7 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 		return err
 	}
 	actor := Actor{authority, string(by)}
-	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text, "question": d.Question, "label": chosen.Label, "recommended": d.Recommended})); err != nil {
+	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text, "question": d.Question, "label": chosen.Label, "recommended": d.Recommended, "recommended_by": recommender(d)})); err != nil {
 		return err
 	}
 	if c.Answered != nil {
@@ -219,7 +230,7 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 	if !ok {
 		return d, refuse("the %s decision has nobody after the %s", d.Kind, by)
 	}
-	d.Passed = append(d.Passed, store.Pass{By: string(by), Why: why, At: tx.Now()})
+	d.Passed = append(d.Passed, store.Pass{By: string(by), Why: why, Option: recommended, At: tx.Now()})
 	d.Answerer, d.Held = string(next), tx.Now()
 	if recommended != "" && !slices.ContainsFunc(d.Options, func(o store.Option) bool { return o.Name == recommended }) {
 		return d, refuse("%q is not an option of the %s decision", recommended, d.Kind)

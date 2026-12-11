@@ -32,7 +32,7 @@ time; every other span is instantaneous.
 | `osmia.decision-open` | A decision opened. | none | `decision`, `decision_kind`, `answerer` |
 | `osmia.decision-passed` | A decision moved to its next answerer. | the time the answerer held it | `decision`, `decision_kind`, `by`, `answerer`, `why` |
 | `osmia.jev` | Jev looked at one decision. | the call to Jev, when one was made | `decision`, `decision_kind`, `outcome`, `pick`, `confidence`, `threshold`, `offered` |
-| `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `recommended`, `question`, `text` |
+| `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `recommended`, `recommended_by`, `question`, `text` |
 | `osmia.research` | A session searched the web or read a page. | none | `turn`, `tool`, `about`, `found`, `ok`, `error` |
 | `osmia.decision-void` | A decision was voided by a move of its subject. | none | `decision`, `decision_kind`, `answerer` |
 
@@ -45,8 +45,9 @@ could not be asked, and `not-asked` when the decision offered Jev nothing to
 pick from. `pick` and `confidence` are present when Jev picked an option the
 decision offers, and `offered` is how many options it was shown.
 `recommended` on `osmia.decision-answered` is the option the decision carried
-as a recommendation when it was answered, so an answer can be compared with
-it.
+as a recommendation when it was answered, and `recommended_by` the answerer
+who passed it on with that option, so an answer can be compared with what Jev
+or the manager recommended.
 
 `wait_ms` is how long the turn was queued before its session started.
 `cost_known` is false when the backend reported no cost. `outcome` on a turn
