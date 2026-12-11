@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
 )
 
 func TestJevsConfidentPickIsTheDecisionAndTheOwnerSeesNoCard(t *testing.T) {
@@ -56,5 +57,64 @@ func TestWithJevDownTheDecisionMovesOn(t *testing.T) {
 		t.Fatalf("ratify card with Jev down: %+v", ratify.Passed)
 	}
 	f.answer(ratify, "ratify", "")
+	f.card("deliver")
+}
+
+func TestJevCannotSendAReviewedBranchRoundAgain(t *testing.T) {
+	scripted := &jev{picks: map[string]pick{"ratify": {"ratify", 0.97}, "final-outcome": {"review", 0.99}}}
+	f := newFactoryWith(t, scripted, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	_, workstream := f.handIn("uploads-rework")
+
+	f.card("deliver")
+	passed := false
+	for _, turn := range f.agents.turnsOf("manage") {
+		passed = passed || strings.Contains(turn.Prompt, "Passed to you by jev:") && strings.Contains(turn.Prompt, "an option the decision does not offer")
+	}
+	if !passed {
+		t.Error("the manager was not told who passed it the decision and why")
+	}
+	if reviews := len(f.agents.turnsOf("review-final")); reviews != 1 {
+		t.Fatalf("%d final reviews ran, want the one: nothing changed after it", reviews)
+	}
+	if history := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=decision-answered", nil, http.StatusOK)); strings.Contains(history, `"by":"jev","confidence":0.99`) {
+		t.Fatalf("Jev's pick of another review took effect:\n%.1500s", history)
+	}
+}
+
+func TestAfterTwoFinalReviewsWhatHappensNextIsTheOwners(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var refused string
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				if out := call(t, req, "answer", map[string]string{"decision": m[1], "option": "review", "text": "Look again."}); strings.HasPrefix(out, "Refused: ") {
+					refused = out
+					call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "It has been reviewed enough.", "recommendation": "Deliver it.", "option": "deliver"}})
+				}
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-review-again")
+	f.answer(f.card("ratify"), "ratify", "")
+
+	outcome := f.card("final-outcome")
+	if reviews := len(f.agents.turnsOf("review-final")); reviews != 3 || !strings.Contains(outcome.Question, "has had 3 final reviews") {
+		t.Fatalf("after %d final reviews the owner's card asks %q", reviews, outcome.Question)
+	}
+	if !strings.Contains(refused, "is the owner's to pick") || outcome.Recommended != "deliver" {
+		t.Fatalf("the manager asking for a third review again was answered %q, and the owner's card recommends %q", refused, outcome.Recommended)
+	}
+	for _, o := range outcome.Options {
+		if o.Needs != "owner" {
+			t.Fatalf("option %s of the third final-outcome decision is open to %q", o.Name, o.Needs)
+		}
+	}
+	f.answer(outcome, "deliver", "")
 	f.card("deliver")
 }

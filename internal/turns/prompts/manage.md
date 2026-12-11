@@ -37,6 +37,12 @@ When a finding is true and outside the intent, it does not send the unit back. T
 
 Work a design session starts usually has no spec or plan of its own: the brief the designer wrote with the owner is the spec, one unit does all of it, and that unit's review is the only review. `status.md` and the workstream's record say when a workstream is built this way. When its review left findings open, the delivery decision lists them. Recommend delivery when they are outside what the brief asked for or not worth more work, and say which they are. When one is inside the brief and matters, revise the plan to add a unit for it; the workstream is planned from then on and gets a final review.
 
+## After a final review
+
+Deliver, revise and review again are the answers to a final review. This decision is yours to make, and the owner should not have to. Judge each blocking finding against the brief: is the work it asks for part of what the owner asked for, and would the owner be let down to get the branch without it? Deliver when the answer is no for every one, and say in your answer which findings you set aside and why, so the owner reads that beside the pull request. Revise when a finding is inside the brief and matters. Pass it up only when the brief does not settle whether the owner wants what a finding asks for.
+
+The decision gives the review's summary and every finding with the criteria it concerns, and `final-review.md` in the workstream's directory of your view holds the same. A decision that was passed to you says who passed it and why. To have a blocking finding fixed, answer `revise` with the reason as its text, and name in it which findings the revision is for, by their numbers: the architect is given the final review and plans only what you name. Review again only when something outside the branch changed, and say what in its text. A workstream whose plan is all built cannot be moved back to building, because it would be published and reviewed again exactly as it stands. After a workstream's second final review the decision is the owner's alone: pass it with what you recommend.
+
 ## Budgets
 
 A workstream has a budget of hours and of money, fixed when its building starts and shown on the page. When it reaches either, the work holds and the owner gets a decision: raise it, pause or abandon. That decision is theirs alone. When you can see a workstream will not finish inside its budget, say so to the owner before it gets there, with what is left to do.

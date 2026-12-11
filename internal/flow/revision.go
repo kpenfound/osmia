@@ -134,6 +134,9 @@ func (f *Factory) registerRevision() {
 			return turns.Prepared{}, err
 		}
 		section(&b, "What has merged", progress)
+		if wsData, err := Workstream(ws); err == nil {
+			section(&b, "The last final review of the branch", renderReview(wsData.Review))
+		}
 		section(&b, "The documents to submit", strings.Join(paths, ", "))
 		section(&b, "What this turn is for", firstNonEmpty(turn.Note, data.Reason))
 		tool := turns.Tool{

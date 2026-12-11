@@ -87,6 +87,10 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 		if data.PullRequest != nil {
 			fmt.Fprintf(&status, " Pull request: %s.", data.PullRequest.URL)
 		}
+		if review := renderReview(data.Review); review != "" {
+			files[m.ID+"/final-review.md"] = review
+			fmt.Fprintf(&status, " Its last final review is in `%s/final-review.md`.", m.ID)
+		}
 		if data.Direct {
 			status.WriteString(" Built straight from the brief: one unit, with its review as the only review.")
 		}
@@ -137,6 +141,11 @@ func renderDecision(b *strings.Builder, d store.Decision, subject string) {
 	fmt.Fprintf(b, "### Decision `%s` (%s) on %s\n\n%s\n\n", d.ID, d.Kind, subject, d.Question)
 	if d.Detail != "" {
 		fmt.Fprintf(b, "%s\n\n", d.Detail)
+	}
+	for _, pass := range d.Passed {
+		if strings.TrimSpace(pass.Why) != "" {
+			fmt.Fprintf(b, "Passed to you by %s: %s\n\n", pass.By, pass.Why)
+		}
 	}
 	b.WriteString("Options:\n")
 	for _, o := range d.Options {

@@ -66,6 +66,10 @@ const (
 	// BuildSettled holds when the workstream's kind reports nothing in
 	// flight.
 	BuildSettled Requirement = "build-settled"
+	// WorkLeft holds when the workstream's kind reports something still to
+	// build. A workstream with nothing left would leave building at once
+	// and be published and reviewed again as it stands.
+	WorkLeft Requirement = "work-left"
 	// PullRequestOpen holds while the workstream's pull request is open.
 	PullRequestOpen Requirement = "pull-request-open"
 	// ReviewCurrent holds when the latest final review read the pushed
@@ -110,6 +114,7 @@ const (
 	RunRerunChecks  Entry = "rerun-checks"
 	RunSkipChecks   Entry = "continue-without-checks"
 	RunRaiseBudget  Entry = "raise-budget"
+	RunRevise       Entry = "revise"
 	RunPause        Entry = "pause"
 	RunOpenFlakeFix Entry = "open-flake-fix"
 	RunDeclineFlake Entry = "decline-flake"
@@ -161,7 +166,7 @@ func Spine() *Table {
 		Row{From: states(Assembled), To: Assembled, Who: Manager, Requires: needs(Idle), Entry: EnterAssemble},
 		Row{From: states(Assembled), To: Assembled, Who: Service, Entry: EnterAssemble},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Service, Entry: EnterBuild},
-		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterBuild},
+		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen, WorkLeft), Entry: EnterBuild},
 		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent, EdgesSettled), Entry: EnterMarkReady},
 		Row{From: states(Delivered), To: Assembled, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterAssemble},
 		Row{From: states(Building, Assembled, Delivered), To: Gone, Who: Service, Entry: EnterDelete},
@@ -260,13 +265,13 @@ func Spine() *Table {
 		DecisionSpec{Kind: Stalled, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true},
 		DecisionSpec{Kind: FinalOutcome, Subjects: []Kind{Workstream}, Chain: judged, Options: []Option{
 			{Name: "deliver", Label: "Deliver", Effect: Effect{Open: Deliver}},
-			{Name: "review", Label: "Review again", Effect: Effect{Move: Assembled}},
-			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+			{Name: "revise", Label: "Revise the plan to add work", Text: true, Effect: Effect{Run: RunRevise}},
+			{Name: "review", Label: "Review again", Text: true, Effect: Effect{Move: Assembled}},
 		}},
 		DecisionSpec{Kind: Deliver, Subjects: []Kind{Workstream}, Chain: owned, OwnerThreshold: true, Options: []Option{
 			{Name: "ready", Label: "Mark ready for review", Needs: Owner, Effect: Effect{Move: Delivered}},
 			{Name: "land", Label: "Approve and land", Needs: Owner, Effect: Effect{Run: RunLand}},
-			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+			{Name: "revise", Label: "Revise the plan to add work", Text: true, Effect: Effect{Run: RunRevise}},
 		}},
 		DecisionSpec{Kind: ChecksMissing, Subjects: []Kind{Workstream}, Chain: managed, Options: []Option{
 			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},
