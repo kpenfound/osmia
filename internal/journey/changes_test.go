@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -134,6 +136,70 @@ func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
 	}
 	if base := git(t, "-C", f.upstream, "merge-base", "main", pr.Head); base != git(t, "-C", f.upstream, "rev-parse", "main") {
 		t.Fatal("the pushed branch is not on top of the moved upstream")
+	}
+}
+
+func TestTheOwnerAcceptsAConflictResolutionItsReviewerKeepsSendingBack(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 0 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	var once sync.Once
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		if name == "dedupe" {
+			once.Do(func() { f.upstreamCommit("resume.txt", "upstream's own resume\n") })
+		}
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("the feature's "+name+"\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + ".txt."})
+		return "Done.", nil
+	})
+	f.agents.on("resolve-conflict", func(t *testing.T, req turns.Request) (string, error) {
+		if err := os.WriteFile(filepath.Join(req.View, "resume.txt"), []byte("upstream's own resume\nthe feature's resume\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"notes": "resume.txt: kept both lines."})
+		return "Resolved.", nil
+	})
+	f.agents.on("review-conflict", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the resolved file.", "findings": []map[string]string{{"what": "The lines are in the wrong order.", "where": "resume.txt", "action": "Put the feature's line first."}}})
+		return "Sent back.", nil
+	})
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "work-stuck":
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The resolution is sound and only the owner can accept it over its reviewer.", "recommendation": "Accept the resolution.", "option": "move:done"}})
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handIn("uploads-accepted-conflict")
+	f.answer(f.card("ratify"), "ratify", "")
+
+	stuck := f.card("work-stuck")
+	if !strings.Contains(stuck.Detail, "1. (blocking) The lines are in the wrong order.") {
+		t.Fatalf("the stuck card does not give the reviewer's finding as the one that sent the resolution back: %q", stuck.Detail)
+	}
+	accept := slices.IndexFunc(stuck.Options, func(o store.Option) bool { return o.Name == "move:done" })
+	if accept < 0 || !strings.HasPrefix(stuck.Options[accept].Label, "Accept the resolution") || stuck.Options[accept].Needs != "owner" {
+		t.Fatalf("the stuck card's options: %+v", stuck.Options)
+	}
+	f.answer(stuck, "move:done", "The order is fine.")
+	f.card("deliver")
+	pr := f.host.pull(1)
+	if out := git(t, "-C", f.upstream, "show", pr.Head+":resume.txt"); out != "upstream's own resume\nthe feature's resume" {
+		t.Fatalf("resume.txt on the pushed branch: %q", out)
+	}
+	if base := git(t, "-C", f.upstream, "merge-base", "main", pr.Head); base != git(t, "-C", f.upstream, "rev-parse", "main") {
+		t.Fatal("the pushed branch is not on top of the moved upstream")
+	}
+	if ran := len(f.agents.turnsOf("resolve-conflict")); ran != 1 {
+		t.Fatalf("the integrator resolved the conflict %d times, want once: accepting sends nothing back", ran)
 	}
 }
 

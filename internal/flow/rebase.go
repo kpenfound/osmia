@@ -225,7 +225,7 @@ func (f *Factory) registerRebase() {
 		section(&b, "What this turn is for", firstNonEmpty(turn.Note, "Resolve the conflicts of the rebase onto upstream."))
 		done := turns.Tool{
 			Name:        "done",
-			Description: "End your work on the conflicts. notes says, one line per file, how you resolved it.",
+			Description: "End your work on the conflicts. notes says, one line per file you changed, how you resolved its conflict or why a file that did not conflict had to change.",
 			Schema:      schema(`"notes":{"type":"string"}`, "notes"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct{ Notes string }
@@ -318,6 +318,9 @@ func (f *Factory) registerRebase() {
 				}
 				if err := json.Unmarshal(input, &in); err != nil || (in.Decision != "satisfactory" && in.Decision != "findings") || (in.Decision == "findings") != (len(in.Findings) != 0) {
 					return "", &core.Refused{Reason: "decision is satisfactory with no findings, or findings with at least one"}
+				}
+				for i := range in.Findings {
+					in.Findings[i].Blocking = true
 				}
 				if err := f.Store.Update(ctx, func(tx *store.Tx) error { return turns.Record(tx, turn.ID, "verdict", in.Findings) }); err != nil {
 					return "", err

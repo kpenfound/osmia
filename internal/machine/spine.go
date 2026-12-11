@@ -222,12 +222,14 @@ func Spine() *Table {
 		Row{From: states(Conflicted), To: ReviewingRebase, Who: Service, Entry: EnterReviewRebase},
 		Row{From: states(ReviewingRebase), To: Rebased, Who: Service, Entry: EnterRebased},
 		Row{From: states(ReviewingRebase), To: Conflicted, Who: Service, Entry: EnterResolve},
+		Row{From: states(ReviewingRebase), To: Rebased, Who: Owner, Entry: EnterRebased},
 		Row{From: states(Conflicted, ReviewingRebase), To: Conflicted, Who: Manager, Entry: EnterResolve},
 		Row{From: states(Conflicted), To: Conflicted, Who: Service, Entry: EnterResolve},
 		Row{From: states(Rebasing), To: Rebasing, Who: Manager, Entry: EnterRebase},
 		Row{From: states(Rebasing, Conflicted, ReviewingRebase), To: Skipped, Who: Manager, Entry: EnterSkipRebase},
 	)
 	t.Terminal(Rebase, Rebased, Skipped)
+	t.Describe(Rebase, ReviewingRebase, Rebased, "Accept the resolution: move the branch to the resolved commit over the reviewer's findings")
 
 	t.Add(Edge,
 		Row{From: states(None), To: Waiting, Who: Service},

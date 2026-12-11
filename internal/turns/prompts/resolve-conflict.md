@@ -8,10 +8,10 @@ You have no version control. The service records your resolution when the turn e
 
 ## What you produce
 
-Resolve each conflict so that both upstream's behaviour and the feature's stand. Change only what the conflict needs. Remove every conflict marker.
+Resolve each conflict so that both upstream's behaviour and the feature's stand. Remove every conflict marker. Outside the conflicts, change only what the feature needs to work on its new base, such as a test that expects text upstream reworded.
 
 If upstream's change alters what a criterion of the spec means, so that no resolution satisfies both, call `ask` with the conflict and the criterion.
 
 ## When you are done
 
-Call `done` with one line per file on how you resolved it. The turn is done when `done` or `ask` was accepted.
+Call `done` with one line per file you changed: how you resolved its conflict, or why a file that did not conflict had to change. The turn is done when `done` or `ask` was accepted.

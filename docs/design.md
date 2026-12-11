@@ -194,7 +194,7 @@ When the final review is recorded, the manager gets a decision: deliver, revise 
 
 ### 5.4 Upstream drift
 
-The service rebases a live feature branch onto upstream on a schedule. A clean rebase is an operation. A conflict gives the integrator a turn to resolve it and a reviewer a turn to check the resolution.
+The service rebases a live feature branch onto upstream on a schedule. A clean rebase is an operation. A conflict gives the integrator a turn to resolve it and a reviewer a turn to check the resolution. The integrator resolves the conflicts and also changes whatever else the feature needs to work on its new base, and says which and why. A resolution the reviewer keeps sending back becomes a stuck decision, and only the owner can accept it over the reviewer's findings.
 
 ### 5.5 Workgroups across projects
 
