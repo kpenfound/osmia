@@ -116,7 +116,7 @@ When a subject cannot continue without an answer, the service writes one decisio
 
 - A subject is blocked on a decision exactly when an open decision names it. There is no other representation of "waiting on someone".
 - The inbox is a query over open decisions whose answerer is the owner. A blocked subject without a card cannot occur, because both are the same row.
-- Answering a decision is a transition. Otherwise a decision is voided when its subject moves, or withdrawn when the cause it names is gone while its subject stays where it is: a stall whose subject meets its conditions again (section 4.5), or a `queue-blocked` design that can start again (section 7.5). A `queue-blocked` decision needs no answer: it ends when its cause is cleared, or when the design is redesigned or started from the queue view.
+- Answering a decision is a transition. Otherwise a decision is voided when its subject moves, unless its kind survives the move, or withdrawn when the cause it names is gone while its subject stays where it is: a stall whose subject meets its conditions again (section 4.5), or a `queue-blocked` design that can start again (section 7.5). Owner questions (`owner-question`), exhausted budgets (`budget`) and flakes (`flake`) survive a move, because what they ask about does not end when the subject moves. A `queue-blocked` decision needs no answer: it is voided when the design starts, by hand or by refill, or is redesigned, and withdrawn when its start no longer fails.
 
 Questions from agents, ratification, exhausted budgets, revisions that change intent, delivery approval, missing check results, a queued design that cannot start, a kind's own approvals and stalls all use this one record.
 
