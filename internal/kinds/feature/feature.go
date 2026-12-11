@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/checkreport"
@@ -172,7 +173,15 @@ func Register(f *flow.Factory) *Kind {
 		return err
 	})
 	c.On(enterCheck, func(tx *store.Tx, in core.Entered) error {
-		_, err := f.Start(tx, in.Subject, "unit-checks", nil)
+		_, project, err := f.Project(tx.Reader(), in.Subject.Project)
+		if err != nil {
+			return err
+		}
+		if project.Checks == flow.AgentChecks {
+			_, err = f.Queue(tx, in.Subject, "check-unit", "builder", in.Subject.Workstream+"/checker/"+in.Subject.Name, in.Note, "")
+			return err
+		}
+		_, err = f.Start(tx, in.Subject, "unit-checks", nil)
 		return err
 	})
 	c.On(enterReview, func(tx *store.Tx, in core.Entered) error {
@@ -199,9 +208,11 @@ func Register(f *flow.Factory) *Kind {
 
 	f.Turns.Register(
 		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareImplement},
+		turns.Type{Name: "check-unit", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareCheck},
 		turns.Type{Name: "review-unit", Role: "reviewer", Outcome: true, Prepare: k.prepareReview},
 	)
 	f.WhenTurnEnds("implement", k.implemented)
+	f.WhenTurnEnds("check-unit", k.reported)
 	f.WhenTurnEnds("review-unit", k.reviewed)
 	f.Act("unit-checks", k.check, k.checked)
 	f.Act("land", k.land, k.landed)
@@ -443,6 +454,7 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
+	reported := false
 	for _, u := range units {
 		if u.State != string(Merged) {
 			continue
@@ -456,6 +468,10 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 			criteria = append(criteria, fmt.Sprint(n))
 		}
 		fmt.Fprintf(&b, "- %s (criteria %s)\n", data.Title, strings.Join(criteria, ", "))
+		reported = reported || (data.Checks != nil && data.Checks.Reported)
+	}
+	if reported {
+		b.WriteString("\nAn agent session ran each unit's tests and reported the result. The service ran no check of its own.\n")
 	}
 	return b.String(), nil
 }
@@ -690,12 +706,16 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 			release()
 			return turns.Prepared{}, fmt.Errorf("read the failed checks' output: %w", err)
 		}
-		fmt.Fprintf(&b, "## Output of the checks that failed\n\nThe service ran the project's checks on your last candidate and they failed. This is their output, without the lines of the checks that passed:\n\n```text\n%s\n```\n\n", checkreport.Failures(string(output), checkOutputLimit))
+		who := "The service ran the project's checks on your last candidate and they failed. This is their output, without the lines of the checks that passed"
+		if checks.Reported {
+			who = "An agent session ran the project's tests on your last candidate and reported that they failed. This is the output it reported"
+		}
+		fmt.Fprintf(&b, "## Output of the checks that failed\n\n%s:\n\n```text\n%s\n```\n\n", who, checkreport.Failures(string(output), checkOutputLimit))
 	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Build the unit."))
 	done := turns.Tool{
 		Name:        "done",
-		Description: "End your work on the unit. summary says what you changed and how you checked each acceptance item. The service then records your changes, runs the project's checks on them and gives them to a reviewer.",
+		Description: "End your work on the unit. summary says what you changed and how you checked each acceptance item. The service then records your changes, has the project's checks run on them and gives them to a reviewer.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in struct{ Summary string }
@@ -803,46 +823,49 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 	if c.data.Candidate == "" {
 		return nil, errors.New("the unit has no candidate to check")
 	}
-	result := flow.CheckResult{State: "passed"}
-	if k.f.Checks != nil {
-		dir, err := os.MkdirTemp("", "osmia-checks-")
-		if err != nil {
+	runner, ok := k.f.ChecksOf(c.project)
+	if !ok {
+		return nil, fmt.Errorf("this service has no runner for the project's checks, %q; set the project's checks and move the unit to checking again", c.project.Checks)
+	}
+	dir, err := os.MkdirTemp("", "osmia-checks-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := c.git.Export(ctx, c.data.Candidate, dir); err != nil {
+		return nil, err
+	}
+	diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
+	if err != nil {
+		return nil, err
+	}
+	result, output, err := runner.Run(ctx, c.project, dir, diff)
+	if err != nil {
+		return nil, err
+	}
+	if output != "" {
+		if result.Output, err = k.f.Store.PutBlob(c.ws.ID, []byte(output)); err != nil {
 			return nil, err
-		}
-		defer os.RemoveAll(dir)
-		if err := c.git.Export(ctx, c.data.Candidate, dir); err != nil {
-			return nil, err
-		}
-		diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
-		if err != nil {
-			return nil, err
-		}
-		var output string
-		if result, output, err = k.f.Checks.Run(ctx, c.project, dir, diff); err != nil {
-			return nil, err
-		}
-		if output != "" {
-			if result.Output, err = k.f.Store.PutBlob(c.ws.ID, []byte(output)); err != nil {
-				return nil, err
-			}
 		}
 	}
-	return struct {
-		Candidate string           `json:"candidate"`
-		Result    flow.CheckResult `json:"result"`
-		Excerpt   string           `json:"excerpt,omitempty"`
-	}{c.data.Candidate, result, ""}, nil
+	return checkRun{Candidate: c.data.Candidate, Result: result}, nil
+}
+
+type checkRun struct {
+	Candidate string           `json:"candidate"`
+	Result    flow.CheckResult `json:"result"`
 }
 
 func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
-	var out struct {
-		Candidate string
-		Result    flow.CheckResult
-	}
-	if err := json.Unmarshal(op.Result, &out); err != nil {
+	var run checkRun
+	if err := json.Unmarshal(op.Result, &run); err != nil {
 		return err
 	}
-	s, err := tx.Reader().Subject(op.Subject)
+	return k.recordChecks(tx, op.Subject, run, op.Attempts, op.Started)
+}
+
+func (k *Kind) recordChecks(tx *store.Tx, id string, run checkRun, attempt int, started time.Time) error {
+	s, err := tx.Reader().Subject(id)
 	if err != nil {
 		return err
 	}
@@ -853,14 +876,14 @@ func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
 	if err != nil {
 		return err
 	}
-	data.Checks, data.CheckedCandidate = &out.Result, out.Candidate
-	body, _ := json.Marshal(map[string]any{"unit": s.Name, "state": out.Result.State, "selected": out.Result.Selection != "", "selection": out.Result.Selection,
-		"failed": len(out.Result.Failed), "flaky": len(out.Result.Flaky), "attempt": op.Attempts, "started": op.Started})
+	data.Checks, data.CheckedCandidate = &run.Result, run.Candidate
+	body, _ := json.Marshal(map[string]any{"unit": s.Name, "state": run.Result.State, "selected": run.Result.Selection != "", "selection": run.Result.Selection,
+		"failed": len(run.Result.Failed), "flaky": len(run.Result.Flaky), "reported": run.Result.Reported, "attempt": attempt, "started": started})
 	if err := tx.Append(store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check", Actor: "service",
-		Summary: fmt.Sprintf("checks %s for unit %s", out.Result.State, s.Name), Body: body}); err != nil {
+		Summary: fmt.Sprintf("checks %s for unit %s", run.Result.State, s.Name), Body: body}); err != nil {
 		return err
 	}
-	if out.Result.State == "passed" {
+	if run.Result.State == "passed" {
 		if _, err := tx.SetData(s, data); err != nil {
 			return err
 		}
@@ -868,14 +891,100 @@ func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
 		if err != nil {
 			return err
 		}
-		if err := k.f.FlakeNotice(tx, ws, out.Result.Flaky, out.Result.Output); err != nil {
+		if err := k.f.FlakeNotice(tx, ws, run.Result.Flaky, run.Result.Output); err != nil {
 			return err
 		}
 		_, err = k.f.Core.Transition(tx, s.ID, Reviewing, core.ServiceActor("feature"), "")
 		return err
 	}
-	note := fmt.Sprintf("The project's checks failed on your candidate: %s. Their output is given with your task.", strings.Join(out.Result.Failed, ", "))
+	note := fmt.Sprintf("The project's checks failed on your candidate: %s. Their output is given with your task.", strings.Join(run.Result.Failed, ", "))
 	return k.sendBack(tx, s, data, "its checks failed", note)
+}
+
+type command struct {
+	Command  string `json:"command"`
+	ExitCode int    `json:"exit_code"`
+}
+
+type checkReport struct {
+	State    string    `json:"state"`
+	Commands []command `json:"commands"`
+	Output   string    `json:"output,omitempty"`
+}
+
+func (k *Kind) prepareCheck(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	c, err := k.context(ctx, turn.Subject)
+	if err != nil {
+		return turns.Prepared{}, err
+	}
+	if c.data.Candidate == "" {
+		return turns.Prepared{}, errors.New("the unit has no candidate to check")
+	}
+	diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
+	if err != nil {
+		return turns.Prepared{}, err
+	}
+	view, release, err := k.f.ExportView(ctx, c.git, turn, c.data.Candidate, map[string]string{"diff.patch": diff})
+	if err != nil {
+		return turns.Prepared{}, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "## The unit: %s\n\n%s\n\n## The builder's summary\n\n%s\n\n", c.data.Title, c.data.Task, c.data.Report)
+	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Run the project's tests on this candidate and report the result."))
+	candidate := c.data.Candidate
+	report := turns.Tool{
+		Name:        "check_result",
+		Description: "Report the check run on the exact candidate of this turn. commands lists every command you ran to check the candidate, each with the exit code you read. state is passed when every one exited 0 and failed otherwise. output holds what the failing commands printed, which the builder is given; leave it out when the checks passed.",
+		Schema:      json.RawMessage(`{"type":"object","properties":{"state":{"type":"string","enum":["passed","failed"]},"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"},"exit_code":{"type":"integer"}},"required":["command","exit_code"]}},"output":{"type":"string"}},"required":["state","commands"]}`),
+		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+			var in checkReport
+			if err := json.Unmarshal(input, &in); err != nil {
+				return "", &core.Refused{Reason: "check_result needs state and commands"}
+			}
+			failing := slices.ContainsFunc(in.Commands, func(ran command) bool { return ran.ExitCode != 0 })
+			switch {
+			case in.State != "passed" && in.State != "failed":
+				return "", &core.Refused{Reason: "state is passed or failed"}
+			case len(in.Commands) == 0 || slices.ContainsFunc(in.Commands, func(ran command) bool { return strings.TrimSpace(ran.Command) == "" }):
+				return "", &core.Refused{Reason: "commands lists every command you ran, each with its exit code; when the project has nothing you can run, call ask"}
+			case in.State == "passed" && failing:
+				return "", &core.Refused{Reason: "a command you list exited with a code other than 0, so the state is failed"}
+			case in.State == "failed" && !failing:
+				return "", &core.Refused{Reason: "every command you list exited 0; list the command that failed with its exit code, or report passed"}
+			case in.State == "failed" && strings.TrimSpace(in.Output) == "":
+				return "", &core.Refused{Reason: "output holds what the failing commands printed; the builder fixes the failure from it"}
+			}
+			result := flow.CheckResult{State: in.State, Reported: true}
+			var listing strings.Builder
+			for _, ran := range in.Commands {
+				fmt.Fprintf(&listing, "$ %s\nexit status %d\n", ran.Command, ran.ExitCode)
+				if ran.ExitCode != 0 {
+					result.Failed = append(result.Failed, ran.Command)
+				}
+			}
+			if result.Output, err = k.f.Store.PutBlob(turn.Workstream, []byte(listing.String()+"\n"+in.Output)); err != nil {
+				return "", err
+			}
+			if err := k.f.Store.Update(ctx, func(tx *store.Tx) error {
+				return turns.Record(tx, turn.ID, "checked", checkRun{Candidate: candidate, Result: result})
+			}); err != nil {
+				return "", err
+			}
+			return "Recorded. End your turn now.", nil
+		},
+	}
+	return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{report, k.f.AskTool(turn)}}, nil
+}
+
+func (k *Kind) reported(tx *store.Tx, turn store.Turn) error {
+	if asked, err := k.f.Asked(tx, turn); asked || err != nil {
+		return err
+	}
+	var run checkRun
+	if err := json.Unmarshal(turn.Report, &run); err != nil {
+		return err
+	}
+	return k.recordChecks(tx, turn.Subject, run, turn.Attempt, turn.Started)
 }
 
 func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
@@ -914,7 +1023,11 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	c.task(&b)
 	fmt.Fprintf(&b, "## The builder's summary\n\n%s\n\n", c.data.Report)
 	if c.data.Checks != nil {
-		fmt.Fprintf(&b, "## Check result\n\nThe service ran the project's checks on this exact candidate: %s.", c.data.Checks.State)
+		ran := "The service ran the project's checks on this exact candidate"
+		if c.data.Checks.Reported {
+			ran = "An agent session ran the project's tests on this exact candidate and reported the result; the service ran nothing itself"
+		}
+		fmt.Fprintf(&b, "## Check result\n\n%s: %s.", ran, c.data.Checks.State)
 		if c.data.Checks.Selection != "" {
 			fmt.Fprintf(&b, " %s A selection is not a finding.", c.data.Checks.Selection)
 		}

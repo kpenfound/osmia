@@ -34,26 +34,26 @@ transaction, and their results come back as further transactions.
 | [store](../internal/store) | The database: current state rows, documents, the append-only history, stored bodies as files, and the queue of posts for Hearsay. |
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
 | [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, and design sessions. It calls a kind through the `Kind` interface. |
-| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks, reviewers and landing. |
-| [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, the evaluator, calibration and measured attempts. |
+| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks by a runner or by an agent's `check-unit` turn, reviewers and landing. |
+| [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, running the evaluator's command, calibration and measured attempts. |
 | [turns](../internal/turns) | Turn types, their protocol prompts, the one request builder, retries and the `Sessions` boundary to the machine that runs the model. |
-| [sessions](../internal/sessions) | Sessions in a Docker Sandbox through agentcore: grants, the MCP endpoint that serves a turn's tools, and the policy check before a session runs. |
+| [sessions](../internal/sessions) | Sessions through agentcore, in the sandbox the machine's configuration names: grants, the MCP endpoint that serves a turn's tools, and the policy check before a session runs. `confined`, `sbx` and `none` each implement one small interface there. |
 | [decide](../internal/decide) | The Jev step of a decision. |
 | [fleet](../internal/fleet) | Placement of sessions on the local machine and on connected clients, the client protocol and `osmia client`. |
 | [outbox](../internal/outbox) | Sending queued posts to Hearsay and the notification webhook. |
 | [memory](../internal/memory) | The tools planning roles read Hearsay with. |
-| [research](../internal/research) | The web search and page reader the service runs for sessions, against the Exa API. |
+| [research](../internal/research) | The web search and page reader the service runs for sessions, and the choice of their provider. Exa is the one provider. |
 | [telemetry](../internal/telemetry) | Exporting history rows as OpenTelemetry spans. |
 | [web](../internal/web) | The page, a client of the API. |
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
 | [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. Each route carries its contract: operation identifier, parameters, request body and success responses, with a named type for every JSON body. `server.BuildOpenAPI` turns a route list into the OpenAPI document. |
 | [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
-| [checks](../internal/checks), [checkselect](../internal/checkselect) | Selecting and running a project's Dagger checks on an exported commit, running a Hill Climb evaluator, and reading a commit's check statuses from GitHub. |
+| [checks](../internal/checks), [checkselect](../internal/checkselect) | The `dagger` check runner and the `dagger-cloud` CI: selecting and running a project's Dagger checks on an exported commit, and reading the statuses Dagger Cloud posts on a commit from GitHub. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, commit statuses and issue text through the GitHub API. |
 | [config](../internal/config) | The configuration file. |
-| [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` sandbox template. |
+| [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` template of the `sbx` sandbox. |
 
 ## The API description
 
@@ -79,14 +79,33 @@ commit. `GET /v1/board`, `/v1/inbox` and `/v1/health` copy a pointer and carry
 `as_of`, so they answer while a writer holds the database. History, documents
 and stored bodies are read from a read-only connection one page at a time.
 
+## Providers
+
+Four parts have more than one provider. Each is chosen in one place and
+reached through one interface, and nothing outside that place names a
+provider.
+
+| Part | Chosen by | Interface | Providers | Where the choice is made |
+| --- | --- | --- | --- | --- |
+| Sandbox | `sandbox.provider`, per machine | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
+| Unit checks | the project's `checks` | `flow.Checks`, or the `check-unit` turn for `agent` | `agent`, `dagger` | `flow.Factory.ChecksOf` |
+| CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud` | `flow.Factory.Statuses` |
+| Web | `research.provider` | `turns.Research` | `agent`, `exa` | `research.New` |
+
+`osmia serve` builds the check runners and the CI readers and hands them to
+the service by name. A project may choose `agent`, `none` or one of those
+names, and `flow.Factory.Settle` refuses any other.
+
 ## The agent boundary
 
 A session gets a directory of files, its skills and one MCP endpoint. A
 read-only turn's view is an export of an exact commit. A builder's view is a
 copy of its unit's worktree without version control metadata; when the session
 ends the service copies the files back, snapshots them and records the
-candidate commit. No session holds a version control tool or a delivery
-credential.
+candidate commit. The service gives no session a version control tool or a
+delivery credential. Whether a session can reach one anyway is its sandbox's
+to enforce, and [design section 12](design.md#12-security) says what each
+sandbox holds.
 
 ## Agentcore gaps
 
@@ -96,3 +115,5 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 | --- | --- |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
 | The token usage of a session that agentcore ends without a result, such as one stopped by its context: the counts it reported before that end are lost | None. [sessions](../internal/sessions) counts the session as one whose usage is unknown, and telemetry exports it under `osmia.tokens_unreported`. |
+| Running a plain command, not an agent, under a sandbox: agentcore's confiners and its Docker Sandbox runner start agents only | None. A Hill Climb evaluator runs on the service's machine outside every sandbox, and an agent's check run is taken on its report because the service cannot run the project's tests in the session's sandbox and read their exit status itself. |
+| Holding a confined host session's network: Landlock and Seatbelt confinement cover files and executables | None. A `confined` session reaches the network. |

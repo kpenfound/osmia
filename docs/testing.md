@@ -28,8 +28,10 @@ the service on a fresh root, talks to it over its HTTP API and asserts on what
 an owner or a repository would observe: cards in the inbox, commits on the
 pushed branch, the pull request, and what is left after deletion. The Git
 repository is real. Agents are scripts that call their turn's tools the way a
-model would, and the repository host, the check engine and Jev are in-memory
-stand-ins. Signing is passed through, so a journey does not verify the
+model would, and the repository host, the check runner, the CI and Jev are
+in-memory stand-ins. The harness registers its check runner and its CI under
+the name `scripted` and its project chooses both, so a journey about `agent`
+checks or no CI changes the project's settings first. Signing is passed through, so a journey does not verify the
 signature of a pushed commit.
 
 A journey protects one contract and is named for it. Add one when a behaviour
@@ -46,7 +48,8 @@ how it reads the answer. None of them tests the component itself.
 
 | Boundary | Test | What it runs against |
 | --- | --- | --- |
-| agentcore and the sbx CLI | [internal/sessions](../internal/sessions) | agentcore's own stand-ins for `sbx`, `claude` and `codex` |
+| agentcore and each sandbox | [internal/sessions](../internal/sessions) | agentcore's own stand-ins for `sbx`, `claude` and `codex`. A confined session runs under a confiner that records what it was held to and starts the agent unconfined, so no test shows that Landlock or Seatbelt holds a real agent. |
+| A Hill Climb evaluator's command | [internal/kinds/hillclimb](../internal/kinds/hillclimb) | A shell script in a temporary directory |
 | The Dagger CLI | `TestRealDaggerCLI` in [internal/checks](../internal/checks), built with the `daggercli` tag and run by the `dagger-cli-contract` check | The real CLI and engine, on a small workspace |
 | Hearsay | The journeys post to and read from `hearsaytest`, the stand-in Hearsay publishes | Hearsay's own rules for accepting a record, which Hearsay's journeys hold the stand-in to |
 

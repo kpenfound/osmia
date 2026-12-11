@@ -79,7 +79,7 @@ func claim(t *testing.T, f *Fleet) *Offer {
 func connected(t *testing.T, now func() time.Time) *Fleet {
 	t.Helper()
 	f := New(nil, 0, now)
-	if _, err := f.Connect("workshop", 1); err != nil {
+	if _, err := f.Connect("workshop", 1, "confined"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -286,7 +286,7 @@ func TestTheWorkerReturnsExplicitCountsUnderTheNameItsOfferGave(t *testing.T) {
 	}))
 	defer service.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &Worker{Server: service.URL, Name: "workshop", Slots: 1, Root: t.TempDir(), Poll: 10 * time.Millisecond, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := &Worker{Server: service.URL, Name: "workshop", Slots: 1, Sandbox: "confined", Root: t.TempDir(), Poll: 10 * time.Millisecond, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	stopped := make(chan error, 1)
 	go func() { stopped <- w.Run(ctx) }()
 	defer func() { cancel(); <-stopped }()

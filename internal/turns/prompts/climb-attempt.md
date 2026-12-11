@@ -8,7 +8,7 @@ You have no version control. The service records your changes when the turn ends
 
 ## What you produce
 
-Make one change you expect to move the metric in the wanted direction. Try something earlier attempts did not. Do not change the protected paths the task lists: the evaluator, its fixtures and the Dagger configuration are how the number is measured, and an attempt that touches them is discarded.
+Make one change you expect to move the metric in the wanted direction. Try something earlier attempts did not. Do not change the protected paths the task lists: the evaluator and its fixtures are how the number is measured, and an attempt that touches them is discarded.
 
 The service measures your change with the evaluator and keeps it only when the number improves by the stated margin and every guardrail holds. You decide nothing about keeping it.
 

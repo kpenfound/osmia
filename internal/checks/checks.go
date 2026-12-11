@@ -22,6 +22,13 @@ import (
 	"github.com/kpenfound/osmia/internal/pulls"
 )
 
+// Provider is the name a project chooses Dagger's checks with, and CI the
+// name it chooses Dagger Cloud's statuses with.
+const (
+	Provider = "dagger"
+	CI       = "dagger-cloud"
+)
+
 // Dagger runs `dagger check` in a directory. A failing run is run once
 // more; a run that passes its rerun is recorded as a flake and counts as a
 // pass.
@@ -273,25 +280,4 @@ func (p PullStatuses) Statuses(ctx context.Context, repository, commit string) (
 		result.State = "failed"
 	}
 	return result, nil
-}
-
-// Measure calls a Hill Climb evaluator with `dagger call` in dir, passing the
-// run value, and returns the string the function returned.
-func (d Dagger) Measure(ctx context.Context, _ flow.ProjectData, dir, evaluator, run string) (string, error) {
-	if err := workspace(ctx, dir); err != nil {
-		return "", err
-	}
-	var out, errs bytes.Buffer
-	exit, err := d.command(ctx, dir, &out, &errs, "call", "--progress=plain", evaluator, "--run="+run)
-	if err == nil && exit != 0 {
-		err = fmt.Errorf("exit status %d", exit)
-	}
-	if err != nil {
-		text := errs.String()
-		if len(text) > 2000 {
-			text = text[len(text)-2000:]
-		}
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
-	}
-	return out.String(), nil
 }

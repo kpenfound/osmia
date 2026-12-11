@@ -227,6 +227,8 @@ func (s *scoreFile) Measure(_ context.Context, _ flow.ProjectData, dir, _, run s
 	return fmt.Sprintf(`{"schema":1,"valid":true,"reason":"measured","metrics":{"latency":{"value":%g,"unit":"ms","direction":"lower"}}}`, score), nil
 }
 
+const provider = "scripted"
+
 type statuses struct{}
 
 func (statuses) Statuses(context.Context, string, string) (flow.CheckResult, error) {
@@ -346,7 +348,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "clone", "--quiet", "--origin", "upstream", f.upstream, f.clone)
 
 	f.start(journeyConfig(tune))
-	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
 	return f
 }
 
@@ -363,7 +365,7 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: f.checks, Statuses: statuses{},
+	options := server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
 		Sign: func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
 			return head, nil
 		},

@@ -10,10 +10,15 @@ and state in `~/.local/share/osmia` by default, outside the repositories it
 works on. Agents receive scoped files and tools; the service owns version
 control and delivery credentials.
 
+It needs Git, Claude Code or Codex, and a GitHub token. The sandbox that holds
+an agent, what checks a unit, the CI a pull request waits for and web search
+each have a provider you choose, and each starts on one that needs no outside
+service.
+
 ## Start here
 
 ```sh
-osmia sandbox build          # build the osmia:latest sandbox template once
+osmia doctor                 # check what this machine has
 osmia serve                  # run the service
 # In another terminal:
 osmia project add widgets acme/widgets ~/src/widgets
@@ -33,9 +38,9 @@ starting configuration, and the optional parts with what each one gives you.
 1. Hand in a brief. An architect drafts a numbered spec and a plan of units;
    a committee argues against them and the manager recommends what to do.
 2. You ratify. The service records the seal and creates the feature branch.
-3. A builder builds each unit in a sandbox. The service runs the project's
-   checks on the exact candidate, a reviewer reads it, and the service lands
-   it as one commit.
+3. A builder builds each unit in a sandbox. The project's checks run on the
+   exact candidate, a reviewer reads it, and the service lands it as one
+   commit.
 4. The service rebases, signs and pushes the branch and opens a draft pull
    request. A final review reads the whole branch, and you mark the pull
    request ready.

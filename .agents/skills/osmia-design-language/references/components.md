@@ -81,6 +81,8 @@ Removed units have no bar.
 
 The Projects view ends with a panel, "This factory", that lists what each part of the factory runs on, from `components` of `GET /v1/health`: the part's name, a badge with its provider in green or "off" in the default colour, and a sentence on what the part does and what is lost without it.
 
+A sandbox of `none` is the one provider shown in red, because sessions there are held by nothing. While any machine that runs sessions has it, the top bar shows a red "No sandbox" badge beside the connection, with the machines named in its title, and the Running panel marks each such machine. On a phone the badge takes the place of the page's name so the bar still fits. A project's panel gives its checks and its CI in words.
+
 ## What is running
 
 The top bar shows the sessions that are running now, beside Pause. Queued work is not counted.

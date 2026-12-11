@@ -137,8 +137,8 @@ planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
 ```
 
 - **implementing.** A builder works in a writable copy of the unit's workspace and ends with `done`.
-- **checking.** The service runs the project's Dagger checks on the exact candidate commit. Failures send the unit back to implementing with the output.
-- **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
+- **checking.** The project's checks run on the exact candidate commit (section 7.4). Failures send the unit back to implementing with the output.
+- **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, which says whether the service or an agent ran the checks, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
 - **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight.
 
 Send-backs count against the unit's budget (section 4.5). A unit that runs out of them is the manager's decision. A unit the manager sends back from that decision gets one more round, and its next send-back is the owner's: every option of that decision is the owner's, and the manager passes it up with a recommendation. A unit the owner sends back has its budget again. The manager judges a stuck unit by the brief: a finding that is true and outside what the brief asked for does not send the unit back. A question from a builder or reviewer opens a decision for the manager and ends the turn.
@@ -156,7 +156,7 @@ A revision changes one workstream's documents, or its project's charter.
 
 ### 5.3 Final review and delivery
 
-At assembled, the service opens the draft pull request and waits for the project's Dagger Cloud statuses on the pushed commit. One reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. It also writes the pull request's title and description, which the service puts on the draft with its list of what landed beneath. The manager's brief stays on your decision card. The manager turns blocking findings that need code into a revision, or leaves them to you.
+At assembled, the service opens the draft pull request and waits for the statuses the project's CI posts on the pushed commit. A project that names no CI is not waited on, and the final reviewer is told that nothing checked the push. One reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. It also writes the pull request's title and description, which the service puts on the draft with its list of what landed beneath. The manager's brief stays on your decision card. The manager turns blocking findings that need code into a revision, or leaves them to you.
 
 When the final review is recorded, the manager gets a decision: deliver or keep working. Answering deliver passes it to the owner with the manager's brief, a short account of whether what was built matches what you asked for and what deploying it needs. Delivery approval is that owner decision. It pins the reviewed commit and the pull request text. A changed commit or text needs a fresh approval. Every push is signed with your key on the service host, and agent co-author trailers are removed.
 
@@ -183,7 +183,7 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
-The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` and `review-unit`, and Hill Climb adds `climb-evaluator` and `climb-attempt`.
+The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement`, `check-unit` and `review-unit`, and Hill Climb adds `climb-evaluator` and `climb-attempt`.
 
 ### 6.2 Skills
 
@@ -215,19 +215,31 @@ Worker roles have `ask`, which opens a decision for the manager, `done`, and the
 
 ### 6.4 Threads
 
-A role on a workstream is one durable conversation. Every session starts fresh in a sandbox of its own, so nothing a backend saves outlives its turn. A later turn of the thread is given the thread's own log, which the service keeps: what each earlier turn was asked and what it replied.
+A role on a workstream is one durable conversation. Every session starts fresh, so nothing a backend saves outlives its turn. A later turn of the thread is given the thread's own log, which the service keeps: what each earlier turn was asked and what it replied.
 
 ## 7. Execution
 
 ### 7.1 Sandboxes and backends
 
-Every session runs in a Docker Sandbox (`sbx`) from the `osmia:latest` template. The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
+Four parts of the factory have providers you choose: the sandbox, a project's checks, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
 
-A session receives only its view, its skills, its scoped MCP endpoint and a public environment. It receives no version control tool and no delivery credential. With `dagger.builders` set, a builder's sandbox also gets the Dagger CLI on the engine the service's checks use, so it can run the project's checks while it builds. The sandbox reaches that engine's container alone, through a port the service forwards for the session; it gets no Docker endpoint.
+A session receives its view, its skills, its scoped MCP endpoint and an environment that names what it may hold. What else it can reach is the sandbox's to say. Each machine that runs sessions chooses one in `sandbox.provider`:
+
+| Sandbox | What holds the session | What the session can still reach |
+|---|---|---|
+| `confined`, the default | The operating system: Landlock on Linux, Seatbelt on macOS. The session reads and writes its view, the agent's own files and the paths the configuration adds, and can run no version control executable. | The network, and the agent's own login. |
+| `sbx` | A Docker Sandbox from the `osmia:latest` template. The session reaches nothing of the machine but its view, and the sandbox's proxy holds the agent's login. | The network through the proxy. |
+| `none` | Nothing. The session is a process of the service's user. | Everything that user can: its files, its version control, its credentials and the network. |
+
+A machine that cannot provide the sandbox it names runs no session and the service does not start. Nothing falls back to a weaker sandbox. `none` is never a default, and while any machine runs it the page says so in its top bar.
+
+The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
+
+With `dagger.builders` set, a builder's `sbx` sandbox also gets the Dagger CLI on the engine the service's Dagger checks use, so it can run those checks while it builds. The sandbox reaches that engine's container alone, through a port the service forwards for the session; it gets no Docker endpoint. No other sandbox can be given the engine.
 
 ### 7.2 Clients
 
-Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in its own sandbox, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client holds a session's files and saved session and nothing else. The service keeps all state, every git write, every check run and every tool handler.
+Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in the sandbox its own configuration names, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client holds a session's files and saved session and nothing else. The service keeps all state, every git write, every check run and every tool handler.
 
 ### 7.3 Workspaces
 
@@ -235,13 +247,18 @@ The service keeps Git worktrees under the Osmia root: one for the feature branch
 
 ### 7.4 Checks
 
-One check runner serves every caller.
+Each project chooses what checks a unit's candidate and which CI its final review waits for. Both are set when the project is registered and can be changed afterwards.
 
-- **Unit checks** run locally on the service's Dagger engine against the exact candidate. With Jev configured, the service asks it which of the project's checks the change can affect and runs those; otherwise it runs them all.
-- **Final checks** are the pull request's Dagger Cloud statuses on the pushed commit.
-- A failed check is rerun once. One that passes its rerun is a flake and counts as a pass.
+**Unit checks** are one of:
 
-On a project with `flake_fixes` on, the service opens a decision for the workstream's manager with two options: open a flake-fix workstream or decline with a reason. The service writes the hand-in from the recorded check output. That workstream is an ordinary hand-in: you ratify it and approve its delivery.
+- **`agent`, the default.** A builder-role session, `check-unit`, is given a copy of the exact candidate in the environment a builder works in. It runs the project's own tests and reports each command with the exit code it read. The report is the check result. The service runs nothing and reads no exit status itself, so the result is marked as reported by an agent wherever it is shown: to the reviewer, on the page and in the pull request. The session cannot change the candidate, and a report that says passed beside a failed command is refused. A check turn counts against the limit on sessions.
+- **A check runner of the service.** `dagger` runs the project's Dagger checks on the service's engine against the exact candidate, and the service decides pass or fail from the exit code. With Jev configured, the service asks it which of the project's checks the change can affect and runs those; otherwise it runs them all. A failed check is rerun once, and one that passes its rerun is a flake and counts as a pass. A check run counts against the limit on check runs.
+
+Selection and reruns belong to the runner. An agent's check run has neither.
+
+**Final checks** are the statuses the project's CI posts on the pushed commit. `dagger-cloud` reads Dagger Cloud's. With `none`, the default, the final review starts as soon as the branch is pushed.
+
+On a project with `flake_fixes` on, the service opens a decision for the workstream's manager when a check flaked, with two options: open a flake-fix workstream or decline with a reason. The service writes the hand-in from the recorded check output. That workstream is an ordinary hand-in: you ratify it and approve its delivery. Flake fixes need a check runner of the service.
 
 ### 7.5 Scheduling
 
@@ -293,7 +310,7 @@ A kind is the code that runs a workstream while it is building. The spine calls 
 
 `feature` is the kind this document describes: a spec, a plan and units.
 
-`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. A builder builds the evaluator, a function of the project's dev module that takes a `run` value and returns one JSON string under the evaluator contract, schema version 1. The service measures the baseline several times, and you approve the evaluator before any attempt runs. Each attempt is one builder turn. The service measures it and keeps it only when the median of its runs improves by the stated margin, every run is valid, every guardrail holds and no protected path changed; Go alone decides. A run that fails or is not valid breaks calibration and discards an attempt. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
+`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. The evaluator is a shell command the climb spec names. A builder builds what it runs, and the service runs it from the root of the measured commit with a `run` value in `OSMIA_RUN` and reads one JSON object from its standard output under the evaluator contract, schema version 1. The command runs on the service's machine as the service's user, outside any sandbox and without the delivery credentials of the service's environment, so the files it runs are protected paths that the climb spec must list. The service measures the baseline several times, and you approve the evaluator before any attempt runs. Each attempt is one builder turn. The service measures it and keeps it only when the median of its runs improves by the stated margin, every run is valid, every guardrail holds and no protected path changed; Go alone decides. A run that fails or is not valid breaks calibration and discards an attempt. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
 
 The kind is chosen at hand-in and never changes.
 
@@ -325,18 +342,20 @@ The board holds only current state, so its size follows the amount of live work 
 
 ## 12. Security
 
-- Agents hold no version control tool, no delivery credential and no signing key.
-- A session's environment holds one variable, the bearer token of its own tool endpoint, which is valid for that session only.
-- Read-only roles cannot write, execute or fetch. `Web` gives planning turn types the web. With an Exa key the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. Without a key the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
+- The service owns version control and delivery. It makes every commit, rebase and push itself, from what a session leaves in its view, and a view holds no version control metadata.
+- A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service puts no delivery credential there.
+- What a session can reach beyond that is its sandbox's (section 7.1). Under `sbx` an agent holds no version control tool, no credential and no network path of its own. Under `confined` it holds no version control tool and reaches no file outside what it is given, and it does reach the network and its own login. Under `none` none of these hold: the session can read the owner's keys and push from the owner's clone.
+- Read-only roles are given no tool that writes, executes or fetches. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
+- A Hill Climb evaluator runs outside every sandbox (section 9).
 - Every tool call is authorised by the service against the turn's grant.
 
 ## 13. Testing
 
 A test exists to protect a contract. Each test names the behaviour it protects and would fail if that behaviour broke.
 
-- **Journeys are the default.** A journey runs the built service through its API with fake agents, a fake GitHub, a fake Jev and a fake container engine, and asserts on what an owner or a repository would observe.
+- **Journeys are the default.** A journey runs the built service through its API with fake agents, a fake GitHub, a fake Jev, a fake check runner and a fake CI, and asserts on what an owner or a repository would observe.
 - **Focused tests need a reason.** They cover the transition table's invariants, parsers and other logic with many cases that a journey cannot reach economically.
 - **No test asserts internal layout**, private calls or the absence of removed code.
-- Tests run only inside Dagger.
+- Osmia's own tests run only inside Dagger.
 
 The spine has one journey per stage in section 1, one per decider in section 4.4, one for each condition in section 4.5, one for deletion and one that reads status and the inbox while a writer is blocked and a workstream's history is large.

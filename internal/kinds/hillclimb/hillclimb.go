@@ -5,20 +5,20 @@
 package hillclimb
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/kpenfound/osmia/internal/config"
 
 	"github.com/kpenfound/osmia/internal/core"
@@ -69,8 +69,10 @@ type Limit struct {
 
 // Spec is the climb spec.
 type Spec struct {
-	Version   int    `json:"version"`
-	Goal      string `json:"goal"`
+	Version int    `json:"version"`
+	Goal    string `json:"goal"`
+	// Evaluator is the shell command that measures one run, run from the
+	// root of the measured commit.
 	Evaluator string `json:"evaluator"`
 	Metric    struct {
 		Name           string  `json:"name"`
@@ -86,10 +88,14 @@ type Spec struct {
 		Checks bool    `json:"checks,omitempty"`
 		Limits []Limit `json:"limits,omitempty"`
 	} `json:"guardrails,omitzero"`
+	// Protected lists the paths an attempt may not change: Evaluator, what
+	// the command runs and what configures it; Fixtures, the files it
+	// reads; and Add, anything else.
 	Protected struct {
-		Fixtures []string `json:"fixtures,omitempty"`
-		Add      []string `json:"add,omitempty"`
-	} `json:"protected,omitzero"`
+		Evaluator []string `json:"evaluator"`
+		Fixtures  []string `json:"fixtures,omitempty"`
+		Add       []string `json:"add,omitempty"`
+	} `json:"protected"`
 	Stop struct {
 		MaxAttempts  int      `json:"max_attempts"`
 		MaxCostUSD   float64  `json:"max_cost_usd,omitempty"`
@@ -110,14 +116,17 @@ func ParseSpec(text string) (Spec, error) {
 		return s, fmt.Errorf("climb-spec.json is not a climb spec: %v", err)
 	}
 	var problems []string
-	if s.Version != 1 {
-		problems = append(problems, "version must be 1")
+	if s.Version != 2 {
+		problems = append(problems, "version must be 2")
 	}
 	if strings.TrimSpace(s.Goal) == "" {
 		problems = append(problems, "goal is required")
 	}
 	if strings.TrimSpace(s.Evaluator) == "" {
-		problems = append(problems, "evaluator names the dev-module function that measures one run")
+		problems = append(problems, "evaluator is the shell command that measures one run")
+	}
+	if len(s.Protected.Evaluator) == 0 {
+		problems = append(problems, "protected.evaluator lists the files the evaluator's command runs, which no attempt may change")
 	}
 	if s.Metric.Name == "" || !direction(s.Metric.Direction) || s.Metric.MinImprovement <= 0 {
 		problems = append(problems, "metric needs a name, a direction of higher or lower, and a min_improvement above zero")
@@ -219,6 +228,43 @@ type Data struct {
 	Pending string `json:"pending,omitempty"`
 }
 
+// Command is the Measurer that runs a climb's evaluator as a shell command
+// on the service's own machine, as the service's user. The command is held
+// by no sandbox: it runs with the service's environment less the variables
+// that carry version control credentials.
+type Command struct{}
+
+var credentials = []string{"GH_", "GITHUB_", "GIT_", "SSH_"}
+
+// Measure runs evaluator through sh in dir with the run value in OSMIA_RUN,
+// and returns what it printed on standard output. It makes dir an empty Git
+// repository first, because build tools find a project's root by one.
+func (Command) Measure(ctx context.Context, _ flow.ProjectData, dir, evaluator, run string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		if out, err := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", dir).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("make %s a repository: %s: %w", dir, strings.TrimSpace(string(out)), err)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", evaluator)
+	cmd.Dir = dir
+	for _, variable := range os.Environ() {
+		if !slices.ContainsFunc(credentials, func(prefix string) bool { return strings.HasPrefix(variable, prefix) }) {
+			cmd.Env = append(cmd.Env, variable)
+		}
+	}
+	cmd.Env = append(cmd.Env, "NO_COLOR=1", "OSMIA_RUN="+run)
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		text := errs.String()
+		if len(text) > 2000 {
+			text = text[len(text)-2000:]
+		}
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
+	}
+	return out.String(), nil
+}
+
 // Measurer calls a climb's evaluator on an exported commit with a fresh run
 // value and returns the string the function returned.
 type Measurer interface {
@@ -233,6 +279,9 @@ type Kind struct {
 
 // Register adds the Hill Climb kind to a factory.
 func Register(f *flow.Factory, measure Measurer) *Kind {
+	if measure == nil {
+		measure = Command{}
+	}
 	k := &Kind{f: f, measure: measure}
 	t := f.Core.Table
 	one := func(s machine.State) []machine.State { return []machine.State{s} }
@@ -341,7 +390,7 @@ func (k *Kind) Validate(documents map[string]string) error {
 
 // Guidance tells the architect what the climb spec holds.
 func (k *Kind) Guidance() string {
-	return "`climb-spec.json` is a JSON object: `version` (1), `goal` (prose), `evaluator` (the name of the dev-module function that measures one run), `metric` (`name`, `direction` of higher or lower, and `min_improvement`, the absolute improvement an attempt must reach to be kept), optional `repeats` (measurements per attempt, 1 to 25), optional `guardrails` (`checks`, true when the project's checks must still pass, and `limits`, each a secondary `metric` with its `direction` and a `min` or `max`), optional `protected` (`fixtures`, the files the evaluator reads, and `add`, further paths attempts may not change) and `stop` (`max_attempts`, required, and optional `max_cost_usd`, `max_wall_clock`, `plateau` and `target`)."
+	return "`climb-spec.json` is a JSON object: `version` (2), `goal` (prose), `evaluator` (the shell command that measures one run; the service runs it from the root of the repository with the run's value in `OSMIA_RUN` and reads one JSON result from its standard output), `metric` (`name`, `direction` of higher or lower, and `min_improvement`, the absolute improvement an attempt must reach to be kept), optional `repeats` (measurements per attempt, 1 to 25), optional `guardrails` (`checks`, true when the project's checks must still pass, and `limits`, each a secondary `metric` with its `direction` and a `min` or `max`), `protected` (`evaluator`, required: the files the command runs and whatever configures how it runs; `fixtures`, the files the evaluator reads; and `add`, further paths attempts may not change) and `stop` (`max_attempts`, required, and optional `max_cost_usd`, `max_wall_clock`, `plateau` and `target`)."
 }
 
 // PlanPath is empty: a climb has no plan.
@@ -478,7 +527,7 @@ func (k *Kind) prepare(ctx context.Context, turn store.Turn) (turns.Prepared, er
 		for _, a := range c.data.Attempts {
 			fmt.Fprintf(&b, "- Attempt %d scored %.4g: %s (%s)\n", a.Number, a.Scores[c.spec.Metric.Name], a.Hypothesis, a.Reason)
 		}
-		fmt.Fprintf(&b, "\nProtected paths: %s\n\n", strings.Join(c.protected(ctx, c.data.BestAt), ", "))
+		fmt.Fprintf(&b, "\nProtected paths: %s\n\n", strings.Join(c.protected(), ", "))
 	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Do this turn's work on the climb."))
 	head, _, err := c.git.Branch(ctx, c.wsData.Branch)
@@ -537,32 +586,8 @@ type measureResult struct {
 	Broken string `json:"broken,omitempty"`
 }
 
-// protected lists the paths an attempt may not change: the Dagger
-// configuration, the dev module, the declared fixtures and the paths the
-// climb spec adds.
-func (c climbContext) protected(ctx context.Context, commit string) []string {
-	paths := []string{"dagger.toml", "dagger.lock"}
-	module := ".dagger"
-	if tree, err := c.git.Tree(ctx, commit); err == nil {
-		if data, err := fs.ReadFile(tree, "dagger.toml"); err == nil {
-			var file struct {
-				Modules map[string]struct {
-					Source string `toml:"source"`
-					Main   bool   `toml:"main"`
-				} `toml:"modules"`
-			}
-			if _, err := toml.Decode(string(data), &file); err == nil {
-				for _, m := range file.Modules {
-					if m.Main && m.Source != "" {
-						module = m.Source
-					}
-				}
-			}
-		}
-	}
-	paths = append(paths, module)
-	paths = append(paths, c.spec.Protected.Fixtures...)
-	return append(paths, c.spec.Protected.Add...)
+func (c climbContext) protected() []string {
+	return slices.Concat(c.spec.Protected.Evaluator, c.spec.Protected.Fixtures, c.spec.Protected.Add)
 }
 
 func protectedPath(path string, protected []string) bool {
@@ -620,7 +645,7 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 		if len(changed) == 0 {
 			return discard("the attempt changed nothing")
 		}
-		protected := c.protected(ctx, c.data.BestAt)
+		protected := c.protected()
 		for _, path := range changed {
 			if protectedPath(path, protected) {
 				return discard("the attempt changed the protected path " + path)
@@ -630,8 +655,9 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 			return nil, err
 		}
 	}
-	if k.measure == nil {
-		return nil, errors.New("this service has no evaluator runner")
+	checks, checked := k.f.ChecksOf(c.project)
+	if c.spec.Guardrails.Checks && !checked {
+		return nil, errors.New("the climb spec's checks guardrail needs checks the service runs, and this project's checks are run by an agent session; revise the climb spec or set the project's checks")
 	}
 	dir, err := os.MkdirTemp("", "osmia-climb-")
 	if err != nil {
@@ -698,8 +724,8 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	if gain < c.spec.Metric.MinImprovement {
 		return discard(fmt.Sprintf("it scored %.4g against a best of %.4g, short of the %.4g it needs", out.Score, c.data.Best, c.spec.Metric.MinImprovement))
 	}
-	if c.spec.Guardrails.Checks && k.f.Checks != nil {
-		result, _, err := k.f.Checks.Run(ctx, c.project, dir, diff)
+	if c.spec.Guardrails.Checks {
+		result, _, err := checks.Run(ctx, c.project, dir, diff)
 		if err != nil {
 			return nil, err
 		}

@@ -288,7 +288,7 @@ func TestASessionOnAClientReportsTheSameTokensAsOnTheServiceAndNamesTheClient(t 
 		if remote {
 			ctx, stop := context.WithCancel(context.Background())
 			done := make(chan error, 1)
-			worker := &fleet.Worker{Server: f.url, Name: "workshop", Slots: 1, Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			worker := &fleet.Worker{Server: f.url, Name: "workshop", Slots: 1, Sandbox: "confined", Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 			go func() { done <- worker.Run(ctx) }()
 			t.Cleanup(func() { stop(); <-done })
 		}

@@ -166,6 +166,9 @@
           "checks": {
             "type": "string"
           },
+          "ci": {
+            "type": "string"
+          },
           "delivery": {
             "type": "string"
           },
@@ -193,6 +196,7 @@
         },
         "required": [
           "checks",
+          "ci",
           "delivery",
           "dictation",
           "jev",
@@ -221,13 +225,17 @@
           "name": {
             "type": "string"
           },
+          "sandbox": {
+            "type": "string"
+          },
           "slots": {
             "type": "integer"
           }
         },
         "required": [
           "name",
-          "slots"
+          "slots",
+          "sandbox"
         ],
         "type": "object"
       },
@@ -918,6 +926,12 @@
           "base_branch": {
             "type": "string"
           },
+          "checks": {
+            "type": "string"
+          },
+          "ci": {
+            "type": "string"
+          },
           "clone": {
             "type": "string"
           },
@@ -946,6 +960,21 @@
           "clone",
           "base_branch"
         ],
+        "type": "object"
+      },
+      "ProjectSettingsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "type": "string"
+          },
+          "ci": {
+            "type": "string"
+          },
+          "flake_fixes": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "ReviseRequestInput": {
@@ -1006,6 +1035,9 @@
           "running": {
             "type": "integer"
           },
+          "sandbox": {
+            "type": "string"
+          },
           "seen": {
             "format": "date-time",
             "type": "string"
@@ -1016,6 +1048,7 @@
         },
         "required": [
           "name",
+          "sandbox",
           "slots",
           "running"
         ],
@@ -1350,7 +1383,7 @@
               }
             }
           },
-          "description": "The client's name and how many sessions it runs at once. The body is at most 4 MiB.",
+          "description": "The client's name, how many sessions it runs at once and the sandbox it runs them in. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -2179,6 +2212,49 @@
           }
         },
         "summary": "Register a project"
+      }
+    },
+    "/v1/projects/{id}": {
+      "patch": {
+        "operationId": "setProject",
+        "parameters": [
+          {
+            "description": "The project's identifier or its name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectSettingsInput"
+              }
+            }
+          },
+          "description": "The settings to change. A setting left out keeps its value. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The project with its settings as they now stand."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes"
       }
     },
     "/v1/transcribe": {

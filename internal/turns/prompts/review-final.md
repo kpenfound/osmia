@@ -6,7 +6,7 @@ Your view is a read-only copy of the feature branch as it was pushed to its draf
 
 ## What you produce
 
-Each unit already passed a detailed review, and the checks cover formatting and lint. Read for what only the whole shows: whether the units work together, whether every criterion of the spec is met by the branch as a whole, and whether anything breaks the project's charter.
+Each unit already passed its checks and a detailed review. Read for what only the whole shows: whether the units work together, whether every criterion of the spec is met by the branch as a whole, and whether anything breaks the project's charter.
 
 Call `final_report` once:
 

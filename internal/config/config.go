@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -45,6 +46,7 @@ type Config struct {
 	Profiles   map[string]Profile `toml:"profiles" json:"profiles"`
 	Roles      map[string]Role    `toml:"roles" json:"roles"`
 	Turns      map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Sandbox    Sandbox            `toml:"sandbox" json:"sandbox"`
 	Dagger     Dagger             `toml:"dagger" json:"dagger"`
 	Jev        Jev                `toml:"jev" json:"jev"`
 	Hearsay    Hearsay            `toml:"hearsay" json:"hearsay"`
@@ -120,7 +122,7 @@ type Profile struct {
 }
 
 // Role binds a role to a profile, sizes its sandbox and names the skills
-// every turn type of the role loads.
+// every turn type of the role loads. Only the sbx sandbox takes a size.
 type Role struct {
 	Profile string   `toml:"profile" json:"profile"`
 	CPUs    int      `toml:"cpus" json:"cpus,omitempty"`
@@ -133,12 +135,45 @@ type Turn struct {
 	Skills []string `toml:"skills" json:"skills,omitempty"`
 }
 
-// Dagger configures the engine the service's checks run on, which is the one
-// the Dagger CLI on the service's PATH manages.
+// The sandboxes a machine may run its sessions in.
+const (
+	// SandboxConfined holds a session to the directories it is given with
+	// the operating system's own confinement: Landlock on Linux and
+	// Seatbelt on macOS.
+	SandboxConfined = "confined"
+	// SandboxSbx runs each session in a Docker Sandbox.
+	SandboxSbx = "sbx"
+	// SandboxNone runs a session as an ordinary process of the service's
+	// user, which reaches everything that user can.
+	SandboxNone = "none"
+)
+
+// Sandboxes lists the values sandbox.provider takes.
+var Sandboxes = []string{SandboxConfined, SandboxSbx, SandboxNone}
+
+// Sandbox chooses what this machine's sessions run in. A machine that
+// cannot provide the sandbox it names runs no session: nothing falls back
+// to a weaker one.
+type Sandbox struct {
+	// Provider is one of Sandboxes.
+	Provider string `toml:"provider" json:"provider"`
+	// Read and Write are paths a confined session reaches beyond its view
+	// and the agent's own files: toolchains to read, caches to write. A
+	// path that starts with ~/ is under the home directory.
+	Read  []string `toml:"read" json:"read,omitempty"`
+	Write []string `toml:"write" json:"write,omitempty"`
+	// Env names variables of the service's environment a confined or
+	// unsandboxed session is started with, beside PATH and HOME.
+	Env []string `toml:"env" json:"env,omitempty"`
+}
+
+// Dagger configures the engine Dagger checks run on, which is the one the
+// Dagger CLI on the service's PATH manages.
 type Dagger struct {
 	// Builders gives a builder's sandbox that same engine, so it can run the
 	// project's checks while it builds. The sandbox reaches the engine's
 	// container alone, through a port the service forwards for the session.
+	// Only the sbx sandbox can be given it.
 	Builders bool `toml:"builders" json:"builders,omitempty"`
 	// DockerHost is the Docker endpoint the engine's container runs on. The
 	// service sets it as DOCKER_HOST for itself and every command it runs.
@@ -162,10 +197,24 @@ type Jev struct {
 	CheckFallbackPicks int     `toml:"check_fallback_picks" json:"check_fallback_picks,omitempty"`
 }
 
-// Research configures the web tools sessions are given: a search and a page
-// reader the service runs against the Exa API. The tools are off while the
-// variable APIKeyEnv names is unset. An empty APIKeyEnv names EXA_API_KEY.
+// The providers of a session's web access.
+const (
+	// ResearchAgent leaves the web to the agent backend's own tools.
+	ResearchAgent = "agent"
+	// ResearchExa is a search and a page reader the service runs against
+	// the Exa API.
+	ResearchExa = "exa"
+)
+
+// Researchers lists the values research.provider takes.
+var Researchers = []string{ResearchAgent, ResearchExa}
+
+// Research chooses where the turn types that have web access get it. URL
+// and APIKeyEnv configure the provider's API; an empty APIKeyEnv names the
+// provider's default variable.
 type Research struct {
+	// Provider is one of Researchers.
+	Provider  string `toml:"provider" json:"provider"`
 	URL       string `toml:"url" json:"url,omitempty"`
 	APIKeyEnv string `toml:"api_key_env" json:"api_key_env,omitempty"`
 }
@@ -234,6 +283,8 @@ func Default() *Config {
 		Poll:     Poll{PullRequest: Duration(10 * time.Minute), Upstream: Duration(6 * time.Hour), ChecksGrace: Duration(2 * time.Minute)},
 		Profiles: map[string]Profile{"default": {Agent: "claude", Timeout: Duration(DefaultTurnTimeout)}},
 		Roles:    map[string]Role{},
+		Sandbox:  Sandbox{Provider: SandboxConfined},
+		Research: Research{Provider: ResearchAgent},
 		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9, CheckThreshold: 0.5},
 		Kinds:    Kinds{HillClimb: HillClimb{CalibrationRuns: 3, Repeats: 1, MeasurementTimeout: Duration(15 * time.Minute)}},
 	}
@@ -330,6 +381,15 @@ func (c *Config) validate(path string) error {
 		if value <= 0 || value > 1 {
 			return fail(name, "must be above 0 and at most 1")
 		}
+	}
+	if !slices.Contains(Sandboxes, c.Sandbox.Provider) {
+		return fail("sandbox.provider", "must be confined, sbx or none")
+	}
+	if c.Dagger.Builders && c.Sandbox.Provider != SandboxSbx {
+		return fail("dagger.builders", "needs sandbox.provider to be sbx, the only sandbox that can be given the engine")
+	}
+	if !slices.Contains(Researchers, c.Research.Provider) {
+		return fail("research.provider", "must be agent or exa")
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env and source with url")

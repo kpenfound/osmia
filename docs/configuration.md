@@ -8,7 +8,8 @@ the service runs with the defaults below. `osmia config validate --config
 not read is an error, so a typing mistake never passes silently.
 
 Projects are not in the file. Register one with `osmia project add`; it is
-stored with the factory's state.
+stored with the factory's state, and so are the two choices each project
+makes: its checks and its CI ([Projects](#projects)).
 
 ```toml
 [listen]
@@ -37,8 +38,14 @@ pull_request = "10m"       # how often a pull request and its checks are read
 upstream = "6h"            # how often a feature branch is rebased onto upstream
 checks_grace = "2m"        # wait for a first check status after a push
 
+[sandbox]
+provider = "confined"      # what this machine's sessions run in: confined, sbx or none
+read = []                  # confined: further paths a session may read, such as toolchains
+write = []                 # confined: further paths a session may write, such as caches
+env = []                   # confined and none: further variables a session is started with
+
 [dagger]
-builders = false           # give a builder's sandbox the engine checks run on
+builders = false           # give a builder's sbx sandbox the engine Dagger checks run on
 docker_host = ""           # the service's DOCKER_HOST, so the Dagger
                            # CLI finds and manages its engine there
 
@@ -51,7 +58,7 @@ timeout = "2h"             # how long one session may run; a longer one is stopp
 
 [roles.builder]              # designer, manager, architect, committee, builder, reviewer, integrator
 profile = "default"
-cpus = 0                   # sandbox size; 0 and "" leave it to sbx
+cpus = 0                   # size of an sbx sandbox; 0 and "" leave it to sbx
 memory = ""
 skills = []                # git references every turn type of the role loads
 
@@ -69,9 +76,11 @@ check_threshold = 0.5      # probability a check needs to be selected for a chan
 check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 runs all
 
 [research]
-url = ""                   # the Exa API; empty is https://api.exa.ai
-api_key_env = ""           # the variable holding the Exa key; empty is EXA_API_KEY.
-                           # While it is unset, sessions use their agent's own web tools
+provider = "agent"         # where sessions get the web: agent, their own web tools,
+                           # or exa, the service's search and page reader
+url = ""                   # exa: the Exa API; empty is https://api.exa.ai
+api_key_env = ""           # exa: the variable holding the key; empty is EXA_API_KEY.
+                           # The service does not start while that variable is unset
 
 [hearsay]
 url = ""
@@ -95,15 +104,61 @@ endpoint = ""              # an OTLP/HTTP collector's base URL
 webhook = ""
 ```
 
+## Sandbox
+
+`sandbox.provider` chooses what holds the sessions that run on this machine.
+Each machine reads its own: the service's file decides for the service's
+machine and a client's file for that client.
+
+| Provider | A session can | Needs |
+| --- | --- | --- |
+| `confined`, the default | Read and write its view, read its skills, read and write the agent's own files (`~/.claude` and `~/.claude.json` for Claude, `~/.codex` for Codex) and the paths `read` and `write` add, read the system's own directories, and use the network. It can run no version control executable. | Linux 6.2 or later with Landlock, or macOS. The agent programs installed and logged in for the service's user. |
+| `sbx` | Reach its view and its skills inside a Docker Sandbox, and the network through the sandbox's proxy, which holds the agent's login. | `sbx`, signed in, and the template `osmia sandbox build` saves. |
+| `none` | Do anything the service's user can: read every file, use Git and its credentials, use the network. | Nothing. |
+
+The service refuses to start on a machine that cannot provide the sandbox its
+file names, and says why. It never falls back to another sandbox. `osmia
+doctor` runs the same check.
+
+A confined session reaches the system's own directories and nothing of the
+home directory beyond the agent's files. A builder that runs a project's
+tests needs the project's toolchain, so list what lives outside the system
+directories:
+
+```toml
+[sandbox]
+read = ["/usr/local/go", "~/.nvm"]
+write = ["~/go/pkg/mod", "~/.cache/go-build"]
+env = ["GOPATH"]
+```
+
+The same goes for an agent program that is installed outside the system
+directories and loads more than its own executable, such as one that runs on a
+Node.js under the home directory: add what it loads to `read`.
+
+A path that starts with `~/` is under the home directory. A listed path the
+machine does not have fails the start. Each session gets a temporary directory
+of its own in `TMPDIR`.
+
+A session's environment is built from names. Under `confined` and `none` it
+holds `PATH`, `HOME`, the agent's own credential variables when they are set,
+and the variables `env` lists. Under `confined`, a file whose `env` lists a
+version control variable such as `GITHUB_TOKEN` is refused at the start.
+
+`none` is for a machine where the agents are already trusted with everything
+on it. Nothing selects it for you. While any machine runs it, the page shows
+"No sandbox" in its top bar, the Running panel names the machine, and `GET
+/v1/health` reports `sandbox` as `none`.
+
 ### Dagger for builders
 
-Unit checks run on the engine the `dagger` CLI on the service's PATH manages:
+A project whose checks are `dagger` is checked on the engine the `dagger` CLI on the service's PATH manages:
 a container named `dagger-engine-<release>` on the Docker endpoint in
 `DOCKER_HOST`, which `dagger.docker_host` sets. Upgrading that CLI moves the
 checks to the new release's engine with no configuration change.
 
-With `dagger.builders = true`, each session that implements a unit gets the
-same engine. The service starts the engine if it is down and forwards one
+With `dagger.builders = true`, which needs `sandbox.provider = "sbx"`, each
+session that implements a unit gets the same engine. The service starts the engine if it is down and forwards one
 loopback port to it for that session, through `docker exec` on the engine's
 container, so the service's machine needs a Docker CLI. The sandbox can reach
 that port and nothing else of Docker. The sandbox's Dagger CLI is the
@@ -127,8 +182,8 @@ whose every option is yours. Sending the unit back yourself gives it its
 
 ## Check selection
 
-With Jev on, the service selects the checks a unit's change can affect in
-three steps: which top-level collections of checks it can affect at all, how
+Selection belongs to the `dagger` check runner. With Jev on, the service
+selects the checks a unit's change can affect in three steps: which top-level collections of checks it can affect at all, how
 finely each kept collection's checks need telling apart, and a ranking of the
 checks that remain. Every check runs instead when Jev is off, when the
 project's checks cannot be listed, when the change or the remaining checks do
@@ -149,7 +204,7 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `[roles.<role>]` load on every turn type of the role, and skills under
 `[turns.<type>]` load on that turn type as well. The turn types are `design`,
 `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
-`debate-revision`, `implement`, `review-unit`, `resolve-conflict`,
+`debate-revision`, `implement`, `check-unit`, `review-unit`, `resolve-conflict`,
 `review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
 
 ## Environment
@@ -158,7 +213,7 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 | --- | --- |
 | `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
-| The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`. Without it the turn types that have web access are granted their agent backend's own web tools. |
+| The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 
 ## What is on
 
@@ -168,10 +223,11 @@ the service runs without is `off`.
 
 | Part | Values | Set by |
 | --- | --- | --- |
-| `sandbox` | `sbx` | Always Docker Sandboxes. |
-| `checks` | `dagger` | Always the project's Dagger checks. |
+| `sandbox` | `confined`, `sbx`, `none` | `sandbox.provider` of the service's machine. `GET /v1/clients` gives each connected client's. |
+| `checks` | `agent`, `dagger`, or both | Each project's `checks`. With no project, what a new one gets. |
+| `ci` | `dagger-cloud`, `off` | Each project's `ci`. `off` when no project names one. |
 | `delivery` | `github`, `off` | `GITHUB_TOKEN`. |
-| `web` | `exa`, `agent` | The Exa key; without it, the agent backend's web tools. |
+| `web` | `agent`, `exa` | `research.provider`. |
 | `jev` | `on`, `off` | Jev's API key. |
 | `memory` | `hearsay`, `off` | `[hearsay]`. |
 | `telemetry` | `otlp`, `off` | `telemetry.endpoint`. |
@@ -186,8 +242,34 @@ branch other than `main`. The API's `POST /v1/projects` also takes
 `delivery` (`"jev"` lets a workstream land on the base branch of a project
 without a fork) and `flake_fixes`.
 
+Each project makes two choices of its own:
+
+| Setting | Values | Meaning |
+| --- | --- | --- |
+| `checks` | `agent`, the default | An agent session runs the project's own tests on each unit's candidate and reports the commands it ran with their exit codes. The service takes the report as the check result and marks it as an agent's. It needs nothing installed beyond what the project's tests need. |
+| | `dagger` | The service runs the project's Dagger checks itself and reads their exit status. The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs the `dagger` CLI. |
+| `ci` | `none`, the default | Nothing is waited on after the push: the final review starts at once and is told that nothing checked the pushed commit. |
+| | `dagger-cloud` | The final review waits for the statuses Dagger Cloud posts on the pushed commit. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
+
+Set them when you register a project, or change them afterwards. A change
+applies to the next check run and the next push:
+
+```sh
+osmia project add widgets acme/widgets ~/src/widgets --checks dagger --ci dagger-cloud
+osmia project set widgets --checks agent --ci none
+osmia project set widgets --flake-fixes on
+```
+
+`PATCH /v1/projects/{id}` does the same with `checks`, `ci` and `flake_fixes`,
+and takes the project's identifier or its name. Flake fixes need `dagger`
+checks, because an agent's check run is not rerun.
+
+`osmia serve` gives a project whose stored record names no checks `dagger`,
+and one that names no CI `dagger-cloud`. Every project registered through
+the command line or the API names both.
+
 `osmia project list` shows every project with its identifier, repository,
-clone and base branch.
+clone, base branch, checks and CI.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again
@@ -202,14 +284,17 @@ Another machine runs sessions for the service with
 on whichever machine has a free slot and sends a session that resumes a saved
 one back to the machine that holds it.
 
-A client needs `sbx`, the sandbox template (`osmia sandbox build`), and the
-agent programs with their logins. The service sends the role, profile, skills
-and prompt with each session, so none of those are configured on the client.
+A client needs the agent programs with their logins and whatever its sandbox
+needs ([Sandbox](#sandbox)). The service sends the role, profile, skills and
+prompt with each session, so none of those are configured on the client.
 
-A client reads one table of its own configuration file, `[dagger]`.
-[client.toml](client.toml) is that file, ready to copy to
-`~/.config/osmia/config.toml`. The service's `[dagger]` settings do not reach
-a client: a client whose file leaves `dagger.builders` false gives its
+A client reads two tables of its own configuration file, `[sandbox]` and
+`[dagger]`. [client.toml](client.toml) is that file, ready to copy to
+`~/.config/osmia/config.toml`. The service's settings in those tables do not
+reach a client. A client tells the service which sandbox it runs, and the
+page shows it beside the machine. A client whose file names no sandbox runs
+`confined`, and one that cannot provide its sandbox does not start. Likewise
+for the engine: a client whose file leaves `dagger.builders` false gives its
 builders no engine, whatever the service's file says. With it true, the
 client needs the Dagger and Docker CLIs, and its builders use the engine on
 the client's Docker endpoint, which is a different engine and cache from the

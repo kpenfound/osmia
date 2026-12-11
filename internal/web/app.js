@@ -457,7 +457,7 @@ function unitWaitsOn(unit) {
   if (failed) return failed.error;
   const turns = board.turns.filter((t) => t.subject === unit.id);
   const running = turns.find((t) => t.state === "running");
-  if (running) return `${running.role} is working`;
+  if (running) return running.type === "check-unit" ? "checks are running" : `${running.role} is working`;
   if (turns.length) return `waits for a free ${turns[0].role} session`;
   const operation = board.operations.find((o) => o.subject === unit.id);
   if (operation) return operation.action === "unit-checks" ? "checks are running" : operation.action.replaceAll("-", " ");
@@ -896,8 +896,9 @@ function newView() {
 }
 
 const factoryParts = [
-  ["sandbox", "Sandbox", "Where every agent session runs."],
-  ["checks", "Checks", "What runs a unit's checks."],
+  ["sandbox", "Sandbox", "What holds an agent session on the service's machine. With none, a session reaches everything the service's user can."],
+  ["checks", "Checks", "What checks a unit, as each project chooses: a check runner of the service, or an agent session that runs the tests and reports."],
+  ["ci", "CI", "The service whose result on a pushed branch the final review waits for, as each project chooses. While it is off the review starts at once."],
   ["delivery", "Delivery", "Pushes feature branches and opens pull requests. While it is off nothing is pushed."],
   ["web", "Web", "Where sessions search and read the web: the service's own tools, or the agent's."],
   ["jev", "Jev", "Answers decisions that have set options and selects the checks a change needs. While it is off the manager or you decide, and every unit runs every check."],
@@ -907,12 +908,17 @@ const factoryParts = [
   ["notify", "Notifications", "Announces a decision that waits on you."],
 ];
 
+function partTone(key, value) {
+  if (key === "sandbox" && value === "none") return "red";
+  return value === "off" ? "default" : "green";
+}
+
 function factoryPanel() {
   const body = el("div", { class: "parts" }, el("p", { class: "hint", text: "Loading…" }));
   call("GET", "/health")
     .then((health) => {
       const parts = health.components || {};
-      body.replaceChildren(...factoryParts.filter(([key]) => parts[key]).map(([key, name, about]) => el("div", { class: "part", "data-part": key }, el("span", { class: "label", text: name }), el("ftl-badge", { variant: parts[key] === "off" ? "default" : "green", text: parts[key] }), el("span", { class: "hint", text: about }))));
+      body.replaceChildren(...factoryParts.filter(([key]) => parts[key]).map(([key, name, about]) => el("div", { class: "part", "data-part": key }, el("span", { class: "label", text: name }), el("ftl-badge", { variant: partTone(key, parts[key]), text: parts[key] }), el("span", { class: "hint", text: about }))));
     })
     .catch((e) => body.replaceChildren(failure(`${e.message} Open this view again to read it.`)));
   return el("ftl-panel", { heading: "This factory" }, body);
@@ -944,7 +950,7 @@ function projectsView() {
       const projects = subjects("project");
       if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
       return projects.map((p) =>
-        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), p.data.flake_fixes && pair("Flake fixes", "on"))))
+        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks), pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci), p.data.flake_fixes && pair("Flake fixes", "on"))))
       );
     },
     () => JSON.stringify(subjects("project"))
@@ -992,6 +998,7 @@ function render(force) {
 
 const runningButton = document.getElementById("running-button");
 const runningPanel = document.getElementById("running-panel");
+const unsandboxed = document.getElementById("unsandboxed");
 const minutes = new Intl.NumberFormat([], { style: "unit", unit: "minute", unitDisplay: "short" });
 
 function elapsed(started) {
@@ -1023,6 +1030,10 @@ function running() {
     ),
   );
   runningButton.setAttribute("aria-label", `${sessions.length} of ${limit} sessions running. Show what is running.`);
+  const open = (fleet.clients || []).filter((c) => c.sandbox === "none" && c.slots > 0).map((c) => (c.name === "local" ? "the service's machine" : c.name));
+  unsandboxed.hidden = !open.length;
+  document.body.dataset.sandbox = open.length ? "none" : "held";
+  unsandboxed.title = open.length ? `Sessions on ${open.join(" and ")} run with no sandbox. An agent there reaches every file, credential and network the service's user can.` : "";
   const row = (item, role) => {
     const work = workOf(item);
     return el(
@@ -1033,14 +1044,14 @@ function running() {
       el("span", { class: "running-meta" }, work.where && el("span", { text: work.where }), el("span", { text: elapsed(item.started) }), item.client && item.client !== "local" && el("span", { text: `on ${item.client}` })),
     );
   };
-  const rows = [...sessions.map((t) => row(t, t.role)), ...checks.map((o) => row(o, "checks"))];
+  const rows = [...sessions.map((t) => row(t, t.type === "check-unit" ? "checks" : t.role)), ...checks.map((o) => row(o, "checks"))];
   const machines = (fleet.clients || []).filter((c) => c.name !== "local" || fleet.clients.length > 1);
   runningPanel.replaceChildren(
     el(
       "ftl-panel",
       { heading: "Running" },
       rows.length ? el("ul", { class: "running-list" }, rows) : el("p", { class: "hint", text: board.paused ? "The factory is paused, so nothing starts." : "Nothing is running. Sessions start when work needs them." }),
-      machines.length > 0 && el("ul", { class: "running-machines", "aria-label": "Machines" }, machines.map((c) => el("li", {}, el("span", { class: "unit-state", text: c.name }), el("span", { class: "progress-detail", text: `${c.running} of ${c.slots} slots` })))),
+      machines.length > 0 && el("ul", { class: "running-machines", "aria-label": "Machines" }, machines.map((c) => el("li", {}, el("span", { class: "unit-state", text: c.name }), el("span", { class: "progress-detail", text: `${c.running} of ${c.slots} slots` }), el("span", { class: c.sandbox === "none" ? "progress-detail unsandboxed" : "progress-detail", text: c.sandbox === "none" ? "no sandbox" : `sandbox ${c.sandbox}` })))),
     ),
   );
 }

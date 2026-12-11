@@ -41,7 +41,9 @@ const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
   osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]
-  osmia project list                        show every project and its identifier
+                                            [--checks agent|dagger] [--ci none|dagger-cloud]
+  osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud] [--flake-fixes on|off]
+  osmia project list                        show every project, its identifier and its settings
   osmia handin <project>... --brief <file> | --issue <url> [--skip-debate] [--kind feature]
   osmia status                              show every workstream and what it waits on
   osmia inbox                               show the decisions that wait on you
@@ -50,7 +52,7 @@ const usage = `osmia runs a personal software factory.
   osmia say <workgroup> <text>              write to a workgroup's manager
   osmia client --server <url> [--slots n]   run sessions on this machine for a service
   osmia pause | osmia resume                stop or start scheduling work
-  osmia sandbox build | osmia sandbox check build or check the sbx template
+  osmia sandbox build | osmia sandbox check build or check the template of the sbx sandbox
   osmia doctor                              check what this machine needs to run the service
   osmia config validate [--config <file>]   check a configuration file without starting anything
   osmia openapi                             print the OpenAPI document that describes the HTTP API
@@ -93,6 +95,9 @@ func run(args []string, out io.Writer) error {
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
+	projectChecks := flags.String("checks", "", "what checks a project's candidates: agent, or a check runner such as dagger")
+	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
+	flakeFixes := flags.String("flake-fixes", "", "on or off: whether a flaky check of the project opens a decision to fix it")
 	key := flags.String("key", "", "the hand-in key; handing in the same key twice makes one workgroup")
 	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
@@ -128,11 +133,11 @@ func run(args []string, out io.Writer) error {
 			*name = host
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		sandboxes := newSessions(*root, cfg)
-		if err := sandboxes.Reap(ctx); err != nil {
-			log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
+		sandboxes, err := newSessions(ctx, *root, cfg, log)
+		if err != nil {
+			return err
 		}
-		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Root: *root, Sessions: sandboxes, Log: log}).Run(ctx)
+		return (&fleet.Worker{Server: *serverURL, Name: *name, Slots: *slots, Sandbox: sandboxes.Sandbox(), Root: *root, Sessions: sandboxes, Log: log}).Run(ctx)
 	}
 	if command == "config" {
 		if len(positional) != 1 || positional[0] != "validate" {
@@ -188,23 +193,45 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  %s  base %s", s.ID, s.Name, data.Upstream, data.Clone, data.BaseBranch)
+				line := fmt.Sprintf("%s  %s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.Clone, data.BaseBranch, data.Checks, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
+				}
+				if data.FlakeFixes {
+					line += "  flake fixes on"
 				}
 				fmt.Fprintln(out, line)
 			}
 			return nil
 		}
-		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone> | osmia project list"))
+		if len(positional) == 2 && positional[0] == "set" {
+			settings := server.ProjectSettings{Checks: *projectChecks, CI: *projectCI}
+			switch *flakeFixes {
+			case "":
+			case "on", "off":
+				on := *flakeFixes == "on"
+				settings.FlakeFixes = &on
+			default:
+				return errors.New("--flake-fixes is on or off")
+			}
+			var changed store.Subject
+			if err := c.call(ctx, http.MethodPatch, "/projects/"+positional[1], settings, &changed); err != nil {
+				return err
+			}
+			var data flow.ProjectData
+			json.Unmarshal(changed.Data, &data)
+			fmt.Fprintf(out, "Project %s: checks %s, ci %s.\n", changed.Name, data.Checks, data.CI)
+			return nil
+		}
+		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone> | osmia project set <project> | osmia project list"))
 		}
 		clone, err := filepath.Abs(positional[3])
 		if err != nil {
 			return err
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
@@ -303,18 +330,31 @@ func sandboxCommand(ctx context.Context, args []string, out io.Writer) error {
 	return errors.New("usage: osmia sandbox build | osmia sandbox check")
 }
 
-// newSessions returns the session runner of this machine. With
-// dagger.docker_host set, the process and every command it runs use that
-// Docker endpoint.
-func newSessions(root string, cfg *config.Config) *sessions.Sbx {
+// newSessions returns the session runner of this machine, once the machine
+// can provide the sandbox its configuration names. With dagger.docker_host
+// set, the process and every command it runs use that Docker endpoint.
+func newSessions(ctx context.Context, root string, cfg *config.Config, log *slog.Logger) (*sessions.Runner, error) {
 	if cfg.Dagger.DockerHost != "" {
 		os.Setenv("DOCKER_HOST", cfg.Dagger.DockerHost)
 	}
-	sandboxes := sessions.New(root)
+	var engine sessions.Engine
 	if cfg.Dagger.Builders {
-		sandboxes.Engine = checks.Dagger{}.Engine
+		engine = checks.Dagger{}.Engine
 	}
-	return sandboxes
+	sandboxes, err := sessions.New(root, cfg.Sandbox, engine)
+	if err != nil {
+		return nil, err
+	}
+	if err := sandboxes.Check(ctx); err != nil {
+		return nil, fmt.Errorf("sandbox.provider is %s, and this machine cannot run sessions in it: %w. Fix that, or set sandbox.provider to another of %s; nothing falls back to a weaker sandbox", cfg.Sandbox.Provider, err, strings.Join(config.Sandboxes, ", "))
+	}
+	if cfg.Sandbox.Provider == config.SandboxNone {
+		log.Warn("sessions run with no sandbox: an agent reaches every file, credential and network this user can")
+	}
+	if err := sandboxes.Reap(ctx); err != nil {
+		log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
+	}
+	return sandboxes, nil
 }
 
 func serve(ctx context.Context, root string) error {
@@ -328,17 +368,21 @@ func serve(ctx context.Context, root string) error {
 	}
 	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
 	judge := decide.NewJudge(cfg.Jev, nil)
-	sandboxes := newSessions(root, cfg)
-	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
-	if err := sandboxes.Reap(ctx); err != nil {
-		log.Warn("sandboxes an earlier run left could not all be removed", "error", err.Error())
+	sandboxes, err := newSessions(ctx, root, cfg, log)
+	if err != nil {
+		return err
 	}
-	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github,
-		Checks: dagger, Measure: dagger, Judge: judge, Statuses: checks.PullStatuses{Reader: github}, Log: log})
+	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+		Checks:   map[string]flow.Checks{checks.Provider: dagger},
+		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{Reader: github}}})
 	if err != nil {
 		return err
 	}
 	defer srv.Close()
+	if err := srv.Flow.Adopt(ctx, checks.Provider, checks.CI); err != nil {
+		return err
+	}
 	socket := filepath.Join(root, cfg.Listen.Socket)
 	os.Remove(socket)
 	listeners := []net.Listener{}
@@ -514,34 +558,44 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "%s %s\n", mark, what)
 	}
+	optional := func(on bool, what, without string) {
+		if on {
+			fmt.Fprintf(out, "ok   %s\n", what)
+			return
+		}
+		fmt.Fprintf(out, "off  %s: %s\n", what, without)
+	}
+	found := func(name string) bool {
+		_, err := exec.LookPath(name)
+		return err == nil
+	}
 	cfg, err := config.Load(root)
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
-	for _, tool := range []struct{ name, fix string }{
-		{"git", "install Git; the service owns every commit, rebase and push"},
-		{"sbx", "install Docker Sandboxes; every agent session runs in one"},
-		{"dagger", "install the Dagger CLI; the service runs each candidate's checks with it"},
-	} {
-		_, err := exec.LookPath(tool.name)
-		report(err == nil, tool.name+" on PATH", tool.fix)
-	}
+	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
+	optional(found("dagger"), "dagger on PATH", "a project whose checks are dagger cannot be checked")
 	if cfg != nil {
-		jev := decide.NewJudge(cfg.Jev, nil) != nil
-		report(jev, "Jev API key", "set Jev's API key variable; without it every decision goes to the manager or to you")
-		web := "web access through the agent's own tools; set the Exa API key to give sessions the service's search and page reader"
-		if research.New(cfg.Research, nil) != nil {
-			web = "web access through the service's Exa search and page reader"
+		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")
+		_, err := research.New(cfg.Research, nil)
+		report(err == nil, "web access through "+cfg.Research.Provider, fmt.Sprint(err))
+		if cfg.Dagger.DockerHost != "" {
+			os.Setenv("DOCKER_HOST", cfg.Dagger.DockerHost)
 		}
-		report(true, web, "")
-		if _, err := exec.LookPath("sbx"); err == nil {
-			report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
+		sandboxes, err := sessions.New(root, cfg.Sandbox, nil)
+		if err == nil {
+			err = sandboxes.Check(ctx)
+		}
+		report(err == nil, "sandbox "+cfg.Sandbox.Provider, fmt.Sprintf("%v; fix it, or set sandbox.provider to another of %s", err, strings.Join(config.Sandboxes, ", ")))
+		switch cfg.Sandbox.Provider {
+		case config.SandboxNone:
+			fmt.Fprintln(out, "WARN sessions run with no sandbox: an agent reaches every file, credential and network this user can")
+		case config.SandboxSbx:
+			if err == nil {
+				report(sandbox.Host{}.Check(ctx) == nil, "sandbox template "+sandbox.Template, "run osmia sandbox build")
+			}
 		}
 		if cfg.Dagger.Builders {
-			if cfg.Dagger.DockerHost != "" {
-				os.Setenv("DOCKER_HOST", cfg.Dagger.DockerHost)
-			}
-			_, err := exec.LookPath("docker")
-			report(err == nil, "docker on PATH", "install a Docker CLI; a builder's sandbox reaches the Dagger engine through docker exec")
+			report(found("docker"), "docker on PATH", "install a Docker CLI; a builder's sandbox reaches the Dagger engine through docker exec")
 			address, _, err := checks.Dagger{}.Engine(ctx)
 			report(err == nil, "Dagger engine for builders", fmt.Sprint(err))
 			if err == nil {

@@ -31,7 +31,7 @@ func (f *factory) gadgets() string {
 	git(f.t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(f.t, "clone", "--quiet", "--bare", scratch, upstream)
 	git(f.t, "clone", "--quiet", "--origin", "upstream", upstream, clone)
-	return f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+	return f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
 }
 
 // sibling registers a second project and hands a brief to both, the first

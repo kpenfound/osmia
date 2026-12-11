@@ -31,14 +31,16 @@ import (
 
 // Options is what a service is built from. Sessions, Pulls, Checks and
 // Statuses are the boundaries to the outside: the machines that run agents,
-// the repository host and the check engine.
+// the repository host, the check runners and the CI services.
 type Options struct {
 	Root     string
 	Config   *config.Config
 	Sessions turns.Sessions
 	Pulls    pulls.Client
-	Checks   flow.Checks
-	Statuses flow.Statuses
+	// Checks are the check runners a project may choose and Statuses the
+	// CI services, each by the name a project chooses it with.
+	Checks   map[string]flow.Checks
+	Statuses map[string]flow.Statuses
 	Sign     flow.Signer
 	// Jev, when not nil, answers Jev's questions in place of the
 	// configured API.
@@ -46,7 +48,8 @@ type Options struct {
 	// Judge is the judge the service shares with whoever built its check
 	// runner; nil makes one from the configuration.
 	Judge *corejev.Judge
-	// Measure runs a Hill Climb's evaluator.
+	// Measure runs a Hill Climb's evaluator; nil runs it as a command on
+	// this machine.
 	Measure hillclimb.Measurer
 	// Rerun asks the check service to run a pull request's checks again.
 	Rerun flow.Rerunner
@@ -109,10 +112,13 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		slots = *o.Config.Capacity.LocalSlots
 	}
 	placement := fleet.New(o.Sessions, slots, o.Now)
-	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement}
-	if web := research.New(o.Config.Research, o.HTTP); web != nil {
-		runner.Research = web
+	placement.Sandbox = o.Config.Sandbox.Provider
+	web, err := research.New(o.Config.Research, o.HTTP)
+	if err != nil {
+		st.Close()
+		return nil, err
 	}
+	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement, Research: web}
 	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)

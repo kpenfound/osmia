@@ -122,6 +122,7 @@ func (f *Fleet) settle(p *placed, out Outcome) {
 
 type client struct {
 	name    string
+	sandbox string
 	slots   int
 	running int
 	seen    time.Time
@@ -133,7 +134,9 @@ type Fleet struct {
 	// many it runs at once; zero runs none there.
 	Local      turns.Sessions
 	LocalSlots int
-	Now        func() time.Time
+	// Sandbox names what the local client's sessions run in.
+	Sandbox string
+	Now     func() time.Time
 
 	mu           sync.Mutex
 	clients      map[string]*client
@@ -156,9 +159,11 @@ func (f *Fleet) notify() {
 	f.changed = make(chan struct{})
 }
 
-// Status is one client as the board shows it.
+// Status is one client as the board shows it. Sandbox names what its
+// sessions run in.
 type Status struct {
 	Name    string    `json:"name"`
+	Sandbox string    `json:"sandbox"`
 	Slots   int       `json:"slots"`
 	Running int       `json:"running"`
 	Seen    time.Time `json:"seen,omitzero"`
@@ -168,9 +173,9 @@ type Status struct {
 func (f *Fleet) Clients() []Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := []Status{{Name: LocalClient, Slots: f.LocalSlots, Running: f.localRunning}}
+	out := []Status{{Name: LocalClient, Sandbox: f.Sandbox, Slots: f.LocalSlots, Running: f.localRunning}}
 	for _, c := range f.clients {
-		out = append(out, Status{Name: c.name, Slots: c.slots, Running: c.running, Seen: c.seen})
+		out = append(out, Status{Name: c.name, Sandbox: c.sandbox, Slots: c.slots, Running: c.running, Seen: c.seen})
 	}
 	return out
 }
@@ -298,18 +303,20 @@ func (f *Fleet) Run(ctx context.Context, req turns.Request) (turns.Result, error
 	return result, nil
 }
 
-// Connect registers a client and returns its ID.
-func (f *Fleet) Connect(name string, slots int) (string, error) {
-	if name == "" || name == LocalClient || slots < 1 {
-		return "", &core.Refused{Reason: "a client needs a name other than local and at least one slot"}
+// Connect adds a client that runs up to slots sessions at once, each in the
+// sandbox it names, or renews one that is connected. It returns the
+// identifier the client uses in its later requests.
+func (f *Fleet) Connect(name string, slots int, sandbox string) (string, error) {
+	if name == "" || name == LocalClient || slots < 1 || sandbox == "" {
+		return "", &core.Refused{Reason: "a client needs a name other than local, at least one slot and the sandbox its sessions run in"}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if existing, ok := f.clients[name]; ok {
-		existing.slots, existing.seen = slots, f.Now()
+		existing.slots, existing.sandbox, existing.seen = slots, sandbox, f.Now()
 		return name, nil
 	}
-	f.clients[name] = &client{name: name, slots: slots, seen: f.Now()}
+	f.clients[name] = &client{name: name, sandbox: sandbox, slots: slots, seen: f.Now()}
 	f.notify()
 	return name, nil
 }

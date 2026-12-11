@@ -13,8 +13,9 @@ After=network.target
 Type=exec
 ExecStart=%h/.local/bin/osmia serve
 
-# The service starts git, sbx, dagger, docker and the agent programs, so its
-# PATH has to hold all of them. A user unit does not read your shell's PATH.
+# The service starts git and the agent programs, and sbx, dagger and docker
+# when its sandbox or a project's checks use them, so its PATH has to hold
+# each one it uses. A user unit does not read your shell's PATH.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 # One KEY=value per line: GITHUB_TOKEN, and the key of each optional part you
