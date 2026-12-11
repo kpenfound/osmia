@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -373,15 +374,32 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 	}
 }
 
-const revisionTitle = "Rejeter le fragment partiel à la reprise d’un téléversement coupé, sans réémettre les fragments déjà acquittés à l’hôte"
+const revisionTitle = "接続の切断で中断したアップロードを再開するときは、最後に受信を確認したチャンクまでのデータを保持し、受信途中のチャンクだけを破棄してその先頭から送信を再開し、破棄するチャンクの上限を四メビバイトとする"
+
+const revisionBrief = "## The workgroup's brief\n\n# Resumable uploads\n\nUploads should survive a dropped connection."
+
+func (f *factory) checkRevisionDraft(opener string) {
+	f.t.Helper()
+	drafts := f.agents.turnsOf("draft-revision")
+	if len(drafts) != 1 {
+		f.t.Fatalf("got %d revision drafts, want one", len(drafts))
+	}
+	for _, want := range []string{revisionBrief, "The " + opener + " opened this revision"} {
+		if !strings.Contains(drafts[0].Prompt, want) {
+			f.t.Fatalf("the draft-revision task lacks %q:\n%s", want, drafts[0].Prompt)
+		}
+	}
+}
 
 var revisionOnDecision = regexp.MustCompile("\\(intent-revision\\) on revision `(r_[a-z0-9]+)`")
 
-func (f *factory) specRevision() *atomic.Value {
-	before := &atomic.Value{}
+func (f *factory) specRevision() {
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		if revision, ok := subject(f.board(), "revision", ""); ok {
-			before.Store(revision.Name)
+		board := f.board()
+		revision, _ := subjectByID(board, req.Turn.Subject)
+		workstream, _ := subjectByID(board, req.Turn.Workstream)
+		if want := "Revision of " + workstream.Name; revision.Name != want {
+			t.Errorf("before its first draft the revision was named %q, want %q", revision.Name, want)
 		}
 		documents := map[string]string{
 			"spec.md":   strings.Replace(spec, "from the last acknowledged chunk", "from the last acknowledged chunk, discarding a partial one of at most 4 MiB", 1),
@@ -404,10 +422,13 @@ func (f *factory) specRevision() *atomic.Value {
 		return "Revised.", nil
 	})
 	f.agents.on("debate-revision", func(t *testing.T, req turns.Request) (string, error) {
+		if strings.HasSuffix(req.Turn.Thread, "/committee-2") {
+			call(t, req, "concede", map[string]string{"reason": "Discarding partial chunks fits the brief."})
+			return "Conceded.", nil
+		}
 		call(t, req, "object", map[string]any{"objections": []map[string]any{{"what": "The 4 MiB cap is a limit the brief never asked for.", "cites": "The brief: uploads should survive a dropped connection.", "change": "Drop the cap.", "brief": true}}})
 		return "Objected.", nil
 	})
-	return before
 }
 
 func revisionNamed(b server.Board, id string) (store.Subject, flow.RevisionData) {
@@ -436,22 +457,9 @@ func checkDepartures(t *testing.T, d store.Decision) {
 
 func TestAnOwnersSpecRevisionIsDraftedAndDebatedAgainstTheBriefAndReachesTheOwnerWithTheManagersSummaryAndItsDepartures(t *testing.T) {
 	scripted := &jev{picks: map[string]pick{}}
-	f := newFactoryWith(t, scripted, nil)
+	f := newFactoryWith(t, scripted, func(c *config.Config) { c.Shed.Committee = 2 })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
-	var drafted, debated atomic.Value
-	_, workstream := f.handIn("uploads-intent")
-	before := f.specRevision()
-	f.agents.mu.Lock()
-	draft, debate := f.agents.scripts["draft-revision"], f.agents.scripts["debate-revision"]
-	f.agents.mu.Unlock()
-	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		drafted.Store(req.Prompt)
-		return draft(t, req)
-	})
-	f.agents.on("debate-revision", func(t *testing.T, req turns.Request) (string, error) {
-		debated.Store(req.Prompt)
-		return debate(t, req)
-	})
+	f.specRevision()
 	const summary = "The owner asked for partial chunks to be dropped; the architect also caps them at 4 MiB, which nobody asked for. Approve without the cap."
 	var refusals atomic.Value
 	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
@@ -479,31 +487,23 @@ func TestAnOwnersSpecRevisionIsDraftedAndDebatedAgainstTheBriefAndReachesTheOwne
 		}
 		return "Handled.", nil
 	})
+	_, workstream := f.handIn("uploads-intent")
 	f.answer(f.card("ratify"), "ratify", "")
 	f.card("deliver")
-	var name string
-	for _, s := range f.board().Subjects {
-		if s.ID == workstream {
-			name = s.Name
-		}
-	}
 	opened := f.post("/workstreams/"+workstream+"/revise", server.ReviseRequest{Reason: "Drop a partial chunk when an upload resumes."}, http.StatusAccepted)
 	revision := opened["id"].(string)
 
 	card := f.card("intent-revision")
-	if got, _ := before.Load().(string); got != "Revision of "+name {
-		t.Fatalf("before its first draft the revision was named %q, want %q", got, "Revision of "+name)
+	f.checkRevisionDraft("owner")
+	debates := f.agents.turnsOf("debate-revision")
+	if len(debates) != 2 {
+		t.Fatalf("got %d revision debates, want one for each of two committee members", len(debates))
 	}
-	prompt, _ := drafted.Load().(string)
-	for _, want := range []string{"## The workgroup's brief\n\n# Resumable uploads\n\nUploads should survive a dropped connection.", "The owner opened this revision"} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("the draft-revision task lacks %q:\n%s", want, prompt)
-		}
-	}
-	prompt, _ = debated.Load().(string)
-	for _, want := range []string{"## The workgroup's brief\n\n# Resumable uploads\n\nUploads should survive a dropped connection.", "2. Criterion 1 caps a partial chunk at 4 MiB. A departure: rests on neither the brief nor the owner."} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("the debate-revision task lacks %q:\n%s", want, prompt)
+	for _, debate := range debates {
+		for _, want := range []string{revisionBrief, "2. Criterion 1 caps a partial chunk at 4 MiB. A departure: rests on neither the brief nor the owner."} {
+			if !strings.Contains(debate.Prompt, want) {
+				t.Fatalf("the debate-revision task for %s lacks %q:\n%s", debate.Turn.Thread, want, debate.Prompt)
+			}
 		}
 	}
 	refused, _ := refusals.Load().([]string)
@@ -569,8 +569,19 @@ func TestADocumentDecisionTheManagerDoesNotPassReachesTheOwnerWithItsDeparturesA
 }
 
 func TestTheManagersRecommendationOfRatificationIsTheRatifyCardsSummaryBesideWhatRatifyingSpends(t *testing.T) {
-	f := newFactory(t, nil)
-	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f := newFactory(t, func(c *config.Config) { c.Shed.MaxRounds = 1 })
+	units := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))
+	f.builders(units)
+	const objection = "Criterion 1 leaves partial chunks unspecified."
+	const reply = "Only acknowledged chunks count, so a partial chunk must be resent."
+	f.agents.on("debate", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "object", map[string]any{"objections": []map[string]string{{"what": objection, "cites": "criterion 1", "change": "Say whether partial chunks are resent."}}})
+		return "Objected.", nil
+	})
+	f.agents.on("debate-reply", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": units}, "reply": reply})
+		return "Replied.", nil
+	})
 	const summary = "The spec asks for resumable uploads and nothing more. Ratify it."
 	var refusals atomic.Value
 	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
@@ -603,6 +614,9 @@ func TestTheManagersRecommendationOfRatificationIsTheRatifyCardsSummaryBesideWha
 	}
 	if ratify.Recommendation != summary || ratify.RecommendationBy != "manager" {
 		t.Fatalf("the ratify card carries %q by %q, want the manager's summary", ratify.Recommendation, ratify.RecommendationBy)
+	}
+	if !strings.Contains(ratify.Detail, objection) || !strings.Contains(ratify.Detail, reply) {
+		t.Fatalf("the ratify card's detail lacks the standing objection or the architect's reply:\n%s", ratify.Detail)
 	}
 	if !strings.Contains(ratify.Spend, "Ratifying gives each workstream 8 hours of run time and 60.00 USD") || strings.Contains(ratify.Detail, "Ratifying gives") {
 		t.Fatalf("the ratify card's spend is %q and its detail %q, want what ratifying spends apart from the detail", ratify.Spend, ratify.Detail)

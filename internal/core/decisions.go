@@ -208,11 +208,13 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 		}
 	}
 	if effect.Open != "" {
-		var author machine.Answerer
+		ask := Ask{Kind: effect.Open, Subject: s.ID, Question: d.Question, Detail: d.Detail, Departures: d.Departures, Spend: d.Spend}
 		if text != "" {
-			author = by
+			ask.Recommendation, ask.RecommendationBy = text, by
+		} else if effect.Open != machine.Ratify {
+			ask.Recommendation, ask.RecommendationBy = d.Recommendation, machine.Answerer(d.RecommendationBy)
 		}
-		if _, err := c.Open(tx, Ask{Kind: effect.Open, Subject: s.ID, Question: d.Question, Detail: d.Detail, Departures: d.Departures, Spend: d.Spend, Recommendation: text, RecommendationBy: author}); err != nil {
+		if _, err := c.Open(tx, ask); err != nil {
 			return err
 		}
 	}

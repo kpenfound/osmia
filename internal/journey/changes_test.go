@@ -42,9 +42,6 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 			!strings.Contains(req.Prompt, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
 			t.Errorf("the architect was not given the reason for the revision with the final review it names a finding of:\n%s", req.Prompt)
 		}
-		if !strings.Contains(req.Prompt, "## The workgroup's brief\n\n# Resumable uploads") || !strings.Contains(req.Prompt, "The manager opened this revision") {
-			t.Errorf("the architect was not given the brief and told the manager opened the revision:\n%s", req.Prompt)
-		}
 		revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("progress", 1, "progress.txt"))
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Added a progress unit.", "title": "Add a unit that reports progress"})
 		return "Revised.", nil
@@ -87,6 +84,7 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 	f.handIn("uploads-revision")
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
+	f.checkRevisionDraft("manager")
 	if finals.Load() != 2 {
 		t.Fatalf("%d final reviews", finals.Load())
 	}

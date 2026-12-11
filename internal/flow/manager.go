@@ -107,13 +107,14 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 				continue
 			}
 			fmt.Fprintf(&status, "- %s `%s` (%s): %s\n", s.Kind, s.ID, s.Name, s.State)
+			base := fmt.Sprintf("%s/%s/%s", m.ID, s.Kind, s.ID)
 			if len(s.Data) > 2 {
-				files[fmt.Sprintf("%s/%s/%s.json", m.ID, s.Kind, firstNonEmpty(s.Name, s.ID))] = string(s.Data)
+				files[base+".json"] = string(s.Data)
 			}
 			var held struct{ Checks *CheckResult }
 			if json.Unmarshal(s.Data, &held) == nil && held.Checks != nil && held.Checks.State == "failed" && held.Checks.Output != "" {
 				if output, err := f.Store.Blob(held.Checks.Output); err == nil {
-					files[fmt.Sprintf("%s/%s/%s.checks.txt", m.ID, s.Kind, firstNonEmpty(s.Name, s.ID))] = checkreport.Failures(string(output), managerCheckOutput)
+					files[base+".checks.txt"] = checkreport.Failures(string(output), managerCheckOutput)
 				}
 			}
 		}
