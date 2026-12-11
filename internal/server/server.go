@@ -133,7 +133,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
-	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep}
+	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Slots: placement.Slots}
 	s.Scheduler.SetPaused(s.paused.Load)
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()

@@ -159,12 +159,16 @@ type WorkstreamData struct {
 	// review.
 	Direct bool `json:"direct,omitempty"`
 	// BudgetUSD and BudgetHours are what the workstream may cost and how
-	// long it may build before the owner is asked: the configured limits
-	// as they stood when it was sealed, or what the owner raised them to.
-	// Started is when building began, which BudgetHours counts from.
+	// long its sessions and operations may run before the owner is asked:
+	// the configured limits as they stood when it was sealed, or what the
+	// owner raised them to. Started is when building began, and RanHours
+	// is how long sessions and operations have run since: the time
+	// BudgetHours limits. Time the workstream waits, for a slot, an answer
+	// or a pull request, is not in it.
 	BudgetUSD   float64   `json:"budget_usd,omitempty"`
 	BudgetHours float64   `json:"budget_hours,omitempty"`
 	Started     time.Time `json:"started,omitzero"`
+	RanHours    float64   `json:"ran_hours,omitempty"`
 	// Base is the workstream this one was handed in on top of.
 	Base string `json:"base,omitempty"`
 	// Rebased is when the feature branch was last rebased onto upstream.
@@ -297,6 +301,7 @@ func New(f *Factory) *Factory {
 		}
 	}
 	f.Turns.Ended = f.turnEnd
+	f.Turns.Ran = func(tx *store.Tx, turn store.Turn, ran time.Duration) error { return f.Ran(tx, turn.Workstream, ran) }
 	f.Core.Moved = f.moved
 	f.Core.Waiting = f.waiting
 	f.Core.Answered = func(tx *store.Tx, d store.Decision) error { f.decided(tx, d); return nil }
@@ -515,7 +520,7 @@ func (f *Factory) Budget(direct bool) (usd, hours float64) {
 func describeBudget(usd, hours float64) string {
 	var parts []string
 	if hours > 0 {
-		parts = append(parts, fmt.Sprintf("%g hours of building", hours))
+		parts = append(parts, fmt.Sprintf("%g hours of run time", hours))
 	}
 	if usd > 0 {
 		parts = append(parts, fmt.Sprintf("%.2f USD", usd))
@@ -556,17 +561,45 @@ func (f *Factory) spend(tx *store.Tx, turn store.Turn) error {
 		}
 		return nil
 	}
+	return f.budget(tx, w, data)
+}
+
+// Ran counts how long a session or an operation of a workstream ran against
+// the workstream's budget of hours, once its building has begun.
+func (f *Factory) Ran(tx *store.Tx, workstream string, ran time.Duration) error {
+	if workstream == "" {
+		return nil
+	}
+	w, err := tx.Reader().Subject(workstream)
+	if err != nil || w.Kind != string(machine.Workstream) {
+		return nil
+	}
+	data, err := Workstream(w)
+	if err != nil {
+		return err
+	}
+	if data.Started.IsZero() {
+		return nil
+	}
+	data.RanHours += ran.Hours()
+	if w, err = tx.SetData(w, data); err != nil {
+		return err
+	}
+	return f.budget(tx, w, data)
+}
+
+func (f *Factory) budget(tx *store.Tx, w store.Subject, data WorkstreamData) error {
 	var over []string
 	if data.BudgetUSD > 0 && data.CostUSD >= data.BudgetUSD {
 		over = append(over, fmt.Sprintf("it has cost %.2f USD of its %.2f USD", data.CostUSD, data.BudgetUSD))
 	}
-	if spent := tx.Now().Sub(data.Started).Hours(); data.BudgetHours > 0 && !data.Started.IsZero() && spent >= data.BudgetHours {
-		over = append(over, fmt.Sprintf("it has been building for %.1f hours of its %g", spent, data.BudgetHours))
+	if data.BudgetHours > 0 && data.RanHours >= data.BudgetHours {
+		over = append(over, fmt.Sprintf("its sessions and operations have run for %.1f hours of its %g", data.RanHours, data.BudgetHours))
 	}
 	if len(over) == 0 {
 		return nil
 	}
-	_, err = f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
+	_, err := f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
 		Question: fmt.Sprintf("%q has reached its budget: %s.", w.Name, strings.Join(over, ", and ")),
 		Detail:   "Raise the budget with dollars, such as 40, or hours, such as 6h, or both, such as 40 6h. The work holds until you answer."})
 	return err

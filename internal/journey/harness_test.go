@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,6 +284,7 @@ type factory struct {
 	scratch   string
 	http      *http.Client
 	now       func() time.Time
+	ahead     atomic.Int64
 }
 
 // upstreamCommit commits a file to the upstream base branch, as someone
@@ -332,6 +334,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	t.Cleanup(func() { os.RemoveAll(home) })
 	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
 		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+	f.now = func() time.Time { return time.Now().Add(time.Duration(f.ahead.Load())) }
 	scratch := filepath.Join(home, "scratch")
 	f.scratch = scratch
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {

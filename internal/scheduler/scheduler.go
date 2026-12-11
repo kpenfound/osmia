@@ -36,6 +36,8 @@ type Scheduler struct {
 	// files of deleted work.
 	Tick  time.Duration
 	Sweep time.Duration
+	// Slots reports how many sessions the machines run at once, together.
+	Slots func() int
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
@@ -64,6 +66,10 @@ func (s *Scheduler) defaults() {
 	s.running = map[string]context.CancelFunc{}
 	s.wake = make(chan struct{}, 1)
 }
+
+// Limit is the most sessions the service runs at once: the machines' slots
+// together, capped by capacity.turns. A turn past it stays queued.
+func (s *Scheduler) Limit() int { return min(s.Slots(), s.Config.Capacity.Turns) }
 
 // Wake asks the scheduler to look for work now.
 func (s *Scheduler) Wake() {
@@ -241,11 +247,12 @@ func (s *Scheduler) pass(ctx context.Context) error {
 	if s.paused != nil && s.paused() {
 		return nil
 	}
+	limit := s.Limit()
 	for _, turn := range turnsNow {
 		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[turn.Thread] || turn.NotBefore.After(s.Now()) {
 			continue
 		}
-		if turnsRunning >= s.Config.Capacity.Turns {
+		if turnsRunning >= limit {
 			break
 		}
 		if turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream {
@@ -324,6 +331,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 	action, ok := s.Flow.Action(op.Action)
 	var result any
 	var runErr error
+	began := s.Now()
 	if !ok {
 		runErr = fmt.Errorf("no action implements %s", op.Action)
 	} else {
@@ -342,6 +350,11 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 		}
 		if current.State != store.OperationRunning {
 			return nil
+		}
+		if !watch(current.Action) {
+			if err := s.Flow.Ran(tx, current.Workstream, s.Now().Sub(began)); err != nil {
+				return err
+			}
 		}
 		var later *flow.Later
 		switch {

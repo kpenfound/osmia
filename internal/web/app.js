@@ -514,7 +514,7 @@ const hoursSpent = new Intl.NumberFormat([], { maximumFractionDigits: 1 });
 function budgetOf(ws) {
   const d = ws.data || {};
   if (!d.started) return null;
-  const spent = Math.max(0, (Date.now() - new Date(d.started)) / 3600000);
+  const spent = d.ran_hours || 0;
   const over = (d.budget_hours > 0 && spent >= d.budget_hours) || (d.budget_usd > 0 && (d.cost_usd || 0) >= d.budget_usd);
   const pair = (label, value) => el("div", { class: "pair" }, el("span", { class: "label", text: label }), el("span", { text: value }));
   return el(

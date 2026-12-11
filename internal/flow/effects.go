@@ -71,12 +71,11 @@ func (f *Factory) registerEffects() {
 		if len(words) == 0 {
 			return &core.Refused{Reason: "give the new budget as dollars, such as 40, or hours, such as 6h, or both, such as 40 6h"}
 		}
-		spent := tx.Now().Sub(data.Started).Hours()
 		switch {
 		case usd > 0 && usd <= data.CostUSD:
 			return &core.Refused{Reason: fmt.Sprintf("the workstream has already cost %.2f USD; give a budget above that", data.CostUSD)}
-		case hours > 0 && !data.Started.IsZero() && hours <= spent:
-			return &core.Refused{Reason: fmt.Sprintf("the workstream has already been building for %.1f hours; give a budget above that, such as %.0fh", spent, spent+2)}
+		case hours > 0 && hours <= data.RanHours:
+			return &core.Refused{Reason: fmt.Sprintf("the workstream's sessions and operations have already run for %.1f hours; give a budget above that, such as %.0fh", data.RanHours, data.RanHours+2)}
 		}
 		_, _, err = f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.BudgetUSD, d.BudgetHours = usd, hours })
 		return err

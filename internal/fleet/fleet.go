@@ -180,6 +180,22 @@ func (f *Fleet) Clients() []Status {
 	return out
 }
 
+// Slots is how many sessions the local client and every connected client run
+// at once, together.
+func (f *Fleet) Slots() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expire()
+	slots := 0
+	if f.Local != nil {
+		slots = f.LocalSlots
+	}
+	for _, c := range f.clients {
+		slots += c.slots
+	}
+	return slots
+}
+
 func (f *Fleet) expire() {
 	now := f.Now()
 	for id, c := range f.clients {

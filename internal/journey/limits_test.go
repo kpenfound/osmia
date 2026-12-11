@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,6 +68,46 @@ func TestATurnWithNoFallbackWaitsForTheLimitWithoutSpendingRetries(t *testing.T)
 	}
 	if open := f.board().Decisions; len(open) != 0 {
 		t.Fatalf("a limit opened a %s decision although the turn only has to wait", open[0].Kind)
+	}
+}
+
+func TestATurnStaysQueuedUntilAMachineHasAFreeSlot(t *testing.T) {
+	one := 1
+	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots, c.Shed.Committee = &one, 2 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.agents.mu.Lock()
+	debate := f.agents.scripts["debate"]
+	f.agents.mu.Unlock()
+	entered, held := make(chan struct{}, 2), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	f.agents.on("debate", func(t *testing.T, req turns.Request) (string, error) {
+		entered <- struct{}{}
+		<-held
+		return debate(t, req)
+	})
+	f.handIn("uploads-slots")
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no committee member's session started")
+	}
+	time.Sleep(500 * time.Millisecond)
+	states := map[string]int{}
+	for _, turn := range f.board().Turns {
+		states[turn.Type+" "+turn.State]++
+	}
+	if states["debate running"] != 1 || states["debate queued"] != 1 {
+		t.Fatalf("one machine with one slot and two committee members to run: %v, want one debate running and one queued", states)
+	}
+	if clients := string(f.request(http.MethodGet, "/clients", nil, http.StatusOK)); !strings.Contains(clients, `"limit":1`) {
+		t.Fatalf("the client list: %s", clients)
+	}
+
+	release()
+	f.card("ratify")
+	if ran := len(f.agents.turnsOf("debate")); ran != 2 {
+		t.Fatalf("%d committee members debated once the slot was free, want 2", ran)
 	}
 }
 

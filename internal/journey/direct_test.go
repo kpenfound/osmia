@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -125,7 +127,7 @@ func TestAWorkstreamThatReachesItsHoursHoldsUntilTheOwnerRaisesThem(t *testing.T
 	f.handInDirect("uploads-over-time")
 
 	budget := f.card("budget")
-	if !strings.Contains(budget.Question, "has been building for") || len(f.agents.turnsOf("review-unit")) != 0 {
+	if !strings.Contains(budget.Question, "have run for") || len(f.agents.turnsOf("review-unit")) != 0 {
 		t.Fatalf("the budget card %q arrived after %d reviews, want it to hold the work after the first session", budget.Question, len(f.agents.turnsOf("review-unit")))
 	}
 	refused := string(f.request(http.MethodPost, "/decisions/"+budget.ID+"/answer", map[string]string{"option": "raise", "text": "soon"}, http.StatusConflict))
@@ -137,6 +139,44 @@ func TestAWorkstreamThatReachesItsHoursHoldsUntilTheOwnerRaisesThem(t *testing.T
 	ws, _ := subject(f.board(), "workstream", "")
 	if data, err := flow.Workstream(ws); err != nil || data.BudgetHours != 3 {
 		t.Fatalf("the raised budget is %+v, %v", data, err)
+	}
+}
+
+func TestTimeAWorkstreamWaitsIsNotCountedAgainstItsHours(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	f.agents.mu.Lock()
+	implement := f.agents.scripts["implement"]
+	f.agents.mu.Unlock()
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume uploads", "body": "Uploads resume."})
+		return "Approved.", nil
+	})
+	building, held := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		building <- struct{}{}
+		<-held
+		return implement(t, req)
+	})
+	f.handInDirect("uploads-waiting")
+	select {
+	case <-building:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the builder's session did not start")
+	}
+	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	release()
+	f.eventually("the builder's session ended with the factory paused", func(b server.Board) bool { return len(b.Turns) == 0 })
+
+	f.ahead.Store(int64(5 * time.Hour))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	ws, _ := subject(f.board(), "workstream", "")
+	data, err := flow.Workstream(ws)
+	if err != nil || data.BudgetHours != 2 || data.RanHours <= 0 || data.RanHours >= 1 {
+		t.Fatalf("after five hours paused and a few sessions, the workstream has run %g of its %g hours, %v", data.RanHours, data.BudgetHours, err)
 	}
 }
 
@@ -169,7 +209,7 @@ func TestADebateReplyThatAddsACriterionIsRefused(t *testing.T) {
 			t.Fatalf("a reply with one more criterion and unit was answered without %q:\n%s", want, grown)
 		}
 	}
-	if !strings.Contains(ratify.Detail, "Ratifying gives each workstream 8 hours of building and 60.00 USD") {
+	if !strings.Contains(ratify.Detail, "Ratifying gives each workstream 8 hours of run time and 60.00 USD") {
 		t.Fatalf("the ratify card does not say what ratifying spends:\n%s", ratify.Detail)
 	}
 	if kept := string(f.request(http.MethodGet, "/documents/"+workstream+"/spec.md", nil, http.StatusOK)); !strings.Contains(kept, "discarding a partial one") || strings.Contains(kept, "3. A partial chunk") {
