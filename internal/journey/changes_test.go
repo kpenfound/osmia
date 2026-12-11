@@ -176,7 +176,7 @@ func TestAWorkstreamBuiltOnAnotherIsDeliveredOnlyAfterThatOneMerges(t *testing.T
 		return secondDeliver != ""
 	})
 	refused := string(f.request(http.MethodPost, "/decisions/"+secondDeliver+"/answer", server.AnswerRequest{Option: "ready"}, http.StatusConflict))
-	if !strings.Contains(refused, "that has not merged yet") {
+	if !strings.Contains(refused, "which has not merged yet, so its pull request still shows that work too") {
 		t.Fatalf("delivering before the base merged: %s", refused)
 	}
 

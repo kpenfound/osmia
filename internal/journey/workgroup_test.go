@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -293,4 +295,55 @@ func unitOf(b server.Board, workstream, name string) (store.Subject, bool) {
 		}
 	}
 	return store.Subject{}, false
+}
+
+func TestAPullRequestThatMustMergeAfterItsSiblingIsMarkedReadyAndSaysSo(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var gadgets string
+	var known sync.WaitGroup
+	known.Add(1)
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		known.Wait()
+		planText := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))
+		if req.Turn.Workstream == gadgets {
+			planText = strings.TrimSuffix(planText, "}") + `,"after":["widgets"]}`
+		}
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": planText}})
+		return "Drafted.", nil
+	})
+	_, first, second := f.sibling("uploads-merge-after")
+	gadgets = second
+	known.Done()
+	f.answer(f.card("ratify"), "ratify", "")
+
+	var waiting store.Decision
+	f.eventually("delivery decisions for both projects", func(server.Board) bool {
+		cards := f.inbox()
+		for _, d := range cards {
+			if d.Kind == "deliver" && d.Subject == second {
+				waiting = d
+			}
+		}
+		return len(cards) == 2 && waiting.ID != ""
+	})
+	if !strings.Contains(waiting.Detail, "must merge after") || slices.ContainsFunc(waiting.Options, func(o store.Option) bool { return o.Name == "land" }) {
+		t.Fatalf("the delivery decision of the project that merges second: %s\noptions %+v", waiting.Detail, waiting.Options)
+	}
+	f.answer(waiting, "ready", "")
+	var ready pulls.PullRequest
+	f.eventually("the waiting project's pull request marked ready before its sibling merged", func(b server.Board) bool {
+		ws, _ := flow.Workstream(findSubject(b, second))
+		if ws.PullRequest == nil {
+			return false
+		}
+		ready = f.host.pull(ws.PullRequest.Number)
+		return !ready.Draft
+	})
+	if state(f.board(), first) != "assembled" {
+		t.Fatalf("the sibling is %s, want it still waiting to be delivered", state(f.board(), first))
+	}
+	if !strings.HasPrefix(ready.Body, "> Merge this after ") || !strings.Contains(strings.SplitN(ready.Body, "\n", 2)[0], "/pull/") {
+		t.Fatalf("the pull request marked ready does not open with what has to merge first:\n%s", ready.Body)
+	}
 }

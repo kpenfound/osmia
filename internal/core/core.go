@@ -79,6 +79,20 @@ type Core struct {
 	effects map[machine.Entry]Effect
 	checks  map[machine.Requirement]Check
 	live    map[machine.Kind]Live
+	shapes  map[machine.DecisionKind]Shape
+}
+
+// Shape adjusts a decision of one kind as it opens, from what is true of its
+// subject then: it may add to the detail and leave out options that cannot
+// apply.
+type Shape func(r *store.Reader, s store.Subject, ask *Ask) error
+
+// Shaping registers the shape of a decision kind.
+func (c *Core) Shaping(kind machine.DecisionKind, shape Shape) {
+	if c.shapes == nil {
+		c.shapes = map[machine.DecisionKind]Shape{}
+	}
+	c.shapes[kind] = shape
 }
 
 // New returns a core over table with no effects or checks registered.

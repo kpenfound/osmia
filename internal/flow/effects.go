@@ -121,6 +121,23 @@ func (f *Factory) registerEffects() {
 		return err
 	})
 
+	c.Shaping(machine.Deliver, func(r *store.Reader, s store.Subject, ask *core.Ask) error {
+		_, project, err := f.Project(r, s.Project)
+		if err != nil {
+			return err
+		}
+		first, err := f.mergeFirst(r, s.ID)
+		if err != nil {
+			return err
+		}
+		if project.Delivery != "jev" || project.Fork != "" || len(first) != 0 {
+			ask.Omit = append(ask.Omit, "land")
+		}
+		if len(first) != 0 {
+			ask.Detail = strings.TrimSpace(ask.Detail + "\n\nThis pull request must merge after " + strings.Join(first, " and ") + " has merged. It can be marked ready now, and its description will say so; it is for the owner to merge it in that order.")
+		}
+		return nil
+	})
 	c.On(machine.RunLand, func(tx *store.Tx, in core.Entered) error {
 		_, project, err := f.Project(tx.Reader(), in.Subject.Project)
 		if err != nil {
