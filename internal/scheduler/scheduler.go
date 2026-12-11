@@ -331,6 +331,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 	action, ok := s.Flow.Action(op.Action)
 	var result any
 	var runErr error
+	began := s.Now()
 	if !ok {
 		runErr = fmt.Errorf("no action implements %s", op.Action)
 	} else {
@@ -349,6 +350,11 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 		}
 		if current.State != store.OperationRunning {
 			return nil
+		}
+		if !watch(current.Action) {
+			if err := s.Flow.Ran(tx, current.Workstream, s.Now().Sub(began)); err != nil {
+				return err
+			}
 		}
 		var later *flow.Later
 		switch {
