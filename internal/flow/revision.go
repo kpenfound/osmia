@@ -137,6 +137,13 @@ func (f *Factory) registerRevision() {
 		if wsData, err := Workstream(ws); err == nil {
 			section(&b, "The last final review of the branch", renderReview(wsData.Review))
 		}
+		if len(data.Proposed) != 0 {
+			for _, path := range paths {
+				section(&b, "Proposed "+path, data.Proposed[path])
+			}
+			section(&b, "Your account of the proposed draft", data.Account)
+			section(&b, "The committee's objections to the proposed draft", renderObjections(data.Objections))
+		}
 		section(&b, "The documents to submit", strings.Join(paths, ", "))
 		section(&b, "What this turn is for", firstNonEmpty(turn.Note, data.Reason))
 		tool := turns.Tool{
@@ -274,7 +281,10 @@ func (f *Factory) registerRevision() {
 			if err := json.Unmarshal(t.Report, &report); err != nil {
 				return err
 			}
-			data.Objections = append(data.Objections, report.Objections...)
+			for _, o := range report.Objections {
+				o.By = t.Thread[strings.LastIndex(t.Thread, "/")+1:]
+				data.Objections = append(data.Objections, o)
+			}
 		}
 		if _, err := tx.SetData(rev, data); err != nil {
 			return err

@@ -29,13 +29,15 @@ type Effect struct {
 
 // Option is one answer a decision offers. Needs is the least authority that
 // may pick it; empty means the manager. Text marks an option whose answer
-// carries words the answerer writes, which Jev never picks.
+// carries words the answerer writes, which Jev never picks. Optional lets a
+// Text option be answered with those words left blank.
 type Option struct {
-	Name   string
-	Label  string
-	Needs  Authority
-	Text   bool
-	Effect Effect
+	Name     string
+	Label    string
+	Needs    Authority
+	Text     bool
+	Optional bool
+	Effect   Effect
 }
 
 // DecisionSpec describes one kind of decision: the subjects it can block, who

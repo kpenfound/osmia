@@ -81,6 +81,7 @@ A revision changes one workstream's plan or spec, or its project's charter.
 | drafting | debating | service | The draft validates and changes a spec. | Queue one `debate` round. |
 | drafting, debating | proposed | service | The draft validates. Debate, if any, ended. | Open `revision`. |
 | drafting, debating | drafting | manager | | Queue the `draft` turn again with the note. |
+| proposed | drafting | owner | `revision` or `intent-revision` answered redraft. | Queue the `draft-revision` turn again with the answer's text as its note, the proposed draft and its standing objections. Version nothing. |
 | proposed | applied | manager | `revision` answered approve. The revision changes only plans. | Version the documents. Add, change and remove units. |
 | proposed | applied | owner | `revision` answered approve. | As above. |
 | proposed | rejected | manager | `revision` answered reject. The revision changes only plans. | |
@@ -152,8 +153,8 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
 | `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification: opens `ratify` with the standing objections. Redraft: handed. Another round: in-shed. |
 | `ratify` | `shed-outcome` recommended ratification. | Workgroup | Jev at owner threshold, then owner | Ratify: every member still in planning to ratified. Redraft: those members to handed. Another round: those members to in-shed. |
-| `revision` | A plan-only revision reached `proposed`. | Revision | Jev, then manager | Approve: applied. Reject: rejected. |
-| `intent-revision` | A revision of a spec or a charter reached `proposed`. | Revision | Jev at owner threshold, then owner | Approve: applied. Reject: rejected. |
+| `revision` | A plan-only revision reached `proposed`. | Revision | Jev, then manager | Approve: applied. Reject: rejected. Redraft, owner only, with optional text: drafting. |
+| `intent-revision` | A revision of a spec or a charter reached `proposed`. | Revision | Jev at owner threshold, then owner | Approve: applied. Reject: rejected. Redraft, owner only, with optional text: drafting. |
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |

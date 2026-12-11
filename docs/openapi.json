@@ -821,6 +821,9 @@
           "needs": {
             "type": "string"
           },
+          "optional": {
+            "type": "boolean"
+          },
           "text": {
             "type": "boolean"
           }
