@@ -209,8 +209,8 @@ func TestADebateReplyThatAddsACriterionIsRefused(t *testing.T) {
 			t.Fatalf("a reply with one more criterion and unit was answered without %q:\n%s", want, grown)
 		}
 	}
-	if !strings.Contains(ratify.Detail, "Ratifying gives each workstream 8 hours of run time and 60.00 USD") {
-		t.Fatalf("the ratify card does not say what ratifying spends:\n%s", ratify.Detail)
+	if !strings.Contains(ratify.Spend, "Ratifying gives each workstream 8 hours of run time and 60.00 USD") {
+		t.Fatalf("the ratify card does not say what ratifying spends: %q", ratify.Spend)
 	}
 	if kept := string(f.request(http.MethodGet, "/documents/"+workstream+"/spec.md", nil, http.StatusOK)); !strings.Contains(kept, "discarding a partial one") || strings.Contains(kept, "3. A partial chunk") {
 		t.Fatalf("the spec after the debate is not the sharpened one:\n%s", kept)

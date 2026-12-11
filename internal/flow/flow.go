@@ -99,12 +99,15 @@ type CheckResult struct {
 	Reported bool `json:"reported,omitempty"`
 }
 
-// Objection is one objection a committee member raised in debate.
+// Objection is one objection a committee member raised in debate. Brief
+// marks an objection to a revision on the brief's grounds: a spec change
+// contradicts the brief or goes beyond it.
 type Objection struct {
 	By     string `json:"by,omitempty"`
 	What   string `json:"what"`
 	Cites  string `json:"cites,omitempty"`
 	Change string `json:"change,omitempty"`
+	Brief  bool   `json:"brief,omitempty"`
 }
 
 // Finding is one finding of a review.

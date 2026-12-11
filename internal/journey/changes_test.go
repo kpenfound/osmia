@@ -42,8 +42,11 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 			!strings.Contains(req.Prompt, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
 			t.Errorf("the architect was not given the reason for the revision with the final review it names a finding of:\n%s", req.Prompt)
 		}
+		if !strings.Contains(req.Prompt, "## The workgroup's brief\n\n# Resumable uploads") || !strings.Contains(req.Prompt, "The manager opened this revision") {
+			t.Errorf("the architect was not given the brief and told the manager opened the revision:\n%s", req.Prompt)
+		}
 		revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("progress", 1, "progress.txt"))
-		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Added a progress unit."})
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Added a progress unit.", "title": "Add a unit that reports progress"})
 		return "Revised.", nil
 	})
 	var revised atomic.Bool
@@ -70,6 +73,12 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 				}
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume and report progress."})
 			case "revision":
+				if !strings.Contains(req.Prompt, `Approve "Add a unit that reports progress", a revision of the plan?`) {
+					t.Errorf("the revision's decision does not ask about it by its title:\n%s", req.Prompt)
+				}
+				if refused := call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The owner may want to see it.", "recommendation": ""}}); !strings.Contains(refused, "a summary is needed") {
+					t.Errorf("passing the plan revision without a summary was answered %q", refused)
+				}
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve", "text": "It only adds a unit."})
 			}
 		}

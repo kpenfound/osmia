@@ -142,6 +142,12 @@ func renderDecision(b *strings.Builder, d store.Decision, subject string) {
 	if d.Detail != "" {
 		fmt.Fprintf(b, "%s\n\n", d.Detail)
 	}
+	if d.Spend != "" {
+		fmt.Fprintf(b, "%s\n\n", d.Spend)
+	}
+	if len(d.Departures) != 0 {
+		fmt.Fprintf(b, "What departs from the brief:\n- %s\n\n", strings.Join(d.Departures, "\n- "))
+	}
 	for _, pass := range d.Passed {
 		if strings.TrimSpace(pass.Why) != "" {
 			fmt.Fprintf(b, "Passed to you by %s: %s\n\n", pass.By, pass.Why)
@@ -164,6 +170,8 @@ func renderDecision(b *strings.Builder, d store.Decision, subject string) {
 	b.WriteString("\n")
 }
 
+var summarised = []machine.DecisionKind{machine.ShedOutcome, machine.PlanRevision, machine.IntentRevision}
+
 func (f *Factory) inGroup(r *store.Reader, group store.Subject, id string) (store.Subject, error) {
 	s, err := r.Subject(id)
 	if err != nil || s.Workgroup != group.ID {
@@ -181,7 +189,7 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 	return []turns.Tool{
 		{
 			Name:        "answer",
-			Description: "Answer an open decision that waits on you. Give the decision's id and the name of one of its options, with text for an option that takes text; the text is what the asker or the next stage reads. To hand the decision to the owner, set pass with why and your recommendation instead of an option. When your recommendation is one of the decision's options, name it in pass.option, so the owner's card marks it.",
+			Description: "Answer an open decision that waits on you. Give the decision's id and the name of one of its options, with text for an option that takes text; the text is what the asker or the next stage reads. To hand the decision to the owner, set pass with why and your recommendation instead of an option. When your recommendation is one of the decision's options, name it in pass.option, so the owner's card marks it. Passing a shed-outcome, revision or intent-revision decision needs your summary for the owner as the recommendation, and recommending ratification needs it as the text.",
 			Schema:      schema(`"decision":{"type":"string"},"option":{"type":"string"},"text":{"type":"string"},"pass":{"type":"object","properties":{"why":{"type":"string"},"recommendation":{"type":"string"},"option":{"type":"string"}},"required":["why","recommendation"]}`, "decision"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct {
@@ -196,12 +204,19 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 					if err != nil || d.Workgroup != group.ID {
 						return "", &core.Refused{Reason: fmt.Sprintf("%q is not a decision of this workgroup", in.Decision)}
 					}
+					spec, _ := f.Core.Table.Decision(machine.DecisionKind(d.Kind))
 					if in.Pass != nil {
+						if slices.Contains(summarised, spec.Kind) && strings.TrimSpace(in.Pass.Recommendation) == "" {
+							return "", &core.Refused{Reason: fmt.Sprintf("a summary is needed: passing a %s decision to the owner needs your summary in pass.recommendation, saying what is being asked, what would change and what you recommend and why", d.Kind)}
+						}
 						passed, err := f.Core.Pass(tx, d.ID, machine.AnswerManager, in.Pass.Why, in.Pass.Recommendation, in.Pass.Option)
 						if err != nil {
 							return "", err
 						}
 						return fmt.Sprintf("The decision now waits on the %s.", passed.Answerer), nil
+					}
+					if o, _ := spec.Option(in.Option); o.Effect.Open == machine.Ratify && strings.TrimSpace(in.Text) == "" {
+						return "", &core.Refused{Reason: "a summary is needed: recommending ratification needs your summary for the owner as the answer's text, saying what is being asked and what you recommend and why"}
 					}
 					if err := f.Core.Answer(tx, d.ID, machine.AnswerManager, in.Option, in.Text, 0); err != nil {
 						return "", err
@@ -259,7 +274,7 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 						}
 						subject = s
 					}
-					if _, err := f.Core.Open(tx, core.Ask{Kind: machine.OwnerQuestion, Subject: subject.ID, Question: in.Question, Recommendation: in.Recommendation, Asker: turn.Thread}); err != nil {
+					if _, err := f.Core.Open(tx, core.Ask{Kind: machine.OwnerQuestion, Subject: subject.ID, Question: in.Question, Recommendation: in.Recommendation, RecommendationBy: machine.AnswerManager, Asker: turn.Thread}); err != nil {
 						return "", err
 					}
 					return "The owner has the question. Their answer arrives on a later turn.", nil

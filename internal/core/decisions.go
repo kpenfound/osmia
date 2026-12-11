@@ -14,10 +14,17 @@ type Ask struct {
 	Kind     machine.DecisionKind
 	Subject  string
 	Question string
-	// Detail is what the card shows beneath the question.
+	// Detail is the raw detail the card shows beneath the question.
 	Detail string
-	// Recommendation is the option the opener recommends, with its reason.
-	Recommendation string
+	// Departures lists what a revision of intent changes that rests on
+	// neither the brief nor the owner, one line each.
+	Departures []string
+	// Spend says what ratifying spends.
+	Spend string
+	// Recommendation is the option the opener recommends, with its reason,
+	// and RecommendationBy the answerer who wrote it, when one did.
+	Recommendation   string
+	RecommendationBy machine.Answerer
 	// Asker is the thread that asked, for a question an agent raised.
 	Asker string
 	// SkipJev opens the decision at the first answerer after Jev.
@@ -104,7 +111,8 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 	}
 	d, err := tx.OpenDecision(store.Decision{
 		ID: NewID("d"), Kind: string(ask.Kind), Subject: s.ID, Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream,
-		Answerer: string(answerer), Question: ask.Question, Detail: ask.Detail, Options: options, Recommendation: ask.Recommendation, Asker: ask.Asker,
+		Answerer: string(answerer), Question: ask.Question, Detail: ask.Detail, Departures: ask.Departures, Spend: ask.Spend, Options: options,
+		Recommendation: ask.Recommendation, RecommendationBy: string(ask.RecommendationBy), Asker: ask.Asker,
 	})
 	if err != nil {
 		return d, err
@@ -200,11 +208,11 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 		}
 	}
 	if effect.Open != "" {
-		recommendation := d.Recommendation
+		var author machine.Answerer
 		if text != "" {
-			recommendation = text
+			author = by
 		}
-		if _, err := c.Open(tx, Ask{Kind: effect.Open, Subject: s.ID, Question: d.Question, Detail: d.Detail, Recommendation: recommendation}); err != nil {
+		if _, err := c.Open(tx, Ask{Kind: effect.Open, Subject: s.ID, Question: d.Question, Detail: d.Detail, Departures: d.Departures, Spend: d.Spend, Recommendation: text, RecommendationBy: author}); err != nil {
 			return err
 		}
 	}
@@ -266,7 +274,7 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 		d.Recommended = recommended
 	}
 	if recommendation != "" {
-		d.Recommendation = recommendation
+		d.Recommendation, d.RecommendationBy = recommendation, string(by)
 	}
 	if err := tx.SaveDecision(d); err != nil {
 		return d, err

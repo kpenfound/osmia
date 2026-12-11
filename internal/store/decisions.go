@@ -52,14 +52,25 @@ type Decision struct {
 	State      string `json:"state"`
 	// Answerer is who the decision currently waits on.
 	Answerer string `json:"answerer"`
-	// Question is what is being asked, and Detail what the card shows
-	// beneath it.
-	Question string   `json:"question"`
-	Detail   string   `json:"detail,omitempty"`
-	Options  []Option `json:"options,omitempty"`
+	// Question is what is being asked, and Detail the raw detail the card
+	// shows beneath it: what the agents behind the decision wrote.
+	Question string `json:"question"`
+	Detail   string `json:"detail,omitempty"`
+	// Departures lists, one line each, what a revision of intent changes
+	// that rests on neither the brief nor the owner, and the objections
+	// raised on the brief's grounds.
+	Departures []string `json:"departures,omitempty"`
+	// Spend says what ratifying spends.
+	Spend   string   `json:"spend,omitempty"`
+	Options []Option `json:"options,omitempty"`
 	// Recommendation is the option the previous answerer recommends, with
-	// its reason.
+	// its reason. On a decision about documents it is the manager's
+	// summary for the owner.
 	Recommendation string `json:"recommendation,omitempty"`
+	// RecommendationBy is the answerer who wrote Recommendation: jev,
+	// manager or owner. It is empty when the service wrote it or there is
+	// none.
+	RecommendationBy string `json:"recommendation_by,omitempty"`
 	// Recommended is the name of the option the previous answerer
 	// recommends, when its recommendation is one of the options.
 	Recommended string `json:"recommended,omitempty"`
@@ -88,18 +99,21 @@ type Pass struct {
 func (d Decision) Scopes() []string { return []string{d.Workstream, d.Workgroup, d.Project} }
 
 type decisionBody struct {
-	Question       string   `json:"question"`
-	Detail         string   `json:"detail,omitempty"`
-	Options        []Option `json:"options,omitempty"`
-	Recommendation string   `json:"recommendation,omitempty"`
-	Recommended    string   `json:"recommended,omitempty"`
-	Asker          string   `json:"asker,omitempty"`
-	Passed         []Pass   `json:"passed,omitempty"`
-	Answer         *Answer  `json:"answer,omitempty"`
+	Question         string   `json:"question"`
+	Detail           string   `json:"detail,omitempty"`
+	Departures       []string `json:"departures,omitempty"`
+	Spend            string   `json:"spend,omitempty"`
+	Options          []Option `json:"options,omitempty"`
+	Recommendation   string   `json:"recommendation,omitempty"`
+	RecommendationBy string   `json:"recommendation_by,omitempty"`
+	Recommended      string   `json:"recommended,omitempty"`
+	Asker            string   `json:"asker,omitempty"`
+	Passed           []Pass   `json:"passed,omitempty"`
+	Answer           *Answer  `json:"answer,omitempty"`
 }
 
 func (d Decision) body() (string, error) {
-	return encode(decisionBody{d.Question, d.Detail, d.Options, d.Recommendation, d.Recommended, d.Asker, d.Passed, d.Answer})
+	return encode(decisionBody{d.Question, d.Detail, d.Departures, d.Spend, d.Options, d.Recommendation, d.RecommendationBy, d.Recommended, d.Asker, d.Passed, d.Answer})
 }
 
 // OpenDecision inserts an open decision.
@@ -154,7 +168,8 @@ func scanDecision(row interface{ Scan(...any) error }) (Decision, error) {
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return d, err
 	}
-	d.Question, d.Detail, d.Options, d.Recommendation, d.Recommended, d.Asker, d.Passed, d.Answer = b.Question, b.Detail, b.Options, b.Recommendation, b.Recommended, b.Asker, b.Passed, b.Answer
+	d.Question, d.Detail, d.Departures, d.Spend, d.Options = b.Question, b.Detail, b.Departures, b.Spend, b.Options
+	d.Recommendation, d.RecommendationBy, d.Recommended, d.Asker, d.Passed, d.Answer = b.Recommendation, b.RecommendationBy, b.Recommended, b.Asker, b.Passed, b.Answer
 	d.Opened, d.Held, d.Closed = unstamp(opened), unstamp(held), unstamp(closed)
 	return d, nil
 }

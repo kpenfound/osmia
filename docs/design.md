@@ -132,7 +132,9 @@ Each decision lists its answerers in order.
 2. **The manager.** For decisions inside ratified intent: engineering questions, units that ran out of send-backs, plan revisions, objections from the committee.
 3. **The owner.** For owner-reserved decisions, and for anything the manager escalates.
 
-Owner-reserved decisions skip the manager. They may still go to Jev first, at a separate owner threshold, when the project allows it. Marking a pull request ready, or landing on a project with `delivery = "jev"`, works this way.
+Owner-reserved decisions go to Jev first, at a separate owner threshold, when the project allows it. Marking a pull request ready, or landing on a project with `delivery = "jev"`, works this way. Ratification and delivery then go straight to the owner. The `intent-revision` decision, a revision that changes the spec or the charter, also visits the manager, after Jev and before the owner, so that the owner decides it from the manager's summary. Every option on it stays the owner's, so the manager can only pass it with a summary, and it cannot move the revision while the decision is open.
+
+A decision about documents (`shed-outcome`, `ratify`, a plan-only `revision` and `intent-revision`) reaches the owner with the manager's summary as its recommendation: what is being asked, what would change in plain terms, and what the manager recommends and why. The manager writes it when it passes the decision, and on `shed-outcome` when it recommends ratification, which carries it to `ratify`, a decision the manager does not see. That answer is the only way a summary reaches `ratify`: when the owner picks Recommend ratification on a `shed-outcome` the manager passed, `ratify` carries the owner's words, if any, and not the manager's summary of the pass. The card leads with the summary and folds beneath it what the agents wrote to each other: a revision's reason, the architect's account and the committee's objections, or on `ratify` the standing objections and the architect's reply. An `intent-revision` card opens with what departs from the brief, taken from the revision's record and not from a model: each spec change that rests on neither the brief nor the owner, and each objection on the brief's grounds. A `ratify` card shows what ratifying spends beside the summary. A document decision the manager did not pass within `stall_after` reaches the owner without a summary, and its card says so and shows the detail open.
 
 Without a Jev key every decision goes to the manager or the owner. Jev is never on the scheduling path: a decision waits in its own state while Jev is asked, and a timeout moves it to the next answerer.
 
@@ -179,8 +181,11 @@ Send-backs count against the unit's budget (section 4.5). A unit that runs out o
 A revision is a proposed change to the plan, the spec or both. It is the one way to change what gets built after ratification. Discovered work, a blocking finding from the final review, an upstream change that breaks a criterion, and your own change of mind all become revisions.
 
 - A revision that changes only the plan is a manager decision.
-- A revision that changes the spec is an owner decision.
+- A revision that changes the spec is an owner decision. The manager passes it to the owner with a summary (section 4.4).
 - You can send a proposed revision back to the architect for a redraft, optionally with a note, instead of approving or rejecting it. Only you can: Jev and the manager can pass the decision to you, but neither can redraft it. The architect is given the proposed draft, its account and the committee's standing objections, and answers each objection. Nothing is applied. The redraft is debated again when it changes a spec or the charter and debate is on, and a new decision shows only the objections to the new draft.
+- The architect drafting a revision and the committee debating it are given the workgroup's brief, whose intent stands unless the owner changes it. The architect is told whether the owner or the manager opened the revision, so it can tell the owner's words from the manager's.
+- A revision is named "Revision of" its workstream's name until its first draft. A draft carries a title, one line of at most 120 characters that says what it changes, which names the revision and its decision from then on. A draft that changes the spec lists each spec change with what it rests on: an item of the brief, something the owner said, or neither. A change that rests on neither is a departure, and the account the committee, the manager and the owner read names it so. The service refuses a spec-changing draft without the list and checks no more of it: the committee compares the approved and proposed spec and objects to a change the list leaves out.
+- A committee member may mark an objection to a revision as one on the brief's grounds: a spec change contradicts the brief or goes beyond it, citing the brief. The revision keeps the mark, and the owner's card lists each such objection among the departures.
 - An applied revision adds, changes or removes units. A unit the revised plan drops is removed, with its open decisions, unless it is approved or merged: its work is already landing or landed. A started unit the plan keeps is left with its task and its work.
 - A builder whose turn ends with a conflict unresolved is given the same conflict on its next turn.
 
@@ -233,7 +238,7 @@ Every role's tools are scoped to its turn. The manager has six:
 | Tool | Purpose |
 |---|---|
 | `transition` | Ask for any move the table allows the manager (section 4.1). |
-| `answer` | Answer an open decision the manager may answer: pick an option, write an answer, or pass it to the owner with options and a recommendation. |
+| `answer` | Answer an open decision the manager may answer: pick an option, write an answer, or pass it to the owner with options and a recommendation. A pass of a `shed-outcome`, `revision` or `intent-revision` decision carries the manager's summary for the owner as its recommendation, and an answer to `shed-outcome` that recommends ratification carries it as its text; either is refused without one (section 4.4). |
 | `ask` | Open a new decision for the owner. |
 | `revise` | Propose a revision to a plan, a spec or the charter (section 5.2). A charter revision is an owner decision. |
 | `set_status` | Set the one-line status you see for the work. |
