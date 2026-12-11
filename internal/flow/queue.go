@@ -104,8 +104,30 @@ func queueItem(r *store.Reader, id string) (QueueItem, error) {
 	return items[at], nil
 }
 
+// AlreadyStarted refuses an action on a design that is no longer in the queue
+// because it started. Workgroup is the workgroup its start made, which a
+// retried start reads here.
+type AlreadyStarted struct {
+	Workgroup string
+}
+
+// Error says that the design started and names its workgroup.
+func (e *AlreadyStarted) Error() string {
+	return fmt.Sprintf("that design is not in the queue: it already started as workgroup %s", e.Workgroup)
+}
+
+// Unwrap reports the refusal, so an AlreadyStarted error is a core.Refused.
+func (e *AlreadyStarted) Unwrap() error { return &core.Refused{Reason: e.Error()} }
+
 func queuedDesign(r *store.Reader, id string) (store.Subject, error) {
 	s, err := r.Subject(id)
+	if err == nil && s.Kind == string(machine.Design) && s.State == string(machine.Started) {
+		data, err := decode[DesignData](s)
+		if err != nil {
+			return store.Subject{}, err
+		}
+		return store.Subject{}, &AlreadyStarted{Workgroup: data.Workgroup}
+	}
 	if errors.Is(err, store.ErrNotFound) || err == nil && !waiting(s) {
 		return store.Subject{}, &core.Refused{Reason: "that design is not in the queue: it was started, redesigned or discarded"}
 	}
@@ -172,8 +194,9 @@ func (f *Factory) moveNamed(tx *store.Tx, design string, revision int, plan *boo
 // brief that changed since, or a blank one, is refused. Plan is the owner's
 // plan choice, which the item keeps until it starts. A choice of no plan is
 // refused unless the hand-in builds the work straight from the brief, so work
-// in several projects, and a kind that is always planned, are queued planned. The session keeps its conversation, which its workgroup
-// gets as the design transcript when the item starts.
+// in several projects, and a kind that is always planned, are queued planned.
+// The session's conversation is kept with the item as its design transcript,
+// which its workgroup gets when the item starts.
 func (f *Factory) QueueDesign(tx *store.Tx, session string, revision int, plan bool) (QueueItem, error) {
 	s, err := tx.Reader().Subject(session)
 	if err != nil {
@@ -246,7 +269,8 @@ func (f *Factory) MarkReady(tx *store.Tx, item string) (QueueItem, error) {
 // Revision is the revision the owner read, 0 for a document that does not
 // exist yet. The brief of a design waiting in the queue does not change: it
 // starts as it was queued or accepted, and a redesign takes it back into
-// design to change it.
+// design to change it. A design's transcript is the service's record of its
+// conversation, kept when it is queued, and no one writes it.
 func (f *Factory) WriteDocument(tx *store.Tx, scope, path, content string, revision int) (store.Document, error) {
 	s, err := tx.Reader().Subject(scope)
 	if err != nil {
@@ -254,6 +278,9 @@ func (f *Factory) WriteDocument(tx *store.Tx, scope, path, content string, revis
 	}
 	if waiting(s) && path == briefPath {
 		return store.Document{}, &core.Refused{Reason: "a queued design's brief does not change while it waits; redesign it to change the brief"}
+	}
+	if s.Kind == string(machine.Design) && path == transcriptPath {
+		return store.Document{}, &core.Refused{Reason: "a design's transcript is the service's record of its conversation and is not written by hand"}
 	}
 	return tx.PutDocument(scope, path, content, "owner", revision)
 }
@@ -377,7 +404,17 @@ func (f *Factory) registerQueue() {
 			return err
 		}
 		data.Position, data.Named = back+1, 0
-		_, err = tx.SetData(in.Subject, data)
+		if _, err := tx.SetData(in.Subject, data); err != nil {
+			return err
+		}
+		if in.From != machine.Open {
+			return nil
+		}
+		transcript, err := f.transcript(tx.Reader(), in.Subject.ID)
+		if err != nil || transcript == "" {
+			return err
+		}
+		_, err = tx.PutDocument(in.Subject.ID, transcriptPath, transcript, "service", -1)
 		return err
 	})
 	f.Core.Require(machine.BriefNamed, func(r *store.Reader, s store.Subject) (bool, string, error) {

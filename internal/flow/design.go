@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -89,6 +90,14 @@ func (f *Factory) StartDesign(tx *store.Tx, session string, revision int, plan *
 	return f.moveNamed(tx, session, revision, plan, machine.Started, core.OwnerActor)
 }
 
+func keptTranscript(r *store.Reader, design string) (string, error) {
+	doc, err := r.Document(design, transcriptPath, 0)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	return doc.Content, err
+}
+
 func (f *Factory) transcript(r *store.Reader, session string) (string, error) {
 	thread, err := r.Thread(DesignThread(session))
 	if err != nil {
@@ -122,16 +131,21 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return err
 		}
-		group, _, err := f.HandIn(tx, HandIn{Key: in.Subject.ID, Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Direct: !data.Plan})
+		group, _, err := f.handIn(tx, HandIn{Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Direct: !data.Plan}, startIDs(in.Subject.ID))
 		if err != nil {
 			return err
 		}
-		transcript, err := f.transcript(r, in.Subject.ID)
+		var transcript string
+		if in.From == machine.Open {
+			transcript, err = f.transcript(r, in.Subject.ID)
+		} else {
+			transcript, err = keptTranscript(r, in.Subject.ID)
+		}
 		if err != nil {
 			return err
 		}
 		if transcript != "" {
-			if _, err := tx.PutDocument(group.ID, "design-transcript.md", transcript, "owner", 0); err != nil {
+			if _, err := tx.PutDocument(group.ID, transcriptPath, transcript, "owner", 0); err != nil {
 				return err
 			}
 		}
@@ -159,7 +173,7 @@ func (f *Factory) registerDesign() {
 			if err != nil {
 				return err
 			}
-			earlier = len(thread) > 0 && thread[0].ID != turn.ID
+			earlier = slices.ContainsFunc(thread, func(t store.Turn) bool { return t.ID != turn.ID && t.State == store.TurnDone })
 			projects, err := r.ByKind(string(machine.Project))
 			if err != nil {
 				return err
@@ -190,12 +204,11 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		home := ""
+		nameOf := map[string]string{}
 		for name, id := range byName {
-			if id == session.Project {
-				home = name
-			}
+			nameOf[id] = name
 		}
+		home := nameOf[session.Project]
 		held, err := decode[DesignData](session)
 		if err != nil {
 			return turns.Prepared{}, err
@@ -215,9 +228,20 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		if why, failed := unread[home]; failed {
-			release()
-			return turns.Prepared{}, fmt.Errorf("read %s: %s", home, why)
+		needed := []string{session.Project}
+		if held.FromQueue && !earlier {
+			needed = held.Projects
+		}
+		for _, id := range needed {
+			name := nameOf[id]
+			if name == "" {
+				release()
+				return turns.Prepared{}, fmt.Errorf("project %s is not registered", id)
+			}
+			if why, failed := unread[name]; failed {
+				release()
+				return turns.Prepared{}, fmt.Errorf("read %s: %s", name, why)
+			}
 		}
 		var (
 			mu     sync.Mutex

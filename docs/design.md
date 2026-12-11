@@ -38,7 +38,7 @@ The whole path is for work that is large: several components, or several project
 
 The factory holds one queue of designs waiting to start, across every project. A design enters it in two ways:
 
-- you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions and keeps its conversation;
+- you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions, and its conversation is kept with the item as the design transcript its workgroup gets when it starts;
 - the service accepts a design proposed from outside, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
 
 A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects, and a kind that is always planned such as `hill-climb`, are queued planned. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
@@ -47,8 +47,8 @@ You work the queue from its view on the page or through the service's API:
 
 - **Mark ready.** A proposal becomes `ready` and keeps its place.
 - **Move.** Any item goes to any place, and the others keep their order.
-- **Start.** You name the brief revision you read, and a `ready` item starts whatever its place, with the plan choice it was queued with. It leaves the queue and its brief is handed in once, as starting a session does. An item queued from a session gives its workgroup that session's design transcript. A proposal does not start until you mark it ready.
-- **Redesign.** Either kind of item goes back into design. A new design session opens with an empty conversation, the item's title, projects, kind and plan choice, and the queued brief as its revision 1, and the item leaves the queue. The designer runs only when you write. Its first turn is given revision 1, is told that it came from the queue and that the empty conversation is expected, and takes that brief and its settled decisions as the starting point for the change you ask for.
+- **Start.** You name the brief revision you read, and a `ready` item starts whatever its place, with the plan choice it was queued with. It leaves the queue and its brief is handed in once, as starting a session does. A start always makes a workgroup of its own, whose identifier comes from the design and never from a hand-in key, so no hand-in takes its place; starting it again is refused, and the refusal carries that workgroup's identifier, so a start retried after a lost answer learns the workgroup it made. An item queued from a session gives its workgroup the design transcript kept when it was queued, the same text an immediate start of the session gives, so a start reads no conversation. The service writes that transcript; a document write to a design's transcript is refused. A proposal has no transcript, and does not start until you mark it ready.
+- **Redesign.** Either kind of item goes back into design. A new design session opens with an empty conversation, the item's title, projects, kind and plan choice, and the queued brief as its revision 1, and the item leaves the queue. The item is deleted in the same change: its history, its conversation, the designer's stored replies and its kept transcript can no longer be read once the redesign commits. The designer runs only when you write. Its first turn is given revision 1, is told that it came from the queue and that the empty conversation is expected, and takes that brief and its settled decisions as the starting point for the change you ask for. It runs only with every project the session lists open in its view: while one cannot be read, the turn is retried and then becomes stuck, as any turn does.
 
 Each action checks the item's state in its own transaction, so of two actions on one item that coincide, such as two starts or a start and a redesign, one takes effect and the other is refused.
 
@@ -335,11 +335,11 @@ A workstream is terminal when its pull request merged or closed, when you record
 On reaching a terminal state the service:
 
 1. records, on every dependent workstream, the fact that dependent needs (section 5.5);
-2. deletes the workstream's rows, history, blobs and workspaces.
+2. deletes the workstream's rows, history, blobs and workspaces. A stored body is no longer read once its subject is deleted, even before its file is removed.
 
 Deletion waits on nothing outside the service. A Hearsay post that has not been accepted yet is held in the project's publish queue with its full content, so it does not depend on the workstream that produced it (section 10).
 
-A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
+A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief: its history, conversation, stored replies and kept transcript go in the same change. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
 
 Project state outlives workstreams: the charter, the project's settings and its Hearsay publish queue.
 

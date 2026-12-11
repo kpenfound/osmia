@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	briefPath   = "brief.md"
-	charterPath = "charter.md"
+	briefPath      = "brief.md"
+	charterPath    = "charter.md"
+	transcriptPath = "design-transcript.md"
 )
 
 // HandIn is one piece of work handed to the factory.
@@ -57,7 +58,26 @@ func keyed(prefix, key string) string {
 // HandIn creates a workgroup with one workstream per project and starts
 // drafting.
 func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subject, error) {
-	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.Brief) == "" {
+	if strings.TrimSpace(in.Key) == "" {
+		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in needs a key and a brief"}
+	}
+	return f.handIn(tx, in, handInIDs{group: keyed("g", in.Key), member: func(i int, project string) string {
+		return keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
+	}, named: fmt.Sprintf("the key %q", in.Key)})
+}
+
+type handInIDs struct {
+	group  string
+	member func(i int, project string) string
+	named  string
+}
+
+func startIDs(design string) handInIDs {
+	return handInIDs{group: "g_" + design, member: func(i int, _ string) string { return fmt.Sprintf("w_%s_%d", design, i) }, named: "design " + design}
+}
+
+func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject, []store.Subject, error) {
+	if strings.TrimSpace(in.Brief) == "" {
 		return store.Subject{}, nil, &core.Refused{Reason: "a hand-in needs a key and a brief"}
 	}
 	if in.Kind == "" {
@@ -67,7 +87,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 		return store.Subject{}, nil, err
 	}
 	r := tx.Reader()
-	id := keyed("g", in.Key)
+	id := ids.group
 	if existing, err := r.Subject(id); err == nil {
 		members, err := r.Members(id)
 		if err != nil {
@@ -79,7 +99,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 			same = same && i < len(in.Projects) && slices.Contains(in.Projects, m.Project)
 		}
 		if !same {
-			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("the key %q was already used for a different hand-in; send the original request again or choose a new key", in.Key)}
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%s was already used for a different hand-in; send the original request again or choose a new key", ids.named)}
 		}
 		return existing, members, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -108,7 +128,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	}
 	var members []store.Subject
 	for i, project := range in.Projects {
-		wid := keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
+		wid := ids.member(i, project)
 		state := machine.Handed
 		if direct != nil {
 			state = machine.Ratified

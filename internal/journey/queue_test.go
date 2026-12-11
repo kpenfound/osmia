@@ -2,6 +2,7 @@ package journey
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -545,5 +548,202 @@ func TestCoincidingStartsAndRedesignsOfOneQueuedDesignHaveOneOutcome(t *testing.
 	}
 	if groups != won["start"] || sessions != won["redesign"] {
 		t.Fatalf("%d starts and %d redesigns took effect, and the factory holds %d workgroups and %d open sessions", won["start"], won["redesign"], groups, sessions)
+	}
+}
+
+func members(b server.Board, group string) []store.Subject {
+	var out []store.Subject
+	for _, s := range b.Subjects {
+		if s.Kind == "workstream" && s.Workgroup == group {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestAQueuedStartMakesAWorkgroupOfItsOwnThatNoHandInKeyClaims(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	item := f.proposeReady("Queued uploads", true)
+	byKey := flow.HandIn{Key: item, Projects: []string{f.project}, Brief: "# Hand-in by key\n\nShow upload progress.", Title: "Hand-in by key", Direct: true}
+	handed := f.post("/handin", byKey, http.StatusAccepted)["workgroup"].(string)
+
+	group := f.post("/queue/"+item+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	if group == handed {
+		t.Fatalf("the queued start took over the workgroup %s that a hand-in keyed by the item's identifier made", handed)
+	}
+	var retried server.ErrorReply
+	if err := json.Unmarshal(f.request(http.MethodPost, "/queue/"+item+"/start", map[string]int{"revision": 1}, http.StatusConflict), &retried); err != nil {
+		t.Fatal(err)
+	}
+	if retried.Error.Code != "refused" || retried.Error.Workgroup != group {
+		t.Fatalf("retrying the start answered %+v, want a refusal naming workgroup %s", retried.Error, group)
+	}
+	if again := f.post("/handin", byKey, http.StatusAccepted)["workgroup"]; again != handed {
+		t.Fatalf("the same hand-in again answered workgroup %v, want %s", again, handed)
+	}
+	byKey.Brief = "Something else."
+	if refused := string(f.request(http.MethodPost, "/handin", byKey, http.StatusConflict)); !strings.Contains(refused, "already used for a different hand-in") {
+		t.Fatalf("a different hand-in with the same key answered: %s", refused)
+	}
+
+	later := f.proposeReady("Later uploads", true)
+	started := f.post("/queue/"+later+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	claimed := f.post("/handin", flow.HandIn{Key: later, Projects: []string{f.project}, Brief: "# Claim\n\nTry the started design's identifier as a key."}, http.StatusAccepted)["workgroup"].(string)
+	if claimed == started {
+		t.Fatalf("a hand-in keyed by a started design's identifier answered its workgroup %s", started)
+	}
+
+	b := f.board()
+	want := map[string]struct {
+		title  string
+		direct bool
+	}{handed: {"Hand-in by key", true}, group: {"Queued uploads", false}, started: {"Later uploads", false}, claimed: {"Claim", false}}
+	groups := 0
+	for _, s := range b.Subjects {
+		if s.Kind == "workgroup" {
+			groups++
+		}
+	}
+	if groups != len(want) {
+		t.Fatalf("the factory holds %d workgroups, want %d", groups, len(want))
+	}
+	for id, w := range want {
+		s, ok := byID(b, id)
+		of := members(b, id)
+		if !ok || s.Name != w.title || len(of) != 1 || of[0].Name != w.title {
+			t.Fatalf("workgroup %s is %+v with members %+v, want it and its one member titled %q", id, s, of, w.title)
+		}
+		var data flow.WorkstreamData
+		if err := of[0].Decode(&data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Direct != w.direct || data.Kind != "feature" {
+			t.Fatalf("the member of %q is %+v, want a feature built directly: %v", w.title, data, w.direct)
+		}
+	}
+}
+
+func TestARedesignDeletesTheQueuedDesignsConversation(t *testing.T) {
+	f := newFactory(t, nil)
+	f.stop()
+	f.sweep = time.Hour
+	f.start(journeyConfig(nil))
+	const (
+		brief = "# Uploads survive a dropped connection\n\nResume from the last acknowledged chunk."
+		reply = "I drafted a brief: resume from the last acknowledged chunk."
+	)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "draft_brief", map[string]any{"title": "Uploads survive a dropped connection", "brief": brief, "projects": []string{"widgets"}})
+		return reply, nil
+	})
+	item := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+item+"/message", map[string]string{"text": "Uploads keep failing on trains."}, http.StatusAccepted)
+	f.eventually("the designer's reply", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+item+"/conversation", nil, http.StatusOK)), reply)
+	})
+	f.post("/design/"+item+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK)
+
+	var history server.History
+	if err := json.Unmarshal(f.request(http.MethodGet, "/history/"+item, nil, http.StatusOK), &history); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	for _, e := range history.Events {
+		if e.Blob != "" && string(f.request(http.MethodGet, "/blobs/"+e.Blob, nil, http.StatusOK)) == reply {
+			body = "/blobs/" + e.Blob
+		}
+	}
+	if body == "" {
+		t.Fatalf("no event in the queued item's history refers to the designer's reply: %+v", history.Events)
+	}
+	if transcript := string(f.request(http.MethodGet, "/documents/"+item+"/design-transcript.md", nil, http.StatusOK)); !strings.Contains(transcript, "Designer: "+reply) {
+		t.Fatalf("the queued item's transcript: %s", transcript)
+	}
+
+	session := f.post("/queue/"+item+"/redesign", nil, http.StatusCreated)["id"].(string)
+	if history := string(f.request(http.MethodGet, "/history/"+item, nil, http.StatusOK)); !strings.Contains(history, `"events":[]`) {
+		t.Fatalf("the redesigned item's history: %s", history)
+	}
+	var conversation server.Conversation
+	for _, of := range []string{item, session} {
+		if err := json.Unmarshal(f.request(http.MethodGet, "/design/"+of+"/conversation", nil, http.StatusOK), &conversation); err != nil {
+			t.Fatal(err)
+		}
+		if len(conversation.Messages) != 0 {
+			t.Fatalf("after the redesign the conversation of %s is %+v", of, conversation.Messages)
+		}
+	}
+	f.request(http.MethodGet, body, nil, http.StatusNotFound)
+	f.request(http.MethodGet, "/documents/"+item+"/design-transcript.md", nil, http.StatusNotFound)
+	var doc store.Document
+	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+session+"/brief.md", nil, http.StatusOK), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Revision != 1 || doc.Content != brief {
+		t.Fatalf("the new session's brief is %+v", doc)
+	}
+}
+
+func TestARedesignThatCommittedIsReportedWhenTheBoardCannotBeRebuilt(t *testing.T) {
+	f := newFactory(t, nil)
+	const brief = "# Resumable uploads\n\nResume from the last acknowledged chunk."
+	item := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: brief, Projects: []string{f.project}})
+	other := f.propose(flow.Proposal{Title: "Faster thumbnails", Brief: "# Faster thumbnails", Projects: []string{f.project}})
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.root, "factory.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO subjects (id, kind, project, name, state, version, data, created_at, updated_at) VALUES ('s_unreadable', 'design', ?, 'Unreadable', 'ready', 1, '{"position":"front"}', 0, 0)`, f.project); err != nil {
+		t.Fatal(err)
+	}
+
+	redesigned := f.post("/queue/"+item+"/redesign", nil, http.StatusCreated)
+	session, _ := redesigned["id"].(string)
+	if session == "" || session == item || redesigned["state"] != "open" || redesigned["name"] != "Resumable uploads" {
+		t.Fatalf("the redesign answered %v", redesigned)
+	}
+	if refused := string(f.request(http.MethodPost, "/queue/"+item+"/redesign", nil, http.StatusConflict)); !strings.Contains(refused, "not in the queue") {
+		t.Fatalf("redesigning the item again answered: %s", refused)
+	}
+
+	if _, err := db.Exec(`DELETE FROM subjects WHERE id = 's_unreadable'`); err != nil {
+		t.Fatal(err)
+	}
+	third := f.propose(flow.Proposal{Title: "Chunk dedupe", Brief: "# Chunk dedupe", Projects: []string{f.project}})
+	b := f.board()
+	if got := order(b.Queue); !slices.Equal(got, []string{other, third}) {
+		t.Fatalf("once the board is rebuilt the queue is %v", got)
+	}
+	if s, ok := byID(b, session); !ok || s.State != "open" || s.Name != "Resumable uploads" {
+		t.Fatalf("once the board is rebuilt the new session is %+v", s)
+	}
+	var doc store.Document
+	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+session+"/brief.md", nil, http.StatusOK), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Revision != 1 || doc.Content != brief {
+		t.Fatalf("the new session's brief is %+v", doc)
+	}
+}
+
+func TestARedesignedSessionsFirstTurnWaitsUntilEveryListedProjectCanBeRead(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.Retries = 1 })
+	lost := f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) { return "Noted.", nil })
+	item := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: "# Resumable uploads", Projects: []string{f.project, lost}})
+	session := f.post("/queue/"+item+"/redesign", nil, http.StatusCreated)["id"].(string)
+
+	f.post("/design/"+session+"/message", map[string]string{"text": "Make the chunk size configurable."}, http.StatusAccepted)
+	f.eventually("the first turn stuck", func(b server.Board) bool {
+		return slices.ContainsFunc(b.Decisions, func(d store.Decision) bool { return d.Kind == "work-stuck" && d.Subject == session })
+	})
+	if ran := f.agents.turnsOf("design"); len(ran) != 0 {
+		t.Fatalf("the designer ran %d times without the lost project", len(ran))
+	}
+	if retried := string(f.request(http.MethodGet, "/history/"+session+"?kind=turn-retry", nil, http.StatusOK)); !strings.Contains(retried, "read lost") {
+		t.Fatalf("the first turn was not retried for the lost project: %s", retried)
 	}
 }

@@ -28,6 +28,9 @@
           },
           "message": {
             "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
           }
         },
         "required": [
@@ -2650,7 +2653,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Start a ready design: it leaves the queue and its brief is handed in as one workgroup"
+        "summary": "Start a ready design: it leaves the queue and its brief is handed in as one workgroup; starting a design that already started is refused, and the refusal's workgroup names the workgroup its start made"
       }
     },
     "/v1/transcribe": {

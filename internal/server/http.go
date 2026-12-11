@@ -160,7 +160,7 @@ var Routes = []Route{
 		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in its new order.")},
 	}, (*Server).moveQueued},
 	{openapi.Operation{
-		Method: http.MethodPost, Path: "/queue/{id}/start", Summary: "Start a ready design: it leaves the queue and its brief is handed in as one workgroup", ID: "startQueued",
+		Method: http.MethodPost, Path: "/queue/{id}/start", Summary: "Start a ready design: it leaves the queue and its brief is handed in as one workgroup; starting a design that already started is refused, and the refusal's workgroup names the workgroup its start made", ID: "startQueued",
 		PathParams: []openapi.PathParam{queueParam},
 		Request:    jsonBody[StartQueuedRequest]("The brief revision to start from.", "revision"),
 		Responses:  responses{http.StatusAccepted: jsonReply[QueueStartAck]("The design is started.")},
@@ -329,6 +329,10 @@ type ErrorReply struct {
 type APIError struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+	// Workgroup is the workgroup a queued design's start made, on a refusal
+	// because the design already started, so a retried start learns the
+	// workgroup its first attempt made.
+	Workgroup string `json:"workgroup,omitempty"`
 }
 
 // ErrorCode names the kind of failure an error reply reports. It is one of
@@ -371,7 +375,11 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	if status == http.StatusInternalServerError {
 		s.log.Error("request failed", "error", err.Error())
 	}
-	reply(w, status, ErrorReply{APIError{code, err.Error()}})
+	failure := APIError{Code: code, Message: err.Error()}
+	if started := (*flow.AlreadyStarted)(nil); errors.As(err, &started) {
+		failure.Workgroup = started.Workgroup
+	}
+	reply(w, status, ErrorReply{failure})
 }
 
 type badInput struct{ problem string }
@@ -503,7 +511,7 @@ func (s *Server) openAPI(w http.ResponseWriter, _ *http.Request) error {
 	if err != nil {
 		message := "the API description cannot be built: " + err.Error()
 		s.log.Error("request failed", "error", message)
-		reply(w, http.StatusInternalServerError, ErrorReply{APIError{"internal", message}})
+		reply(w, http.StatusInternalServerError, ErrorReply{APIError{Code: "internal", Message: message}})
 		return nil
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1018,8 +1026,16 @@ func (s *Server) startQueued(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) redesign(w http.ResponseWriter, r *http.Request) error {
 	var session store.Subject
-	if err := s.write(r, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), writeBound)
+	defer cancel()
+	if err := s.Store.Update(ctx, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
 		return err
+	}
+	s.Scheduler.Wake()
+	rebuilt, stop := context.WithTimeout(context.WithoutCancel(r.Context()), writeBound)
+	defer stop()
+	if err := s.rebuild(rebuilt); err != nil {
+		s.log.Error("board rebuild after a redesign failed", "session", session.ID, "error", err.Error())
 	}
 	reply(w, http.StatusCreated, session)
 	return nil

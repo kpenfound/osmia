@@ -2,8 +2,11 @@ package journey
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -182,4 +185,56 @@ func TestAPauseStopsRefillBetweenStarts(t *testing.T) {
 	if !slices.Equal(left, items[len(items)-len(left):]) {
 		t.Fatalf("after the pause the queue is %v, want the back of %v", left, items)
 	}
+}
+
+func TestRefillGivesASessionsWorkgroupTheTranscriptKeptWhenItWasQueued(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Capacity.MinActiveWorkgroups = 1 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "draft_brief", map[string]any{"title": "Uploads survive a dropped connection", "brief": "# Uploads survive a dropped connection\n\nResume from the last acknowledged chunk.", "projects": []string{"widgets"}})
+		return "I drafted a brief: resume from the last acknowledged chunk.", nil
+	})
+	talk := func() string {
+		session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+		f.post("/design/"+session+"/message", map[string]string{"text": "Uploads keep failing on trains."}, http.StatusAccepted)
+		f.eventually("the designer's reply", func(server.Board) bool {
+			return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted a brief")
+		})
+		return session
+	}
+	transcript := func(session string) string {
+		s, _ := byID(f.board(), session)
+		var doc store.Document
+		if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+designData(t, s).Workgroup+"/design-transcript.md", nil, http.StatusOK), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Content
+	}
+
+	queued := talk()
+	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	f.post("/design/"+queued+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK)
+	for _, revision := range []int{0, 1} {
+		f.request(http.MethodPut, "/documents/"+queued+"/design-transcript.md", server.DocumentRequest{Content: "Owner: Build something else.", Revision: revision}, http.StatusConflict)
+	}
+	if err := os.RemoveAll(filepath.Join(f.root, "blobs", queued)); err != nil {
+		t.Fatal(err)
+	}
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.eventually("refill started the queued session", func(b server.Board) bool {
+		s, _ := byID(b, queued)
+		return len(b.Queue) == 0 && s.State == "started"
+	})
+	kept := transcript(queued)
+
+	immediate := talk()
+	f.post("/design/"+immediate+"/start", map[string]any{"revision": 1, "plan": true}, http.StatusAccepted)
+	if started := transcript(immediate); kept != started || !strings.Contains(kept, "Owner: Uploads keep failing on trains.") || !strings.Contains(kept, "Designer: I drafted a brief") {
+		t.Fatalf("refill gave the workgroup the transcript:\n%s\nand an immediate start gave:\n%s", kept, started)
+	}
+
+	proposed := f.proposeReady("Faster thumbnails", true)
+	f.request(http.MethodPut, "/documents/"+proposed+"/design-transcript.md", server.DocumentRequest{Content: "Owner: Build something else."}, http.StatusConflict)
+	group := f.post("/queue/"+proposed+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	f.request(http.MethodGet, "/documents/"+group+"/design-transcript.md", nil, http.StatusNotFound)
 }
