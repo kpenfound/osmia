@@ -87,6 +87,17 @@ func TestADesignSessionsBriefWaitsInTheQueueAndStartsWithItsTranscript(t *testin
 	if refused := string(f.request(http.MethodPost, "/design/"+blank+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusConflict)); !strings.Contains(refused, "no brief") {
 		t.Fatalf("queueing a session without a brief: %s", refused)
 	}
+	f.request(http.MethodPut, "/documents/"+blank+"/brief.md", server.DocumentRequest{Content: " \n\t", Revision: 0}, http.StatusOK)
+	if refused := string(f.request(http.MethodPost, "/design/"+blank+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusConflict)); !strings.Contains(refused, "blank") {
+		t.Fatalf("queueing a session whose brief is blank: %s", refused)
+	}
+	var blankBrief store.Document
+	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+blank+"/brief.md", nil, http.StatusOK), &blankBrief); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := byID(f.board(), blank); s.State != "open" || designData(t, s).Plan || blankBrief.Revision != 1 || blankBrief.Content != " \n\t" || len(f.queue()) != 0 {
+		t.Fatalf("after a refused queueing of a blank brief the session is %s with %+v, its brief %+v, and the queue %+v", s.State, designData(t, s), blankBrief, f.queue())
+	}
 	front := f.propose(flow.Proposal{Title: "Faster thumbnails", Brief: "# Faster thumbnails", Projects: []string{f.project}})
 
 	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
@@ -101,6 +112,9 @@ func TestADesignSessionsBriefWaitsInTheQueueAndStartsWithItsTranscript(t *testin
 	}
 	if unplanned := string(f.request(http.MethodPost, "/design/"+session+"/queue", map[string]int{"revision": 1}, http.StatusBadRequest)); !strings.Contains(unplanned, "plan choice") {
 		t.Fatalf("queueing a brief without a plan choice: %s", unplanned)
+	}
+	if unplanned := string(f.request(http.MethodPost, "/design/"+session+"/queue", map[string]any{"revision": 1, "plan": nil}, http.StatusBadRequest)); !strings.Contains(unplanned, "plan choice") {
+		t.Fatalf("queueing a brief with a null plan choice: %s", unplanned)
 	}
 	if bare := string(f.request(http.MethodPost, "/transition", server.TransitionRequest{Subject: session, To: "ready"}, http.StatusConflict)); !strings.Contains(bare, "not by a bare move") {
 		t.Fatalf("moving the session to ready without naming its brief: %s", bare)
@@ -169,11 +183,96 @@ func TestADesignSessionsBriefWaitsInTheQueueAndStartsWithItsTranscript(t *testin
 	if drafts := f.agents.turnsOf("draft"); len(drafts) == 0 || !strings.Contains(drafts[0].Prompt, "Resume from the last acknowledged chunk.") {
 		t.Fatal("the architect did not plan from the queued brief, as its plan choice asked")
 	}
+
+	f.request(http.MethodPut, "/documents/"+blank+"/brief.md", server.DocumentRequest{Content: "# Compressed chunks\n\nCompress each chunk before it is sent.", Revision: 1}, http.StatusOK)
+	if direct := f.post("/design/"+blank+"/queue", map[string]any{"revision": 2, "plan": false}, http.StatusOK); direct["plan"] != false || direct["status"] != "ready" {
+		t.Fatalf("queueing a brief to be built straight from it answered %v", direct)
+	}
+	built := f.post("/queue/"+blank+"/start", map[string]int{"revision": 2}, http.StatusAccepted)["workgroup"].(string)
+	var direct []bool
+	for _, s := range f.board().Subjects {
+		if s.Kind != "workstream" || s.Workgroup != built {
+			continue
+		}
+		var data flow.WorkstreamData
+		if err := s.Decode(&data); err != nil {
+			t.Fatal(err)
+		}
+		direct = append(direct, data.Direct)
+	}
+	if !slices.Equal(direct, []bool{true}) {
+		t.Fatalf("the item queued with no plan started members built straight from the brief: %v", direct)
+	}
+}
+
+func TestWorkInSeveralProjectsIsQueuedOnlyAsPlannedWork(t *testing.T) {
+	f := newFactory(t, nil)
+	gadgets := f.gadgets()
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "open_project", map[string]string{"project": "gadgets"})
+		call(t, req, "draft_brief", map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nBoth projects store chunks.", "projects": []string{"widgets", "gadgets"}})
+		return "Both projects store chunks.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Which projects store chunks?"}, http.StatusAccepted)
+	f.eventually("the designer's reply", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "Both projects store chunks.")
+	})
+
+	if refused := string(f.request(http.MethodPost, "/design/"+session+"/queue", map[string]any{"revision": 1, "plan": false}, http.StatusConflict)); !strings.Contains(refused, "work in several projects is always planned") {
+		t.Fatalf("queueing work in two projects with no plan: %s", refused)
+	}
+	b := f.board()
+	if s, _ := byID(b, session); s.State != "open" || designData(t, s).Plan || len(b.Queue) != 0 {
+		t.Fatalf("after the refusal the session is %s with %+v and the queue holds %+v", s.State, designData(t, s), b.Queue)
+	}
+
+	queued := f.post("/design/"+session+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK)
+	if projects, _ := queued["projects"].([]any); queued["plan"] != true || len(projects) != 2 || projects[0] != f.project || projects[1] != gadgets {
+		t.Fatalf("queueing the work as planned answered %v", queued)
+	}
+}
+
+func TestAKindThatIsAlwaysPlannedIsQueuedAndStartedOnlyAsPlannedWork(t *testing.T) {
+	f := newFactory(t, nil)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "draft_brief", map[string]any{"title": "Faster uploads", "brief": "# Faster uploads\n\nLower upload latency.", "kind": "hill-climb"})
+		return "A climb on upload latency.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Uploads are slow."}, http.StatusAccepted)
+	f.eventually("the designer's reply", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "A climb on upload latency.")
+	})
+
+	if refused := string(f.request(http.MethodPost, "/design/"+session+"/queue", map[string]any{"revision": 1, "plan": false}, http.StatusConflict)); !strings.Contains(refused, "hill-climb work cannot be built straight from this brief, so it is always planned") {
+		t.Fatalf("queueing a climb with no plan: %s", refused)
+	}
+	b := f.board()
+	if s, _ := byID(b, session); s.State != "open" || designData(t, s).Plan || len(b.Queue) != 0 {
+		t.Fatalf("after the refusal the session is %s with %+v and the queue holds %+v", s.State, designData(t, s), b.Queue)
+	}
+
+	if queued := f.post("/design/"+session+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK); queued["plan"] != true || queued["kind"] != "hill-climb" {
+		t.Fatalf("queueing the climb as planned answered %v", queued)
+	}
+	group := f.post("/queue/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	var members []store.Subject
+	for _, s := range f.board().Subjects {
+		if s.Kind == "workstream" && s.Workgroup == group {
+			members = append(members, s)
+		}
+	}
+	var data flow.WorkstreamData
+	if len(members) != 1 || members[0].Decode(&data) != nil || data.Direct || data.Kind != "hill-climb" || members[0].State != "handed" {
+		t.Fatalf("the started climb's members are %+v with %+v, want one planned climb", members, data)
+	}
 }
 
 func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	f := newFactory(t, nil)
 	gadgets := f.gadgets()
+	no := false
 	refusals := []struct {
 		proposal flow.Proposal
 		reason   string
@@ -182,13 +281,14 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 		{flow.Proposal{Title: " ", Brief: "# Brief", Projects: []string{f.project}}, "title"},
 		{flow.Proposal{Title: "Two\nlines", Brief: "# Brief", Projects: []string{f.project}}, "title"},
 		{flow.Proposal{Title: strings.Repeat("é", 201), Brief: "# Brief", Projects: []string{f.project}}, "title"},
-		{flow.Proposal{Title: " " + strings.Repeat("é", 200), Brief: "# Brief", Projects: []string{f.project}}, "title"},
-		{flow.Proposal{Title: "Trailing line\n", Brief: "# Brief", Projects: []string{f.project}}, "title"},
 		{flow.Proposal{Title: "Two\u2028lines", Brief: "# Brief", Projects: []string{f.project}}, "title"},
 		{flow.Proposal{Title: "Nowhere", Brief: "# Brief"}, "at least one project"},
 		{flow.Proposal{Title: "Unknown", Brief: "# Brief", Projects: []string{f.project, "p_unknown"}}, `p_unknown\" is not a registered project`},
 		{flow.Proposal{Title: "Twice", Brief: "# Brief", Projects: []string{f.project, gadgets, f.project}}, "listed twice"},
 		{flow.Proposal{Title: "Odd kind", Brief: "# Brief", Projects: []string{f.project}, Kind: "odd"}, `odd\" is not registered`},
+		{flow.Proposal{Title: "Climb two projects", Brief: "# Climb", Projects: []string{f.project, gadgets}, Kind: "hill-climb"}, "exactly one project"},
+		{flow.Proposal{Title: "Unplanned", Brief: "# Brief", Projects: []string{f.project, gadgets}, Plan: &no}, "work in several projects is always planned"},
+		{flow.Proposal{Title: "Unplanned climb", Brief: "# Climb", Projects: []string{f.project}, Kind: "hill-climb", Plan: &no}, "hill-climb work cannot be built straight from this brief"},
 	}
 	for _, refusal := range refusals {
 		if reply := string(f.request(http.MethodPost, "/queue", refusal.proposal, http.StatusConflict)); !strings.Contains(reply, refusal.reason) {
@@ -200,8 +300,8 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	}
 
 	longest := strings.Repeat("é", 200)
-	a := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: "# Resumable uploads\n\nResume from the last chunk.", Projects: []string{gadgets, f.project}, Kind: "feature"})
-	b := f.propose(flow.Proposal{Title: longest, Brief: "# Long", Projects: []string{f.project}})
+	a := f.propose(flow.Proposal{Title: "  Resumable uploads \t", Brief: "# Resumable uploads\n\nResume from the last chunk.", Projects: []string{gadgets, f.project}, Kind: "feature"})
+	b := f.propose(flow.Proposal{Title: " " + longest + " ", Brief: "# Long", Projects: []string{f.project}})
 	c := f.propose(flow.Proposal{Title: "C", Brief: "# C", Projects: []string{f.project}})
 	d := f.propose(flow.Proposal{Title: "D", Brief: "# D", Projects: []string{f.project}})
 	queue := f.queue()
@@ -210,6 +310,9 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	}
 	if first := queue[0]; first.Status != "proposed" || first.Title != "Resumable uploads" || !slices.Equal(first.Projects, []string{gadgets, f.project}) || first.Kind != "feature" || !first.Plan {
 		t.Fatalf("the first proposal reads %+v", first)
+	}
+	if queue[1].Title != longest {
+		t.Fatalf("the second proposal is titled %q", queue[1].Title)
 	}
 	var brief store.Document
 	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+a+"/brief.md", nil, http.StatusOK), &brief); err != nil {
@@ -226,14 +329,6 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 		t.Fatalf("after marking it ready the queue is %+v", queue)
 	}
 	f.request(http.MethodPost, "/queue/"+b+"/ready", nil, http.StatusConflict)
-	climb := f.propose(flow.Proposal{Title: "Climb two projects", Brief: "# Climb", Projects: []string{f.project, gadgets}, Kind: "hill-climb"})
-	if refused := string(f.request(http.MethodPost, "/queue/"+climb+"/ready", nil, http.StatusConflict)); !strings.Contains(refused, "exactly one project") {
-		t.Fatalf("marking ready a design no hand-in accepts: %s", refused)
-	}
-	if refused := string(f.request(http.MethodPost, "/transition", server.TransitionRequest{Subject: climb, To: "ready"}, http.StatusConflict)); !strings.Contains(refused, "exactly one project") {
-		t.Fatalf("moving to ready a design no hand-in accepts: %s", refused)
-	}
-	f.request(http.MethodPost, "/transition", server.TransitionRequest{Subject: climb, To: "gone"}, http.StatusOK)
 
 	moves := []struct {
 		item     string
@@ -272,12 +367,21 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	if got := order(f.queue()); !slices.Equal(got, []string{b, c, a, d, e}) {
 		t.Fatalf("a proposal after a restart joined the queue at %v", got)
 	}
-	var listed server.Queue
-	if err := json.Unmarshal(f.request(http.MethodGet, "/queue", nil, http.StatusOK), &listed); err != nil {
-		t.Fatal(err)
+
+	f.post("/queue/"+a+"/ready", nil, http.StatusOK)
+	group := f.post("/queue/"+a+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	board := f.board()
+	titled := map[string][]string{}
+	for _, s := range board.Subjects {
+		if s.ID == group || s.Kind == "workstream" && s.Workgroup == group {
+			titled[s.Kind] = append(titled[s.Kind], s.Name)
+		}
 	}
-	if got := order(listed.Items); !slices.Equal(got, []string{b, c, a, d, e}) || listed.AsOf.IsZero() {
-		t.Fatalf("the queue reads %v as of %v", got, listed.AsOf)
+	if !slices.Equal(titled["workgroup"], []string{"Resumable uploads"}) || !slices.Equal(titled["workstream"], []string{"Resumable uploads", "Resumable uploads"}) {
+		t.Fatalf("the started proposal's workgroup and members are titled %v", titled)
+	}
+	if got := order(board.Queue); !slices.Equal(got, []string{b, c, d, e}) {
+		t.Fatalf("after the start the queue is %v", got)
 	}
 }
 
@@ -300,8 +404,7 @@ func TestARedesignedDesignOpensAFreshSessionWhoseFirstTurnIsToldWhereItsBriefCam
 		return "Noted.", nil
 	})
 	const brief = "# Resumable uploads\n\n## Decisions\n\n- Resume from the last acknowledged chunk."
-	no := false
-	proposed := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: brief, Projects: []string{f.project, gadgets}, Kind: "feature", Plan: &no})
+	proposed := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: brief, Projects: []string{f.project, gadgets}, Kind: "feature"})
 	other := f.propose(flow.Proposal{Title: "Faster thumbnails", Brief: "# Faster thumbnails", Projects: []string{gadgets}})
 	f.post("/queue/"+other+"/ready", nil, http.StatusOK)
 
@@ -319,7 +422,7 @@ func TestARedesignedDesignOpensAFreshSessionWhoseFirstTurnIsToldWhereItsBriefCam
 	}
 	s, ok := byID(b, session)
 	data := designData(t, s)
-	if !ok || s.Kind != "design" || s.State != "open" || s.Name != "Resumable uploads" || s.Project != f.project || !slices.Equal(data.Projects, []string{f.project, gadgets}) || data.Kind != "feature" || data.Plan {
+	if !ok || s.Kind != "design" || s.State != "open" || s.Name != "Resumable uploads" || s.Project != f.project || !slices.Equal(data.Projects, []string{f.project, gadgets}) || data.Kind != "feature" || !data.Plan {
 		t.Fatalf("the redesigned session is %+v with %+v", s, data)
 	}
 	var doc store.Document

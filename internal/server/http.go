@@ -144,10 +144,6 @@ var Routes = []Route{
 		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The queued item, which is the session in the queue.")},
 	}, (*Server).queueDesign},
 	{openapi.Operation{
-		Method: http.MethodGet, Path: "/queue", Summary: "List the designs waiting in the factory queue, front first", ID: "getQueue",
-		Responses: responses{http.StatusOK: jsonReply[Queue]("The factory queue.")},
-	}, (*Server).getQueue},
-	{openapi.Operation{
 		Method: http.MethodPost, Path: "/queue", Summary: "Propose a design: it joins the back of the factory queue as proposed", ID: "proposeDesign",
 		Request:   jsonBody[flow.Proposal]("The proposed design.", "title", "brief", "projects"),
 		Responses: responses{http.StatusCreated: jsonReply[flow.QueueItem]("The proposed item.")},
@@ -912,11 +908,13 @@ func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
 }
 
 // QueueDesignRequest queues a design session's brief from the brief revision
-// named. Plan chooses whether the work gets a spec and a plan of units first,
-// and the queued item keeps that choice until it starts.
+// named. Plan is required and chooses whether the work gets a spec and a plan
+// of units first; the queued item keeps that choice until it starts. A
+// choice of no plan is refused for work in several projects and for a kind
+// that cannot be built straight from the brief.
 type QueueDesignRequest struct {
 	Revision int   `json:"revision"`
-	Plan     *bool `json:"plan"`
+	Plan     *bool `json:"plan,omitempty"`
 }
 
 func (s *Server) queueDesign(w http.ResponseWriter, r *http.Request) error {
@@ -947,11 +945,6 @@ type Queue struct {
 func (s *Server) queue() Queue {
 	b := s.Current()
 	return Queue{AsOf: b.AsOf, Items: b.Queue}
-}
-
-func (s *Server) getQueue(w http.ResponseWriter, _ *http.Request) error {
-	reply(w, http.StatusOK, s.queue())
-	return nil
 }
 
 func (s *Server) propose(w http.ResponseWriter, r *http.Request) error {

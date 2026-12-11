@@ -1066,10 +1066,7 @@
         "additionalProperties": false,
         "properties": {
           "plan": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "revision": {
             "type": "integer"
@@ -2475,25 +2472,6 @@
       }
     },
     "/v1/queue": {
-      "get": {
-        "operationId": "getQueue",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Queue"
-                }
-              }
-            },
-            "description": "The factory queue."
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "summary": "List the designs waiting in the factory queue, front first"
-      },
       "post": {
         "operationId": "proposeDesign",
         "requestBody": {

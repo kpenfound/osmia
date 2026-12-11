@@ -73,6 +73,44 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 	})
 }
 
+func TestTheDesignersBriefTitleIsTrimmedAndHoldsNoLineFeed(t *testing.T) {
+	f := newFactory(t, nil)
+	type answer struct{ title, reply string }
+	answers := make(chan []answer, 2)
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		titles := []string{"  Spaced title \t", "Two\nlines", strings.Repeat("a", 201)}
+		if len(f.agents.turnsOf("design")) > 1 {
+			titles = []string{" Carriage\rreturn\r\n"}
+		}
+		var got []answer
+		for _, title := range titles {
+			got = append(got, answer{title, call(t, req, "draft_brief", map[string]any{"title": title, "brief": "# Resumable uploads"})})
+		}
+		answers <- got
+		return "Drafted.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	named := func(want string) {
+		t.Helper()
+		f.eventually("the session named "+want, func(b server.Board) bool { s, _ := subject(b, "design", ""); return s.ID == session && s.Name == want })
+	}
+
+	f.post("/design/"+session+"/message", map[string]string{"text": "Name it."}, http.StatusAccepted)
+	first := <-answers
+	for i, recorded := range []bool{true, false, false} {
+		if got := strings.Contains(first[i].reply, "recorded as revision"); got != recorded {
+			t.Errorf("the title %q was answered %q", first[i].title, first[i].reply)
+		}
+	}
+	named("Spaced title")
+
+	f.post("/design/"+session+"/message", map[string]string{"text": "Rename it."}, http.StatusAccepted)
+	if second := <-answers; !strings.Contains(second[0].reply, "recorded as revision 2") {
+		t.Errorf("the title %q was answered %q", second[0].title, second[0].reply)
+	}
+	named("Carriage\rreturn")
+}
+
 func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	f := newFactory(t, nil)
 	f.gadgets()

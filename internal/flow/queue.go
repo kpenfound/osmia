@@ -56,8 +56,9 @@ func waiting(s store.Subject) bool {
 	return s.Kind == string(machine.Design) && (s.State == string(machine.Proposed) || s.State == string(machine.Ready))
 }
 
-// QueueOrder lists the queued designs among subjects, front first, with
-// their positions numbered from 1.
+// QueueOrder lists the queued designs among subjects in the order of their
+// stored positions, which are unique, front first, with their positions
+// numbered from 1.
 func QueueOrder(subjects []store.Subject) ([]QueueItem, error) {
 	type held struct {
 		subject store.Subject
@@ -74,9 +75,7 @@ func QueueOrder(subjects []store.Subject) ([]QueueItem, error) {
 		}
 		queued = append(queued, held{s, data})
 	}
-	slices.SortStableFunc(queued, func(a, b held) int {
-		return cmp.Or(cmp.Compare(a.data.Position, b.data.Position), a.subject.Created.Compare(b.subject.Created), strings.Compare(a.subject.ID, b.subject.ID))
-	})
+	slices.SortFunc(queued, func(a, b held) int { return cmp.Compare(a.data.Position, b.data.Position) })
 	items := make([]QueueItem, len(queued))
 	for i, q := range queued {
 		items[i] = QueueItem{ID: q.subject.ID, Status: q.subject.State, Title: q.subject.Name, Projects: q.data.Projects, Kind: q.data.Kind, Plan: q.data.Plan, Position: i + 1}
@@ -114,8 +113,22 @@ func queuedDesign(r *store.Reader, id string) (store.Subject, error) {
 }
 
 func proposalTitle(title string) error {
-	if !utf8.ValidString(title) || strings.TrimSpace(title) == "" || strings.ContainsAny(title, lineBreaks) || utf8.RuneCountInString(title) > 200 {
+	if !utf8.ValidString(title) || title == "" || strings.ContainsAny(title, lineBreaks) || utf8.RuneCountInString(title) > 200 {
 		return &core.Refused{Reason: "a title is one line of 1 to 200 characters"}
+	}
+	return nil
+}
+
+func (f *Factory) planFits(plan bool, kind string, projects []string, title, brief string) error {
+	if plan {
+		return nil
+	}
+	if len(projects) > 1 {
+		return &core.Refused{Reason: "work in several projects is always planned; choose a plan"}
+	}
+	kind = cmp.Or(kind, "feature")
+	if k, ok := f.kinds[kind]; ok && k.Direct(handInTitle(title, brief), brief) == nil {
+		return &core.Refused{Reason: fmt.Sprintf("%s work cannot be built straight from this brief, so it is always planned; choose a plan", kind)}
 	}
 	return nil
 }
@@ -129,6 +142,9 @@ func (f *Factory) moveNamed(tx *store.Tx, design string, revision int, plan *boo
 	if brief.Revision != revision {
 		return &core.Refused{Reason: fmt.Sprintf("the brief is at revision %d, not the revision %d you saw; read it again before starting", brief.Revision, revision)}
 	}
+	if strings.TrimSpace(brief.Content) == "" {
+		return &core.Refused{Reason: "the brief is blank; talk the work through with the designer first"}
+	}
 	s, err := r.Subject(design)
 	if err != nil {
 		return err
@@ -137,35 +153,27 @@ func (f *Factory) moveNamed(tx *store.Tx, design string, revision int, plan *boo
 	if err != nil {
 		return err
 	}
-	data.Named = revision
 	if plan != nil {
+		if err := f.planFits(*plan, data.Kind, data.Projects, s.Name, brief.Content); err != nil {
+			return err
+		}
 		data.Plan = *plan
 	}
+	data.Named = revision
 	if _, err := tx.SetData(s, data); err != nil {
 		return err
 	}
-	_, moveErr := f.Core.Transition(tx, design, to, actor, "")
-	if moveErr == nil {
-		return nil
-	}
-	if s, err = r.Subject(design); err != nil {
-		return err
-	}
-	if data, err = decode[DesignData](s); err != nil {
-		return err
-	}
-	data.Named = 0
-	if _, err := tx.SetData(s, data); err != nil {
-		return err
-	}
-	return moveErr
+	_, err = f.Core.Transition(tx, design, to, actor, "")
+	return err
 }
 
 // QueueDesign puts an open design session's brief at the back of the factory
 // queue, ready to start. Revision is the brief revision the owner saw; a
-// brief that changed since is refused. Plan is the owner's plan choice, which
-// the item keeps until it starts. The session keeps its conversation, which
-// its workgroup gets as the design transcript when the item starts.
+// brief that changed since, or a blank one, is refused. Plan is the owner's
+// plan choice, which the item keeps until it starts. A choice of no plan is
+// refused unless the hand-in builds the work straight from the brief, so work
+// in several projects, and a kind that is always planned, are queued planned. The session keeps its conversation, which its workgroup
+// gets as the design transcript when the item starts.
 func (f *Factory) QueueDesign(tx *store.Tx, session string, revision int, plan bool) (QueueItem, error) {
 	s, err := tx.Reader().Subject(session)
 	if err != nil {
@@ -181,12 +189,15 @@ func (f *Factory) QueueDesign(tx *store.Tx, session string, revision int, plan b
 }
 
 // Propose accepts a design proposed from outside into the back of the
-// factory queue as proposed. Its brief is the item's brief revision 1.
+// factory queue as proposed. Its brief is the item's brief revision 1, and
+// its title is stored trimmed. It accepts only what a hand-in accepts, so it
+// can be marked ready and started while its projects stay registered.
 func (f *Factory) Propose(tx *store.Tx, p Proposal) (QueueItem, error) {
 	if strings.TrimSpace(p.Brief) == "" {
 		return QueueItem{}, &core.Refused{Reason: "a proposal needs a brief"}
 	}
-	if err := proposalTitle(p.Title); err != nil {
+	title := strings.TrimSpace(p.Title)
+	if err := proposalTitle(title); err != nil {
 		return QueueItem{}, err
 	}
 	if len(p.Projects) == 0 {
@@ -195,19 +206,18 @@ func (f *Factory) Propose(tx *store.Tx, p Proposal) (QueueItem, error) {
 	if err := registered(tx.Reader(), p.Projects); err != nil {
 		return QueueItem{}, err
 	}
-	if p.Kind != "" {
-		if _, ok := f.kinds[p.Kind]; !ok {
-			names := f.Kinds()
-			slices.Sort(names)
-			return QueueItem{}, &core.Refused{Reason: fmt.Sprintf("kind %q is not registered; the kinds are %s", p.Kind, strings.Join(names, ", "))}
-		}
+	if err := f.fits(cmp.Or(p.Kind, "feature"), p.Projects, ""); err != nil {
+		return QueueItem{}, err
 	}
 	plan := true
 	if p.Plan != nil {
 		plan = *p.Plan
 	}
+	if err := f.planFits(plan, p.Kind, p.Projects, title, p.Brief); err != nil {
+		return QueueItem{}, err
+	}
 	id := core.NewID("s")
-	if _, err := f.Core.Create(tx, store.Subject{ID: id, Kind: string(machine.Design), Project: p.Projects[0], Name: p.Title, State: string(machine.Proposed)}, DesignData{Projects: slices.Clone(p.Projects), Kind: p.Kind, Plan: plan}, core.ServiceActor("queue"), ""); err != nil {
+	if _, err := f.Core.Create(tx, store.Subject{ID: id, Kind: string(machine.Design), Project: p.Projects[0], Name: title, State: string(machine.Proposed)}, DesignData{Projects: p.Projects, Kind: p.Kind, Plan: plan}, core.ServiceActor("queue"), ""); err != nil {
 		return QueueItem{}, err
 	}
 	if _, err := tx.PutDocument(id, briefPath, p.Brief, "proposer", 0); err != nil {
@@ -250,7 +260,8 @@ func (f *Factory) WriteDocument(tx *store.Tx, scope, path, content string, revis
 
 // MoveQueued moves a queued item to a position in the factory queue, 1 being
 // the front and the number of queued items the back. The other items keep
-// their order.
+// their order. It renumbers the queue's stored positions 1 to n, so they stay
+// unique.
 func (f *Factory) MoveQueued(tx *store.Tx, item string, position int) error {
 	r := tx.Reader()
 	if _, err := queuedDesign(r, item); err != nil {
@@ -331,7 +342,7 @@ func (f *Factory) Redesign(tx *store.Tx, item string) (store.Subject, error) {
 		return store.Subject{}, err
 	}
 	session, err := f.Core.Create(tx, store.Subject{ID: core.NewID("s"), Kind: string(machine.Design), Project: data.Projects[0], Name: s.Name, State: string(machine.Open)},
-		DesignData{Projects: slices.Clone(data.Projects), Kind: data.Kind, Plan: data.Plan, FromQueue: true}, core.OwnerActor, "redesign of "+item)
+		DesignData{Projects: data.Projects, Kind: data.Kind, Plan: data.Plan, FromQueue: true}, core.OwnerActor, "redesign of "+item)
 	if err != nil {
 		return store.Subject{}, err
 	}

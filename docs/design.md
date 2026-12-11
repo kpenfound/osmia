@@ -39,9 +39,9 @@ The whole path is for work that is large: several components, or several project
 The factory holds one queue of designs waiting to start, across every project. A design enters it in two ways:
 
 - you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions and keeps its conversation;
-- the service accepts a design proposed from outside, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session.
+- the service accepts a design proposed from outside, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
 
-A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. A design becomes `ready` only when its kind and projects pass the hand-in's rules, so every ready item can start. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
+A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects, and a kind that is always planned such as `hill-climb`, are queued planned. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
 
 You work the queue from its view on the page or through the service's API:
 

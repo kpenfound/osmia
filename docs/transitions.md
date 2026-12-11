@@ -129,10 +129,10 @@ A design subject is a design session while it is `open`, and a queued design whi
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
 | (none) | open | owner | The project is active. | |
-| (none) | proposed | service | The proposal has a brief, a one-line title of 1 to 200 characters, and registered projects, each named once. A kind it names is registered. | Place the item behind every queued design. |
-| open | ready | owner | The session has a brief, its revision is the one the owner saw, and the owner chose whether it is planned. Its kind and projects pass the hand-in's rules. | Place the item behind every queued design. |
+| (none) | proposed | service | The proposal has a brief that is not blank, a title that is one line of 1 to 200 characters once trimmed, and registered projects, each named once. A kind it names is registered, and a kind that works in exactly one project names one. A choice of no plan names one project and a kind with a direct form for this brief. | Place the item behind every queued design. |
+| open | ready | owner | The session has a brief that is not blank, its revision is the one the owner saw, and the owner chose whether it is planned. A choice of no plan names one project and a kind with a direct form for this brief. Its kind and projects pass the hand-in's rules. | Place the item behind every queued design. |
 | proposed | ready | owner | Its kind and projects pass the hand-in's rules. | |
-| open | started | owner | The brief revision is the one the owner saw. | Create the workgroup and its members in `handed`, or in `ratified` for a direct one. A session's conversation becomes the workgroup's design transcript. |
+| open | started | owner | The brief is not blank, and its revision is the one the owner saw. | Create the workgroup and its members in `handed`, or in `ratified` for a direct one. A session's conversation becomes the workgroup's design transcript. |
 | ready | started | owner | The starter named the brief revision they saw, and it is the item's current one. | As above, with the plan choice the item was queued with. |
 | ready | started | service | Fewer workgroups are active than `capacity.min_active_workgroups`, the factory is not paused, no ready item is ahead of it in the queue, and the service named the item's current brief revision. | As above. |
 | open, proposed, ready, started | gone | owner | | Delete. |

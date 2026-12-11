@@ -30,7 +30,9 @@ type DesignData struct {
 	// Workgroup is the workgroup the session started, once it has.
 	Workgroup string `json:"workgroup,omitempty"`
 	// Position orders a design while it waits in the factory queue: a
-	// lower position is nearer the front.
+	// lower position is nearer the front. Queued designs hold unique
+	// positions: a design entering the queue takes the position behind the
+	// back, and a move renumbers the queue from 1.
 	Position int `json:"position,omitempty"`
 	// FromQueue is true for a session opened by redesigning a queued
 	// design. Its brief revision 1 is the queued brief.
@@ -315,7 +317,7 @@ func (f *Factory) registerDesign() {
 					return "", &core.Refused{Reason: "draft_brief needs a title and the brief's full text"}
 				}
 				title := strings.TrimSpace(in.Title)
-				if title == "" || strings.ContainsAny(title, "\r\n") || len(title) > 200 {
+				if title == "" || strings.Contains(title, "\n") || len(title) > 200 {
 					return "", &core.Refused{Reason: "a title is one non-empty line of at most 200 characters"}
 				}
 				if in.Kind != "" {

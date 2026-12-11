@@ -75,9 +75,8 @@ A test fails when the committed copy differs from the generated document.
 
 `server` keeps the board in memory: every subject, open decision, active turn
 and active operation as of one commit, and the factory queue in its order. It
-rebuilds the board after each commit. `GET /v1/board`, `/v1/inbox`,
-`/v1/queue` and `/v1/health` copy a pointer and carry
-`as_of`, so they answer while a writer holds the database. History, documents
+rebuilds the board after each commit. `GET /v1/board`, `/v1/inbox` and
+`/v1/health` copy a pointer and carry `as_of`, so they answer while a writer holds the database. History, documents
 and stored bodies are read from a read-only connection one page at a time.
 
 ## Providers

@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -141,9 +142,13 @@ func TestAReadyDesignThatCannotStartHoldsTheQueueUntilTheOwnerMovesIt(t *testing
 	f := newFactory(t, func(c *config.Config) { c.Capacity.MinActiveWorkgroups = 1 })
 	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
 
-	blank := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
-	f.request(http.MethodPut, "/documents/"+blank+"/brief.md", server.DocumentRequest{Content: " \n", Revision: 0}, http.StatusOK)
-	f.post("/design/"+blank+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK)
+	blank := f.proposeReady("Blank brief", true)
+	if err := f.server.Store.Update(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.PutDocument(blank, "brief.md", " \n", "proposer", 1)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	behind := f.proposeReady("Resumable uploads", true)
 
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
@@ -151,7 +156,7 @@ func TestAReadyDesignThatCannotStartHoldsTheQueueUntilTheOwnerMovesIt(t *testing
 	if got := workgroups(f.board()); len(got) != 0 {
 		t.Fatalf("the factory started %v behind a ready design that cannot start", got)
 	}
-	if refused := string(f.request(http.MethodPost, "/queue/"+blank+"/start", map[string]int{"revision": 1}, http.StatusConflict)); !strings.Contains(refused, "brief") {
+	if refused := string(f.request(http.MethodPost, "/queue/"+blank+"/start", map[string]int{"revision": 2}, http.StatusConflict)); !strings.Contains(refused, "blank") {
 		t.Fatalf("starting the blank design answered %s", refused)
 	}
 

@@ -88,10 +88,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 	if err := registered(r, in.Projects); err != nil {
 		return store.Subject{}, nil, err
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		title = firstLine(in.Brief)
-	}
+	title := handInTitle(in.Title, in.Brief)
 	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Kind: in.Kind, SkipDebate: in.SkipDebate})
 	if err != nil {
 		return store.Subject{}, nil, err
@@ -165,6 +162,13 @@ func base(in HandIn, member int) string {
 		return in.Base
 	}
 	return ""
+}
+
+func handInTitle(title, brief string) string {
+	if title = strings.TrimSpace(title); title != "" {
+		return title
+	}
+	return firstLine(brief)
 }
 
 func firstLine(text string) string {
