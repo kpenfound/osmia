@@ -854,9 +854,11 @@ func (s *Server) designMessage(w http.ResponseWriter, r *http.Request) error {
 }
 
 // StartDesignRequest starts the work a design session's brief describes,
-// from the brief revision named.
+// from the brief revision named. Plan chooses whether the work gets a spec
+// and a plan of units first; left out, the designer's judgement stands.
 type StartDesignRequest struct {
-	Revision int `json:"revision"`
+	Revision int   `json:"revision"`
+	Plan     *bool `json:"plan,omitempty"`
 }
 
 func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
@@ -864,7 +866,7 @@ func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartDesign(tx, r.PathValue("id"), in.Revision) }); err != nil {
+	if err := s.write(r, func(tx *store.Tx) error { return s.Flow.StartDesign(tx, r.PathValue("id"), in.Revision, in.Plan) }); err != nil {
 		return err
 	}
 	reply(w, http.StatusAccepted, DesignAck{Design: r.PathValue("id")})

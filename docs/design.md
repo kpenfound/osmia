@@ -13,7 +13,7 @@ design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> 
 ```
 
 1. **Design.** You talk a feature through with the designer in a design session. The session produces a brief and a list of projects. The designer starts with the session's project and can open any other registered project to read its code at its upstream base. It may name a project in the brief only after opening it, so which projects the work touches is settled from the code. A project that cannot be read is reported as unread, and the designer says so.
-2. **Hand-in.** Start turns the brief into a workgroup with one workstream per project. A file, an issue link or a paragraph can be handed in directly without a session.
+2. **Hand-in.** Start turns the brief into a workgroup with one workstream per project. A file, an issue link or a paragraph can be handed in directly without a session. Work for one project is built straight from the brief unless a plan is asked for: it skips steps 3 to 5 (section 1.1).
 3. **Sketch.** The architect drafts a spec (what must be true, as numbered criteria) and a plan (units of work with acceptance, dependencies and footprints).
 4. **Shed.** The committee argues against the spec and plan. The architect answers. Rounds are capped. When debate ends, the manager recommends ratification, a redraft or another round.
 5. **Ratify.** You approve the intent. The service records the seal and creates the feature branch.
@@ -23,6 +23,15 @@ design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> 
 9. **Gone.** When the pull request merges or closes, or you abandon the work, the workstream is deleted (section 8).
 
 Everything else in this document exists to keep work moving along that path or to make its results trustworthy. A feature that does neither does not belong in the factory.
+
+### 1.1 Proportion
+
+The whole path is for work that is large: several components, or several projects. Most work is not, and giving it the whole path costs hours of planning and many reviews for a change one session could make. Four rules keep the cost of a piece of work in proportion to its size.
+
+- **Work is built straight from its brief unless it earns a plan.** A hand-in to one project goes from the brief to building: the brief is the spec, one unit does all of it, and that unit's review is the only review. It also writes the pull request's text, and the service takes it as the final review. A plan is asked for at hand-in, by the owner or by the designer's judgement that one builder could not hold the work in one session. Work in several projects is always planned. A revision that changes a direct workstream's plan makes it a planned one from then on.
+- **A unit gets a set number of reviews**, two unless configured: one full review and a follow-up. After the last, the unit lands whatever the verdict, and the findings of that review are recorded as open. A final reviewer reads them, or on a direct workstream the delivery decision lists them. A review loop that can always go one more round never ends, and the owner's decision to deliver is the place to weigh what is left.
+- **A workstream has a budget of hours and of money**, taken from the configuration when its building starts: one pair of limits for a planned workstream and a smaller pair for a direct one. The ratify card says what ratifying spends. Reaching either limit holds the work and opens a decision only the owner answers: raise, pause or abandon.
+- **A debate cuts and sharpens a draft and does not enlarge it.** The service refuses an architect's reply to the committee that has more numbered criteria, more units or more acceptance items than the draft the committee read. Something the work needs that the brief did not ask for is said in the reply, for the owner to ask for.
 
 ## 2. Principles
 
@@ -122,7 +131,7 @@ A stalled decision is withdrawn when its subject meets one of the conditions aga
 
 A workgroup's members are ratified together. A member the owner ratified alone stays ratified: ratifying, redrafting or debating the workgroup afterwards applies to the members still in planning.
 
-Failures feed the same policy. A turn has a retry budget. A unit has a send-back budget. A workstream has a cost budget. Exhausting any of them opens a decision. This policy is the only mechanism that handles stuck work.
+Failures feed the same policy. A turn has a retry budget. A unit has a send-back budget. A workstream has a budget of hours and of money. Exhausting any of them opens a decision. This policy is the only mechanism that handles stuck work.
 
 ## 5. Workflow details
 

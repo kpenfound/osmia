@@ -508,6 +508,24 @@ function waitsOn(subject) {
   return "";
 }
 
+const dollars = new Intl.NumberFormat([], { style: "currency", currency: "USD" });
+const hoursSpent = new Intl.NumberFormat([], { maximumFractionDigits: 1 });
+
+function budgetOf(ws) {
+  const d = ws.data || {};
+  if (!d.started) return null;
+  const spent = Math.max(0, (Date.now() - new Date(d.started)) / 3600000);
+  const over = (d.budget_hours > 0 && spent >= d.budget_hours) || (d.budget_usd > 0 && (d.cost_usd || 0) >= d.budget_usd);
+  const pair = (label, value) => el("div", { class: "pair" }, el("span", { class: "label", text: label }), el("span", { text: value }));
+  return el(
+    "div",
+    { class: "pairs budget", "data-over": over ? "true" : false },
+    pair("Built", d.direct ? "Straight from the brief" : "From a plan of units"),
+    pair("Time", d.budget_hours > 0 ? `${hoursSpent.format(spent)} of ${hoursSpent.format(d.budget_hours)} hours` : `${hoursSpent.format(spent)} hours, no limit`),
+    pair("Cost", d.budget_usd > 0 ? `${dollars.format(d.cost_usd || 0)} of ${dollars.format(d.budget_usd)}` : `${dollars.format(d.cost_usd || 0)}, no limit`),
+  );
+}
+
 function workstreamBlock(ws, selectedUnit) {
   const pr = ws.data?.pull_request;
   const error = el("p", { class: "field-error", role: "alert" });
@@ -531,6 +549,7 @@ function workstreamBlock(ws, selectedUnit) {
       statePill(ws, "actions"),
       waits && el("p", { class: "hint", text: waits }),
       ws.data?.status && el("p", { class: "status", text: ws.data.status }),
+      budgetOf(ws),
       unitList(ws, selectedUnit),
       error,
       el("span", { slot: "footer", class: "mono subject-id", translate: "no", text: ws.id }),
@@ -800,17 +819,19 @@ function designView(r) {
       const d = await call("GET", `/documents/${session.id}/brief.md`);
       if (d.revision === revision) return;
       revision = d.revision;
-      const start = el("ftl-button", { variant: "primary", text: "Start this work", disabled: (byID(session.id) || session).state !== "open" });
+      const current = byID(session.id) || session;
+      const planFirst = el("ftl-checkbox", { id: "design-plan", name: "plan", text: "Plan it first", checked: !!current.data?.plan || (current.data?.projects || []).length > 1 });
+      const start = el("ftl-button", { variant: "primary", text: "Start this work", disabled: current.state !== "open" });
       start.addEventListener("click", async () => {
         start.disabled = true;
         try {
-          await call("POST", `/design/${session.id}/start`, { revision: d.revision });
+          await call("POST", `/design/${session.id}/start`, { revision: d.revision, plan: planFirst.checked });
         } catch (e) {
           error.textContent = e.message;
           start.disabled = false;
         }
       });
-      brief.replaceChildren(el("details", {}, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || ""))), start, error);
+      brief.replaceChildren(el("details", {}, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || ""))), el("div", { class: "start-row" }, planFirst, start), error);
     } catch (e) {
       if (revision === null) brief.replaceChildren(el("p", { class: "hint", text: "No brief yet. Talk the work through and the designer drafts one." }));
     }
@@ -859,7 +880,8 @@ function newView() {
   const brief = el("ftl-input", { class: "prose-field", id: "handin-brief", name: "brief", label: "Brief", multiline: true, rows: 8, autocomplete: "off", placeholder: "What should be true when this is done…" });
   brief.value = drafts.handin || "";
   brief.addEventListener("input", () => (drafts.handin = brief.value));
-  const skip = el("ftl-checkbox", { id: "handin-skip", name: "skip_debate", text: "Skip debate" });
+  const planned = el("ftl-checkbox", { id: "handin-plan", name: "plan", text: "Plan it first: an architect drafts a spec and units, and you ratify them" });
+  const skip = el("ftl-checkbox", { id: "handin-skip", name: "skip_debate", text: "Skip the committee's debate of the plan" });
   const hand = el("ftl-button", { slot: "footer", text: "Hand in the brief" });
   hand.addEventListener("click", async () => {
     const chosen = [...handProject.selectedOptions].map((o) => o.value);
@@ -875,7 +897,7 @@ function newView() {
     }
     hand.disabled = true;
     try {
-      const handed = await call("POST", "/handin", { key: `web-${Date.now()}`, projects: chosen, brief: brief.value, skip_debate: skip.checked });
+      const handed = await call("POST", "/handin", { key: `web-${Date.now()}`, projects: chosen, brief: brief.value, plan: planned.checked, skip_debate: skip.checked });
       delete drafts.handin;
       await refresh();
       go({ view: "workgroup", id: handed.workgroup });
@@ -890,7 +912,7 @@ function newView() {
       { class: "view" },
       el("h2", { text: "New work" }),
       el("ftl-panel", { class: "form", heading: "Talk it through first" }, el("label", {}, "Project", designProject), designError, design),
-      el("ftl-panel", { class: "form", heading: "Hand in a brief" }, el("label", {}, "Projects, the first is home", handProject), brief, skip, handError, hand)
+      el("ftl-panel", { class: "form", heading: "Hand in a brief" }, el("label", {}, "Projects, the first is home", handProject), brief, el("p", { class: "hint", text: "One builder works from the brief and one reviewer reads the result, unless you ask for a plan. Work in several projects is always planned." }), planned, skip, handError, hand)
     ),
   };
 }

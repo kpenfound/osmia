@@ -85,10 +85,21 @@ type Capacity struct {
 // before it moves to the owner, and PerWorkstreamUSD the cost a workstream
 // may reach; zero is no cost limit.
 type Budget struct {
-	Retries          int      `toml:"retries" json:"retries"`
-	SendBacks        int      `toml:"send_backs" json:"send_backs"`
-	StallAfter       Duration `toml:"stall_after" json:"stall_after"`
-	PerWorkstreamUSD float64  `toml:"per_workstream_usd" json:"per_workstream_usd,omitempty"`
+	Retries    int      `toml:"retries" json:"retries"`
+	SendBacks  int      `toml:"send_backs" json:"send_backs"`
+	StallAfter Duration `toml:"stall_after" json:"stall_after"`
+	// Reviews is how many reviews a unit gets: a full one and the
+	// follow-ups after a send-back. A unit whose last review still has
+	// findings lands with them recorded as open.
+	Reviews int `toml:"reviews" json:"reviews"`
+	// PerWorkstreamUSD and PerWorkstreamHours are what a planned workstream
+	// may cost and how long it may build before the owner is asked.
+	// DirectUSD and DirectHours are the same for a workstream built
+	// straight from its brief. Zero is no limit.
+	PerWorkstreamUSD   float64 `toml:"per_workstream_usd" json:"per_workstream_usd,omitempty"`
+	PerWorkstreamHours float64 `toml:"per_workstream_hours" json:"per_workstream_hours,omitempty"`
+	DirectUSD          float64 `toml:"direct_usd" json:"direct_usd,omitempty"`
+	DirectHours        float64 `toml:"direct_hours" json:"direct_hours,omitempty"`
 }
 
 // Shed configures debate: the number of committee members and the cap on
@@ -278,7 +289,7 @@ func Default() *Config {
 	c := &Config{
 		Listen:   Listen{Socket: "osmia.sock"},
 		Capacity: Capacity{Turns: 4, Checks: 2, PerWorkstream: 3},
-		Budget:   Budget{Retries: 3, SendBacks: 3, StallAfter: Duration(45 * time.Minute)},
+		Budget:   Budget{Retries: 3, SendBacks: 3, Reviews: 2, StallAfter: Duration(45 * time.Minute), PerWorkstreamUSD: 60, PerWorkstreamHours: 8, DirectUSD: 20, DirectHours: 2},
 		Shed:     Shed{Committee: 2, MaxRounds: 2},
 		Poll:     Poll{PullRequest: Duration(10 * time.Minute), Upstream: Duration(6 * time.Hour), ChecksGrace: Duration(2 * time.Minute)},
 		Profiles: map[string]Profile{"default": {Agent: "claude", Timeout: Duration(DefaultTurnTimeout)}},
@@ -355,7 +366,7 @@ func LoadFile(path string) (*Config, error) {
 
 func (c *Config) validate(path string) error {
 	fail := func(field, problem string) error { return &Error{path, field, problem} }
-	for name, value := range map[string]int{"capacity.turns": c.Capacity.Turns, "capacity.checks": c.Capacity.Checks, "capacity.per_workstream": c.Capacity.PerWorkstream, "shed.committee": c.Shed.Committee} {
+	for name, value := range map[string]int{"capacity.turns": c.Capacity.Turns, "capacity.checks": c.Capacity.Checks, "capacity.per_workstream": c.Capacity.PerWorkstream, "shed.committee": c.Shed.Committee, "budget.reviews": c.Budget.Reviews} {
 		if value < 1 {
 			return fail(name, "must be at least 1")
 		}
@@ -373,6 +384,11 @@ func (c *Config) validate(path string) error {
 		return fail("kinds.hill-climb.repeats", "must be from 1 to 25")
 	case climb.MeasurementTimeout.D() < time.Minute || climb.MeasurementTimeout.D() > 24*time.Hour:
 		return fail("kinds.hill-climb.measurement_timeout", "must be from 1m to 24h")
+	}
+	for name, value := range map[string]float64{"budget.per_workstream_hours": c.Budget.PerWorkstreamHours, "budget.direct_usd": c.Budget.DirectUSD, "budget.direct_hours": c.Budget.DirectHours} {
+		if value < 0 {
+			return fail(name, "must not be negative")
+		}
 	}
 	if c.Budget.PerWorkstreamUSD < 0 {
 		return fail("budget.per_workstream_usd", "must not be negative")

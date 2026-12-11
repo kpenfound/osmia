@@ -139,9 +139,16 @@ osmia handin widgets --brief brief.md
 osmia status
 ```
 
-From here the factory asks you for decisions. Each one is a card on the page,
-and `osmia inbox` and `osmia answer` do the same from the command line. You
-will be asked to ratify the plan, and to mark the pull request ready.
+One builder works from the brief, one reviewer reads the result, and you are
+asked to mark the pull request ready. The work has two hours and 20 dollars
+before it stops to ask you; `[budget]` sets both.
+
+For work too large for one session, add `--plan`. An architect then drafts a
+spec and a plan of units, a committee argues with them, and you ratify them
+before anything is built. Work for several projects is always planned.
+
+Every question the factory has for you is a card on the page, and `osmia
+inbox` and `osmia answer` do the same from the command line.
 [Design](design.md) describes every stage.
 
 ### What to expect while it builds

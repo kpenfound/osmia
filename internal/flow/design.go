@@ -24,6 +24,9 @@ type DesignData struct {
 	// Opened are the other projects whose code the designer asked to read.
 	Opened []string `json:"opened,omitempty"`
 	Kind   string   `json:"kind,omitempty"`
+	// Plan is true when the work needs a spec and a plan of units before
+	// it is built, as the designer judged or the owner chose at the start.
+	Plan bool `json:"plan,omitempty"`
 	// Workgroup is the workgroup the session started, once it has.
 	Workgroup string `json:"workgroup,omitempty"`
 }
@@ -61,7 +64,7 @@ func (f *Factory) Design(tx *store.Tx, session, message string) error {
 
 // StartDesign starts the work a design session's brief describes. Revision is
 // the brief revision the owner saw; a brief that changed since is refused.
-func (f *Factory) StartDesign(tx *store.Tx, session string, revision int) error {
+func (f *Factory) StartDesign(tx *store.Tx, session string, revision int, plan *bool) error {
 	r := tx.Reader()
 	brief, err := r.Document(session, briefPath, 0)
 	if err != nil {
@@ -69,6 +72,20 @@ func (f *Factory) StartDesign(tx *store.Tx, session string, revision int) error 
 	}
 	if brief.Revision != revision {
 		return &core.Refused{Reason: fmt.Sprintf("the brief is at revision %d, not the revision %d you saw; read it again before starting", brief.Revision, revision)}
+	}
+	if plan != nil {
+		s, err := r.Subject(session)
+		if err != nil {
+			return err
+		}
+		data, err := decode[DesignData](s)
+		if err != nil {
+			return err
+		}
+		data.Plan = *plan
+		if _, err := tx.SetData(s, data); err != nil {
+			return err
+		}
 	}
 	_, err = f.Core.Transition(tx, session, machine.Started, core.OwnerActor, "")
 	return err
@@ -107,7 +124,7 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return err
 		}
-		group, _, err := f.HandIn(tx, HandIn{Key: in.Subject.ID, Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind})
+		group, _, err := f.HandIn(tx, HandIn{Key: in.Subject.ID, Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Plan: data.Plan})
 		if err != nil {
 			return err
 		}
@@ -273,11 +290,12 @@ func (f *Factory) registerDesign() {
 		tool := turns.Tool{
 			Name:        "draft_brief",
 			Description: "Record the brief as it stands: the full text, a one-line title, and the registered projects the work touches, this session's project first. Call it whenever the picture changes; the latest call is the brief the owner starts work from.",
-			Schema:      schema(`"title":{"type":"string"},"brief":{"type":"string"},"projects":{"type":"array","items":{"type":"string"}},"kind":{"type":"string"}`, "title", "brief"),
+			Schema:      schema(`"title":{"type":"string"},"brief":{"type":"string"},"projects":{"type":"array","items":{"type":"string"}},"kind":{"type":"string"},"plan":{"type":"boolean","description":"True when the work needs an architect's spec and a plan of several units before it is built. Leave it out for work one builder can do from the brief."}`, "title", "brief"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct {
 					Title, Brief, Kind string
 					Projects           []string
+					Plan               bool
 				}
 				if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Brief) == "" {
 					return "", &core.Refused{Reason: "draft_brief needs a title and the brief's full text"}
@@ -328,7 +346,7 @@ func (f *Factory) registerDesign() {
 					if err != nil {
 						return err
 					}
-					data.Projects, data.Kind = projects, in.Kind
+					data.Projects, data.Kind, data.Plan = projects, in.Kind, in.Plan
 					_, err = tx.SetData(current, data)
 					return err
 				})

@@ -352,6 +352,7 @@ func (f *Factory) registerRevision() {
 			for path, revision := range pins {
 				d.Seal.Pins[path] = revision
 			}
+			d.Direct = false
 		})
 		if err != nil {
 			return err

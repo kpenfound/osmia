@@ -27,7 +27,11 @@ per_workstream = 3         # sessions one workstream may hold
 retries = 3                # times a failed turn or operation runs again
 send_backs = 3             # times a unit returns to its builder
 stall_after = "45m"        # how long a decision waits on the manager
-per_workstream_usd = 0     # cost a workstream may reach; 0 is no limit
+reviews = 2                # reviews a unit gets; it lands after the last with its findings open
+per_workstream_usd = 60    # what a planned workstream may cost before you are asked; 0 is no limit
+per_workstream_hours = 8   # how long it may build before you are asked; 0 is no limit
+direct_usd = 20            # the same for work built straight from its brief
+direct_hours = 2
 
 [shed]
 committee = 2              # committee members in a debate round
@@ -170,6 +174,18 @@ doctor` reports whether the engine is reachable. A remote client forwards the
 engine from its own machine, as [Clients](#clients) describes.
 
 ## What each budget does
+
+A unit gets `reviews` reviews: a full one, and a follow-up after each
+send-back. After the last it lands whatever the verdict, with that review's
+findings recorded as open for the final reviewer, or for you at delivery on
+work built straight from its brief.
+
+A workstream may build for `per_workstream_hours` and cost
+`per_workstream_usd`, or `direct_hours` and `direct_usd` when it is built
+straight from its brief. The limits are taken when building starts, and the
+hours count from then by the clock. Reaching either holds the work and asks
+you to raise the budget, pause or abandon. A raise is dollars, hours or both:
+`40`, `6h`, or `40 6h`.
 
 A failed turn or operation runs again until `retries` is spent. A unit whose
 checks fail or whose reviewer has findings returns to its builder until

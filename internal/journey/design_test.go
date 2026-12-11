@@ -48,7 +48,7 @@ func TestADesignSessionsBriefStartsTheWorkAndLeavesWithIt(t *testing.T) {
 	if !strings.Contains(stale, "revision 2, not the revision 7 you saw") {
 		t.Fatalf("starting from a brief the owner did not see: %s", stale)
 	}
-	f.post("/design/"+session+"/start", map[string]int{"revision": 2}, http.StatusAccepted)
+	f.post("/design/"+session+"/start", map[string]any{"revision": 2, "plan": true}, http.StatusAccepted)
 
 	ratify := f.card("ratify")
 	drafts := f.agents.turnsOf("draft")

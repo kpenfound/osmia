@@ -17,7 +17,7 @@ import (
 
 func (f *factory) handIn(key string) (workgroup, workstream string) {
 	f.t.Helper()
-	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection.", Plan: true}, http.StatusAccepted)
 	return handed["workgroup"].(string), handed["workstreams"].([]any)[0].(string)
 }
 
@@ -182,7 +182,7 @@ func TestTheManagerIsRefusedAnOwnerMoveAndToldWhatItMayDo(t *testing.T) {
 }
 
 func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 1 })
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks, c.Budget.Reviews = 1, 9 })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	var builds atomic.Int32
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
