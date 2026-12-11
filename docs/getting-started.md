@@ -150,6 +150,9 @@ mark the pull request ready. A file that already says exactly what must be
 true can be built the same way with `--direct`. Work for several projects is
 always planned.
 
+In the design session and in a workgroup's conversation, Enter sends your
+message and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter also send.
+
 Every question the factory has for you is a card on the page, and `osmia
 inbox` and `osmia answer` do the same from the command line.
 [Design](design.md) describes every stage.
