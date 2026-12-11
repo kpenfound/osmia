@@ -18,7 +18,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots = &none })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	f.handIn("uploads-remote")
-	f.eventually("the draft waiting for a client", func(b server.Board) bool { return len(b.Turns) == 1 })
+	f.eventually("the draft waiting for a client", func(b server.Board) bool { return len(b.Turns) == 1 && b.Turns[0].State == "queued" })
 	if ran := f.agents.turnsOf("draft"); len(ran) != 0 {
 		t.Fatal("a session ran on the service's machine although it has no slots")
 	}

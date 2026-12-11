@@ -298,7 +298,9 @@ must let the factory's agent read and post to that source.
 Another machine runs sessions for the service with
 `osmia client --server <url> --slots <n>`. The service places a new session
 on whichever machine has a free slot and sends a session that resumes a saved
-one back to the machine that holds it.
+one back to the machine that holds it. A turn stays queued while the
+machines' slots together are full, so a running turn is one a machine is
+running.
 
 A client needs the agent programs with their logins and whatever its sandbox
 needs ([Sandbox](#sandbox)). The service sends the role, profile, skills and
