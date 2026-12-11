@@ -171,7 +171,10 @@ pull request ready.
 | `none` | The agents are already trusted with everything on the machine, such as a throwaway virtual machine. A session can read every file the service's user can, use its Git credentials and push. | Set `sandbox.provider = "none"`. |
 
 The service does not start on a machine that cannot provide the sandbox its
-configuration names, and nothing falls back to a weaker one. **On:** `sandbox`
+configuration names, and nothing falls back to a weaker one.
+[Sandbox](configuration.md#sandbox) lists every setting and what a confined
+session can reach, and [Security](design.md#12-security) says what each
+sandbox does and does not enforce. **On:** `sandbox`
 in "This factory" names the provider. While any machine runs `none`, the top
 bar of the page shows "No sandbox".
 
@@ -188,7 +191,9 @@ osmia project set widgets --checks dagger --ci dagger-cloud
 | `--ci` | `none` | The final review does not wait. |
 | | `dagger-cloud` | The service reads the statuses Dagger Cloud posts on the pushed commit and gives the result to the final reviewer. When none arrives within `poll.checks_grace` you get a card that asks whether to keep waiting or continue without check results. |
 
-**On:** each project's panel in the Projects view shows its checks and its CI,
+[Projects](configuration.md#projects) covers the settings and the API, and
+[Checks](design.md#74-checks) says how an agent's report is trusted and what
+only the `dagger` runner does. **On:** each project's panel in the Projects view shows its checks and its CI,
 and `checks` and `ci` in "This factory" list what the registered projects use.
 
 ### Web
@@ -196,7 +201,9 @@ and `checks` and `ci` in "This factory" list what the registered projects use.
 With `research.provider = "exa"` and `EXA_API_KEY` set, planning roles get
 `web_search` and `web_read` from the service: the same tools on every agent,
 with each call in the history, and no network path needed in the session. The
-service does not start when the key is missing. **On:** `web` reads `exa`.
+service does not start when the key is missing.
+[Configuration](configuration.md) lists the `[research]` settings. **On:**
+`web` reads `exa`.
 
 ## Optional parts
 
