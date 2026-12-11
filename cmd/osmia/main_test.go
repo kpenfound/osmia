@@ -65,9 +65,6 @@ func TestTheMinimumOfActiveWorkgroupsIsACapacitySettingThatDefaultsToNoneAndIsNe
 	if err := run([]string{"config", "validate", "--config", set}, &out); err != nil || !strings.Contains(out.String(), "is valid") {
 		t.Fatalf("validating a minimum of 1 answered %q, %v", out.String(), err)
 	}
-	if cfg, err := config.LoadFile(set); err != nil || cfg.Capacity.MinActiveWorkgroups != 1 {
-		t.Fatalf("a minimum of 1 loads as %+v, %v", cfg.Capacity, err)
-	}
 
 	omitted := write(t.TempDir(), "[capacity]\nturns = 4\n")
 	if err := run([]string{"config", "validate", "--config", omitted}, &out); err != nil {

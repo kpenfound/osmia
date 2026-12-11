@@ -1,7 +1,8 @@
 // Package scheduler starts work: it runs queued turns and pending operations
 // when the readiness check allows, within capacity, starts ready designs from
 // the factory queue while fewer workgroups are active than the configured
-// minimum, and applies the stuck policy on a timer. It is the one place that decides whether work may run
+// minimum, holding the queue at a first ready design whose start is refused,
+// and applies the stuck policy on a timer. It is the one place that decides whether work may run
 // now.
 package scheduler
 
@@ -45,7 +46,6 @@ type Scheduler struct {
 	wake    chan struct{}
 	done    sync.WaitGroup
 	paused  func() bool
-	refused string
 }
 
 // SetPaused sets the function that reports whether the factory is paused. A
@@ -246,6 +246,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	if err := s.Flow.RefreshQueueHolds(ctx); err != nil {
+		return err
+	}
 	if s.paused != nil && s.paused() {
 		return nil
 	}
@@ -311,20 +314,13 @@ func (s *Scheduler) refill(ctx context.Context) error {
 			item, err = s.Flow.Refill(tx, minimum)
 			return err
 		})
-		var why *core.Refused
+		var refused *core.Refused
 		switch {
-		case errors.As(err, &why):
-			if refusal := item + "\x00" + why.Reason; refusal != s.refused {
-				s.refused = refusal
-				s.Log.Warn("the first ready design in the queue did not start, so the queue waits on it", "design", item, "reason", why.Reason)
-			}
-			return nil
-		case err != nil:
+		case errors.As(err, &refused):
+			return s.Store.Update(ctx, func(tx *store.Tx) error { return s.Flow.HoldQueue(tx, item) })
+		case err != nil || item == "":
 			return err
-		case item == "":
-			return nil
 		}
-		s.refused = ""
 	}
 }
 

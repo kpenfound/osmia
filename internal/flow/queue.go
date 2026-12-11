@@ -350,6 +350,52 @@ func gap(items []QueueItem, after, before string) (int, bool) {
 	return to, to < len(items) && items[to].ID == before
 }
 
+// QueuedStartRefusal reports why a start of a queued design would be refused
+// now, whatever brief revision the starter named: it is not in the queue or
+// not ready, its brief is missing or blank, or its kind and projects no
+// longer pass the hand-in's rules, such as a project unregistered since it
+// was admitted. It returns "" when the design can start. It writes nothing,
+// and StartQueued makes the same check before it writes.
+func (f *Factory) QueuedStartRefusal(r *store.Reader, item string) (string, error) {
+	var refused *core.Refused
+	s, err := queuedDesign(r, item)
+	if errors.As(err, &refused) {
+		return refused.Reason, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if s.State != string(machine.Ready) {
+		return "a proposed design starts only once it is marked ready", nil
+	}
+	brief, err := r.Document(item, briefPath, 0)
+	if errors.Is(err, store.ErrNotFound) {
+		return "the design has no brief; redesign it to write one", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(brief.Content) == "" {
+		return "the brief is blank; redesign it to write one", nil
+	}
+	data, err := decode[DesignData](s)
+	if err != nil {
+		return "", err
+	}
+	err = f.handInFits(r, data)
+	if errors.As(err, &refused) {
+		return refused.Reason, nil
+	}
+	return "", err
+}
+
+func (f *Factory) handInFits(r *store.Reader, data DesignData) error {
+	if err := f.fits(cmp.Or(data.Kind, "feature"), data.Projects, ""); err != nil {
+		return err
+	}
+	return registered(r, data.Projects)
+}
+
 // StartQueued starts a ready item: it leaves the queue and its brief is
 // handed in as one workgroup, as starting a design session does. Revision is
 // the brief revision the starter saw; a brief at another revision is
@@ -357,12 +403,15 @@ func gap(items []QueueItem, after, before string) (int, bool) {
 // service starts one as itself, naming the item's current revision.
 func (f *Factory) StartQueued(tx *store.Tx, item string, revision int, actor core.Actor) (string, error) {
 	r := tx.Reader()
-	s, err := queuedDesign(r, item)
+	if _, err := queuedDesign(r, item); err != nil {
+		return "", err
+	}
+	why, err := f.QueuedStartRefusal(r, item)
 	if err != nil {
 		return "", err
 	}
-	if s.State != string(machine.Ready) {
-		return "", &core.Refused{Reason: "a proposed design starts only once it is marked ready"}
+	if why != "" {
+		return "", &core.Refused{Reason: why}
 	}
 	if err := f.moveNamed(tx, item, revision, nil, machine.Started, actor); err != nil {
 		return "", err
@@ -462,10 +511,7 @@ func (f *Factory) registerQueue() {
 		if err != nil {
 			return false, "", err
 		}
-		err = f.fits(cmp.Or(data.Kind, "feature"), data.Projects, "")
-		if err == nil {
-			err = registered(r, data.Projects)
-		}
+		err = f.handInFits(r, data)
 		var refused *core.Refused
 		if errors.As(err, &refused) {
 			return false, refused.Reason, nil

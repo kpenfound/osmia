@@ -151,6 +151,7 @@ const (
 	Budget         DecisionKind = "budget"
 	Flake          DecisionKind = "flake"
 	EdgeEnded      DecisionKind = "edge-ended"
+	QueueBlocked   DecisionKind = "queue-blocked"
 )
 
 func states(s ...State) []State { return s }
@@ -312,6 +313,9 @@ func Spine() *Table {
 		DecisionSpec{Kind: EdgeEnded, Subjects: []Kind{Edge}, Chain: judged, Options: []Option{
 			{Name: "drop", Label: "Drop the dependency", Effect: Effect{Move: Dropped}},
 			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},
+		}},
+		DecisionSpec{Kind: QueueBlocked, Subjects: []Kind{Design}, Chain: toOwner, Options: []Option{
+			{Name: "pause", Label: "Pause the factory", Needs: Owner, Effect: Effect{Run: RunPause}},
 		}},
 	)
 	return t

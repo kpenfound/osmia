@@ -134,7 +134,7 @@ A design subject is a design session while it is `open`, and a queued design whi
 | proposed | ready | owner | Its kind and projects pass the hand-in's rules. | |
 | open | started | owner | The brief is not blank, and its revision is the one the owner saw. | Create the workgroup and its members in `handed`, or in `ratified` for a direct one, with identifiers taken from the design's, which no hand-in key produces. A session's conversation becomes the workgroup's design transcript. |
 | ready | started | owner | The starter named the brief revision they saw, and it is the item's current one. | As above, with the plan choice the item was queued with. The transcript kept when the item was queued becomes the workgroup's design transcript. |
-| ready | started | service | Fewer workgroups are active than `capacity.min_active_workgroups`, the factory is not paused, no ready item is ahead of it in the queue, and the service named the item's current brief revision. | As above. |
+| ready | started | service | Fewer workgroups are active than `capacity.min_active_workgroups`, the factory is not paused, no ready item is ahead of it in the queue, and the service named the item's current brief revision. | As above. A refused start opens `queue-blocked` on the item, and nothing behind it starts by itself. |
 | open, proposed, ready, started | gone | owner | | Delete. |
 | started | gone | service | The workgroup it started was deleted. | Delete. |
 
@@ -151,7 +151,7 @@ Turns and operations are not moved by people. They have one shared lifecycle, an
 
 ## Decisions
 
-A decision moves `open -> answered`, or `open -> void` when its subject moves or is gone. `owner-question`, `budget` and `flake` stay open through a move of their subject. `budget` blocks every subject of the workstream or project it names; every other decision blocks only its own subject. Passing a decision changes its answerer and keeps it open. Every chain ends with the owner, who may answer any open decision.
+A decision moves `open -> answered`, or `open -> void` when its subject moves or is gone, or when the cause it names is gone while its subject stays where it is (`stalled`, `queue-blocked`). `owner-question`, `budget` and `flake` stay open through a move of their subject. `budget` blocks every subject of the workstream or project it names; every other decision blocks only its own subject. Passing a decision changes its answerer and keeps it open. Every chain ends with the owner, who may answer any open decision.
 
 Jev is asked first only where the options are fixed. "Owner threshold" means Jev's pick must reach the separate owner threshold.
 
@@ -172,6 +172,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |
 | `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
+| `queue-blocked` | Refill's start of the first `ready` design in the queue is refused. Withdrawn when the design starts, leaves the queue, or its start no longer fails. While the design is the first `ready` one, a new reason withdraws it and opens one for that reason, also while the factory is paused or at its minimum. | The queued design | owner | Pause the factory: the factory pauses as the pause switch does, and the design stays queued, `ready` and in its place. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
 
 ## Rows a kind adds: `hill-climb`

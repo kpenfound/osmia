@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -141,33 +142,202 @@ func TestWithNoMinimumNothingStartsByItselfAndARestartedServiceCatchesUpToItsMin
 	}
 }
 
-func TestAReadyDesignThatCannotStartHoldsTheQueueUntilTheOwnerMovesIt(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) { c.Capacity.MinActiveWorkgroups = 1 })
-	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+type held struct {
+	*factory
+	outside         *outside
+	blocked         string
+	behind          string
+	decision        store.Decision
+	registerGadgets func(*store.Tx) error
+}
 
-	blank := f.proposeReady("Blank brief", true)
-	if err := f.server.Store.Update(context.Background(), func(tx *store.Tx) error {
-		_, err := tx.PutDocument(blank, "brief.md", " \n", "proposer", 1)
-		return err
+func (f *factory) unregister(project string) func(*store.Tx) error {
+	f.t.Helper()
+	var lost store.Subject
+	if err := f.server.Store.Update(context.Background(), func(tx *store.Tx) (err error) {
+		if lost, err = tx.Reader().Subject(project); err != nil {
+			return err
+		}
+		return tx.Forget(project)
 	}); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	behind := f.proposeReady("Resumable uploads", true)
+	return func(tx *store.Tx) error {
+		_, err := tx.Create(store.Subject{ID: lost.ID, Kind: lost.Kind, Project: lost.Project, Name: lost.Name, State: lost.State}, lost.Data)
+		return err
+	}
+}
+
+func newHeld(t *testing.T) *held {
+	t.Helper()
+	w := newOutside(t)
+	f := newFactory(t, func(c *config.Config) {
+		c.Capacity.MinActiveWorkgroups = 1
+		c.Budget.StallAfter = 0
+		c.Notify.Webhook = w.server.URL + "/notify"
+	})
+	h := &held{factory: f, outside: w}
+	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	gadgets := f.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
+	h.blocked = f.propose(flow.Proposal{Title: "Uploads across widgets and gadgets", Brief: "# Uploads across widgets and gadgets\n\nBoth resume a dropped upload.", Projects: []string{f.project, gadgets}})
+	f.post("/queue/"+h.blocked+"/ready", nil, http.StatusOK)
+	h.behind = f.proposeReady("Resumable uploads", true)
+	h.registerGadgets = f.unregister(gadgets)
 
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
-	f.queueStays("the first ready design cannot start", []string{blank, behind})
-	if got := workgroups(f.board()); len(got) != 0 {
+	h.decision = f.card("queue-blocked")
+	return h
+}
+
+func (h *held) holds() []store.Decision {
+	return slices.DeleteFunc(h.board().Decisions, func(d store.Decision) bool { return d.Kind != "queue-blocked" })
+}
+
+func (h *held) voided(why string) {
+	h.t.Helper()
+	h.eventually("the queue-blocked decision withdrawn", func(b server.Board) bool {
+		return !slices.ContainsFunc(b.Decisions, func(d store.Decision) bool { return d.Kind == "queue-blocked" })
+	})
+	if why == "" {
+		return
+	}
+	if void := string(h.request(http.MethodGet, "/history/"+h.blocked+"?kind=decision-void", nil, http.StatusOK)); !strings.Contains(void, h.decision.ID) || !strings.Contains(void, why) {
+		h.t.Fatalf("the decision's withdrawal is not recorded as %q: %s", why, void)
+	}
+}
+
+func TestARefusedStartHoldsTheQueueAndTheOwnerIsToldOnce(t *testing.T) {
+	h := newHeld(t)
+	d := h.decision
+	if d.Subject != h.blocked || d.Answerer != "owner" || !strings.Contains(d.Question, "Uploads across widgets and gadgets") || !strings.Contains(d.Question, `"p_gadgets" is not a registered project`) {
+		t.Fatalf("the decision is %+v", d)
+	}
+	if len(d.Options) != 1 || d.Options[0].Name != "pause" || d.Options[0].Label != "Pause the factory" {
+		t.Fatalf("the decision offers %+v, want only Pause the factory", d.Options)
+	}
+	h.eventually("the webhook told the owner of the decision", func(server.Board) bool { return h.outside.seen("/notify", "decision", d.ID) })
+
+	h.queueStays("the first ready design cannot start", []string{h.blocked, h.behind})
+	if got := workgroups(h.board()); len(got) != 0 {
 		t.Fatalf("the factory started %v behind a ready design that cannot start", got)
 	}
-	if refused := string(f.request(http.MethodPost, "/queue/"+blank+"/start", map[string]int{"revision": 2}, http.StatusConflict)); !strings.Contains(refused, "blank") {
-		t.Fatalf("starting the blank design answered %s", refused)
+	if holds := h.holds(); len(holds) != 1 || holds[0].ID != d.ID {
+		t.Fatalf("after repeated passes the open queue-blocked decisions are %+v", holds)
+	}
+	if opened := string(h.request(http.MethodGet, "/history/"+h.blocked+"?kind=decision-open", nil, http.StatusOK)); strings.Count(opened, `"decision-open"`) != 1 {
+		t.Fatalf("refill opened more than one decision on the design: %s", opened)
 	}
 
-	f.post("/queue/"+blank+"/move", server.MoveRequest{After: server.Neighbour(behind)}, http.StatusOK)
-	board := f.eventually("the design moved to the front started", func(b server.Board) bool { return slices.Equal(order(b.Queue), []string{blank}) })
-	if got := workgroups(board); !slices.Equal(got, []string{"Resumable uploads"}) {
+	h.answer(d, "pause", "")
+	board := h.eventually("the factory paused", func(b server.Board) bool { return b.Paused })
+	if got := order(board.Queue); !slices.Equal(got, []string{h.blocked, h.behind}) || board.Queue[0].Status != "ready" || board.Queue[0].Title != "Uploads across widgets and gadgets" {
+		t.Fatalf("after the pause the queue is %+v", board.Queue)
+	}
+	if holds := h.holds(); len(holds) != 0 {
+		t.Fatalf("the answered decision is still open: %+v", holds)
+	}
+
+	h.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	again := h.card("queue-blocked")
+	if again.ID == d.ID || again.Subject != h.blocked {
+		t.Fatalf("after the resume the decision is %+v", again)
+	}
+	h.decision = again
+
+	h.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	if err := h.server.Store.Update(context.Background(), h.registerGadgets); err != nil {
+		t.Fatal(err)
+	}
+	h.voided("the design can start now")
+	h.queueStays("the factory is paused", []string{h.blocked, h.behind})
+
+	h.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	board = h.eventually("the design that can start again started", func(b server.Board) bool { return slices.Equal(order(b.Queue), []string{h.behind}) })
+	if got := workgroups(board); !slices.Equal(got, []string{"Uploads across widgets and gadgets"}) {
 		t.Fatalf("the workgroups are %v", got)
 	}
+}
+
+func TestTheQueueBlockedDecisionIsWithdrawnWhenItsDesignStartsLeavesOrCanStart(t *testing.T) {
+	t.Run("started by hand", func(t *testing.T) {
+		h := newHeld(t)
+		if err := h.server.Store.Update(context.Background(), func(tx *store.Tx) error {
+			if err := h.registerGadgets(tx); err != nil {
+				return err
+			}
+			_, err := h.server.Flow.StartQueued(tx, h.blocked, 1, core.OwnerActor)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.voided("the design moved to started")
+		h.queueStays("one workgroup is active", []string{h.behind})
+	})
+
+	t.Run("redesigned", func(t *testing.T) {
+		h := newHeld(t)
+		session := h.post("/queue/"+h.blocked+"/redesign", nil, http.StatusCreated)["id"].(string)
+		h.voided("")
+		board := h.eventually("the ready design behind it started", func(b server.Board) bool { return len(b.Queue) == 0 })
+		if got := workgroups(board); !slices.Equal(got, []string{"Resumable uploads"}) {
+			t.Fatalf("the workgroups are %v", got)
+		}
+		if s, _ := byID(board, session); s.State != "open" {
+			t.Fatalf("the redesigned session is %+v", s)
+		}
+	})
+
+	t.Run("registered again below the minimum", func(t *testing.T) {
+		h := newHeld(t)
+		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: h.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
+		board := h.eventually("refill started the design", func(b server.Board) bool { return slices.Equal(order(b.Queue), []string{h.behind}) })
+		h.voided("")
+		if s, _ := byID(board, h.blocked); s.State != "started" {
+			t.Fatalf("the design is %s", s.State)
+		}
+	})
+
+	t.Run("a new reason while paused", func(t *testing.T) {
+		h := newHeld(t)
+		h.request(http.MethodPut, "/pause", nil, http.StatusOK)
+		registerWidgets := h.unregister(h.project)
+		board := h.eventually("the decision gives the new reason", func(b server.Board) bool {
+			return slices.ContainsFunc(b.Decisions, func(d store.Decision) bool {
+				return d.Kind == "queue-blocked" && strings.Contains(d.Question, fmt.Sprintf("%q is not a registered project", h.project))
+			})
+		})
+		holds := slices.DeleteFunc(board.Decisions, func(d store.Decision) bool { return d.Kind != "queue-blocked" })
+		if len(holds) != 1 || holds[0].ID == h.decision.ID || holds[0].Subject != h.blocked || holds[0].Answerer != "owner" {
+			t.Fatalf("the open queue-blocked decisions are %+v", holds)
+		}
+		if void := string(h.request(http.MethodGet, "/history/"+h.blocked+"?kind=decision-void", nil, http.StatusOK)); !strings.Contains(void, h.decision.ID) || !strings.Contains(void, "the reason the design cannot start changed") {
+			t.Fatalf("the replaced decision's withdrawal is not recorded: %s", void)
+		}
+		h.eventually("the webhook told the owner of the new decision", func(server.Board) bool { return h.outside.seen("/notify", "decision", holds[0].ID) })
+
+		h.decision = holds[0]
+		if err := h.server.Store.Update(context.Background(), func(tx *store.Tx) error {
+			if err := registerWidgets(tx); err != nil {
+				return err
+			}
+			return h.registerGadgets(tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.voided("the design can start now")
+		h.queueStays("the factory is paused", []string{h.blocked, h.behind})
+	})
+
+	t.Run("registered again at the minimum", func(t *testing.T) {
+		h := newHeld(t)
+		h.post("/queue/"+h.behind+"/start", map[string]int{"revision": 1}, http.StatusAccepted)
+		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: h.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
+		h.voided("the design can start now")
+		h.queueStays("one workgroup is active and one is wanted", []string{h.blocked})
+		if q := h.queue(); q[0].Status != "ready" {
+			t.Fatalf("the design is %+v", q[0])
+		}
+	})
 }
 
 func TestAPauseStopsRefillBetweenStarts(t *testing.T) {
