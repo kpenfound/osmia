@@ -36,7 +36,7 @@ All moves require that no operation of the workstream is running, except the mov
 | assembled | assembled | manager | | Run the assembled entry again on the current branch. |
 | assembled | assembled | service | A rebase finished. | Run the assembled entry again. |
 | assembled, delivered | building | service | A revision was applied, or a rebase changed the branch. | Hand back to the kind's step function. |
-| assembled, delivered | building | manager | The pull request is open. | As above. |
+| assembled, delivered | building | manager | The pull request is open. Something of the plan is still to build. | As above. |
 | assembled | delivered | owner | The final review read the pushed commit, and no edge of the workstream is waiting. | Put the approved text on the pull request and mark it ready. |
 | delivered | assembled | manager | The pull request is open. | Run the assembled entry again. |
 | building, assembled, delivered | gone | service | The pull request merged or closed, upstream already holds the branch's changes, or the kind ended the work. | Delete (design section 8.4). |
@@ -157,7 +157,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
-| `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
+| `final-outcome` | A final review is recorded. | Workstream | Jev, then manager; the owner alone after the workstream's second final review | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
 | `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |

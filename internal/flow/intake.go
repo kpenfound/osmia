@@ -729,6 +729,17 @@ func (f *Factory) registerIntake() {
 		}
 		return kind.Settled(r, s)
 	})
+	c.Require(machine.WorkLeft, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		kind, err := f.KindOf(s)
+		if err != nil {
+			return false, "", err
+		}
+		settled, _, err := kind.Settled(r, s)
+		if err != nil || !settled {
+			return !settled, "", err
+		}
+		return false, "everything in its plan is built, so there is nothing to keep working on. Revise the plan to add the work that is missing, review it again or deliver it", nil
+	})
 	c.Require(machine.Idle, func(r *store.Reader, s store.Subject) (bool, string, error) {
 		operations, err := r.ActiveOperationsIn(s.Workstream)
 		if err != nil {

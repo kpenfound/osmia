@@ -41,6 +41,12 @@ type finalReport struct {
 
 func finalThread(workstream string) string { return workstream + "/final" }
 
+// finalReviews is how many final reviews a workstream gets before the
+// decision that follows one is the owner's alone. Each review costs a publish,
+// a wait for checks and a session, and a decider that keeps asking for another
+// without the branch changing would otherwise never stop.
+const finalReviews = 2
+
 func (f *Factory) workstreamContext(ctx context.Context, id string) (ws store.Subject, data WorkstreamData, projectID string, project ProjectData, err error) {
 	err = f.Store.View(ctx, func(r *store.Reader) (err error) {
 		if ws, err = r.Subject(id); err != nil {
@@ -544,7 +550,11 @@ func (f *Factory) registerDelivery() {
 			question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", data.Review.Number, ws.Name, n)
 		}
 		detail := data.Review.Summary + "\n\n" + renderFindings(data.Review.Findings) + "\n" + renderChecks(data.Review.Checks, data.Review.Unchecked)
-		_, err = f.Core.Open(tx, core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Question: question, Detail: strings.TrimSpace(detail)})
+		again := data.Review.Number > finalReviews
+		if again {
+			question = fmt.Sprintf("%q has had %d final reviews. It is the owner's to say what happens next. %s", ws.Name, data.Review.Number, question)
+		}
+		_, err = f.Core.Open(tx, core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Question: question, Detail: strings.TrimSpace(detail), Owner: again})
 		return err
 	})
 	c.On(machine.EnterMarkReady, func(tx *store.Tx, in core.Entered) error {

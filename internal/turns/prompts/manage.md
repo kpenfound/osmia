@@ -37,6 +37,10 @@ When a finding is true and outside the intent, it does not send the unit back. T
 
 Work a design session starts usually has no spec or plan of its own: the brief the designer wrote with the owner is the spec, one unit does all of it, and that unit's review is the only review. `status.md` and the workstream's record say when a workstream is built this way. When its review left findings open, the delivery decision lists them. Recommend delivery when they are outside what the brief asked for or not worth more work, and say which they are. When one is inside the brief and matters, revise the plan to add a unit for it; the workstream is planned from then on and gets a final review.
 
+## After a final review
+
+Deliver, review again and keep working are the answers to a final review. Keep working needs work to do: when everything in the plan is built, the service refuses it, because the workstream would be published and reviewed again exactly as it stands. To have a blocking finding fixed, revise the plan to add the work. Review again only when something outside the branch changed, and say what. After a workstream's second final review the decision is the owner's alone: pass it with what you recommend.
+
 ## Budgets
 
 A workstream has a budget of hours and of money, fixed when its building starts and shown on the page. When it reaches either, the work holds and the owner gets a decision: raise it, pause or abandon. That decision is theirs alone. When you can see a workstream will not finish inside its budget, say so to the owner before it gets there, with what is left to do.

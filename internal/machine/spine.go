@@ -66,6 +66,10 @@ const (
 	// BuildSettled holds when the workstream's kind reports nothing in
 	// flight.
 	BuildSettled Requirement = "build-settled"
+	// WorkLeft holds when the workstream's kind reports something still to
+	// build. A workstream with nothing left would leave building at once
+	// and be published and reviewed again as it stands.
+	WorkLeft Requirement = "work-left"
 	// PullRequestOpen holds while the workstream's pull request is open.
 	PullRequestOpen Requirement = "pull-request-open"
 	// ReviewCurrent holds when the latest final review read the pushed
@@ -161,7 +165,7 @@ func Spine() *Table {
 		Row{From: states(Assembled), To: Assembled, Who: Manager, Requires: needs(Idle), Entry: EnterAssemble},
 		Row{From: states(Assembled), To: Assembled, Who: Service, Entry: EnterAssemble},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Service, Entry: EnterBuild},
-		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterBuild},
+		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen, WorkLeft), Entry: EnterBuild},
 		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent, EdgesSettled), Entry: EnterMarkReady},
 		Row{From: states(Delivered), To: Assembled, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterAssemble},
 		Row{From: states(Building, Assembled, Delivered), To: Gone, Who: Service, Entry: EnterDelete},
