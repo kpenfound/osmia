@@ -52,6 +52,8 @@ You work the queue from its view on the page or through the service's API:
 
 Each action checks the item's state in its own transaction, so of two actions on one item that coincide, such as two starts or a start and a redesign, one takes effect and the other is refused.
 
+The service also starts `ready` items by itself, front first, while fewer workgroups are active than a configured minimum (section 7.5).
+
 ## 2. Principles
 
 1. **No factory state in the target repository.** The repository sees a feature branch and a pull request. Factory state lives under the Osmia root.
@@ -293,6 +295,8 @@ On a project with `flake_fixes` on, the service opens a decision for the workstr
 ### 7.5 Scheduling
 
 One scheduler serves every project from one pool of capacity. It starts queued work oldest first, within the limit on sessions, the limit per workstream, the limit on check runs and each client's slots. A thread runs one turn at a time, and a workstream runs one Git operation at a time. Pause is one switch for the whole factory: it starts nothing new and lets running work finish.
+
+The scheduler also keeps a minimum of workgroups active, `capacity.min_active_workgroups`, which is 0 unless set. A workgroup is active while any member has not reached `delivered`, whether it is building, held by its budget or waiting on a decision, and it counts once however many projects it spans; a delivered workgroup whose pull request is still open does not count. Whenever the factory is not paused and fewer workgroups than the minimum are active, the scheduler's pass starts the first `ready` design in the queue (section 1.2) as the service, from the brief revision it holds, and repeats until the minimum is active or no ready design is left. Proposals are passed over and keep their places. A ready design whose start is refused, such as one whose brief is blank, keeps its place, and nothing behind it starts by itself until you move, start or redesign it: a manual start shows you the reason. The pass reads the pause and counts the active workgroups in the same transaction as each start, so a pause stops the next start, and when it starts a design you start or redesign at the same moment, one of the two takes effect. The pass runs after every change, on its tick and when the service starts, so a newly ready design, a delivered workgroup, a resume and a restart all start work without a step of their own. The minimum only decides when the service starts queued work by itself: it limits no start of yours and no running work.
 
 ## 8. Storage
 

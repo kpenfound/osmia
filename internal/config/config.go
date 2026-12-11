@@ -77,6 +77,10 @@ type Capacity struct {
 	// once. Unset, it runs up to Turns; 0 runs none there, so every session
 	// goes to a connected client.
 	LocalSlots *int `toml:"local_slots" json:"local_slots,omitempty"`
+	// MinActiveWorkgroups limits nothing that runs. While fewer workgroups
+	// than it are active, the service starts ready designs from the front
+	// of the factory queue by itself. Zero, the default, starts none.
+	MinActiveWorkgroups int `toml:"min_active_workgroups" json:"min_active_workgroups"`
 }
 
 // Budget holds the limits of the stuck policy. Retries is how many times a
@@ -371,7 +375,7 @@ func (c *Config) validate(path string) error {
 			return fail(name, "must be at least 1")
 		}
 	}
-	for name, value := range map[string]int{"budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds, "jev.check_fallback_picks": c.Jev.CheckFallbackPicks} {
+	for name, value := range map[string]int{"capacity.min_active_workgroups": c.Capacity.MinActiveWorkgroups, "budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds, "jev.check_fallback_picks": c.Jev.CheckFallbackPicks} {
 		if value < 0 {
 			return fail(name, "must not be negative")
 		}

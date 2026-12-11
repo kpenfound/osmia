@@ -134,7 +134,7 @@ A design subject is a design session while it is `open`, and a queued design whi
 | proposed | ready | owner | Its kind and projects pass the hand-in's rules. | |
 | open | started | owner | The brief revision is the one the owner saw. | Create the workgroup and its members in `handed`, or in `ratified` for a direct one. A session's conversation becomes the workgroup's design transcript. |
 | ready | started | owner | The starter named the brief revision they saw, and it is the item's current one. | As above, with the plan choice the item was queued with. |
-| ready | started | service | The service named the item's current brief revision. | As above. |
+| ready | started | service | Fewer workgroups are active than `capacity.min_active_workgroups`, the factory is not paused, no ready item is ahead of it in the queue, and the service named the item's current brief revision. | As above. |
 | open, proposed, ready, started | gone | owner | | Delete. |
 | started | gone | service | The workgroup it started was deleted. | Delete. |
 
