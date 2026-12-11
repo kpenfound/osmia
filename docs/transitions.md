@@ -81,7 +81,7 @@ A revision changes one workstream's plan or spec, or its project's charter.
 | drafting | debating | service | The draft validates and changes a spec. | Queue one `debate` round. |
 | drafting, debating | proposed | service | The draft validates. Debate, if any, ended. | Open `revision`. |
 | drafting, debating | drafting | manager | | Queue the `draft` turn again with the note. |
-| proposed | drafting | owner | `revision` or `intent-revision` answered redraft. | Queue the `draft` turn again with the answer's text as its note, the proposed draft and its standing objections. Version nothing. |
+| proposed | drafting | owner | `revision` or `intent-revision` answered redraft. | Queue the `draft-revision` turn again with the answer's text as its note, the proposed draft and its standing objections. Version nothing. |
 | proposed | applied | manager | `revision` answered approve. The revision changes only plans. | Version the documents. Add, change and remove units. |
 | proposed | applied | owner | `revision` answered approve. | As above. |
 | proposed | rejected | manager | `revision` answered reject. The revision changes only plans. | |

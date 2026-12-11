@@ -21,39 +21,53 @@ type workstreamSnapshot struct {
 	State     string
 	Pins      map[string]int
 	Documents map[string]int
-	Units     map[string]string
+	Units     map[string]unitSnapshot
+}
+
+type unitSnapshot struct {
+	State string
+	Data  string
 }
 
 func (f *factory) snapshot(workstream string) workstreamSnapshot {
 	f.t.Helper()
 	b := f.board()
-	var ws store.Subject
-	for _, s := range b.Subjects {
-		if s.ID == workstream {
-			ws = s
-		}
+	ws, ok := subjectByID(b, workstream)
+	if !ok {
+		f.t.Fatalf("no workstream %s on the board", workstream)
 	}
 	var data flow.WorkstreamData
 	if err := json.Unmarshal(ws.Data, &data); err != nil {
 		f.t.Fatal(err)
 	}
-	out := workstreamSnapshot{State: ws.State, Pins: map[string]int{}, Documents: map[string]int{}, Units: map[string]string{}}
+	out := workstreamSnapshot{State: ws.State, Pins: map[string]int{}, Documents: map[string]int{}, Units: map[string]unitSnapshot{}}
 	if data.Seal != nil {
 		maps.Copy(out.Pins, data.Seal.Pins)
 	}
-	var docs server.Documents
-	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+workstream, nil, http.StatusOK), &docs); err != nil {
-		f.t.Fatal(err)
-	}
-	for _, d := range docs.Documents {
-		out.Documents[d.Path] = d.Revision
+	for _, scope := range []string{workstream, ws.Project} {
+		var docs server.Documents
+		if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+scope, nil, http.StatusOK), &docs); err != nil {
+			f.t.Fatal(err)
+		}
+		for _, d := range docs.Documents {
+			out.Documents[scope+"/"+d.Path] = d.Revision
+		}
 	}
 	for _, s := range b.Subjects {
 		if s.Kind == "unit" && s.Workstream == workstream {
-			out.Units[s.ID] = s.State
+			out.Units[s.ID] = unitSnapshot{State: s.State, Data: string(s.Data)}
 		}
 	}
 	return out
+}
+
+func subjectByID(b server.Board, id string) (store.Subject, bool) {
+	for _, s := range b.Subjects {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return store.Subject{}, false
 }
 
 func (s workstreamSnapshot) same(o workstreamSnapshot) bool {
@@ -67,6 +81,13 @@ func (f *factory) document(scope, path string) string {
 		f.t.Fatal(err)
 	}
 	return d.Content
+}
+
+func (f *factory) reviseCharter(contents ...string) {
+	f.t.Helper()
+	for i, content := range contents {
+		f.request(http.MethodPut, "/documents/"+f.project+"/charter.md", server.DocumentRequest{Content: content, Revision: i}, http.StatusOK)
+	}
 }
 
 func (f *factory) laterCardOfKind(kind string, earlier store.Decision) store.Decision {
@@ -96,6 +117,8 @@ func offersRedraftToTheOwnerOnly(d store.Decision) bool {
 var ownersRevision = regexp.MustCompile("- `(d_[a-z0-9]+)` \\(intent-revision\\) on revision `(r_[a-z0-9]+)`")
 
 const (
+	firstCharter = "# Widgets\n\nWidgets stores uploads.\n"
+	charter      = "# Widgets\n\nWidgets stores uploads and serves them back.\n"
 	restartSpec  = "# Resumable uploads\n\nUploads continue after a dropped connection or a restart.\n\n## Acceptance criteria\n\n1. An interrupted upload resumes from the last acknowledged chunk.\n2. A chunk sent twice is stored once.\n"
 	redraftSpec  = "# Resumable uploads\n\nUploads continue after a dropped connection or a restart of the server.\n\n## Acceptance criteria\n\n1. An interrupted upload resumes from the last acknowledged chunk.\n2. A chunk sent twice is stored once.\n"
 	vagueRestart = "A restart is not defined."
@@ -147,6 +170,7 @@ func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesT
 		}
 		return "Handled.", nil
 	})
+	f.reviseCharter(firstCharter, charter)
 	group, ws := f.handIn("uploads-intent-redraft")
 	f.answer(f.card("ratify"), "ratify", "")
 	firstDeliver := f.card("deliver")
@@ -181,6 +205,9 @@ func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesT
 	mu.Unlock()
 
 	before := f.snapshot(ws)
+	if before.Documents[f.project+"/charter.md"] != 2 {
+		t.Fatalf("the snapshot before the redraft holds documents %v, want the project's charter at revision 2", before.Documents)
+	}
 	f.answer(proposed, "redraft", "Name the restarts you mean.")
 	f.eventually("the redraft turn running", func(b server.Board) bool {
 		r, _ := subject(b, "revision", "")
@@ -225,17 +252,20 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 	f.builders(plan(units...))
 	withCleanup := plan(append(units, unitPlan("cleanup", 2, "cleanup.txt"))...)
 	withProgress := plan(append(units, unitPlan("progress", 1, "progress.txt"))...)
+	release := make(chan struct{})
 	var drafts atomic.Int32
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
 		documents := map[string]string{"spec.md": spec, "plan.json": withCleanup}
 		reply := "Added a cleanup unit."
 		if drafts.Add(1) > 1 {
+			<-release
 			documents["plan.json"], reply = withProgress, "Added a progress unit instead."
 		}
 		call(t, req, "submit_draft", map[string]any{"documents": documents, "reply": reply})
 		return "Drafted.", nil
 	})
 	var revisions atomic.Int32
+	seen := make(chan struct{})
 	var mu sync.Mutex
 	var refusals []string
 	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
@@ -247,6 +277,7 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
 			case "revision":
 				if revisions.Add(1) > 1 {
+					<-seen
 					call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve", "text": "It adds one unit."})
 					continue
 				}
@@ -261,6 +292,7 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 		}
 		return "Handled.", nil
 	})
+	f.reviseCharter(firstCharter, charter)
 	_, ws := f.handIn("uploads-plan-redraft")
 	f.answer(f.card("ratify"), "ratify", "")
 	firstDeliver := f.card("deliver")
@@ -283,7 +315,34 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 		t.Fatalf("the manager's redraft and move to drafting were answered %q", refused)
 	}
 
+	before := f.snapshot(ws)
+	if before.Documents[f.project+"/charter.md"] != 2 {
+		t.Fatalf("the snapshot before the redraft holds documents %v, want the project's charter at revision 2", before.Documents)
+	}
 	f.answer(proposed, "redraft", "Call the new unit progress.")
+	f.eventually("the redraft turn running", func(b server.Board) bool {
+		r, _ := subjectByID(b, revision)
+		return r.State == "drafting" && drafts.Load() == 2
+	})
+	if after := f.snapshot(ws); !after.same(before) {
+		t.Fatalf("a redraft changed the workstream:\nbefore %+v\nafter  %+v", before, after)
+	}
+	close(release)
+
+	var replacement store.Decision
+	f.eventually("the redrafted revision proposed", func(b server.Board) bool {
+		for _, d := range b.Decisions {
+			if d.Kind == "revision" && d.ID != proposed.ID {
+				replacement = d
+				return true
+			}
+		}
+		return false
+	})
+	close(seen)
+	if strings.Contains(replacement.Detail, "The committee objected") || strings.Contains(replacement.Detail, "(committee-") || !strings.Contains(replacement.Detail, "Added a progress unit instead.") {
+		t.Fatalf("the revision card after the redraft shows committee objections or lacks the new account:\n%s", replacement.Detail)
+	}
 	f.laterCardOfKind("deliver", firstDeliver)
 	if revisions.Load() != 2 {
 		t.Fatalf("the manager saw %d revision decisions, want the redraft proposed again", revisions.Load())
