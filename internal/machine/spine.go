@@ -78,6 +78,10 @@ const (
 	// EdgesSettled holds when no dependency edge of the workstream is
 	// waiting.
 	EdgesSettled Requirement = "edges-settled"
+	// BaseMerged holds when the workstream this one was built on top of,
+	// if any, has merged. Until then its own pull request also shows that
+	// workstream's changes.
+	BaseMerged Requirement = "base-merged"
 	// PlanOnly holds for a revision that changes no spec and no charter.
 	PlanOnly Requirement = "plan-only"
 )
@@ -167,7 +171,7 @@ func Spine() *Table {
 		Row{From: states(Assembled), To: Assembled, Who: Service, Entry: EnterAssemble},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Service, Entry: EnterBuild},
 		Row{From: states(Assembled, Delivered), To: Building, Who: Manager, Requires: needs(Idle, PullRequestOpen, WorkLeft), Entry: EnterBuild},
-		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent, EdgesSettled), Entry: EnterMarkReady},
+		Row{From: states(Assembled), To: Delivered, Who: Owner, Requires: needs(Idle, ReviewCurrent, BaseMerged), Entry: EnterMarkReady},
 		Row{From: states(Delivered), To: Assembled, Who: Manager, Requires: needs(Idle, PullRequestOpen), Entry: EnterAssemble},
 		Row{From: states(Building, Assembled, Delivered), To: Gone, Who: Service, Entry: EnterDelete},
 		Row{From: live, To: Gone, Who: Owner, Entry: EnterDelete},

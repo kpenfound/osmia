@@ -559,7 +559,15 @@ func (f *Factory) registerDelivery() {
 		if pr == nil {
 			return nil, project, errors.New("the workstream has no pull request")
 		}
-		_, err = f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: pr.Body})
+		var first []string
+		if err := f.Store.View(ctx, func(r *store.Reader) (err error) { first, err = f.mergeFirst(r, op.Subject); return }); err != nil {
+			return nil, project, err
+		}
+		body := pr.Body
+		if len(first) != 0 {
+			body = "> Merge this after " + strings.Join(first, " and ") + " has merged.\n\n" + body
+		}
+		_, err = f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: body})
 		return pr, project, err
 	}
 	f.Act("describe-pull-request", func(ctx context.Context, op store.Operation) (any, error) {

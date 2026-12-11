@@ -33,6 +33,34 @@ func (f *Factory) edges(r *store.Reader, workstream string) ([]store.Subject, er
 	return out, nil
 }
 
+// mergeFirst names what a workstream still waits on to merge before it may:
+// each waiting edge's upstream, as its pull request's address when it has one
+// and by name otherwise.
+func (f *Factory) mergeFirst(r *store.Reader, workstream string) ([]string, error) {
+	edges, err := f.edges(r, workstream)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range edges {
+		if e.State != string(machine.Waiting) {
+			continue
+		}
+		held, err := decode[EdgeData](e)
+		if err != nil {
+			return nil, err
+		}
+		name := held.Name
+		if upstream, err := r.Subject(held.Upstream); err == nil {
+			if data, err := Workstream(upstream); err == nil && data.PullRequest != nil && data.PullRequest.URL != "" {
+				name = data.PullRequest.URL
+			}
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
 // ensureEdges creates the edges a workstream's base and documents name. It
 // creates each edge once.
 func (f *Factory) ensureEdges(tx *store.Tx, ws store.Subject) error {
@@ -170,6 +198,26 @@ func (f *Factory) registerEdges() {
 		for _, e := range edges {
 			if e.State == string(machine.Waiting) {
 				return false, fmt.Sprintf("it must merge %s; that has not merged yet", e.Name), nil
+			}
+		}
+		return true, "", nil
+	})
+	f.Require(machine.BaseMerged, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		data, err := Workstream(s)
+		if err != nil || data.Base == "" {
+			return err == nil, "", err
+		}
+		edges, err := f.edges(r, s.ID)
+		if err != nil {
+			return false, "", err
+		}
+		for _, e := range edges {
+			held, err := decode[EdgeData](e)
+			if err != nil {
+				return false, "", err
+			}
+			if e.State == string(machine.Waiting) && held.Upstream == data.Base {
+				return false, fmt.Sprintf("it is built on top of %s, which has not merged yet, so its pull request still shows that work too", held.Name), nil
 			}
 		}
 		return true, "", nil
