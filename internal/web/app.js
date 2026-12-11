@@ -2,7 +2,7 @@
 
 const api = "/v1";
 const main = document.getElementById("main");
-let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [] };
+let board = { as_of: "", subjects: [], decisions: [], turns: [], operations: [], queue: [] };
 let fleet = { clients: [], limit: 0 };
 let drafts = {};
 
@@ -1400,6 +1400,7 @@ function designView(r) {
   const error = el("p", { class: "field-error", role: "alert" });
   const brief = el("div", { class: "brief-bar" });
   let revision = null;
+  let briefOpen = !!session.data?.from_queue;
   async function readBrief() {
     if (typingIn(brief)) return;
     try {
@@ -1409,16 +1410,27 @@ function designView(r) {
       const current = byID(session.id) || session;
       const planFirst = el("ftl-checkbox", { id: "design-plan", name: "plan", text: "Plan it first", checked: !!current.data?.plan || (current.data?.projects || []).length > 1 });
       const start = el("ftl-button", { variant: "primary", text: "Start this work", disabled: current.state !== "open" });
-      start.addEventListener("click", async () => {
-        start.disabled = true;
+      const queue = el("ftl-button", { id: "design-queue", text: "Queue this work", disabled: current.state !== "open" });
+      const act = (button, path, after) => async () => {
+        start.disabled = queue.disabled = true;
+        error.textContent = "";
         try {
-          await call("POST", `/design/${session.id}/start`, { revision: d.revision, plan: planFirst.checked });
+          await call("POST", `/design/${session.id}/${path}`, { revision: d.revision, plan: planFirst.checked });
+          await after?.();
         } catch (e) {
           error.textContent = e.message;
-          start.disabled = false;
+          start.disabled = queue.disabled = false;
+          button.focus();
         }
-      });
-      brief.replaceChildren(el("details", {}, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || ""))), el("div", { class: "start-row" }, planFirst, start), error);
+      };
+      start.addEventListener("click", act(start, "start"));
+      queue.addEventListener("click", act(queue, "queue", async () => {
+        await refresh();
+        go({ view: "queue", id: session.id });
+      }));
+      const fold = el("details", { open: briefOpen }, el("summary", { text: `Brief, revision ${d.revision}` }), el("div", { class: "brief" }, renderMarkdown(d.content || "")));
+      fold.addEventListener("toggle", () => (briefOpen = fold.open));
+      brief.replaceChildren(fold, el("div", { class: "start-row" }, planFirst, queue, start), error);
     } catch (e) {
       if (revision === null) brief.replaceChildren(el("p", { class: "hint", text: "No brief yet. Talk the work through and the designer drafts one." }));
     }
@@ -1436,6 +1448,319 @@ function designView(r) {
       head.update();
       readBrief();
       talk.update();
+    },
+  };
+}
+
+function queued() {
+  return board.queue || [];
+}
+
+function shortTitle(title) {
+  const chars = [...title];
+  return chars.length > 48 ? chars.slice(0, 47).join("") + "…" : title;
+}
+
+function projectNames(ids) {
+  return (ids || []).map((id) => byID(id)?.name || id);
+}
+
+function shortProjects(ids) {
+  const names = projectNames(ids);
+  return names.length > 3 ? `${names[0]}, ${names[1]}, …` : names.join(", ");
+}
+
+function queueBadge(item) {
+  return el("ftl-badge", { class: "queue-status", "data-status": item.status, variant: item.status === "ready" ? "green" : "default", text: item.status });
+}
+
+let queueScroll = 0;
+
+function queueList(selected) {
+  const error = el("p", { class: "field-error queue-error", role: "alert" });
+  const list = el("ol", { class: "queue-list", "aria-label": "Queued designs, the front of the queue first" });
+  const indicator = el("div", { class: "queue-drop", "aria-hidden": "true", hidden: true });
+  const rowsBox = el("div", { class: "queue-rows" }, list, indicator);
+  let drag = null;
+  let saving = false;
+  let dragged = false;
+  let shown = null;
+  const rows = () => [...list.querySelectorAll(":scope > li")];
+  const anchorOf = (id) => list.querySelector(`li[data-queued="${CSS.escape(id)}"] > a`);
+  const side = () => rowsBox.closest(".queue-side");
+  function draw() {
+    const items = queued();
+    const key = JSON.stringify([items, items.map((i) => projectNames(i.projects))]);
+    if (drag?.active || saving || key === shown) return;
+    shown = key;
+    list.replaceChildren(
+      ...items.map((item) =>
+        el(
+          "li",
+          { "data-queued": item.id },
+          el(
+            "a",
+            { class: "queue-row", href: link({ view: "queue", id: item.id }), draggable: "false", "aria-current": item.id === selected ? "true" : false, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown", title: item.title },
+            el("span", { class: "queue-title", text: shortTitle(item.title) }),
+            el("span", { class: "queue-projects", text: shortProjects(item.projects) }),
+            queueBadge(item),
+          ),
+        ),
+      ),
+    );
+    rowsBox.hidden = !items.length;
+  }
+  function refuse(text) {
+    error.textContent = text;
+    error.scrollIntoView({ block: "nearest" });
+  }
+  async function move(id, to, refocus) {
+    const row = anchorOf(id)?.parentElement;
+    if (!row || rows().indexOf(row) === to) return;
+    list.insertBefore(row, rows().filter((r) => r !== row)[to] || null);
+    if (refocus) anchorOf(id)?.focus();
+    saving = true;
+    error.textContent = "";
+    let refused = "";
+    try {
+      await call("POST", `/queue/${id}/move`, { position: to + 1 });
+    } catch (e) {
+      refused = e.message;
+    }
+    await refresh();
+    saving = false;
+    shown = null;
+    draw();
+    if (refocus) anchorOf(id)?.focus();
+    if (refused) refuse(refused);
+  }
+  function visible() {
+    const box = rowsBox.getBoundingClientRect();
+    const view = { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight), left: Math.max(box.left, 0), right: Math.min(box.right, innerWidth) };
+    for (const r of [side().getBoundingClientRect(), main.getBoundingClientRect()]) {
+      view.top = Math.max(view.top, r.top);
+      view.bottom = Math.min(view.bottom, r.bottom);
+      view.left = Math.max(view.left, r.left);
+      view.right = Math.min(view.right, r.right);
+    }
+    return view;
+  }
+  function locate(x, y) {
+    drag.slot = null;
+    indicator.hidden = true;
+    const view = visible();
+    if (x < view.left || x > view.right || y < view.top || y > view.bottom) return;
+    const items = rows().map((r) => r.getBoundingClientRect());
+    let slot = items.findIndex((r) => y < r.top + r.height / 2);
+    if (slot < 0) slot = items.length;
+    const gap = items.length > 1 ? items[1].top - items[0].bottom : 0;
+    const at = slot === 0 ? items[0].top - gap / 2 : slot === items.length ? items[slot - 1].bottom + gap / 2 : (items[slot - 1].bottom + items[slot].top) / 2;
+    if (at < view.top || at > view.bottom) return;
+    drag.slot = slot;
+    indicator.style.setProperty("--drop-at", `${at - rowsBox.getBoundingClientRect().top}px`);
+    indicator.hidden = false;
+  }
+  function autoscroll(y) {
+    const pane = side();
+    const scroller = pane.scrollHeight > pane.clientHeight ? pane : main;
+    const edge = scroller.getBoundingClientRect();
+    if (y < edge.top + 32) scroller.scrollTop -= 12;
+    else if (y > edge.bottom - 32) scroller.scrollTop += 12;
+  }
+  function relocate() {
+    if (drag?.active) locate(drag.x, drag.y);
+  }
+  function destination() {
+    const { slot, from } = drag;
+    if (slot === null || slot === from || slot === from + 1) return null;
+    const others = rows().filter((r) => r !== drag.row).map((r) => r.dataset.queued);
+    const to = slot > from ? slot - 1 : slot;
+    return { prev: others[to - 1], next: others[to], end: to === 0 ? "front" : to === others.length ? "back" : "" };
+  }
+  function settle(id, dest) {
+    if (!anchorOf(id)) return refuse("That design left the queue while you dragged it.");
+    const others = rows().map((r) => r.dataset.queued).filter((q) => q !== id);
+    const to = dest.end === "front" ? 0 : dest.end === "back" ? others.length : others.includes(dest.next) ? others.indexOf(dest.next) : others.includes(dest.prev) ? others.indexOf(dest.prev) + 1 : -1;
+    if (to < 0) return refuse("The designs on either side of that place left the queue while you dragged, so the order is unchanged. Drag it again.");
+    move(id, to, false);
+  }
+  function onKey(e) {
+    if (e.key !== "Escape" || !drag?.active) return;
+    e.preventDefault();
+    stop();
+  }
+  function stop() {
+    if (drag?.active) {
+      drag.row.removeAttribute("data-dragging");
+      rowsBox.removeAttribute("data-dragging");
+      indicator.hidden = true;
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", relocate, true);
+      if (list.hasPointerCapture(drag.pointer)) list.releasePointerCapture(drag.pointer);
+      dragged = true;
+      setTimeout(() => (dragged = false));
+    }
+    drag = null;
+    draw();
+  }
+  list.addEventListener("pointerdown", (e) => {
+    const row = e.target.closest("li[data-queued]");
+    if (!row || e.button !== 0 || e.pointerType === "touch" || saving) return;
+    drag = { id: row.dataset.queued, row, from: rows().indexOf(row), pointer: e.pointerId, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, slot: null };
+  });
+  list.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    if (!drag.active) {
+      if (Math.abs(e.clientY - drag.startY) < 5) return;
+      drag.active = true;
+      error.textContent = "";
+      list.setPointerCapture(e.pointerId);
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("scroll", relocate, true);
+      drag.row.dataset.dragging = "true";
+      rowsBox.dataset.dragging = "true";
+    }
+    e.preventDefault();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    autoscroll(e.clientY);
+    locate(e.clientX, e.clientY);
+  });
+  list.addEventListener("pointerup", (e) => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const { id, active } = drag;
+    if (active) locate(e.clientX, e.clientY);
+    const dest = active && destination();
+    stop();
+    if (dest) settle(id, dest);
+  });
+  list.addEventListener("pointercancel", () => stop());
+  list.addEventListener("lostpointercapture", () => drag?.active && stop());
+  list.addEventListener("click", (e) => dragged && (e.preventDefault(), e.stopPropagation()), true);
+  list.addEventListener("dragstart", (e) => e.preventDefault());
+  list.addEventListener("keydown", (e) => {
+    const row = e.target.closest("li[data-queued]");
+    if (!row || drag || saving || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const to = rows().indexOf(row) + (e.key === "ArrowUp" ? -1 : 1);
+    if (to >= 0 && to < rows().length) move(row.dataset.queued, to, true);
+  });
+  draw();
+  const empty = region(() => (queued().length ? null : el("p", { class: "hint", text: "Nothing is queued. Queue a brief from a design session, and proposals the service accepts arrive here." })), () => String(queued().length > 0));
+  const hint = region(() => (queued().length > 1 ? el("p", { class: "hint queue-hint", text: "Drag a design to reorder the queue, or select it and choose its place. Alt with an arrow key moves the focused one." }) : null), () => String(queued().length > 1));
+  const node = el("div", { class: "queue-side" }, error, rowsBox, empty.node, hint.node);
+  node.addEventListener("scroll", () => (queueScroll = node.scrollTop), { passive: true });
+  requestAnimationFrame(() => (node.scrollTop = queueScroll));
+  return {
+    node,
+    update: () => {
+      draw();
+      empty.update();
+      hint.update();
+    },
+  };
+}
+
+function redesignLoss(history) {
+  if (!history) return "The conversation this design came from and its earlier brief revisions, if it has any, are deleted.";
+  const lost = [history.talked && "The conversation this design came from", history.revision > 3 ? `brief revisions 1 to ${history.revision - 1}` : history.revision === 3 ? "brief revisions 1 and 2" : history.revision === 2 && "brief revision 1"].filter(Boolean);
+  if (!lost.length) return "";
+  const text = lost.join(" and ");
+  return `${text[0].toUpperCase()}${text.slice(1)} ${lost.length > 1 || history.revision > 2 ? "are" : "is"} deleted.`;
+}
+
+function queueDetail(id) {
+  const error = el("p", { class: "field-error", role: "alert" });
+  const briefBox = el("div", { class: "brief queue-brief" }, el("p", { class: "hint", text: "Loading the brief…" }));
+  const summary = el("div", { class: "region" });
+  let revision = null;
+  let history = null;
+  let shown = null;
+  const run = async (control, path, body, after) => {
+    control.disabled = true;
+    error.textContent = "";
+    try {
+      const out = await call("POST", `/queue/${id}/${path}`, body);
+      await refresh();
+      if (after) return after(out);
+    } catch (e) {
+      error.textContent = e.message;
+      await refresh();
+    }
+    shown = null;
+    update();
+    (summary.querySelector(`[data-action="${control.dataset.action}"]`) || summary.querySelector('.queue-actions [variant="primary"]'))?.focus();
+  };
+  async function redesign(button, item) {
+    const loss = redesignLoss(history);
+    const consequence = `A new design session opens with this brief as its revision 1 and an empty conversation, and the design leaves the queue. ${loss}`;
+    if (loss && !(await confirmDanger(`Redesign ${shortTitle(item.title)}?`, consequence.trim(), "Redesign"))) return button.focus();
+    run(button, "redesign", null, (session) => go({ view: "design", id: session.id }));
+  }
+  function placeControl(item) {
+    const items = queued();
+    if (items.length < 2) return null;
+    const at = items.indexOf(item) + 1;
+    const select = el(
+      "select",
+      { "data-action": "move", name: "position" },
+      items.map((_, i) => el("option", { value: i + 1, selected: i + 1 === at, text: i === 0 ? "1, the front" : i === items.length - 1 ? `${i + 1}, the back` : String(i + 1) })),
+    );
+    select.addEventListener("change", () => run(select, "move", { position: Number(select.value) }));
+    return el("label", { class: "queue-place" }, "Place in the queue", select);
+  }
+  function update() {
+    const item = queued().find((i) => i.id === id);
+    const left = !item && id && byID(id);
+    const group = left?.data?.workgroup && byID(left.data.workgroup);
+    const key = JSON.stringify([item, item && projectNames(item.projects), item && queued().map((i) => i.id), revision, queued().length > 0, group?.name]);
+    if (key === shown) return;
+    shown = key;
+    briefBox.hidden = !item;
+    if (!item) {
+      const text = !id ? "Select a design in the queue to read its brief and act on it." : group ? "This design has started. " : "This design is no longer in the queue: it was started, redesigned or discarded.";
+      summary.replaceChildren(...(id || queued().length ? [el("p", { class: "hint" }, text, group && el("a", { href: link({ view: "workgroup", id: group.id }), text: `Open ${group.name}` }))] : []));
+      return;
+    }
+    const focused = summary.contains(document.activeElement) && document.activeElement.dataset.action;
+    const back = el("ftl-button", { "data-action": "redesign", text: "Redesign" });
+    back.addEventListener("click", () => redesign(back, item));
+    const ready = item.status === "ready";
+    const forward = el("ftl-button", { "data-action": ready ? "start" : "ready", variant: "primary", text: ready ? "Start" : "Mark ready", disabled: ready && revision === null });
+    forward.addEventListener("click", () => run(forward, ready ? "start" : "ready", ready ? { revision } : null));
+    summary.replaceChildren(
+      el(
+        "div",
+        { class: "queue-summary", "data-queued": item.id },
+        el("div", { class: "queue-facts" }, el("h3", { text: item.title }), el("ul", { class: "queue-projects", "aria-label": "Projects" }, projectNames(item.projects).map((name) => el("li", { text: name }))), queueBadge(item)),
+        el("div", { class: "queue-actions" }, back, forward),
+        placeControl(item),
+      ),
+    );
+    if (focused) summary.querySelector(`[data-action="${focused}"]`)?.focus();
+  }
+  if (id) {
+    call("GET", `/documents/${id}/brief.md`)
+      .then((d) => {
+        revision = d.revision;
+        briefBox.replaceChildren(renderMarkdown(d.content || ""));
+        return call("GET", `/design/${id}/conversation`).then((c) => (history = { revision: d.revision, talked: c.messages.length > 0 }));
+      })
+      .catch((e) => revision === null && briefBox.replaceChildren(failure(`${e.message} Select the design again to read its brief.`)))
+      .finally(update);
+  }
+  update();
+  return { node: el("section", { class: "queue-detail", "aria-label": "Selected design" }, summary, error, briefBox), update };
+}
+
+function queueView(r) {
+  const list = queueList(r.id);
+  const detail = queueDetail(r.id);
+  return {
+    node: el("div", { class: "view queue-view", "data-selected": r.id ? "true" : false }, el("div", { class: "view-head" }, el("h2", { text: "Queue" })), list.node, detail.node),
+    update: () => {
+      list.update();
+      detail.update();
     },
   };
 }
@@ -1580,10 +1905,13 @@ function sidebar() {
   };
   document.getElementById("workgroups").replaceChildren(...subjects("workgroup").map((g) => row(g, "workgroup")));
   document.getElementById("designs").replaceChildren(...subjects("design").filter((s) => s.state === "open").map((s) => row(s, "design")));
+  const waiting = document.getElementById("queue-count");
+  waiting.hidden = !queued().length;
+  waiting.textContent = queued().length;
   for (const fixed of document.querySelectorAll("#sidebar [data-view]")) fixed.setAttribute("aria-current", r.view === fixed.dataset.view ? "page" : "false");
 }
 
-const views = { home, workgroup: workgroupView, design: designView, new: newView, projects: projectsView };
+const views = { home, workgroup: workgroupView, design: designView, queue: queueView, new: newView, projects: projectsView };
 let shown = { key: "", update: null };
 
 function render(force) {
