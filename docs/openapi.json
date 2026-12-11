@@ -499,6 +499,9 @@
           "brief": {
             "type": "string"
           },
+          "direct": {
+            "type": "boolean"
+          },
           "key": {
             "type": "string"
           },
@@ -1018,6 +1021,9 @@
       "StartDesignRequestInput": {
         "additionalProperties": false,
         "properties": {
+          "plan": {
+            "type": "boolean"
+          },
           "revision": {
             "type": "integer"
           }

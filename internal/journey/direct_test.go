@@ -1,0 +1,178 @@
+package journey
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
+)
+
+func (f *factory) handInDirect(key string) string {
+	f.t.Helper()
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection.", Direct: true}, http.StatusAccepted)
+	return handed["workstreams"].([]any)[0].(string)
+}
+
+func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	var told string
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		told = req.Prompt
+		refused := call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes."})
+		if !strings.Contains(refused, "the verdict carries the pull request's title and body") {
+			t.Errorf("a verdict without the pull request's text was answered %q", refused)
+		}
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume interrupted uploads", "body": "An interrupted upload resumes where it stopped."})
+		return "Approved.", nil
+	})
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "draft_brief", map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nUploads should survive a dropped connection."})
+		return "I drafted the brief.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Uploads keep failing."}, http.StatusAccepted)
+	f.eventually("the brief", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted the brief.")
+	})
+	f.post("/design/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)
+
+	deliver := f.card("deliver")
+	started, _ := subject(f.board(), "workstream", "")
+	workstream := started.ID
+	for _, absent := range []string{"draft", "debate", "debate-reply", "review-final"} {
+		if ran := f.agents.turnsOf(absent); len(ran) != 0 {
+			t.Errorf("a %s turn ran on work a design session started without asking for a plan", absent)
+		}
+	}
+	if built, reviewed := f.agents.turnsOf("implement"), f.agents.turnsOf("review-unit"); len(built) != 1 || len(reviewed) != 1 {
+		t.Fatalf("%d builds and %d reviews, want one of each", len(built), len(reviewed))
+	}
+	if built := f.agents.turnsOf("implement")[0].Prompt; !strings.Contains(built, "Uploads should survive a dropped connection.") {
+		t.Errorf("the builder was not given the brief as its spec:\n%s", built)
+	}
+	if !strings.Contains(told, "yours is the only review the whole change gets") || !strings.Contains(told, "2 reviews left") {
+		t.Errorf("the reviewer was not told it is the one review, or how many reviews the unit has:\n%s", told)
+	}
+	if deliver.Subject != workstream || !strings.Contains(deliver.Question, "is built and its review found it ready") {
+		t.Fatalf("deliver card %+v", deliver)
+	}
+	pr := f.host.pull(1)
+	if pr.Title != "Resume interrupted uploads" || !strings.HasPrefix(pr.Body, "An interrupted upload resumes where it stopped.") {
+		t.Fatalf("the pull request carries %q:\n%s", pr.Title, pr.Body)
+	}
+	ws, _ := subject(f.board(), "workstream", "")
+	data, err := flow.Workstream(ws)
+	if err != nil || !data.Direct || data.BudgetHours != 2 || data.BudgetUSD != 20 || data.Started.IsZero() {
+		t.Fatalf("the workstream's record %+v, %v: want it direct with the direct budget from when building began", data, err)
+	}
+	f.answer(deliver, "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+}
+
+func TestAUnitLandsAfterItsLastReviewWithItsFindingsLeftOpenForTheOwner(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	var builds, reviews atomic.Int32
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		if err := os.WriteFile(filepath.Join(req.View, "work.txt"), fmt.Appendf(nil, "build %d\n", builds.Add(1)), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote work.txt."})
+		return "Done.", nil
+	})
+	var last string
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		finding := map[string]any{"what": "The file does not name the upload.", "where": "work.txt", "action": "Name the upload."}
+		if reviews.Add(1) > 1 {
+			finding["earlier"], last = 1, req.Prompt
+		}
+		call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.", "findings": []map[string]any{finding}, "title": "Resume uploads", "body": "Uploads resume."})
+		return "Findings.", nil
+	})
+	f.handInDirect("uploads-capped")
+
+	deliver := f.card("deliver")
+	if builds.Load() != 2 || reviews.Load() != 2 {
+		t.Fatalf("%d builds and %d reviews, want the unit to land after its second review", builds.Load(), reviews.Load())
+	}
+	if !strings.Contains(last, "This is the unit's last review") {
+		t.Errorf("the reviewer of the last review was not told it is the last:\n%s", last)
+	}
+	if !strings.Contains(deliver.Question, "left 1 findings open") || !strings.Contains(deliver.Detail, "The file does not name the upload.") {
+		t.Fatalf("the delivery decision does not carry the finding the unit landed with: %q\n%s", deliver.Question, deliver.Detail)
+	}
+	if unit, _ := subject(f.board(), "unit", "work"); unit.State != "merged" {
+		t.Fatalf("the unit that used its reviews is %s", unit.State)
+	}
+}
+
+func TestAWorkstreamThatReachesItsHoursHoldsUntilTheOwnerRaisesThem(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.DirectHours = 1e-9 })
+	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume uploads", "body": "Uploads resume."})
+		return "Approved.", nil
+	})
+	f.handInDirect("uploads-over-time")
+
+	budget := f.card("budget")
+	if !strings.Contains(budget.Question, "has been building for") || len(f.agents.turnsOf("review-unit")) != 0 {
+		t.Fatalf("the budget card %q arrived after %d reviews, want it to hold the work after the first session", budget.Question, len(f.agents.turnsOf("review-unit")))
+	}
+	refused := string(f.request(http.MethodPost, "/decisions/"+budget.ID+"/answer", map[string]string{"option": "raise", "text": "soon"}, http.StatusConflict))
+	if !strings.Contains(refused, "such as 40 6h") {
+		t.Fatalf("raising the budget to no amount was answered %s", refused)
+	}
+	f.answer(budget, "raise", "3h")
+	f.card("deliver")
+	ws, _ := subject(f.board(), "workstream", "")
+	if data, err := flow.Workstream(ws); err != nil || data.BudgetHours != 3 {
+		t.Fatalf("the raised budget is %+v, %v", data, err)
+	}
+}
+
+func TestADebateReplyThatAddsACriterionIsRefused(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	var objected atomic.Bool
+	f.agents.on("debate", func(t *testing.T, req turns.Request) (string, error) {
+		if objected.Swap(true) {
+			call(t, req, "concede", map[string]string{"reason": "Nothing more."})
+			return "Conceded.", nil
+		}
+		call(t, req, "object", map[string]any{"objections": []map[string]string{{"what": "Nothing says what happens to a partial chunk.", "cites": "criterion 1", "change": "Say it."}}})
+		return "Objected.", nil
+	})
+	var grown string
+	f.agents.on("debate-reply", func(t *testing.T, req turns.Request) (string, error) {
+		larger := spec + "3. A partial chunk is discarded.\n"
+		units := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("partial", 3, "partial.txt"))
+		grown = call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": larger, "plan.json": units}, "reply": "Added a criterion."})
+		sharper := strings.Replace(spec, "from the last acknowledged chunk", "from the last acknowledged chunk, discarding a partial one", 1)
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": sharper, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))}, "reply": "Sharpened criterion 1."})
+		return "Replied.", nil
+	})
+	_, workstream := f.handIn("uploads-debate")
+
+	ratify := f.card("ratify")
+	for _, want := range []string{"Refused: ", "does not enlarge it", "the numbered criteria went from 2 to 3", "the units went from 2 to 3", "the acceptance items went from 2 to 3"} {
+		if !strings.Contains(grown, want) {
+			t.Fatalf("a reply with one more criterion and unit was answered without %q:\n%s", want, grown)
+		}
+	}
+	if !strings.Contains(ratify.Detail, "Ratifying gives each workstream 8 hours of building and 60.00 USD") {
+		t.Fatalf("the ratify card does not say what ratifying spends:\n%s", ratify.Detail)
+	}
+	if kept := string(f.request(http.MethodGet, "/documents/"+workstream+"/spec.md", nil, http.StatusOK)); !strings.Contains(kept, "discarding a partial one") || strings.Contains(kept, "3. A partial chunk") {
+		t.Fatalf("the spec after the debate is not the sharpened one:\n%s", kept)
+	}
+}

@@ -438,6 +438,18 @@ func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) 
 }
 
 // Summary lists the baseline, the best score and every attempt.
+// Direct is nil: a Hill Climb is always planned, because its evaluator needs
+// the owner's approval.
+func (k *Kind) Direct(string, string) map[string]string { return nil }
+
+// Reviewed is empty: a Hill Climb is never direct.
+func (k *Kind) Reviewed(*store.Reader, store.Subject) (flow.DirectReview, error) {
+	return flow.DirectReview{}, nil
+}
+
+// Grown is empty: a climb's documents are not counted.
+func (k *Kind) Grown(map[string]string, map[string]string) string { return "" }
+
 // Notes is empty: a Hill Climb has no reviews that leave notes.
 func (k *Kind) Notes(*store.Reader, store.Subject) (string, error) { return "", nil }
 

@@ -36,6 +36,13 @@ type HandIn struct {
 	Title      string   `json:"title,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
 	SkipDebate bool     `json:"skip_debate,omitempty"`
+	// Direct builds the work straight from the brief: one builder works
+	// from it and its one review is the review of the whole, with no
+	// architect, debate or ratification. It is for a brief that already
+	// says what must be true, as a design session's does. Without it an
+	// architect drafts a spec and a plan of units for the owner to ratify.
+	// A hand-in to several projects is always planned.
+	Direct bool `json:"direct,omitempty"`
 	// Base is a workstream of the first project this work builds on. The
 	// new workstream starts from its branch and is delivered after it
 	// merges.
@@ -114,10 +121,23 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("%q is not a workstream of the first project", in.Base)}
 		}
 	}
+	var direct map[string]string
+	if in.Direct && len(in.Projects) == 1 && in.Base == "" {
+		direct = f.kinds[in.Kind].Direct(title, in.Brief)
+	}
 	var members []store.Subject
 	for i, project := range in.Projects {
 		wid := keyed("w", fmt.Sprintf("%s/%d/%s", in.Key, i, project))
-		member, err := f.Core.Create(tx, store.Subject{ID: wid, Kind: string(machine.Workstream), Project: project, Workgroup: id, Workstream: wid, Name: title, State: string(machine.Handed)}, WorkstreamData{Kind: in.Kind, Base: base(in, i)}, core.OwnerActor, "")
+		state := machine.Handed
+		if direct != nil {
+			state = machine.Ratified
+			for path, text := range direct {
+				if _, err := tx.PutDocument(wid, path, text, "service", 0); err != nil {
+					return store.Subject{}, nil, err
+				}
+			}
+		}
+		member, err := f.Core.Create(tx, store.Subject{ID: wid, Kind: string(machine.Workstream), Project: project, Workgroup: id, Workstream: wid, Name: title, State: string(state)}, WorkstreamData{Kind: in.Kind, Base: base(in, i), Direct: direct != nil}, core.OwnerActor, "")
 		if err != nil {
 			return store.Subject{}, nil, err
 		}
@@ -355,6 +375,26 @@ func (f *Factory) submitDraft(turn store.Turn, ws store.Subject, kind Kind, repl
 			}
 			if err := kind.Validate(in.Documents); err != nil {
 				return "", &core.Refused{Reason: err.Error()}
+			}
+			if reply {
+				var grown string
+				if err := f.Store.View(ctx, func(r *store.Reader) error {
+					before, err := f.documents(r, ws.ID, kind.Documents())
+					if err != nil {
+						return err
+					}
+					was := map[string]string{}
+					for path, d := range before {
+						was[path] = d.Content
+					}
+					grown = kind.Grown(was, in.Documents)
+					return nil
+				}); err != nil {
+					return "", err
+				}
+				if grown != "" {
+					return "", &core.Refused{Reason: "A debate cuts and sharpens a draft and does not enlarge it: " + grown + ". Answer an objection by rewording or removing what it is about. When an objection shows the work needs something the brief did not ask for, say so in your reply and leave it out; the owner decides whether to ask for it."}
+				}
 			}
 			err := f.Store.Update(ctx, func(tx *store.Tx) error {
 				for _, path := range kind.Documents() {
@@ -639,6 +679,10 @@ func (f *Factory) registerIntake() {
 		}
 		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
 			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins}, result.Branch, result.Base
+			if d.Started.IsZero() {
+				d.Started = tx.Now()
+				d.BudgetUSD, d.BudgetHours = f.Budget(d.Direct)
+			}
 		}); err != nil {
 			return err
 		}
@@ -861,6 +905,8 @@ func (f *Factory) shedOutcome(tx *store.Tx, group store.Subject) error {
 			fmt.Fprintf(&detail, "The architect replied: %s\n", data.Reply)
 		}
 	}
+	usd, hours := f.Budget(false)
+	fmt.Fprintf(&detail, "Ratifying gives each workstream %s. It asks the owner before going past either.\n", describeBudget(usd, hours))
 	question := fmt.Sprintf("The spec and plan of %q are drafted and no objection stands. Recommend ratification?", group.Name)
 	if standing > 0 {
 		question = fmt.Sprintf("Debate on %q ended with %d objections standing. Recommend ratification, redraft or debate again?", group.Name, standing)

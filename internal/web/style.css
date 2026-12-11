@@ -83,6 +83,7 @@ body {
   display: grid;
   grid-template-rows: auto 1fr;
   font-family: var(--ftl-font-body);
+  font-variant-ligatures: no-common-ligatures;
   font-size: var(--fs-chrome);
   line-height: 1.4;
   color: var(--ftl-text);
@@ -523,6 +524,18 @@ main {
 
 .part ftl-badge {
   justify-self: start;
+}
+
+.budget[data-over="true"] .pair:not(:first-child) > :last-child {
+  color: var(--ftl-red);
+}
+
+.start-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 0.6rem 1rem;
 }
 
 .in-progress {

@@ -44,7 +44,7 @@ const usage = `osmia runs a personal software factory.
                                             [--checks agent|dagger] [--ci none|dagger-cloud]
   osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud] [--flake-fixes on|off]
   osmia project list                        show every project, its identifier and its settings
-  osmia handin <project>... --brief <file> | --issue <url> [--skip-debate] [--kind feature]
+  osmia handin <project>... --brief <file> | --issue <url> [--direct] [--skip-debate] [--kind feature]
   osmia status                              show every workstream and what it waits on
   osmia inbox                               show the decisions that wait on you
   osmia answer <decision> <option> [text]   answer a decision
@@ -92,6 +92,7 @@ func run(args []string, out io.Writer) error {
 	brief := flags.String("brief", "", "the file that holds the brief; - reads standard input")
 	kind := flags.String("kind", "", "the workstream kind")
 	skipDebate := flags.Bool("skip-debate", false, "go straight to ratification")
+	direct := flags.Bool("direct", false, "build straight from the brief with one builder and one review; without it an architect drafts a spec and a plan for you to ratify")
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
@@ -271,7 +272,7 @@ func run(args []string, out io.Writer) error {
 			*key = fmt.Sprintf("cli-%d", time.Now().UnixNano())
 		}
 		var handed server.HandInResponse
-		if err := c.call(ctx, http.MethodPost, "/handin", flow.HandIn{Key: *key, Projects: projects, Brief: string(text), Kind: *kind, SkipDebate: *skipDebate}, &handed); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/handin", flow.HandIn{Key: *key, Projects: projects, Brief: string(text), Kind: *kind, SkipDebate: *skipDebate, Direct: *direct}, &handed); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Handed in as workgroup %s with workstreams %s.\n", handed.Workgroup, strings.Join(handed.Workstreams, ", "))

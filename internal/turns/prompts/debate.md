@@ -21,6 +21,8 @@ Say which units are one component and should be one unit. A plan with few large 
 - Call `object` once with every material problem you found. For each, say what is wrong, cite what it conflicts with (a criterion number, a unit id, a charter rule or a file in the repository) and say what change would resolve it. An objection the architect cannot act on helps nobody.
 - Call `concede` when you have no material objection, with one line on why the documents are ready.
 
+A debate cuts and sharpens a draft. It does not enlarge it. Ask for a criterion, a unit or an acceptance item to be removed, merged or reworded. Do not ask for a new one: the service refuses a reply that has more criteria, units or acceptance items than the draft you read. When you think the brief itself misses something the work needs, say so as an objection that names the gap and asks that the owner be told; the architect records it in the reply, and the owner decides whether to ask for it.
+
 A preference between two sound designs is not an objection. Engineering agreement does not have to be unanimous.
 
 ## When you are done

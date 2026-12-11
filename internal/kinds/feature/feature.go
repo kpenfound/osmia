@@ -72,6 +72,10 @@ type Verdict struct {
 	Findings []flow.Finding `json:"findings,omitempty"`
 	// Notes are remarks that do not send the unit back.
 	Notes []string `json:"notes,omitempty"`
+	// Title and Body are the pull request's title and description, which
+	// the reviewer of a direct workstream writes.
+	Title string `json:"title,omitempty"`
+	Body  string `json:"body,omitempty"`
 	// Candidate is the commit the verdict is about, and Base the feature
 	// branch commit that candidate was built on.
 	Candidate string `json:"candidate"`
@@ -92,6 +96,11 @@ type UnitData struct {
 	SendBacks        int      `json:"send_backs,omitempty"`
 	// Stuck counts the times the unit ran out of send-backs.
 	Stuck int `json:"stuck,omitempty"`
+	// Reviewed counts the reviews of the unit that had findings.
+	Reviewed int `json:"reviewed,omitempty"`
+	// Open are the findings of the unit's last review that it landed
+	// with, because it had used its reviews.
+	Open []flow.Finding `json:"open,omitempty"`
 	// Notes are the remarks of every review of the unit that did not send
 	// it back.
 	Notes []string `json:"notes,omitempty"`
@@ -163,8 +172,8 @@ func Register(f *flow.Factory) *Kind {
 		if err != nil {
 			return err
 		}
-		if in.Actor.Authority == machine.Owner && (data.SendBacks != 0 || data.Stuck != 0) {
-			data.SendBacks, data.Stuck = 0, 0
+		if in.Actor.Authority == machine.Owner && (data.SendBacks != 0 || data.Stuck != 0 || data.Reviewed != 0) {
+			data.SendBacks, data.Stuck, data.Reviewed, data.Open = 0, 0, 0, nil
 			if _, err := tx.SetData(in.Subject, data); err != nil {
 				return err
 			}
@@ -476,6 +485,79 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 	return b.String(), nil
 }
 
+// Direct returns the spec and plan of a workstream built straight from its
+// brief: the brief as the spec, and one unit that does what it asks.
+func (k *Kind) Direct(title, brief string) map[string]string {
+	spec := "# " + strings.TrimSpace(title) + "\n\n" + strings.TrimSpace(brief) + "\n"
+	if len(Criteria(spec)) == 0 {
+		spec += "\n## Acceptance\n\n1. The finished work does what this brief asks.\n"
+	}
+	plan, err := json.MarshalIndent(Plan{Units: []PlanUnit{{
+		ID:         "work",
+		Title:      strings.TrimSpace(title),
+		Task:       "Do what the spec asks. The spec is the owner's brief, handed in to be built directly, with no architect's plan between it and you. Keep to what it asks for.",
+		Acceptance: []string{"The finished work does what the brief asks, and nothing the brief does not ask for."},
+		Criteria:   Criteria(spec),
+	}}}, "", "  ")
+	if err != nil || Validate(spec, string(plan)) != nil {
+		return nil
+	}
+	return map[string]string{SpecPath: spec, PlanPath: string(plan)}
+}
+
+// Reviewed returns the review a direct workstream's units ended with.
+func (k *Kind) Reviewed(r *store.Reader, ws store.Subject) (flow.DirectReview, error) {
+	units, err := k.units(r, ws.ID)
+	if err != nil {
+		return flow.DirectReview{}, err
+	}
+	var out flow.DirectReview
+	for _, u := range units {
+		data, err := unit(u)
+		if err != nil {
+			return flow.DirectReview{}, err
+		}
+		if u.State != string(Merged) {
+			continue
+		}
+		out.Open = append(out.Open, data.Open...)
+		if v := data.Verdict; v != nil {
+			out.Summary = strings.TrimSpace(out.Summary + "\n\n" + v.Summary)
+			if v.Title != "" {
+				out.Title, out.Body = v.Title, v.Body
+			}
+		}
+	}
+	return out, nil
+}
+
+// Grown says which of a draft's counts a redraft raised: its numbered
+// criteria, its units, or the acceptance items of its units.
+func (k *Kind) Grown(before, after map[string]string) string {
+	count := func(docs map[string]string) (criteria, units, acceptance int) {
+		criteria = len(Criteria(docs[SpecPath]))
+		if plan, err := ParsePlan(docs[PlanPath]); err == nil {
+			units = len(plan.Units)
+			for _, u := range plan.Units {
+				acceptance += len(u.Acceptance)
+			}
+		}
+		return
+	}
+	wasCriteria, wasUnits, wasAcceptance := count(before)
+	criteria, units, acceptance := count(after)
+	var grown []string
+	for _, c := range []struct {
+		what    string
+		was, is int
+	}{{"numbered criteria", wasCriteria, criteria}, {"units", wasUnits, units}, {"acceptance items", wasAcceptance, acceptance}} {
+		if c.was > 0 && c.is > c.was {
+			grown = append(grown, fmt.Sprintf("the %s went from %d to %d", c.what, c.was, c.is))
+		}
+	}
+	return strings.Join(grown, ", and ")
+}
+
 // Notes lists what the unit reviewers recorded without sending a unit back.
 func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, error) {
 	units, err := k.units(r, ws.ID)
@@ -493,6 +575,9 @@ func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, error) {
 		}
 		for _, note := range data.Notes {
 			fmt.Fprintf(&b, "- %s: %s\n", data.Title, note)
+		}
+		for _, finding := range data.Open {
+			fmt.Fprintf(&b, "- %s: left open when the unit had used its reviews: %s Asked: %s\n", data.Title, finding.What, finding.Action)
 		}
 	}
 	return b.String(), nil
@@ -1050,12 +1135,22 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 			purpose += " The feature branch moved under the unit since your last review, so no separate diff of the builder's changes exists; judge from `diff.patch`."
 		}
 	}
+	left := max(k.f.Config.Budget.Reviews, 1) - c.data.Reviewed
+	if left <= 1 {
+		purpose += " This is the unit's last review: it lands after it whatever you decide, and findings you raise are recorded as open for the owner, not sent to the builder. Raise only what the owner should weigh before delivering."
+	} else {
+		purpose += fmt.Sprintf(" The unit has %d reviews left, this one included.", left)
+	}
+	direct := c.wsData.Direct
+	if direct {
+		purpose += " This workstream is built straight from the owner's brief, so yours is the only review the whole change gets, and you write the pull request's title and description in `title` and `body`."
+	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", strings.TrimSpace(purpose+"\n\n"+turn.Note))
 	candidate, base := c.data.Candidate, c.data.Base
 	verdict := turns.Tool{
 		Name:        "verdict",
 		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the unit can land, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what must be true once it is fixed; on a follow-up it gives the number of the earlier finding it continues, or concerns a file changed since your last review. notes holds what is worth recording and does not send the unit back.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"earlier":{"type":"integer"}},"required":["what","action"]}},"notes":{"type":"array","items":{"type":"string"}}},"required":["decision","summary"]}`),
+		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"earlier":{"type":"integer"}},"required":["what","action"]}},"notes":{"type":"array","items":{"type":"string"}},"title":{"type":"string","description":"The pull request's title, on a workstream built straight from its brief."},"body":{"type":"string","description":"The pull request's description, on a workstream built straight from its brief."}},"required":["decision","summary"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in Verdict
 			if err := json.Unmarshal(input, &in); err != nil {
@@ -1070,6 +1165,8 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 				return "", &core.Refused{Reason: "a satisfactory verdict has no findings; put a remark that blocks nothing in notes"}
 			case in.Decision == "findings" && len(in.Findings) == 0:
 				return "", &core.Refused{Reason: "a findings verdict lists at least one finding"}
+			case direct && (strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == ""):
+				return "", &core.Refused{Reason: "this workstream is built straight from its brief, so the verdict carries the pull request's title and body"}
 			}
 			for _, finding := range in.Findings {
 				if strings.TrimSpace(finding.What) == "" || strings.TrimSpace(finding.Action) == "" {
@@ -1130,6 +1227,15 @@ func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
 			return err
 		}
 		_, err = k.f.Core.Transition(tx, s.ID, Approved, service, "")
+		return err
+	}
+	data.Reviewed++
+	if data.Reviewed >= max(k.f.Config.Budget.Reviews, 1) {
+		data.Open, data.Approval = verdict.Findings, "review cap"
+		if _, err := tx.SetData(s, data); err != nil {
+			return err
+		}
+		_, err = k.f.Core.Transition(tx, s.ID, Approved, service, fmt.Sprintf("The unit has had its %d reviews. It lands with the %d findings of the last one recorded as open.", data.Reviewed, len(verdict.Findings)))
 		return err
 	}
 	var note strings.Builder

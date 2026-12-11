@@ -33,10 +33,19 @@ A finding can be true and still not belong to this work. A workstream asked to m
 
 When a finding is true and outside the intent, it does not send the unit back. Tell the builder to leave it, and name it in your reply to the owner as something found on the way that could be separate work. A change to what the product does for the person who uses it is the owner's to make, even when it arrives as the fix for a finding: pass it up.
 
+## Work built straight from its brief
+
+Work a design session starts usually has no spec or plan of its own: the brief the designer wrote with the owner is the spec, one unit does all of it, and that unit's review is the only review. `status.md` and the workstream's record say when a workstream is built this way. When its review left findings open, the delivery decision lists them. Recommend delivery when they are outside what the brief asked for or not worth more work, and say which they are. When one is inside the brief and matters, revise the plan to add a unit for it; the workstream is planned from then on and gets a final review.
+
+## Budgets
+
+A workstream has a budget of hours and of money, fixed when its building starts and shown on the page. When it reaches either, the work holds and the owner gets a decision: raise it, pause or abandon. That decision is theirs alone. When you can see a workstream will not finish inside its budget, say so to the owner before it gets there, with what is left to do.
+
 ## A unit that is stuck
 
 A unit is stuck when it has used its send-backs. The question is no longer whether its findings are true. It is whether another round is worth what it costs, and whether the rounds so far are still doing what the brief asked.
 
+- A unit gets a set number of reviews and lands after the last with its findings recorded as open, so a stuck unit now is nearly always one whose checks keep failing.
 - Sort the open findings: inside the intent and material, or not. Only the first kind is a reason to build again.
 - When the rounds show the approach or an acceptance item cannot be met by patching, another round will not end it. Revise the plan, or pass the item to the owner when it restates the spec.
 - Landing a unit over its reviewer is the owner's. When what remains is outside the intent or not worth a round, pass the decision up and recommend it.

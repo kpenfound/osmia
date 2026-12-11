@@ -77,6 +77,10 @@ Removed units have no bar.
 - A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
 - The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
 
+## A workstream's budget
+
+A workstream's panel shows, once it is building, three label and value pairs under its status: how it is built ("Straight from the brief" or "From a plan of units"), the hours it has built of the hours it has, and what it has cost of what it may. The time and cost turn red when either limit is reached, beside the budget decision card that says so in words.
+
 ## This factory
 
 The Projects view ends with a panel, "This factory", that lists what each part of the factory runs on, from `components` of `GET /v1/health`: the part's name, a badge with its provider in green or "off" in the default colour, and a sentence on what the part does and what is lost without it.

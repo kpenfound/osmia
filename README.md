@@ -35,16 +35,27 @@ starting configuration, and the optional parts with what each one gives you.
 
 ## How it works
 
-1. Hand in a brief. An architect drafts a numbered spec and a plan of units;
-   a committee argues against them and the manager recommends what to do.
-2. You ratify. The service records the seal and creates the feature branch.
-3. A builder builds each unit in a sandbox. The project's checks run on the
-   exact candidate, a reviewer reads it, and the service lands it as one
-   commit.
-4. The service rebases, signs and pushes the branch and opens a draft pull
-   request. A final review reads the whole branch, and you mark the pull
-   request ready.
-5. When the pull request merges or closes, the workstream is deleted.
+Work you talk through in a design session is built straight from its brief:
+
+1. The designer reads the code and writes the brief with you. A builder does
+   the work in a sandbox, the project's checks run on the exact result, and a
+   reviewer reads it.
+2. The service signs and pushes the branch and opens a pull request with the
+   reviewer's description. You mark it ready.
+3. When the pull request merges or closes, the workstream is deleted.
+
+A brief handed in without a session, and work too large for one builder, is
+planned first:
+
+1. An architect drafts a numbered spec and a plan of units. A committee argues
+   against them, and you ratify.
+2. Each unit is built, checked, reviewed and landed as one commit.
+3. A final review reads the whole branch before you mark the pull request
+   ready.
+
+Every workstream has a budget of hours and money and stops to ask you when it
+reaches either. A unit gets two reviews and then lands with what is still open
+recorded for you.
 
 Anything that blocks work is a decision. A decision waits on Jev, then the
 manager, then you, and answering it is the only way the work resumes.

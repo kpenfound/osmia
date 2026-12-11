@@ -154,12 +154,30 @@ type WorkstreamData struct {
 	// abandoned or the word its kind gave.
 	Outcome string  `json:"outcome,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
-	// BudgetUSD is the cost limit the owner raised this workstream to.
-	BudgetUSD float64 `json:"budget_usd,omitempty"`
+	// Direct is true for a workstream built straight from its brief: one
+	// unit, no architect and no debate, with the unit's review as its one
+	// review.
+	Direct bool `json:"direct,omitempty"`
+	// BudgetUSD and BudgetHours are what the workstream may cost and how
+	// long it may build before the owner is asked: the configured limits
+	// as they stood when it was sealed, or what the owner raised them to.
+	// Started is when building began, which BudgetHours counts from.
+	BudgetUSD   float64   `json:"budget_usd,omitempty"`
+	BudgetHours float64   `json:"budget_hours,omitempty"`
+	Started     time.Time `json:"started,omitzero"`
 	// Base is the workstream this one was handed in on top of.
 	Base string `json:"base,omitempty"`
 	// Rebased is when the feature branch was last rebased onto upstream.
 	Rebased time.Time `json:"rebased,omitzero"`
+}
+
+// DirectReview is the review a direct workstream's one unit ended with. Open
+// are the findings it landed with when it had used its reviews.
+type DirectReview struct {
+	Summary string
+	Title   string
+	Body    string
+	Open    []Finding
 }
 
 // Kind is the code that runs a workstream while it is building.
@@ -170,6 +188,17 @@ type Kind interface {
 	Documents() []string
 	// Validate checks drafted documents, by path.
 	Validate(documents map[string]string) error
+	// Direct returns the documents of a workstream built straight from
+	// its brief, with no architect and no debate; nil when the kind is
+	// always planned.
+	Direct(title, brief string) map[string]string
+	// Reviewed returns what the build of a direct workstream ended with:
+	// the review of its work, which stands in for a final review.
+	Reviewed(r *store.Reader, workstream store.Subject) (DirectReview, error)
+	// Grown says what a redraft adds to the documents it answers a debate
+	// about, such as criteria; empty when it adds nothing. A debate may
+	// cut and sharpen a draft, and may not enlarge it.
+	Grown(before, after map[string]string) string
 	// Guidance is what the architect is told about this kind's documents.
 	Guidance() string
 	// Step advances the building state of a workstream. The spine calls
@@ -473,8 +502,32 @@ func (f *Factory) moved(tx *store.Tx, s store.Subject) error {
 	return nil
 }
 
+// Budget returns what a workstream may cost and how long it may build, from
+// the configuration: the direct limits for a workstream built straight from
+// its brief and the planned ones otherwise.
+func (f *Factory) Budget(direct bool) (usd, hours float64) {
+	if direct {
+		return f.Config.Budget.DirectUSD, f.Config.Budget.DirectHours
+	}
+	return f.Config.Budget.PerWorkstreamUSD, f.Config.Budget.PerWorkstreamHours
+}
+
+func describeBudget(usd, hours float64) string {
+	var parts []string
+	if hours > 0 {
+		parts = append(parts, fmt.Sprintf("%g hours of building", hours))
+	}
+	if usd > 0 {
+		parts = append(parts, fmt.Sprintf("%.2f USD", usd))
+	}
+	if len(parts) == 0 {
+		return "no limit on time or cost"
+	}
+	return strings.Join(parts, " and ")
+}
+
 func (f *Factory) spend(tx *store.Tx, turn store.Turn) error {
-	if turn.CostUSD == 0 || turn.Workstream == "" {
+	if turn.Workstream == "" {
 		return nil
 	}
 	w, err := tx.Reader().Subject(turn.Workstream)
@@ -488,18 +541,33 @@ func (f *Factory) spend(tx *store.Tx, turn store.Turn) error {
 	if err != nil {
 		return err
 	}
-	data.CostUSD += turn.CostUSD
-	if _, err := tx.SetData(w, data); err != nil {
-		return err
+	if turn.CostUSD != 0 {
+		data.CostUSD += turn.CostUSD
+		if _, err := tx.SetData(w, data); err != nil {
+			return err
+		}
 	}
-	limit := f.Config.Budget.PerWorkstreamUSD
-	if data.BudgetUSD > 0 {
-		limit = data.BudgetUSD
+	if data.Seal == nil {
+		usd, _ := f.Budget(data.Direct)
+		if usd > 0 && data.CostUSD >= usd {
+			_, err := f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
+				Question: fmt.Sprintf("This workstream has cost %.2f USD in planning, which reaches its budget of %.2f USD.", data.CostUSD, usd)})
+			return err
+		}
+		return nil
 	}
-	if limit > 0 && data.CostUSD >= limit {
-		_, err := f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
-			Question: fmt.Sprintf("This workstream has cost %.2f USD, which reaches its budget of %.2f USD.", data.CostUSD, limit)})
-		return err
+	var over []string
+	if data.BudgetUSD > 0 && data.CostUSD >= data.BudgetUSD {
+		over = append(over, fmt.Sprintf("it has cost %.2f USD of its %.2f USD", data.CostUSD, data.BudgetUSD))
 	}
-	return nil
+	if spent := tx.Now().Sub(data.Started).Hours(); data.BudgetHours > 0 && !data.Started.IsZero() && spent >= data.BudgetHours {
+		over = append(over, fmt.Sprintf("it has been building for %.1f hours of its %g", spent, data.BudgetHours))
+	}
+	if len(over) == 0 {
+		return nil
+	}
+	_, err = f.Core.Open(tx, core.Ask{Kind: machine.Budget, Subject: w.ID,
+		Question: fmt.Sprintf("%q has reached its budget: %s.", w.Name, strings.Join(over, ", and ")),
+		Detail:   "Raise the budget with dollars, such as 40, or hours, such as 6h, or both, such as 40 6h. The work holds until you answer."})
+	return err
 }

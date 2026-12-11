@@ -47,10 +47,6 @@ func (f *Factory) registerEffects() {
 	c := f.Core
 
 	c.On(machine.RunRaiseBudget, func(tx *store.Tx, in core.Entered) error {
-		limit, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.Note), "$")), 64)
-		if err != nil || limit <= 0 {
-			return &core.Refused{Reason: "give the new budget as a number of dollars, such as 40"}
-		}
 		if in.Subject.Kind != string(machine.Workstream) {
 			return &core.Refused{Reason: "only a workstream's budget is raised from a decision"}
 		}
@@ -58,10 +54,31 @@ func (f *Factory) registerEffects() {
 		if err != nil {
 			return err
 		}
-		if limit <= data.CostUSD {
-			return &core.Refused{Reason: fmt.Sprintf("the workstream has already cost %.2f USD; give a budget above that", data.CostUSD)}
+		usd, hours := data.BudgetUSD, data.BudgetHours
+		words := strings.Fields(in.Note)
+		for _, word := range words {
+			number, isHours := strings.CutSuffix(strings.ToLower(word), "h")
+			value, err := strconv.ParseFloat(strings.TrimPrefix(number, "$"), 64)
+			if err != nil || value <= 0 {
+				return &core.Refused{Reason: "give the new budget as dollars, such as 40, or hours, such as 6h, or both, such as 40 6h"}
+			}
+			if isHours {
+				hours = value
+			} else {
+				usd = value
+			}
 		}
-		_, _, err = f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.BudgetUSD = limit })
+		if len(words) == 0 {
+			return &core.Refused{Reason: "give the new budget as dollars, such as 40, or hours, such as 6h, or both, such as 40 6h"}
+		}
+		spent := tx.Now().Sub(data.Started).Hours()
+		switch {
+		case usd > 0 && usd <= data.CostUSD:
+			return &core.Refused{Reason: fmt.Sprintf("the workstream has already cost %.2f USD; give a budget above that", data.CostUSD)}
+		case hours > 0 && !data.Started.IsZero() && hours <= spent:
+			return &core.Refused{Reason: fmt.Sprintf("the workstream has already been building for %.1f hours; give a budget above that, such as %.0fh", spent, spent+2)}
+		}
+		_, _, err = f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.BudgetUSD, d.BudgetHours = usd, hours })
 		return err
 	})
 	c.On(machine.RunPause, func(tx *store.Tx, in core.Entered) error {

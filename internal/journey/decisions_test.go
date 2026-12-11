@@ -182,7 +182,7 @@ func TestTheManagerIsRefusedAnOwnerMoveAndToldWhatItMayDo(t *testing.T) {
 }
 
 func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 1 })
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks, c.Budget.Reviews = 1, 9 })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	var builds atomic.Int32
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {

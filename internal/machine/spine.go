@@ -147,6 +147,7 @@ func Spine() *Table {
 
 	t.Add(Workstream,
 		Row{From: states(None), To: Handed, Who: Owner, Entry: EnterDraft},
+		Row{From: states(None), To: Ratified, Who: Owner, Entry: EnterSeal},
 		Row{From: states(Handed), To: Sketched, Who: Service, Entry: EnterShed},
 		Row{From: states(Handed, Sketched, InShed), To: Handed, Who: Manager, Requires: needs(Idle), Entry: EnterDraft},
 		Row{From: states(Sketched, InShed), To: InShed, Who: Service, Entry: EnterDebate},

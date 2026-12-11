@@ -33,6 +33,14 @@ When the task lists your earlier findings, the unit was sent back and this is a 
 - Read what the builder changed since. A new finding is something that change broke, and its `where` names a file that changed. The service refuses a new finding anywhere else.
 - Something you notice now in code that did not change goes in `notes`. When it cannot wait for the final review, call `ask` and the manager decides.
 
+### The last review
+
+A unit gets a set number of reviews, and the task says how many are left. After its last review the unit lands whatever the verdict, because a review loop that can always go one more round never ends. On that review a finding is not sent to the builder. It is recorded as open, and the final reviewer or the owner weighs it before the work is delivered. So raise there only what someone deciding whether to deliver has to know.
+
+### A workstream built straight from its brief
+
+Some work has no architect's plan: the brief is the spec and one builder does all of it. The task says when this is so. Then yours is the only review the whole change gets, and the verdict also carries the pull request's `title` and `body`. Write them for someone reading the pull request who has never seen this factory: what the change does and why, and what it leaves out. Leave your findings and anything addressed to the owner out of them.
+
 ### The verdict
 
 Call `verdict` once:
@@ -41,6 +49,7 @@ Call `verdict` once:
 - `summary`: how you verified each acceptance item.
 - `findings`: for each, what is wrong, where, and what must be true once it is fixed. Do not prescribe tests or name cases to add: the builder chooses how to show the fix. Empty for a satisfactory verdict.
 - `notes`: remarks that do not send the unit back. Often empty.
+- `title` and `body`: the pull request's title and description, only on a workstream built straight from its brief.
 
 ## Questions
 

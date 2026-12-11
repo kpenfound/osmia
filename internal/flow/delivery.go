@@ -184,6 +184,13 @@ func (f *Factory) watching(r *store.Reader, ws store.Subject, action string) (bo
 }
 
 func (f *Factory) queueFinalReview(tx *store.Tx, ws store.Subject, checks *CheckResult, unchecked bool, note string) error {
+	current, err := Workstream(ws)
+	if err != nil {
+		return err
+	}
+	if current.Direct {
+		return f.directReview(tx, ws, checks, unchecked)
+	}
 	ws, data, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
 		d.Review = &FinalReview{Number: d.Reviews + 1, Commit: d.PullRequest.Reviewed, Checks: checks, Unchecked: unchecked}
 	})
@@ -191,6 +198,39 @@ func (f *Factory) queueFinalReview(tx *store.Tx, ws store.Subject, checks *Check
 		return err
 	}
 	_, err = f.Queue(tx, ws, "review-final", "reviewer", finalThread(ws.ID), note, fmt.Sprintf("review-%d", data.Review.Number))
+	return err
+}
+
+// directReview records the review of a direct workstream as its final
+// review: the review its one unit ended with already read the whole change,
+// so no second reviewer reads it again. Findings that unit landed with are
+// carried as the review's findings, for the owner to weigh before delivery.
+func (f *Factory) directReview(tx *store.Tx, ws store.Subject, checks *CheckResult, unchecked bool) error {
+	kind, err := f.KindOf(ws)
+	if err != nil {
+		return err
+	}
+	review, err := kind.Reviewed(tx.Reader(), ws)
+	if err != nil {
+		return err
+	}
+	landed, err := kind.Summary(tx.Reader(), ws)
+	if err != nil {
+		return err
+	}
+	ws, _, err = f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
+		d.Reviews++
+		d.Review = &FinalReview{Number: d.Reviews, Commit: d.PullRequest.Reviewed, Checks: checks, Unchecked: unchecked, Summary: firstNonEmpty(review.Summary, "The work was approved without a review."), Findings: review.Open}
+		if strings.TrimSpace(review.Title) != "" && strings.TrimSpace(review.Body) != "" {
+			d.PullRequest.Title = strings.TrimSpace(review.Title)
+			d.PullRequest.Body = strings.TrimSpace(strings.TrimSpace(review.Body) + "\n\n---\n\n" + landed)
+			d.PullRequest.Described = true
+		}
+	})
+	if err != nil {
+		return err
+	}
+	_, err = f.Start(tx, ws, "describe-pull-request", nil)
 	return err
 }
 
@@ -496,7 +536,11 @@ func (f *Factory) registerDelivery() {
 			return err
 		}
 		question := fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", data.Review.Number, ws.Name)
-		if n := blocking(data.Review.Findings); n > 0 {
+		if n := len(data.Review.Findings); data.Direct && n > 0 {
+			question = fmt.Sprintf("%q is built. Its review left %d findings open that it had no reviews left to settle. Deliver it as it is, or keep working?", ws.Name, n)
+		} else if data.Direct {
+			question = fmt.Sprintf("%q is built and its review found it ready. Deliver it?", ws.Name)
+		} else if n := blocking(data.Review.Findings); n > 0 {
 			question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", data.Review.Number, ws.Name, n)
 		}
 		detail := data.Review.Summary + "\n\n" + renderFindings(data.Review.Findings) + "\n" + renderChecks(data.Review.Checks, data.Review.Unchecked)

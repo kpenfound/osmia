@@ -22,6 +22,7 @@ All moves require that no operation of the workstream is running, except the mov
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
 | (none) | handed | owner | Projects are active. Kind is registered. | Queue a `draft` turn. |
+| (none) | ratified | owner | The work is for one project and is to be built directly: a design session started it without asking for a plan, or a hand-in asked for it. Its kind has a direct form. | Record the brief as the spec and a one-unit plan, then seal and create the feature branch. |
 | handed | sketched | service | The architect's documents validate for the kind. | Queue the first `debate` round, or open `shed-outcome` when debate is skipped. |
 | sketched | in-shed | service | A debate round is queued. | Run `debate` and `debate-reply` turns up to the round cap, then open `shed-outcome`. |
 | handed, sketched, in-shed | handed | manager | | Queue a `draft` turn with the note. |
@@ -57,7 +58,7 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate, or queue a `check-unit` turn when the project's checks are an agent's. |
 | checking | reviewing | service | Checks passed on the candidate. | Queue a `review-unit` turn. |
 | checking | implementing | service | Checks failed. Send-back budget remains. | Queue an `implement` turn with the failures. |
-| reviewing | approved | service | The verdict is satisfactory for the current candidate. | Start the landing operation. |
+| reviewing | approved | service | The verdict is satisfactory for the current candidate, or it has findings and the unit has had its reviews. | Record the findings as open when there are any. Start the landing operation. |
 | reviewing | implementing | service | The verdict has findings. Send-back budget remains. | Queue an `implement` turn with the findings. |
 | approved | reviewing | service | A rebase changed the candidate. | Queue a `review-unit` turn. |
 | approved | merged | service | The landing operation succeeded. | Rebase units in flight. |
@@ -159,7 +160,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `final-outcome` | A final review is recorded. | Workstream | Jev, then manager | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
 | `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
-| `budget` | A workstream's cost budget is spent. | Workstream | owner | Raise the budget. Pause. Abandon. |
+| `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |
 | `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
