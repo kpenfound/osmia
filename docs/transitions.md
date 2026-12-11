@@ -104,6 +104,7 @@ One per live feature branch at a time. Scheduled by the project's `upstream_reba
 | conflicted | reviewing | service | The resolution is recorded. | Queue a `review-conflict` turn. |
 | reviewing | done | service | The verdict is satisfactory. | Move the branch to the resolved commit. |
 | reviewing | conflicted | service | The verdict has findings. Send-back budget remains. | Queue a `resolve-conflict` turn with the findings. |
+| reviewing | done | owner | | Accept the resolution over the reviewer's findings: move the branch to the resolved commit. |
 | conflicted, reviewing | conflicted | manager | | Queue a `resolve-conflict` turn with the note. |
 | conflicted | conflicted | service | The next commit of the rebase conflicts too. | Queue a `resolve-conflict` turn. |
 | rebasing, conflicted, reviewing | skipped | manager | | Drop the rebase in progress and leave the branch on its current base until the next schedule. |
