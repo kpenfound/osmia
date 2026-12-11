@@ -144,6 +144,9 @@ type Runner struct {
 	// Ended is called in the transaction that records a turn's end, for a
 	// turn that ended done.
 	Ended func(tx *store.Tx, turn store.Turn) error
+	// Ran is called in the transaction that records the end of each
+	// attempt of a turn, with how long the attempt ran.
+	Ran func(tx *store.Tx, turn store.Turn, ran time.Duration) error
 }
 
 // Research is the web as the service offers it to a session.
@@ -312,6 +315,11 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 		}
 		if current.State != store.TurnRunning {
 			return nil
+		}
+		if r.Ran != nil {
+			if err := r.Ran(tx, current, tx.Now().Sub(current.Started)); err != nil {
+				return err
+			}
 		}
 		t := r.Types[current.Type]
 		current.Session, current.Backend, current.Client, current.CostUSD, current.Ended = result.Session, result.Backend, result.Client, current.CostUSD+result.CostUSD, tx.Now()

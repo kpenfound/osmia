@@ -95,7 +95,7 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 			status.WriteString(" Built straight from the brief: one unit, with its review as the only review.")
 		}
 		if !data.Started.IsZero() {
-			fmt.Fprintf(&status, " Budget: %s; so far %.1f hours and %.2f USD.", describeBudget(data.BudgetUSD, data.BudgetHours), f.Now().Sub(data.Started).Hours(), data.CostUSD)
+			fmt.Fprintf(&status, " Budget: %s; so far %.1f hours and %.2f USD.", describeBudget(data.BudgetUSD, data.BudgetHours), data.RanHours, data.CostUSD)
 		}
 		status.WriteString("\n\n")
 		subjects, err := r.SubjectsOf(m.ID)
