@@ -299,6 +299,572 @@ function failure(text) {
   return el("ftl-alert", { variant: "danger", text });
 }
 
+let boardTick = 0;
+const scopeReads = new Map();
+const scopeIndexes = new Map();
+const documentTexts = new Map();
+const documentReads = new Map();
+const documentFailures = new Map();
+const openFolds = new Set();
+
+function readIndex(scope) {
+  const held = scopeReads.get(scope);
+  if (held && held.tick === boardTick) return held.promise;
+  const tick = boardTick;
+  const promise = call("GET", `/documents/${scope}`).then((data) => {
+    const revisions = new Map(data.documents.map((d) => [d.path, d.revision]));
+    if ((scopeIndexes.get(scope)?.tick ?? -1) <= tick) scopeIndexes.set(scope, { tick, revisions });
+    return revisions;
+  });
+  scopeReads.set(scope, { tick, promise });
+  promise.catch(() => scopeReads.get(scope)?.promise === promise && scopeReads.delete(scope));
+  return promise;
+}
+
+function readText(scope, path, revision) {
+  const key = `${scope}/${path}`;
+  if (documentTexts.get(key)?.revision === revision) return Promise.resolve();
+  const held = documentReads.get(key);
+  if (held?.revision === revision) return held.promise;
+  const promise = call("GET", `/documents/${scope}/${path}?revision=${revision}`)
+    .then(
+      (d) => {
+        if (documentFailures.get(key) === revision) documentFailures.delete(key);
+        if ((documentTexts.get(key)?.revision || 0) < d.revision) documentTexts.set(key, { revision: d.revision, content: d.content || "" });
+      },
+      () => documentFailures.set(key, revision),
+    )
+    .finally(() => documentReads.get(key)?.promise === promise && documentReads.delete(key));
+  documentReads.set(key, { revision, promise });
+  return promise;
+}
+
+function knownDocument(scope, path) {
+  const index = scopeIndexes.get(scope);
+  if (!index) return undefined;
+  const revision = index.revisions.get(path);
+  if (!revision) return null;
+  const key = `${scope}/${path}`;
+  const text = documentTexts.get(key);
+  if (text?.revision === revision) return { revision, content: text.content };
+  return { revision, earlier: text, failed: documentFailures.get(key) === revision && documentReads.get(key)?.revision !== revision };
+}
+
+function documentState(doc) {
+  if (doc === undefined) return "reading";
+  if (doc === null) return "missing";
+  return JSON.stringify([doc.revision, doc.content !== undefined, doc.earlier?.revision ?? 0, doc.failed]);
+}
+
+function documentContent(doc, verb, show) {
+  if (doc.content !== undefined) return [show(doc.content)];
+  const instead = doc.earlier ? `this ${verb} revision ${doc.earlier.revision}` : "";
+  const note = doc.failed
+    ? failure(`Revision ${doc.revision} could not be read${instead && `, so ${instead}`}. It is read again when the board changes.`)
+    : el("p", { class: "hint", role: "status", text: `Revision ${doc.revision} is being read.${instead && ` Until it arrives, ${instead}.`}` });
+  return [note, doc.earlier && show(doc.earlier.content)];
+}
+
+function keeper() {
+  const nodes = new Map();
+  return (key, make) => {
+    if (!nodes.has(key)) nodes.set(key, make());
+    return nodes.get(key);
+  };
+}
+
+function place(parent, children) {
+  const list = children.filter(Boolean);
+  if (list.length !== parent.children.length || list.some((node, i) => parent.children[i] !== node)) parent.replaceChildren(...list);
+}
+
+function followDocuments(className, wanted, draw) {
+  const node = el("div", { class: className });
+  const kept = keeper();
+  let loaded = false;
+  let failed = "";
+  const paint = () => {
+    const known = loaded || wanted().every(({ scope }) => scopeIndexes.has(scope));
+    const shown = known ? draw(kept) : [kept("reading", () => el("p", { class: "hint", text: "Reading the documents…" }))];
+    place(node, [failed && kept(`failed:${failed}`, () => failure(`${failed} The documents are read again when the board changes.`)), ...shown]);
+  };
+  const refresh = async () => {
+    const list = wanted();
+    try {
+      const indexes = await Promise.all(list.map(({ scope }) => readIndex(scope)));
+      failed = "";
+      loaded = true;
+      paint();
+      await Promise.all(list.map(({ scope, path }, i) => indexes[i].has(path) && readText(scope, path, indexes[i].get(path))));
+    } catch (e) {
+      failed = e.message;
+    }
+    loaded = true;
+    paint();
+  };
+  paint();
+  refresh();
+  return { node, refresh };
+}
+
+function documentFold(kept, key, path, title, signature, build) {
+  const fold = kept(`fold:${key}`, () => {
+    const summary = el("summary");
+    const body = el("div", { class: "doc-body" });
+    const node = el("details", { class: "doc-fold", "data-document": path, open: openFolds.has(key) }, summary, body);
+    node.addEventListener("toggle", () => (node.open ? openFolds.add(key) : openFolds.delete(key)));
+    return { node, summary, body, signature: undefined };
+  });
+  if (fold.summary.textContent !== title) fold.summary.textContent = title;
+  if (fold.signature !== signature) {
+    fold.signature = signature;
+    fold.body.replaceChildren(...[build()].flat().filter(Boolean));
+  }
+  return fold.node;
+}
+
+function documentGroup(kept, key, heading, children) {
+  const group = kept(`group:${key}`, () => ({ node: el("section", { class: "doc-group" }), heading: el("h3") }));
+  if (group.heading.textContent !== heading) group.heading.textContent = heading;
+  place(group.node, [group.heading, ...children]);
+  return group.node;
+}
+
+function hintOnce(kept, text) {
+  return kept(`hint:${text}`, () => el("p", { class: "hint", text }));
+}
+
+const planPath = "plan.json";
+const hillClimb = (workstream) => workstream.data?.kind === "hill-climb";
+
+function tabPaths(workstream) {
+  return hillClimb(workstream) ? ["spec.md", "climb-spec.json"] : ["spec.md", planPath];
+}
+
+function sealedPaths(workstream) {
+  return hillClimb(workstream) ? ["climb-spec.json"] : ["spec.md", planPath];
+}
+
+function projectName(workstream) {
+  return byID(workstream.project)?.name || workstream.name;
+}
+
+function parsedJSON(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function indentedJSON(text) {
+  const value = parsedJSON(text);
+  return value === undefined ? text : JSON.stringify(value, null, 2);
+}
+
+function isPlanPath(path) {
+  return path === planPath || path.endsWith("/" + planPath);
+}
+
+const planKeys = ["units", "after"];
+const unitKeys = ["id", "title", "task", "acceptance", "criteria", "depends_on", "footprint", "after"];
+const foldedRunes = { "ſ": "S", "K": "K", "ı": "I", "İ": "I" };
+
+function foldKey(key) {
+  return [...key].map((c) => (c < "\x80" ? c.toUpperCase() : foldedRunes[c] || c)).join("");
+}
+
+function planFields(value, keys, where) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} is not an object.`);
+  const named = new Map(keys.map((key) => [foldKey(key), key]));
+  const out = {};
+  for (const [key, field] of Object.entries(value)) {
+    const name = named.get(foldKey(key));
+    if (!name) throw new Error(`${where} has a field the service does not know: ${key}.`);
+    out[name] = field;
+  }
+  return out;
+}
+
+function planText(value, where) {
+  if (value == null) return "";
+  if (typeof value !== "string") throw new Error(`${where} is not text.`);
+  return value;
+}
+
+function planList(value, where, numbers) {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error(`${where} is not a list.`);
+  return value.map((item) => {
+    if (item == null) return numbers ? 0 : "";
+    if (numbers ? !Number.isInteger(item) : typeof item !== "string") throw new Error(`${where} holds ${JSON.stringify(item)}, which is not ${numbers ? "a whole number" : "text"}.`);
+    return item;
+  });
+}
+
+function featurePlan(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (e) {
+    return { problem: `it is not JSON (${e.message}).` };
+  }
+  try {
+    const top = planFields(value, planKeys, "The plan");
+    if (top.units != null && !Array.isArray(top.units)) throw new Error("Its units are not a list.");
+    const units = (top.units || []).map((unit, i) => {
+      const fields = planFields(unit, unitKeys, `Unit ${i + 1}`);
+      const where = (key) => `Unit ${i + 1}'s ${key}`;
+      return {
+        id: planText(fields.id, where("id")),
+        title: planText(fields.title, where("title")),
+        task: planText(fields.task, where("task")),
+        acceptance: planList(fields.acceptance, where("acceptance")),
+        criteria: planList(fields.criteria, where("criteria"), true),
+        depends_on: planList(fields.depends_on, where("depends_on")),
+        footprint: planList(fields.footprint, where("footprint")),
+        after: planList(fields.after, where("after")),
+      };
+    });
+    return { plan: { units, after: planList(top.after, "The plan's after") } };
+  } catch (e) {
+    return { problem: e.message };
+  }
+}
+
+function itemText(value) {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function labelled(label, value) {
+  return el("div", { class: "pair" }, el("span", { class: "label", text: label }), value);
+}
+
+function codeList(items, empty) {
+  return items?.length ? el("span", { class: "code-list" }, items.map((item) => el("code", { translate: "no", text: itemText(item) }))) : el("span", { class: "hint", text: empty });
+}
+
+function unitHead(unit, word) {
+  return el("div", { class: "plan-unit-head" }, word && el("span", { class: "change-word", text: word }), el("code", { class: "plan-unit-id", translate: "no", text: unit.id }), unit.title && el("span", { class: "plan-unit-title", text: unit.title }));
+}
+
+function unitFields(unit) {
+  return [
+    unit.task && el("div", { class: "plan-task" }, renderMarkdown(unit.task)),
+    el("div", { class: "plan-acceptance" }, el("span", { class: "label", text: "Acceptance" }), unit.acceptance.length ? el("ul", {}, unit.acceptance.map((item) => el("li", {}, markdownInline(item)))) : el("p", { class: "hint", text: "No acceptance items" })),
+    el("div", { class: "pairs" }, labelled("Depends on", codeList(unit.depends_on, "Nothing")), labelled("Footprint", codeList(unit.footprint, "Not declared")), unit.criteria.length > 0 && labelled("Criteria", el("span", { text: unit.criteria.join(", ") })), unit.after.length > 0 && labelled("After", codeList(unit.after))),
+  ];
+}
+
+function planView(plan) {
+  return el(
+    "div",
+    { class: "plan" },
+    plan.after.length > 0 && el("div", { class: "pairs" }, labelled("Delivered after", codeList(plan.after))),
+    plan.units.length ? el("ol", { class: "plan-units", "aria-label": "Units, in plan order" }, plan.units.map((unit) => el("li", { class: "plan-unit", "data-unit": unit.id }, unitHead(unit), unitFields(unit)))) : el("p", { class: "hint", text: "The plan has no units." }),
+  );
+}
+
+function jsonText(content) {
+  return el("pre", { class: "doc-json", translate: "no", tabindex: "0" }, indentedJSON(content));
+}
+
+function unreadablePlan(which, problem) {
+  return failure(`${which} cannot be read as a plan: ${problem}`);
+}
+
+function documentShown(path, content) {
+  if (isPlanPath(path)) {
+    const { plan, problem } = featurePlan(content);
+    return plan ? planView(plan) : el("div", { class: "plan" }, unreadablePlan("This plan", problem), jsonText(content));
+  }
+  if (!path.endsWith(".json")) return renderMarkdown(content);
+  return jsonText(content);
+}
+
+const diffSigns = { del: "−", add: "+", same: " " };
+
+function diffRow(change, text) {
+  const body = change === "del" ? el("del", {}, el("span", { class: "sr", text: "Removed: " }), text) : change === "add" ? el("ins", {}, el("span", { class: "sr", text: "Added: " }), text) : el("span", {}, text);
+  return el("div", { class: "diff-line", "data-change": change }, el("span", { class: "diff-sign", "aria-hidden": "true", text: diffSigns[change] }), body);
+}
+
+function sequenceDiff(x, y) {
+  const ids = new Map();
+  const id = (item) => {
+    if (!ids.has(item)) ids.set(item, ids.size);
+    return ids.get(item);
+  };
+  const a = Int32Array.from(x, id);
+  const b = Int32Array.from(y, id);
+  const offset = a.length + b.length + 1;
+  const forward = new Int32Array(2 * offset + 1);
+  const backward = new Int32Array(2 * offset + 1);
+  const ops = [];
+  const middle = (a0, n, b0, m) => {
+    const delta = n - m;
+    const odd = (delta & 1) !== 0;
+    forward[offset + 1] = 0;
+    backward[offset + 1] = 0;
+    for (let d = 0; ; d++) {
+      for (let k = -d; k <= d; k += 2) {
+        let i = k === -d || (k !== d && forward[offset + k - 1] < forward[offset + k + 1]) ? forward[offset + k + 1] : forward[offset + k - 1] + 1;
+        let j = i - k;
+        const si = i;
+        const sj = j;
+        while (i < n && j < m && a[a0 + i] === b[b0 + j]) {
+          i++;
+          j++;
+        }
+        forward[offset + k] = i;
+        if (odd && k >= delta - d + 1 && k <= delta + d - 1 && i + backward[offset + delta - k] >= n) return [si, sj, i, j];
+      }
+      for (let k = -d; k <= d; k += 2) {
+        let i = k === -d || (k !== d && backward[offset + k - 1] < backward[offset + k + 1]) ? backward[offset + k + 1] : backward[offset + k - 1] + 1;
+        let j = i - k;
+        const si = i;
+        const sj = j;
+        while (i < n && j < m && a[a0 + n - i - 1] === b[b0 + m - j - 1]) {
+          i++;
+          j++;
+        }
+        backward[offset + k] = i;
+        if (!odd && k >= delta - d && k <= delta + d && i + forward[offset + delta - k] >= n) return [n - i, m - j, n - si, m - sj];
+      }
+    }
+  };
+  const walk = (a0, n, b0, m) => {
+    while (n && m && a[a0] === b[b0]) {
+      ops.push(["same", x[a0]]);
+      a0++;
+      b0++;
+      n--;
+      m--;
+    }
+    let tail = 0;
+    while (tail < n && tail < m && a[a0 + n - 1 - tail] === b[b0 + m - 1 - tail]) tail++;
+    n -= tail;
+    m -= tail;
+    if (!n || !m) {
+      for (let i = 0; i < n; i++) ops.push(["del", x[a0 + i]]);
+      for (let j = 0; j < m; j++) ops.push(["add", y[b0 + j]]);
+    } else {
+      const [si, sj, ei, ej] = middle(a0, n, b0, m);
+      walk(a0, si, b0, sj);
+      for (let i = si; i < ei; i++) ops.push(["same", x[a0 + i]]);
+      walk(a0 + ei, n - ei, b0 + ej, m - ej);
+    }
+    for (let i = n; i < n + tail; i++) ops.push(["same", x[a0 + i]]);
+  };
+  walk(0, a.length, 0, b.length);
+  const out = [];
+  let removed = [];
+  let added = [];
+  const flush = () => {
+    out.push(...removed, ...added);
+    removed = [];
+    added = [];
+  };
+  for (const op of ops) {
+    if (op[0] === "same") {
+      flush();
+      out.push(op);
+    } else (op[0] === "del" ? removed : added).push(op);
+  }
+  flush();
+  return out;
+}
+
+function lineDiff(before, after) {
+  return sequenceDiff(before ? before.split("\n") : [], after ? after.split("\n") : []);
+}
+
+const diffContext = 3;
+
+function textDiff(before, after) {
+  const ops = lineDiff(before, after);
+  if (!ops.some(([change]) => change !== "same")) return el("p", { class: "hint", text: "The text did not change." });
+  const near = ops.map(() => false);
+  ops.forEach(([change], i) => {
+    if (change === "same") return;
+    for (let k = Math.max(0, i - diffContext); k <= Math.min(ops.length - 1, i + diffContext); k++) near[k] = true;
+  });
+  const rows = [];
+  let hidden = [];
+  const flush = () => {
+    if (hidden.length > 1) rows.push(el("div", { class: "diff-gap", text: `${hidden.length} unchanged lines hidden` }));
+    else rows.push(...hidden.map((line) => diffRow("same", line)));
+    hidden = [];
+  };
+  ops.forEach(([change, line], i) => {
+    if (!near[i]) {
+      hidden.push(line);
+      return;
+    }
+    flush();
+    rows.push(diffRow(change, line));
+  });
+  flush();
+  return el("div", { class: "diff", translate: "no" }, rows);
+}
+
+const planFieldNames = { id: "Id", title: "Title", task: "Task", acceptance: "Acceptance", criteria: "Criteria", depends_on: "Depends on", footprint: "Footprint", after: "After" };
+
+function sameValue(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function fieldChange(label, before, after) {
+  let rows;
+  if (Array.isArray(before)) {
+    const old = before.map(itemText);
+    const now = after.map(itemText);
+    const sorted = (items) => JSON.stringify([...items].sort());
+    rows = [sorted(old) === sorted(now) && el("p", { class: "hint", text: "The same items in a new order" }), ...sequenceDiff(old, now).map(([change, item]) => diffRow(change, item))];
+  } else {
+    rows = [before !== "" && diffRow("del", before), after !== "" && diffRow("add", after)];
+  }
+  return el("div", { class: "field-change", "data-changed-field": label }, el("span", { class: "label", text: label }), el("div", { class: "diff" }, rows));
+}
+
+function planDiff(before, after) {
+  const old = new Map(before.units.map((unit) => [unit.id, unit]));
+  const now = new Map(after.units.map((unit) => [unit.id, unit]));
+  const changedKeys = (a, b) => unitKeys.filter((key) => !sameValue(a[key], b[key]));
+  const blocks = [];
+  const oldOrder = before.units.map((unit) => unit.id).filter((id) => now.has(id));
+  const newOrder = after.units.map((unit) => unit.id).filter((id) => old.has(id));
+  const afterChanged = !sameValue(before.after, after.after);
+  const orderChanged = !sameValue(oldOrder, newOrder);
+  if (afterChanged || orderChanged) {
+    blocks.push(
+      el(
+        "section",
+        { class: "plan-change", "data-change": "change" },
+        el("div", { class: "plan-unit-head" }, el("span", { class: "change-word", text: "Changed" }), el("span", { class: "plan-unit-title", text: "The plan itself" })),
+        afterChanged && fieldChange("Delivered after", before.after, after.after),
+        orderChanged && fieldChange("Unit order", oldOrder, newOrder),
+      ),
+    );
+  }
+  let unchanged = 0;
+  for (const unit of after.units) {
+    const prior = old.get(unit.id);
+    if (!prior) {
+      blocks.push(el("section", { class: "plan-change", "data-change": "add", "data-unit": unit.id }, unitHead(unit, "Added"), unitFields(unit)));
+      continue;
+    }
+    const fields = changedKeys(prior, unit);
+    if (!fields.length) unchanged++;
+    else blocks.push(el("section", { class: "plan-change", "data-change": "change", "data-unit": unit.id }, unitHead(unit, "Changed"), fields.map((key) => fieldChange(planFieldNames[key], prior[key], unit[key]))));
+  }
+  for (const unit of before.units) {
+    if (!now.has(unit.id)) blocks.push(el("section", { class: "plan-change", "data-change": "del", "data-unit": unit.id }, unitHead(unit, "Removed")));
+  }
+  if (!blocks.length) return el("p", { class: "hint", text: "The plan did not change." });
+  if (unchanged) blocks.push(el("p", { class: "diff-gap", text: unchanged === 1 ? "1 unit unchanged" : `${unchanged} units unchanged` }));
+  return el("div", { class: "plan-diff" }, blocks);
+}
+
+function documentDiff(path, before, after) {
+  if (isPlanPath(path)) {
+    const old = before ? featurePlan(before) : { plan: { units: [], after: [] } };
+    const now = featurePlan(after);
+    if (old.plan && now.plan) return planDiff(old.plan, now.plan);
+    return el("div", { class: "plan-diff" }, !old.plan && unreadablePlan("The approved plan", old.problem), !now.plan && unreadablePlan("The proposed plan", now.problem), textDiff(before && indentedJSON(before), indentedJSON(after)));
+  }
+  if (!path.endsWith(".json")) return textDiff(before, after);
+  return textDiff(before && indentedJSON(before), indentedJSON(after));
+}
+
+const sealedStates = new Set(["sketched", "in-shed"]);
+
+function ratifyDocuments(d) {
+  const members = () => {
+    const all = board.subjects.filter((s) => s.kind === "workstream" && s.workgroup === (d.workgroup || d.subject));
+    const sealing = all.filter((s) => sealedStates.has(s.state));
+    return sealing.length ? sealing : all;
+  };
+  return followDocuments(
+    "decision-documents",
+    () => members().flatMap((ws) => sealedPaths(ws).map((path) => ({ scope: ws.id, path }))),
+    (kept) => {
+      const folds = (ws) =>
+        sealedPaths(ws).map((path) => {
+          const doc = knownDocument(ws.id, path);
+          if (doc === null) return hintOnce(kept, `${path} of ${projectName(ws)} is not drafted yet.`);
+          if (!doc) return null;
+          return documentFold(kept, `${d.id}:${ws.id}/${path}`, path, `${path}, revision ${doc.revision}`, documentState(doc), () => documentContent(doc, "shows", (text) => documentShown(path, text)));
+        });
+      const shown = members();
+      return shown.length > 1 ? shown.map((ws) => documentGroup(kept, ws.id, projectName(ws), folds(ws))) : shown.flatMap(folds);
+    },
+  );
+}
+
+function revisionDocuments(d) {
+  const revision = () => byID(d.subject);
+  const scopeOf = (rev) => (rev.data?.charter ? rev.project : rev.workstream);
+  return followDocuments(
+    "decision-documents",
+    () => {
+      const rev = revision();
+      return rev ? (rev.data?.changed || []).map((path) => ({ scope: scopeOf(rev), path })) : [];
+    },
+    (kept) => {
+      const rev = revision();
+      if (!rev) return [];
+      return (rev.data?.changed || []).map((path) => {
+        const approved = knownDocument(scopeOf(rev), path);
+        if (approved === undefined) return null;
+        const proposed = rev.data?.proposed?.[path];
+        const title = approved ? `${path}, compared with revision ${approved.revision}` : `${path}, compared with no approved revision`;
+        return documentFold(kept, `${d.id}:${path}`, path, title, JSON.stringify([documentState(approved), proposed ?? null]), () => {
+          if (proposed == null) return el("p", { class: "hint", text: "The proposed text is not drafted yet." });
+          return approved ? documentContent(approved, "compares with", (text) => documentDiff(path, text, proposed)) : documentDiff(path, "", proposed);
+        });
+      });
+    },
+  );
+}
+
+const revisionKinds = new Set(["revision", "intent-revision"]);
+
+function decisionDocuments(d) {
+  if (d.kind === "ratify") return ratifyDocuments(d);
+  if (revisionKinds.has(d.kind)) return revisionDocuments(d);
+  return null;
+}
+
+function documentEntry(kept, scope, path) {
+  const entry = kept(`entry:${scope}/${path}`, () => {
+    const revision = el("span", { class: "doc-revision" });
+    const body = el("div", { class: "doc-body" });
+    return { node: el("article", { class: "document", "data-document": path, "data-scope": scope }, el("div", { class: "doc-head" }, el("span", { class: "mono doc-path", translate: "no", text: path }), revision), body), revision, body, signature: undefined };
+  });
+  const doc = knownDocument(scope, path);
+  const signature = documentState(doc);
+  if (entry.signature !== signature) {
+    entry.signature = signature;
+    entry.revision.textContent = doc === null ? "Not drafted yet" : doc ? `Revision ${doc.revision}` : "Reading…";
+    entry.body.hidden = !doc;
+    entry.body.replaceChildren(...(doc ? documentContent(doc, "shows", (text) => documentShown(path, text)).filter(Boolean) : []));
+  }
+  return entry.node;
+}
+
+function documentsTab(group, members) {
+  const view = followDocuments(
+    "documents-tab",
+    () => [{ scope: group.id, path: "brief.md" }, ...members().flatMap((ws) => tabPaths(ws).map((path) => ({ scope: ws.id, path })))],
+    (kept) => [
+      documentGroup(kept, group.id, "Brief", [documentEntry(kept, group.id, "brief.md")]),
+      ...members().map((ws) => documentGroup(kept, ws.id, projectName(ws), tabPaths(ws).map((path) => documentEntry(kept, ws.id, path)))),
+    ],
+  );
+  return { node: view.node, update: view.refresh };
+}
+
 const tones = {
   handed: ["live", "bolt", "drafting"],
   sketched: ["live", "bolt", "sketched"],
@@ -378,7 +944,8 @@ function decisionCard(d) {
     choices.append(choice);
   }
   const passed = (d.passed || []).map((p) => el("div", { class: "pair" }, el("span", { class: "label", text: p.by === "jev" ? "Passed by Jev" : `Passed by the ${p.by}` }), el("span", { text: p.why })));
-  return el(
+  const documents = decisionDocuments(d);
+  const node = el(
     "article",
     { class: "decision", "data-kind": d.kind, "data-decision": d.id },
     el(
@@ -387,6 +954,7 @@ function decisionCard(d) {
       el("p", { class: "question", text: d.question }),
       d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)),
       d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation)),
+      documents?.node,
       note,
       choices,
       error,
@@ -400,16 +968,32 @@ function decisionCard(d) {
       )
     )
   );
+  return { node, documents };
 }
 
 function decisionsRegion(scope) {
-  return region(
-    () => {
-      const waiting = ownerDecisions(scope);
-      return waiting.length ? el("div", { class: "decisions" }, waiting.map(decisionCard)) : null;
+  const node = el("div", { class: "region" });
+  const list = el("div", { class: "decisions" });
+  let cards = new Map();
+  const build = () => {
+    const next = new Map();
+    for (const d of ownerDecisions(scope)) {
+      const key = JSON.stringify(d);
+      const held = cards.get(d.id);
+      next.set(d.id, held?.key === key ? held : { key, ...decisionCard(d) });
+    }
+    cards = next;
+    place(list, [...cards.values()].map((card) => card.node));
+    place(node, [cards.size > 0 && list]);
+  };
+  build();
+  return {
+    node,
+    update: () => {
+      if (!typingIn(node)) build();
+      cards.forEach((card) => card.documents?.refresh());
     },
-    () => JSON.stringify(ownerDecisions(scope))
-  );
+  };
 }
 
 const inProgress = new Set(["implementing", "checking", "reviewing", "approved"]);
@@ -775,7 +1359,7 @@ function workgroupView(r) {
   });
   showOverview();
   const decisions = decisionsRegion(group.id);
-  const shownTab = r.tab === "activity" ? "activity" : "conversation";
+  const shownTab = ["activity", "documents"].includes(r.tab) ? r.tab : "conversation";
   const milestones = async () => {
     const [moves, answers] = await Promise.all([call("GET", `/history/${group.id}?kind=transition&limit=200`), call("GET", `/history/${group.id}?kind=decision-answered&limit=200`)]);
     return [
@@ -789,8 +1373,8 @@ function workgroupView(r) {
       ...answers.events.filter((e) => e.body?.by === "owner").map((e) => ({ seq: e.seq, at: e.at, answer: e.body })),
     ];
   };
-  const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
-  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab, sticky: true }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab-panel", { name: shownTab }, shownTab === "activity" && decisions.node, body.node));
+  const body = shownTab === "activity" ? activity(members(), r.unit, r.entry) : shownTab === "documents" ? documentsTab(group, members) : conversation({ path: `/workgroups/${group.id}/conversation`, sendPath: `/workgroups/${group.id}/message`, to: "manager", milestones, above: decisions.node });
+  const tabs = el("ftl-tabs", { class: "tabs", value: shownTab, sticky: true }, el("ftl-tab", { panel: "conversation", text: "Conversation" }), el("ftl-tab", { panel: "activity", text: "Activity" }), el("ftl-tab", { panel: "documents", text: "Documents" }), el("ftl-tab-panel", { name: shownTab }, shownTab !== "conversation" && decisions.node, body.node));
   tabs.addEventListener("ftl-tab-show", (e) => go({ ...r, tab: e.detail.name, unit: "", entry: "" }));
   const view = el("div", { class: "view" }, overview, blocks.node, tabs);
   new ResizeObserver(([entry]) => view.style.setProperty("--overview-height", `${Math.floor(entry.borderBoxSize[0].blockSize)}px`)).observe(overview);
@@ -1089,6 +1673,7 @@ const connectionLabel = document.getElementById("connection-label");
 async function refresh() {
   try {
     [board, fleet] = await Promise.all([call("GET", "/board"), call("GET", "/clients").catch(() => fleet)]);
+    boardTick++;
     document.body.dataset.connection = "live";
     connectionState.variant = "green";
     connectionState.textContent = "Live";
