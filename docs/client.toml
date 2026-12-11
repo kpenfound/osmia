@@ -10,6 +10,11 @@
 # Sandboxes because only that sandbox can be given the Dagger engine below.
 # Leave the table out to run confined by the operating system.
 provider = "sbx"
+# With "confined": paths a session reaches beyond its view and the agent's
+# own files, and variables it is started with beside PATH and HOME.
+# read = ["/usr/local/go"]
+# write = ["~/go/pkg/mod", "~/.cache/go-build"]
+# env = ["GOPATH"]
 
 [dagger]
 # Give each builder session the Dagger engine this machine's `dagger` CLI

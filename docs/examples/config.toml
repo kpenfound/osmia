@@ -16,16 +16,39 @@ turns = 4            # agent sessions at once
 checks = 2           # unit check runs at once
 per_workstream = 2   # sessions one workstream may hold
 
-# What holds an agent session on this machine. "confined" uses the operating
-# system's own confinement and needs nothing installed. "sbx" runs each
-# session in a Docker Sandbox. "none" holds nothing: an agent then reaches
-# every file and credential this user can. See docs/configuration.md#sandbox.
+# What holds an agent session on this machine. See
+# docs/configuration.md#sandbox.
+#   "confined"  the operating system's own confinement; nothing to install
+#   "sbx"       a Docker Sandbox for each session; needs sbx and
+#               `osmia sandbox build`
+#   "none"      nothing: an agent reaches every file and credential this
+#               user can
 [sandbox]
 provider = "confined"
-# Paths a confined session reaches beyond its view, such as the toolchain a
-# builder runs the project's tests with.
+# Paths a confined session reaches beyond its view and the agent's own files,
+# such as the toolchain and caches a builder runs the project's tests with.
 # read = ["/usr/local/go"]
 # write = ["~/go/pkg/mod", "~/.cache/go-build"]
+# Variables of the service's environment a confined or unsandboxed session
+# is started with, beside PATH and HOME.
+# env = ["GOPATH"]
+
+# Where sessions get the web.
+#   "agent"  the agent's own web tools
+#   "exa"    a search and a page reader the service runs; needs EXA_API_KEY
+[research]
+provider = "agent"
+# api_key_env = "EXA_API_KEY"
+
+# What checks a unit and which CI a pull request waits for are chosen per
+# project, not here:
+#   osmia project add <name> <owner/repo> <clone> --checks agent --ci none
+#   osmia project set <name> --checks dagger --ci dagger-cloud
+
+# Give a builder's sbx sandbox the engine a project's Dagger checks run on.
+# It needs sandbox.provider = "sbx".
+# [dagger]
+# builders = true
 
 # One profile is one agent with a model and an effort. `default` is the
 # profile every role uses unless a role names another, and the one a busy
@@ -53,7 +76,6 @@ agent = "claude"
 # which parts are on.
 
 # [jev]              # answers decisions and selects checks; needs an API key
-# [research]         # provider = "exa": the service's own web search; needs EXA_API_KEY
 # [hearsay]          # project memory
 # [telemetry]        # export of history as OpenTelemetry spans
 # [transcribe]       # dictation on the page
