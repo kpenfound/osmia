@@ -158,7 +158,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
 | `final-outcome` | A final review is recorded. | Workstream | Jev, then manager; the owner alone after the workstream's second final review | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
-| `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Keep working: building. |
+| `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, on a project with `delivery = "jev"`: fast-forward the base branch. Revise: opens a revision of the plan. |
 | `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |
 | `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |

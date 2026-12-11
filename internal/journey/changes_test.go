@@ -60,10 +60,10 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 							t.Errorf("the manager deciding after the final review was not given its summary and its finding with the criterion:\n%s", given)
 						}
 					}
-					if refused := call(t, req, "answer", map[string]string{"decision": m[1], "option": "rework", "text": "Fix it."}); !strings.Contains(refused, "nothing to keep working on") {
-						t.Errorf("keeping on working with every unit merged was answered %q", refused)
+					if refused := call(t, req, "transition", map[string]string{"subject": workstream, "to": "building", "note": "Fix it."}); !strings.Contains(refused, "nothing to keep working on") {
+						t.Errorf("moving a workstream with every unit merged back to building was answered %q", refused)
 					}
-					call(t, req, "revise", map[string]string{"workstream": workstream, "reason": "Fix finding 1 of the final review."})
+					call(t, req, "answer", map[string]string{"decision": m[1], "option": "revise", "text": "Fix finding 1 of the final review."})
 					continue
 				}
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume and report progress."})

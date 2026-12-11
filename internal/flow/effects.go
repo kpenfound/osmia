@@ -81,6 +81,13 @@ func (f *Factory) registerEffects() {
 		_, _, err = f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.BudgetUSD, d.BudgetHours = usd, hours })
 		return err
 	})
+	c.On(machine.RunRevise, func(tx *store.Tx, in core.Entered) error {
+		if strings.TrimSpace(in.Note) == "" {
+			return &core.Refused{Reason: "say what the revision is for: the work to add, and the findings it answers by their numbers"}
+		}
+		_, err := f.Revise(tx, in.Subject.ID, in.Note, false, in.Actor)
+		return err
+	})
 	c.On(machine.RunPause, func(tx *store.Tx, in core.Entered) error {
 		return tx.SetSetting(PausedSetting, "true")
 	})

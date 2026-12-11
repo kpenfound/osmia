@@ -114,6 +114,7 @@ const (
 	RunRerunChecks  Entry = "rerun-checks"
 	RunSkipChecks   Entry = "continue-without-checks"
 	RunRaiseBudget  Entry = "raise-budget"
+	RunRevise       Entry = "revise"
 	RunPause        Entry = "pause"
 	RunOpenFlakeFix Entry = "open-flake-fix"
 	RunDeclineFlake Entry = "decline-flake"
@@ -264,13 +265,13 @@ func Spine() *Table {
 		DecisionSpec{Kind: Stalled, Subjects: []Kind{Workstream, Revision, Rebase, Edge}, Chain: managed, Moves: true},
 		DecisionSpec{Kind: FinalOutcome, Subjects: []Kind{Workstream}, Chain: judged, Options: []Option{
 			{Name: "deliver", Label: "Deliver", Effect: Effect{Open: Deliver}},
-			{Name: "review", Label: "Review again", Effect: Effect{Move: Assembled}},
-			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+			{Name: "revise", Label: "Revise the plan to add work", Text: true, Effect: Effect{Run: RunRevise}},
+			{Name: "review", Label: "Review again", Text: true, Effect: Effect{Move: Assembled}},
 		}},
 		DecisionSpec{Kind: Deliver, Subjects: []Kind{Workstream}, Chain: owned, OwnerThreshold: true, Options: []Option{
 			{Name: "ready", Label: "Mark ready for review", Needs: Owner, Effect: Effect{Move: Delivered}},
 			{Name: "land", Label: "Approve and land", Needs: Owner, Effect: Effect{Run: RunLand}},
-			{Name: "rework", Label: "Keep working", Effect: Effect{Move: Building}},
+			{Name: "revise", Label: "Revise the plan to add work", Text: true, Effect: Effect{Run: RunRevise}},
 		}},
 		DecisionSpec{Kind: ChecksMissing, Subjects: []Kind{Workstream}, Chain: managed, Options: []Option{
 			{Name: "wait", Label: "Keep waiting", Effect: Effect{Run: RunKeepWaiting}},

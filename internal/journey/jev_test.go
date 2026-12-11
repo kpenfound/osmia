@@ -60,8 +60,8 @@ func TestWithJevDownTheDecisionMovesOn(t *testing.T) {
 	f.card("deliver")
 }
 
-func TestKeepingOnWorkingWithNothingLeftToBuildIsRefusedAndReviewsNothingAgain(t *testing.T) {
-	scripted := &jev{picks: map[string]pick{"ratify": {"ratify", 0.97}, "final-outcome": {"rework", 0.99}}}
+func TestJevCannotSendAReviewedBranchRoundAgain(t *testing.T) {
+	scripted := &jev{picks: map[string]pick{"ratify": {"ratify", 0.97}, "final-outcome": {"review", 0.99}}}
 	f := newFactoryWith(t, scripted, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	_, workstream := f.handIn("uploads-rework")
@@ -69,7 +69,7 @@ func TestKeepingOnWorkingWithNothingLeftToBuildIsRefusedAndReviewsNothingAgain(t
 	f.card("deliver")
 	passed := false
 	for _, turn := range f.agents.turnsOf("manage") {
-		passed = passed || strings.Contains(turn.Prompt, "Passed to you by jev:") && strings.Contains(turn.Prompt, "nothing to keep working on")
+		passed = passed || strings.Contains(turn.Prompt, "Passed to you by jev:") && strings.Contains(turn.Prompt, "an option the decision does not offer")
 	}
 	if !passed {
 		t.Error("the manager was not told who passed it the decision and why")
@@ -77,9 +77,8 @@ func TestKeepingOnWorkingWithNothingLeftToBuildIsRefusedAndReviewsNothingAgain(t
 	if reviews := len(f.agents.turnsOf("review-final")); reviews != 1 {
 		t.Fatalf("%d final reviews ran, want the one: nothing changed after it", reviews)
 	}
-	history := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=decision-passed", nil, http.StatusOK))
-	if !strings.Contains(history, "the service refused it") || !strings.Contains(history, "nothing to keep working on") {
-		t.Fatalf("Jev's pick to keep working on a finished plan was not passed on with the reason:\n%.1500s", history)
+	if history := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=decision-answered", nil, http.StatusOK)); strings.Contains(history, `"by":"jev","confidence":0.99`) {
+		t.Fatalf("Jev's pick of another review took effect:\n%.1500s", history)
 	}
 }
 
