@@ -679,9 +679,11 @@
         "additionalProperties": false,
         "properties": {
           "after": {
+            "minLength": 1,
             "type": "string"
           },
           "before": {
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -1011,7 +1013,7 @@
         },
         "type": "object"
       },
-      "ProposalInput": {
+      "ProposalRequestInput": {
         "additionalProperties": false,
         "properties": {
           "brief": {
@@ -1027,10 +1029,8 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "minItems": 1,
+            "type": "array"
           },
           "title": {
             "type": "string"
@@ -2481,11 +2481,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProposalInput"
+                "$ref": "#/components/schemas/ProposalRequestInput"
               }
             }
           },
-          "description": "The proposed design. The body is at most 4 MiB.",
+          "description": "The proposed design. Projects names at least one registered project, the primary project first, and no project twice. Kind and plan are each left out or given, never null: kind left out is an ordinary feature, and plan left out plans the work. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -2528,7 +2528,7 @@
               }
             }
           },
-          "description": "The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null, and the body is a JSON object, never null. The body is at most 4 MiB.",
+          "description": "The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null or an empty string, and the body is a JSON object, never null. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {

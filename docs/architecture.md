@@ -62,7 +62,9 @@ An OpenAPI 3.1 document describes the HTTP API. The service serves it at
 or a configuration file, and [openapi.json](openapi.json) is a committed copy
 for citing the contract at a given commit. All three are generated from
 `server.Routes` and the Go types the handlers decode and encode, so nobody
-edits the document by hand. After changing a route, regenerate the committed
+edits the document by hand. A struct field tagged `openapi:"nonempty"` is
+described as holding at least one character, item or member, for a value the
+handler refuses when it is empty. After changing a route, regenerate the committed
 copy with:
 
 ```sh

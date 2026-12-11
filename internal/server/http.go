@@ -145,7 +145,7 @@ var Routes = []Route{
 	}, (*Server).queueDesign},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/queue", Summary: "Propose a design: it joins the back of the factory queue as proposed", ID: "proposeDesign",
-		Request:   jsonBody[flow.Proposal]("The proposed design.", "title", "brief", "projects"),
+		Request:   jsonBody[ProposalRequest]("The proposed design. Projects names at least one registered project, the primary project first, and no project twice. Kind and plan are each left out or given, never null: kind left out is an ordinary feature, and plan left out plans the work.", "title", "brief", "projects"),
 		Responses: responses{http.StatusCreated: jsonReply[flow.QueueItem]("The proposed item.")},
 	}, (*Server).propose},
 	{openapi.Operation{
@@ -156,7 +156,7 @@ var Routes = []Route{
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/queue/{id}/move", Summary: "Move a queued design to the place between the two designs named; the other designs keep their order, and a move whose named designs are no longer queued next to each other in that order is refused and changes nothing", ID: "moveQueued",
 		PathParams: []openapi.PathParam{queueParam},
-		Request:    jsonBody[MoveRequest]("The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null, and the body is a JSON object, never null."),
+		Request:    jsonBody[MoveRequest]("The place to move the design to, named by its neighbours there in the current queue with the moved design set aside: after is the design it lands behind, left out at the front, and before is the design it lands in front of, left out at the back. Both are left out only when it is the one queued design. Each neighbour is a design ID: an end is named by leaving it out, never by null or an empty string, and the body is a JSON object, never null."),
 		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in the order the move's own change committed, read inside that change, as of its commit time.")},
 	}, (*Server).moveQueued},
 	{openapi.Operation{
@@ -965,13 +965,51 @@ type Queue struct {
 	Items []flow.QueueItem `json:"items"`
 }
 
+// ProposalRequest proposes a design from outside the factory. Projects
+// names at least one registered project, the primary project first. Kind is
+// left out for an ordinary feature, and Plan is left out to plan the work;
+// neither is null.
+type ProposalRequest struct {
+	Title    string     `json:"title"`
+	Brief    string     `json:"brief"`
+	Projects []string   `json:"projects,omitempty" openapi:"nonempty"`
+	Kind     KindChoice `json:"kind,omitempty"`
+	Plan     PlanChoice `json:"plan"`
+}
+
+// KindChoice is the kind of work a proposal names. It is a JSON string, and
+// null is refused.
+type KindChoice string
+
+// UnmarshalJSON reads a kind's name and refuses null.
+func (k *KindChoice) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("kind is a kind's name, not null; leave it out for an ordinary feature")
+	}
+	return json.Unmarshal(data, (*string)(k))
+}
+
+// PlanChoice is a proposal's plan choice. It is a JSON boolean, and null is
+// refused.
+type PlanChoice bool
+
+// UnmarshalJSON reads a plan choice and refuses null.
+func (p *PlanChoice) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("plan is true or false, not null; leave it out to plan the work")
+	}
+	return json.Unmarshal(data, (*bool)(p))
+}
+
 func (s *Server) propose(w http.ResponseWriter, r *http.Request) error {
-	var in flow.Proposal
+	in := ProposalRequest{Plan: true}
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
+	plan := bool(in.Plan)
+	proposal := flow.Proposal{Title: in.Title, Brief: in.Brief, Projects: in.Projects, Kind: string(in.Kind), Plan: &plan}
 	var item flow.QueueItem
-	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.Propose(tx, in); return }); err != nil {
+	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.Propose(tx, proposal); return }); err != nil {
 		return err
 	}
 	reply(w, http.StatusCreated, item)
@@ -993,21 +1031,28 @@ func (s *Server) markReady(w http.ResponseWriter, r *http.Request) error {
 // out at the back. The move is refused when they are no longer queued next
 // to each other in that order. The request is a JSON object, never null.
 type MoveRequest struct {
-	After  Neighbour `json:"after,omitempty"`
-	Before Neighbour `json:"before,omitempty"`
+	After  Neighbour `json:"after,omitempty" openapi:"nonempty"`
+	Before Neighbour `json:"before,omitempty" openapi:"nonempty"`
 }
 
 // Neighbour is the ID of the queued design on one side of the place a move
 // names. It is a JSON string; an end of the queue is named by leaving the
-// neighbour out, and null is refused.
+// neighbour out, and null and the empty string are refused.
 type Neighbour string
 
-// UnmarshalJSON reads a neighbour's design ID and refuses null.
+// UnmarshalJSON reads a neighbour's design ID and refuses null and the empty
+// string.
 func (n *Neighbour) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return errors.New("a neighbour is a design ID, not null; leave it out to name an end of the queue")
 	}
-	return json.Unmarshal(data, (*string)(n))
+	if err := json.Unmarshal(data, (*string)(n)); err != nil {
+		return err
+	}
+	if *n == "" {
+		return errors.New("a neighbour is a design ID, not an empty string; leave it out to name an end of the queue")
+	}
+	return nil
 }
 
 func (s *Server) moveQueued(w http.ResponseWriter, r *http.Request) error {

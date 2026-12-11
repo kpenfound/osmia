@@ -1,5 +1,10 @@
 // Package openapi builds an OpenAPI 3.1 document from described operations
 // and the Go types their bodies encode and decode.
+//
+// A struct field tagged openapi:"nonempty" is described as holding at least
+// one character, item or member: its schema carries minLength, minItems or
+// minProperties 1. The tag applies to a field described as a string, array
+// or object, and any other openapi tag fails the build.
 package openapi
 
 import (

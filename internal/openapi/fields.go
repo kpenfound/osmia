@@ -17,6 +17,7 @@ type field struct {
 	omitZero   bool
 	quoted     bool
 	viaPointer bool
+	openapi    string
 }
 
 type embedded struct {
@@ -76,6 +77,7 @@ func structFields(t reflect.Type) []field {
 						omitEmpty:  hasOption(opts, "omitempty"),
 						omitZero:   hasOption(opts, "omitzero"),
 						viaPointer: e.viaPointer,
+						openapi:    sf.Tag.Get("openapi"),
 					}
 					if hasOption(opts, "string") {
 						switch ft.Kind() {
