@@ -124,7 +124,7 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return err
 		}
-		group, _, err := f.HandIn(tx, HandIn{Key: in.Subject.ID, Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Plan: data.Plan})
+		group, _, err := f.HandIn(tx, HandIn{Key: in.Subject.ID, Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Direct: !data.Plan})
 		if err != nil {
 			return err
 		}

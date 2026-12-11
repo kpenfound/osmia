@@ -35,15 +35,17 @@ starting configuration, and the optional parts with what each one gives you.
 
 ## How it works
 
-Most work is built straight from its brief:
+Work you talk through in a design session is built straight from its brief:
 
-1. Hand in a brief. A builder does the work in a sandbox, the project's checks
-   run on the exact result, and a reviewer reads it.
+1. The designer reads the code and writes the brief with you. A builder does
+   the work in a sandbox, the project's checks run on the exact result, and a
+   reviewer reads it.
 2. The service signs and pushes the branch and opens a pull request with the
    reviewer's description. You mark it ready.
 3. When the pull request merges or closes, the workstream is deleted.
 
-Work too large for one session is planned first, when you ask for it:
+A brief handed in without a session, and work too large for one builder, is
+planned first:
 
 1. An architect drafts a numbered spec and a plan of units. A committee argues
    against them, and you ratify.

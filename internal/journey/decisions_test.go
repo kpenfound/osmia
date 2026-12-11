@@ -17,7 +17,7 @@ import (
 
 func (f *factory) handIn(key string) (workgroup, workstream string) {
 	f.t.Helper()
-	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection.", Plan: true}, http.StatusAccepted)
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
 	return handed["workgroup"].(string), handed["workstreams"].([]any)[0].(string)
 }
 

@@ -139,13 +139,16 @@ osmia handin widgets --brief brief.md
 osmia status
 ```
 
-One builder works from the brief, one reviewer reads the result, and you are
-asked to mark the pull request ready. The work has two hours and 20 dollars
-before it stops to ask you; `[budget]` sets both.
+An architect drafts a spec and a plan from the file, a committee argues with
+them, and you ratify them before anything is built. The work then has eight
+hours and 60 dollars before it stops to ask you; `[budget]` sets both.
 
-For work too large for one session, add `--plan`. An architect then drafts a
-spec and a plan of units, a committee argues with them, and you ratify them
-before anything is built. Work for several projects is always planned.
+A design session on the page is the shorter way. You talk the work through
+with a designer that reads the code, and the brief it writes is the spec: one
+builder works from it, one reviewer reads the result, and you are asked to
+mark the pull request ready. A file that already says exactly what must be
+true can be built the same way with `--direct`. Work for several projects is
+always planned.
 
 Every question the factory has for you is a card on the page, and `osmia
 inbox` and `osmia answer` do the same from the command line.

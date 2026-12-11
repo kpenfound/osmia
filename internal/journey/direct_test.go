@@ -17,11 +17,11 @@ import (
 
 func (f *factory) handInDirect(key string) string {
 	f.t.Helper()
-	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
+	handed := f.post("/handin", flow.HandIn{Key: key, Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection.", Direct: true}, http.StatusAccepted)
 	return handed["workstreams"].([]any)[0].(string)
 }
 
-func TestAHandInToOneProjectIsBuiltStraightFromTheBriefWithOneReview(t *testing.T) {
+func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
 	var told string
@@ -34,12 +34,23 @@ func TestAHandInToOneProjectIsBuiltStraightFromTheBriefWithOneReview(t *testing.
 		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume interrupted uploads", "body": "An interrupted upload resumes where it stopped."})
 		return "Approved.", nil
 	})
-	workstream := f.handInDirect("uploads-direct")
+	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+		call(t, req, "draft_brief", map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nUploads should survive a dropped connection."})
+		return "I drafted the brief.", nil
+	})
+	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+	f.post("/design/"+session+"/message", map[string]string{"text": "Uploads keep failing."}, http.StatusAccepted)
+	f.eventually("the brief", func(server.Board) bool {
+		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted the brief.")
+	})
+	f.post("/design/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)
 
 	deliver := f.card("deliver")
+	started, _ := subject(f.board(), "workstream", "")
+	workstream := started.ID
 	for _, absent := range []string{"draft", "debate", "debate-reply", "review-final"} {
 		if ran := f.agents.turnsOf(absent); len(ran) != 0 {
-			t.Errorf("a %s turn ran on work handed in to be built from its brief", absent)
+			t.Errorf("a %s turn ran on work a design session started without asking for a plan", absent)
 		}
 	}
 	if built, reviewed := f.agents.turnsOf("implement"), f.agents.turnsOf("review-unit"); len(built) != 1 || len(reviewed) != 1 {

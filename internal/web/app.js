@@ -880,7 +880,7 @@ function newView() {
   const brief = el("ftl-input", { class: "prose-field", id: "handin-brief", name: "brief", label: "Brief", multiline: true, rows: 8, autocomplete: "off", placeholder: "What should be true when this is done…" });
   brief.value = drafts.handin || "";
   brief.addEventListener("input", () => (drafts.handin = brief.value));
-  const planned = el("ftl-checkbox", { id: "handin-plan", name: "plan", text: "Plan it first: an architect drafts a spec and units, and you ratify them" });
+  const direct = el("ftl-checkbox", { id: "handin-direct", name: "direct", text: "Build it straight from this brief, with no spec to ratify" });
   const skip = el("ftl-checkbox", { id: "handin-skip", name: "skip_debate", text: "Skip the committee's debate of the plan" });
   const hand = el("ftl-button", { slot: "footer", text: "Hand in the brief" });
   hand.addEventListener("click", async () => {
@@ -897,7 +897,7 @@ function newView() {
     }
     hand.disabled = true;
     try {
-      const handed = await call("POST", "/handin", { key: `web-${Date.now()}`, projects: chosen, brief: brief.value, plan: planned.checked, skip_debate: skip.checked });
+      const handed = await call("POST", "/handin", { key: `web-${Date.now()}`, projects: chosen, brief: brief.value, direct: direct.checked, skip_debate: skip.checked });
       delete drafts.handin;
       await refresh();
       go({ view: "workgroup", id: handed.workgroup });
@@ -912,7 +912,7 @@ function newView() {
       { class: "view" },
       el("h2", { text: "New work" }),
       el("ftl-panel", { class: "form", heading: "Talk it through first" }, el("label", {}, "Project", designProject), designError, design),
-      el("ftl-panel", { class: "form", heading: "Hand in a brief" }, el("label", {}, "Projects, the first is home", handProject), brief, el("p", { class: "hint", text: "One builder works from the brief and one reviewer reads the result, unless you ask for a plan. Work in several projects is always planned." }), planned, skip, handError, hand)
+      el("ftl-panel", { class: "form", heading: "Hand in a brief" }, el("label", {}, "Projects, the first is home", handProject), brief, el("p", { class: "hint", text: "An architect drafts a spec and a plan from the brief, and you ratify them before anything is built. A brief that already says exactly what must be true can be built straight from it: one builder, one review. Work in several projects is always planned." }), direct, skip, handError, hand)
     ),
   };
 }

@@ -36,12 +36,13 @@ type HandIn struct {
 	Title      string   `json:"title,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
 	SkipDebate bool     `json:"skip_debate,omitempty"`
-	// Plan asks for a spec and a plan of units, drafted by an architect
-	// and debated, before anything is built. Without it a hand-in to one
-	// project is built directly: one builder works from the brief, and
-	// its one review is the review of the whole. A hand-in to several
-	// projects is always planned.
-	Plan bool `json:"plan,omitempty"`
+	// Direct builds the work straight from the brief: one builder works
+	// from it and its one review is the review of the whole, with no
+	// architect, debate or ratification. It is for a brief that already
+	// says what must be true, as a design session's does. Without it an
+	// architect drafts a spec and a plan of units for the owner to ratify.
+	// A hand-in to several projects is always planned.
+	Direct bool `json:"direct,omitempty"`
 	// Base is a workstream of the first project this work builds on. The
 	// new workstream starts from its branch and is delivered after it
 	// merges.
@@ -121,7 +122,7 @@ func (f *Factory) HandIn(tx *store.Tx, in HandIn) (store.Subject, []store.Subjec
 		}
 	}
 	var direct map[string]string
-	if !in.Plan && len(in.Projects) == 1 && in.Base == "" {
+	if in.Direct && len(in.Projects) == 1 && in.Base == "" {
 		direct = f.kinds[in.Kind].Direct(title, in.Brief)
 	}
 	var members []store.Subject

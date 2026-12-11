@@ -499,14 +499,14 @@
           "brief": {
             "type": "string"
           },
+          "direct": {
+            "type": "boolean"
+          },
           "key": {
             "type": "string"
           },
           "kind": {
             "type": "string"
-          },
-          "plan": {
-            "type": "boolean"
           },
           "projects": {
             "items": {

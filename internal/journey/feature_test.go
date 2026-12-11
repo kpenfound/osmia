@@ -16,7 +16,7 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 
-	handed := f.post("/handin", flow.HandIn{Key: "uploads-1", Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection.", Plan: true}, http.StatusAccepted)
+	handed := f.post("/handin", flow.HandIn{Key: "uploads-1", Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
 	workstream := handed["workstreams"].([]any)[0].(string)
 	workgroup := handed["workgroup"].(string)
 

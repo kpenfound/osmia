@@ -35,7 +35,7 @@ When a finding is true and outside the intent, it does not send the unit back. T
 
 ## Work built straight from its brief
 
-Most work has no spec or plan of its own: the owner's brief is the spec, one unit does all of it, and that unit's review is the only review. `status.md` and the workstream's record say when a workstream is built this way. When its review left findings open, the delivery decision lists them. Recommend delivery when they are outside what the brief asked for or not worth more work, and say which they are. When one is inside the brief and matters, revise the plan to add a unit for it; the workstream is planned from then on and gets a final review.
+Work a design session starts usually has no spec or plan of its own: the brief the designer wrote with the owner is the spec, one unit does all of it, and that unit's review is the only review. `status.md` and the workstream's record say when a workstream is built this way. When its review left findings open, the delivery decision lists them. Recommend delivery when they are outside what the brief asked for or not worth more work, and say which they are. When one is inside the brief and matters, revise the plan to add a unit for it; the workstream is planned from then on and gets a final review.
 
 ## Budgets
 

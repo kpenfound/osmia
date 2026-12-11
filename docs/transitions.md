@@ -22,7 +22,7 @@ All moves require that no operation of the workstream is running, except the mov
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
 | (none) | handed | owner | Projects are active. Kind is registered. | Queue a `draft` turn. |
-| (none) | ratified | owner | The hand-in names one project and asks for no plan, and its kind has a direct form. | Record the brief as the spec and a one-unit plan, then seal and create the feature branch. |
+| (none) | ratified | owner | The work is for one project and is to be built directly: a design session started it without asking for a plan, or a hand-in asked for it. Its kind has a direct form. | Record the brief as the spec and a one-unit plan, then seal and create the feature branch. |
 | handed | sketched | service | The architect's documents validate for the kind. | Queue the first `debate` round, or open `shed-outcome` when debate is skipped. |
 | sketched | in-shed | service | A debate round is queued. | Run `debate` and `debate-reply` turns up to the round cap, then open `shed-outcome`. |
 | handed, sketched, in-shed | handed | manager | | Queue a `draft` turn with the note. |
