@@ -138,6 +138,43 @@ var Routes = []Route{
 		Responses:  responses{http.StatusAccepted: jsonReply[DesignAck]("The work is being started.")},
 	}, (*Server).startDesign},
 	{openapi.Operation{
+		Method: http.MethodPost, Path: "/design/{id}/queue", Summary: "Queue a design session's brief at the back of the factory queue, ready to start", ID: "queueDesign",
+		PathParams: []openapi.PathParam{{Name: "id", Description: "The design session's identifier."}},
+		Request:    jsonBody[QueueDesignRequest]("The brief revision to queue, and the plan choice.", "revision", "plan"),
+		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The queued item, which is the session in the queue.")},
+	}, (*Server).queueDesign},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/queue", Summary: "List the designs waiting in the factory queue, front first", ID: "getQueue",
+		Responses: responses{http.StatusOK: jsonReply[Queue]("The factory queue.")},
+	}, (*Server).getQueue},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue", Summary: "Propose a design: it joins the back of the factory queue as proposed", ID: "proposeDesign",
+		Request:   jsonBody[flow.Proposal]("The proposed design.", "title", "brief", "projects"),
+		Responses: responses{http.StatusCreated: jsonReply[flow.QueueItem]("The proposed item.")},
+	}, (*Server).propose},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/ready", Summary: "Mark a proposed design ready to start, keeping its place in the queue", ID: "markQueuedReady",
+		PathParams: []openapi.PathParam{queueParam},
+		Responses:  responses{http.StatusOK: jsonReply[flow.QueueItem]("The item, now ready.")},
+	}, (*Server).markReady},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/move", Summary: "Move a queued design to a position in the factory queue; the other designs keep their order", ID: "moveQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Request:    jsonBody[MoveRequest]("The position to move the design to.", "position"),
+		Responses:  responses{http.StatusOK: jsonReply[Queue]("The factory queue in its new order.")},
+	}, (*Server).moveQueued},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/start", Summary: "Start a ready design: it leaves the queue and its brief is handed in as one workgroup", ID: "startQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Request:    jsonBody[StartQueuedRequest]("The brief revision to start from.", "revision"),
+		Responses:  responses{http.StatusAccepted: jsonReply[QueueStartAck]("The design is started.")},
+	}, (*Server).startQueued},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/queue/{id}/redesign", Summary: "Take a queued design back into design: it leaves the queue and a new design session opens with its brief as revision 1 and an empty conversation", ID: "redesignQueued",
+		PathParams: []openapi.PathParam{queueParam},
+		Responses:  responses{http.StatusCreated: jsonReply[store.Subject]("The new design session.")},
+	}, (*Server).redesign},
+	{openapi.Operation{
 		Method: http.MethodPost, Path: "/workstreams/{id}/rebase", Summary: "Rebase a workstream's feature branch onto upstream", ID: "rebaseWorkstream",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The workstream's identifier."}},
 		Responses:  responses{http.StatusAccepted: jsonReply[WorkstreamAck]("The rebase is started.")},
@@ -241,6 +278,7 @@ var Routes = []Route{
 }
 
 var (
+	queueParam     = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
 	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
 	turnParam      = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
 	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
@@ -873,6 +911,127 @@ func (s *Server) startDesign(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// QueueDesignRequest queues a design session's brief from the brief revision
+// named. Plan chooses whether the work gets a spec and a plan of units first,
+// and the queued item keeps that choice until it starts.
+type QueueDesignRequest struct {
+	Revision int   `json:"revision"`
+	Plan     *bool `json:"plan"`
+}
+
+func (s *Server) queueDesign(w http.ResponseWriter, r *http.Request) error {
+	var in QueueDesignRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if in.Plan == nil {
+		return &badInput{"queueing a brief names the plan choice"}
+	}
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) {
+		item, err = s.Flow.QueueDesign(tx, r.PathValue("id"), in.Revision, *in.Plan)
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, item)
+	return nil
+}
+
+// Queue is the factory queue, front first, as of one commit.
+type Queue struct {
+	AsOf  time.Time        `json:"as_of"`
+	Items []flow.QueueItem `json:"items"`
+}
+
+func (s *Server) queue() Queue {
+	b := s.Current()
+	return Queue{AsOf: b.AsOf, Items: b.Queue}
+}
+
+func (s *Server) getQueue(w http.ResponseWriter, _ *http.Request) error {
+	reply(w, http.StatusOK, s.queue())
+	return nil
+}
+
+func (s *Server) propose(w http.ResponseWriter, r *http.Request) error {
+	var in flow.Proposal
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.Propose(tx, in); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusCreated, item)
+	return nil
+}
+
+func (s *Server) markReady(w http.ResponseWriter, r *http.Request) error {
+	var item flow.QueueItem
+	if err := s.write(r, func(tx *store.Tx) (err error) { item, err = s.Flow.MarkReady(tx, r.PathValue("id")); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, item)
+	return nil
+}
+
+// MoveRequest moves a queued design to a position: 1 is the front of the
+// queue and the number of queued designs is the back.
+type MoveRequest struct {
+	Position int `json:"position"`
+}
+
+func (s *Server) moveQueued(w http.ResponseWriter, r *http.Request) error {
+	var in MoveRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	if err := s.write(r, func(tx *store.Tx) error {
+		return s.Flow.MoveQueued(tx, r.PathValue("id"), in.Position)
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, s.queue())
+	return nil
+}
+
+// StartQueuedRequest starts a ready design from the brief revision named.
+type StartQueuedRequest struct {
+	Revision int `json:"revision"`
+}
+
+// QueueStartAck names the started design and the workgroup it handed in.
+type QueueStartAck struct {
+	Design    string `json:"design"`
+	Workgroup string `json:"workgroup"`
+}
+
+func (s *Server) startQueued(w http.ResponseWriter, r *http.Request) error {
+	var in StartQueuedRequest
+	if err := decodeBody(r, &in); err != nil {
+		return err
+	}
+	var group string
+	if err := s.write(r, func(tx *store.Tx) (err error) {
+		group, err = s.Flow.StartQueued(tx, r.PathValue("id"), in.Revision, core.OwnerActor)
+		return
+	}); err != nil {
+		return err
+	}
+	reply(w, http.StatusAccepted, QueueStartAck{Design: r.PathValue("id"), Workgroup: group})
+	return nil
+}
+
+func (s *Server) redesign(w http.ResponseWriter, r *http.Request) error {
+	var session store.Subject
+	if err := s.write(r, func(tx *store.Tx) (err error) { session, err = s.Flow.Redesign(tx, r.PathValue("id")); return }); err != nil {
+		return err
+	}
+	reply(w, http.StatusCreated, session)
+	return nil
+}
+
 // History is one page of a scope's history.
 type History struct {
 	Events []store.Event `json:"events"`
@@ -945,10 +1104,7 @@ func (s *Server) putDocument(w http.ResponseWriter, r *http.Request) error {
 	}
 	var d store.Document
 	err := s.write(r, func(tx *store.Tx) (err error) {
-		if _, err = tx.Reader().Subject(r.PathValue("scope")); err != nil {
-			return err
-		}
-		d, err = tx.PutDocument(r.PathValue("scope"), r.PathValue("path"), in.Content, "owner", in.Revision)
+		d, err = s.Flow.WriteDocument(tx, r.PathValue("scope"), r.PathValue("path"), in.Content, in.Revision)
 		return err
 	})
 	if err != nil {

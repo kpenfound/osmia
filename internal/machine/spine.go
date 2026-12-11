@@ -50,9 +50,12 @@ const (
 	Dropped   State = "dropped"
 )
 
-// Design session states.
+// Design session states. A design waiting in the factory queue is
+// Proposed, when it was accepted from outside, or Ready, when the owner
+// queued it or marked it ready; Proposed is shared with revisions.
 const (
 	Open    State = "open"
+	Ready   State = "ready"
 	Started State = "started"
 )
 
@@ -84,6 +87,12 @@ const (
 	BaseMerged Requirement = "base-merged"
 	// PlanOnly holds for a revision that changes no spec and no charter.
 	PlanOnly Requirement = "plan-only"
+	// BriefNamed holds for a design whose brief revision the move's own
+	// operation checked against the revision the starter saw.
+	BriefNamed Requirement = "brief-named"
+	// HandInFits holds for a design whose kind and projects a hand-in
+	// accepts.
+	HandInFits Requirement = "hand-in-fits"
 )
 
 // Entry effects of spine moves and decision options.
@@ -108,6 +117,7 @@ const (
 	EnterSkipRebase   Entry = "skip-rebase"
 	EnterSatisfied    Entry = "satisfy-edge"
 	EnterStart        Entry = "start-workgroup"
+	EnterQueue        Entry = "queue-design"
 
 	RunAnswerAsker  Entry = "answer-asker"
 	RunRatify       Entry = "ratify-members"
@@ -227,8 +237,13 @@ func Spine() *Table {
 
 	t.Add(Design,
 		Row{From: states(None), To: Open, Who: Owner},
+		Row{From: states(None), To: Proposed, Who: Service, Entry: EnterQueue},
+		Row{From: states(Open), To: Ready, Who: Owner, Requires: needs(BriefNamed, HandInFits), Entry: EnterQueue},
+		Row{From: states(Proposed), To: Ready, Who: Owner, Requires: needs(HandInFits)},
 		Row{From: states(Open), To: Started, Who: Owner, Entry: EnterStart},
-		Row{From: states(Open, Started), To: Gone, Who: Owner, Entry: EnterDelete},
+		Row{From: states(Ready), To: Started, Who: Owner, Requires: needs(BriefNamed), Entry: EnterStart},
+		Row{From: states(Ready), To: Started, Who: Service, Requires: needs(BriefNamed), Entry: EnterStart},
+		Row{From: states(Open, Proposed, Ready, Started), To: Gone, Who: Owner, Entry: EnterDelete},
 		Row{From: states(Started), To: Gone, Who: Service, Entry: EnterDelete},
 	)
 	t.Terminal(Design, Gone)

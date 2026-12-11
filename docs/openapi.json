@@ -99,6 +99,15 @@
           "paused": {
             "type": "boolean"
           },
+          "queue": {
+            "items": {
+              "$ref": "#/components/schemas/QueueItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "subjects": {
             "items": {
               "$ref": "#/components/schemas/Subject"
@@ -124,7 +133,8 @@
           "subjects",
           "decisions",
           "turns",
-          "operations"
+          "operations",
+          "queue"
         ],
         "type": "object"
       },
@@ -662,6 +672,18 @@
         ],
         "type": "object"
       },
+      "MoveRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
       "Offer": {
         "properties": {
           "attempt": {
@@ -986,6 +1008,134 @@
         },
         "type": "object"
       },
+      "ProposalInput": {
+        "additionalProperties": false,
+        "properties": {
+          "brief": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "brief",
+          "projects"
+        ],
+        "type": "object"
+      },
+      "Queue": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QueueItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "as_of",
+          "items"
+        ],
+        "type": "object"
+      },
+      "QueueDesignRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "QueueItem": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "title",
+          "projects",
+          "plan",
+          "position"
+        ],
+        "type": "object"
+      },
+      "QueueStartAck": {
+        "properties": {
+          "design": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "design",
+          "workgroup"
+        ],
+        "type": "object"
+      },
       "ReviseRequestInput": {
         "additionalProperties": false,
         "properties": {
@@ -1030,6 +1180,18 @@
           "plan": {
             "type": "boolean"
           },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "StartQueuedRequestInput": {
+        "additionalProperties": false,
+        "properties": {
           "revision": {
             "type": "integer"
           }
@@ -1793,6 +1955,49 @@
         "summary": "Send a design session's designer a message"
       }
     },
+    "/v1/design/{id}/queue": {
+      "post": {
+        "operationId": "queueDesign",
+        "parameters": [
+          {
+            "description": "The design session's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueDesignRequestInput"
+              }
+            }
+          },
+          "description": "The brief revision to queue, and the plan choice. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueItem"
+                }
+              }
+            },
+            "description": "The queued item, which is the session in the queue."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Queue a design session's brief at the back of the factory queue, ready to start"
+      }
+    },
     "/v1/design/{id}/start": {
       "post": {
         "operationId": "startDesign",
@@ -2267,6 +2472,207 @@
           }
         },
         "summary": "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes"
+      }
+    },
+    "/v1/queue": {
+      "get": {
+        "operationId": "getQueue",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queue"
+                }
+              }
+            },
+            "description": "The factory queue."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List the designs waiting in the factory queue, front first"
+      },
+      "post": {
+        "operationId": "proposeDesign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalInput"
+              }
+            }
+          },
+          "description": "The proposed design. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueItem"
+                }
+              }
+            },
+            "description": "The proposed item."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Propose a design: it joins the back of the factory queue as proposed"
+      }
+    },
+    "/v1/queue/{id}/move": {
+      "post": {
+        "operationId": "moveQueued",
+        "parameters": [
+          {
+            "description": "The queued design's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequestInput"
+              }
+            }
+          },
+          "description": "The position to move the design to. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queue"
+                }
+              }
+            },
+            "description": "The factory queue in its new order."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Move a queued design to a position in the factory queue; the other designs keep their order"
+      }
+    },
+    "/v1/queue/{id}/ready": {
+      "post": {
+        "operationId": "markQueuedReady",
+        "parameters": [
+          {
+            "description": "The queued design's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueItem"
+                }
+              }
+            },
+            "description": "The item, now ready."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Mark a proposed design ready to start, keeping its place in the queue"
+      }
+    },
+    "/v1/queue/{id}/redesign": {
+      "post": {
+        "operationId": "redesignQueued",
+        "parameters": [
+          {
+            "description": "The queued design's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subject"
+                }
+              }
+            },
+            "description": "The new design session."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Take a queued design back into design: it leaves the queue and a new design session opens with its brief as revision 1 and an empty conversation"
+      }
+    },
+    "/v1/queue/{id}/start": {
+      "post": {
+        "operationId": "startQueued",
+        "parameters": [
+          {
+            "description": "The queued design's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartQueuedRequestInput"
+              }
+            }
+          },
+          "description": "The brief revision to start from. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueStartAck"
+                }
+              }
+            },
+            "description": "The design is started."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Start a ready design: it leaves the queue and its brief is handed in as one workgroup"
       }
     },
     "/v1/transcribe": {

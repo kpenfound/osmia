@@ -29,9 +29,21 @@ type DesignData struct {
 	Plan bool `json:"plan,omitempty"`
 	// Workgroup is the workgroup the session started, once it has.
 	Workgroup string `json:"workgroup,omitempty"`
+	// Position orders a design while it waits in the factory queue: a
+	// lower position is nearer the front.
+	Position int `json:"position,omitempty"`
+	// FromQueue is true for a session opened by redesigning a queued
+	// design. Its brief revision 1 is the queued brief.
+	FromQueue bool `json:"from_queue,omitempty"`
+	// Named is the brief revision the operation that queues or starts the
+	// design checked against the revision the owner or the service saw. It
+	// is set only within that operation.
+	Named int `json:"named,omitempty"`
 }
 
 const ownerWrote = "The owner wrote to you:\n\n"
+
+const fromQueue = "Brief revision 1 of this session came from the factory queue: the owner took a queued design back into design to change it. The earlier conversation of this session is empty, and that is expected: the conversation that produced the brief is not carried into this session. Take the supplied brief revision 1, and the decisions it records as settled, as the starting point for the change the owner asks for. A later revision, when the brief has one, is the owner's own edit since."
 
 // DesignThread is the thread of a design session's designer.
 func DesignThread(session string) string { return session + "/designer" }
@@ -65,30 +77,14 @@ func (f *Factory) Design(tx *store.Tx, session, message string) error {
 // StartDesign starts the work a design session's brief describes. Revision is
 // the brief revision the owner saw; a brief that changed since is refused.
 func (f *Factory) StartDesign(tx *store.Tx, session string, revision int, plan *bool) error {
-	r := tx.Reader()
-	brief, err := r.Document(session, briefPath, 0)
+	s, err := tx.Reader().Subject(session)
 	if err != nil {
-		return &core.Refused{Reason: "the session has no brief yet; talk the work through with the designer first"}
+		return err
 	}
-	if brief.Revision != revision {
-		return &core.Refused{Reason: fmt.Sprintf("the brief is at revision %d, not the revision %d you saw; read it again before starting", brief.Revision, revision)}
+	if waiting(s) {
+		return &core.Refused{Reason: "that design waits in the factory queue; start it from the queue"}
 	}
-	if plan != nil {
-		s, err := r.Subject(session)
-		if err != nil {
-			return err
-		}
-		data, err := decode[DesignData](s)
-		if err != nil {
-			return err
-		}
-		data.Plan = *plan
-		if _, err := tx.SetData(s, data); err != nil {
-			return err
-		}
-	}
-	_, err = f.Core.Transition(tx, session, machine.Started, core.OwnerActor, "")
-	return err
+	return f.moveNamed(tx, session, revision, plan, machine.Started, core.OwnerActor)
 }
 
 func (f *Factory) transcript(r *store.Reader, session string) (string, error) {
@@ -137,7 +133,7 @@ func (f *Factory) registerDesign() {
 				return err
 			}
 		}
-		data.Workgroup = group.ID
+		data.Workgroup, data.Named = group.ID, 0
 		_, err = tx.SetData(in.Subject, data)
 		return err
 	})
@@ -145,6 +141,8 @@ func (f *Factory) registerDesign() {
 	f.Turns.Register(turns.Type{Name: "design", Role: "designer", Web: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		var (
 			session   store.Subject
+			earlier   bool
+			queued    string
 			b         strings.Builder
 			names     []string
 			byName    = map[string]string{}
@@ -155,6 +153,11 @@ func (f *Factory) registerDesign() {
 			if session, err = r.Subject(turn.Subject); err != nil {
 				return err
 			}
+			thread, err := r.Thread(turn.Thread)
+			if err != nil {
+				return err
+			}
+			earlier = len(thread) > 0 && thread[0].ID != turn.ID
 			projects, err := r.ByKind(string(machine.Project))
 			if err != nil {
 				return err
@@ -174,6 +177,11 @@ func (f *Factory) registerDesign() {
 			}
 			if brief, err := r.Document(session.ID, briefPath, 0); err == nil {
 				section(&b, fmt.Sprintf("The brief as it stands (revision %d)", brief.Revision), brief.Content)
+				if brief.Revision != 1 {
+					if first, err := r.Document(session.ID, briefPath, 1); err == nil {
+						queued = first.Content
+					}
+				}
 			}
 			return nil
 		})
@@ -286,6 +294,12 @@ func (f *Factory) registerDesign() {
 			},
 		}
 		section(&b, "The kinds of work", "Kinds: "+strings.Join(f.Kinds(), ", ")+". Leave the kind out for an ordinary feature.")
+		if held.FromQueue && !earlier {
+			if queued != "" {
+				section(&b, "Brief revision 1, from the factory queue", queued)
+			}
+			section(&b, "Where the brief came from", fromQueue)
+		}
 		section(&b, "What this turn is for", turn.Note)
 		tool := turns.Tool{
 			Name:        "draft_brief",
@@ -301,7 +315,7 @@ func (f *Factory) registerDesign() {
 					return "", &core.Refused{Reason: "draft_brief needs a title and the brief's full text"}
 				}
 				title := strings.TrimSpace(in.Title)
-				if title == "" || strings.Contains(title, "\n") || len(title) > 200 {
+				if title == "" || strings.ContainsAny(title, "\r\n") || len(title) > 200 {
 					return "", &core.Refused{Reason: "a title is one non-empty line of at most 200 characters"}
 				}
 				if in.Kind != "" {

@@ -192,7 +192,8 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) Close() error { return s.Store.Close() }
 
 // Board is the current state the API serves reads from: every subject, open
-// decision, active turn and active operation, as of one commit.
+// decision, active turn and active operation, as of one commit. Queue lists
+// the designs waiting in the factory queue, front first.
 type Board struct {
 	AsOf       time.Time         `json:"as_of"`
 	Paused     bool              `json:"paused"`
@@ -200,6 +201,7 @@ type Board struct {
 	Decisions  []store.Decision  `json:"decisions"`
 	Turns      []store.Turn      `json:"turns"`
 	Operations []store.Operation `json:"operations"`
+	Queue      []flow.QueueItem  `json:"queue"`
 }
 
 func (s *Server) rebuild(ctx context.Context) error {
@@ -228,6 +230,12 @@ func (s *Server) rebuild(ctx context.Context) error {
 	}
 	if b.Subjects == nil {
 		b.Subjects = []store.Subject{}
+	}
+	if b.Queue, err = flow.QueueOrder(b.Subjects); err != nil {
+		return err
+	}
+	if b.Queue == nil {
+		b.Queue = []flow.QueueItem{}
 	}
 	if b.Decisions == nil {
 		b.Decisions = []store.Decision{}

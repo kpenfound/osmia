@@ -124,13 +124,21 @@ A dependent whose upstream ended without merging gets `edge-ended`.
 
 ## Design session
 
+A design subject is a design session while it is `open`, and a queued design while it waits in the factory queue as `proposed` or `ready`.
+
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
 | (none) | open | owner | The project is active. | |
-| open | started | owner | The brief revision and project list match what the owner saw. | Create the workgroup and its members in `handed`. |
-| open | gone | owner | | Delete. |
+| (none) | proposed | service | The proposal has a brief, a one-line title of 1 to 200 characters, and registered projects, each named once. A kind it names is registered. | Place the item behind every queued design. |
+| open | ready | owner | The session has a brief, its revision is the one the owner saw, and the owner chose whether it is planned. Its kind and projects pass the hand-in's rules. | Place the item behind every queued design. |
+| proposed | ready | owner | Its kind and projects pass the hand-in's rules. | |
+| open | started | owner | The brief revision is the one the owner saw. | Create the workgroup and its members in `handed`, or in `ratified` for a direct one. A session's conversation becomes the workgroup's design transcript. |
+| ready | started | owner | The starter named the brief revision they saw, and it is the item's current one. | As above, with the plan choice the item was queued with. |
+| ready | started | service | The service named the item's current brief revision. | As above. |
+| open, proposed, ready, started | gone | owner | | Delete. |
+| started | gone | service | The workgroup it started was deleted. | Delete. |
 
-A started session is deleted with its workgroup.
+`started` is reached from `ready` by starting the item from the queue, and from `open` by starting a session's brief at once. Redesign is two moves in one transaction: the item moves to `gone`, and a new session is created `open` with the queued brief as its revision 1, its title, projects, kind and plan choice. A started session is deleted with its workgroup. While an item waits in the queue its brief does not change: the designer's `draft_brief` writes only an open session's brief, and the owner's document writes refuse a queued design's brief.
 
 ## Turns and operations
 
