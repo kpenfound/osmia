@@ -150,7 +150,10 @@ func renderDecision(b *strings.Builder, d store.Decision, subject string) {
 	b.WriteString("Options:\n")
 	for _, o := range d.Options {
 		fmt.Fprintf(b, "- `%s`: %s", o.Name, o.Label)
-		if o.Text {
+		switch {
+		case o.Text && o.Optional:
+			b.WriteString(" (takes text, which may be left out)")
+		case o.Text:
 			b.WriteString(" (takes text)")
 		}
 		if o.Needs == string(machine.Owner) {

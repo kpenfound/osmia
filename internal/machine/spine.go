@@ -194,6 +194,7 @@ func Spine() *Table {
 		Row{From: states(Drafting), To: Debating, Who: Service, Entry: EnterReviseDebate},
 		Row{From: states(Drafting, Debating), To: Proposed, Who: Service, Entry: EnterPropose},
 		Row{From: states(Drafting, Debating), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
+		Row{From: states(Proposed), To: Drafting, Who: Owner, Entry: EnterReviseDraft},
 		Row{From: states(Proposed), To: Applied, Who: Manager, Requires: needs(PlanOnly), Entry: EnterApply},
 		Row{From: states(Proposed), To: Applied, Who: Owner, Entry: EnterApply},
 		Row{From: states(Proposed), To: Rejected, Who: Manager, Requires: needs(PlanOnly)},
@@ -258,10 +259,12 @@ func Spine() *Table {
 		DecisionSpec{Kind: PlanRevision, Subjects: []Kind{Revision}, Chain: judged, Options: []Option{
 			{Name: "approve", Label: "Approve", Effect: Effect{Move: Applied}},
 			{Name: "reject", Label: "Reject", Effect: Effect{Move: Rejected}},
+			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Optional: true, Effect: Effect{Move: Drafting}},
 		}},
 		DecisionSpec{Kind: IntentRevision, Subjects: []Kind{Revision}, Chain: owned, OwnerThreshold: true, Options: []Option{
 			{Name: "approve", Label: "Approve", Needs: Owner, Effect: Effect{Move: Applied}},
 			{Name: "reject", Label: "Reject", Needs: Owner, Effect: Effect{Move: Rejected}},
+			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Optional: true, Effect: Effect{Move: Drafting}},
 		}},
 		DecisionSpec{Kind: WorkStuck, Subjects: []Kind{Workstream, Workgroup, Design, Revision, Rebase, Edge}, Chain: managed, Moves: true, Options: []Option{
 			{Name: "retry", Label: "Retry", Effect: Effect{Run: RunRetry}},

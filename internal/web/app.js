@@ -360,7 +360,7 @@ function decisionCard(d) {
         note.focus();
         return;
       }
-      if (o.text && !note.value.trim()) {
+      if (o.text && !o.optional && !note.value.trim()) {
         error.textContent = "Write the text this option carries, then choose it again.";
         note.focus();
         return;

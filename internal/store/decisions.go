@@ -23,6 +23,8 @@ type Option struct {
 	Needs string `json:"needs,omitempty"`
 	// Text marks an option whose answer carries written words.
 	Text bool `json:"text,omitempty"`
+	// Optional lets a Text option be answered with its words left blank.
+	Optional bool `json:"optional,omitempty"`
 	// Move is the state the option moves the subject to, for an option
 	// that stands for a move.
 	Move string `json:"move,omitempty"`

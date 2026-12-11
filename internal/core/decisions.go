@@ -46,7 +46,7 @@ func recommender(d store.Decision) string {
 func (c *Core) options(spec machine.DecisionSpec, s store.Subject) []store.Option {
 	var out []store.Option
 	for _, o := range spec.Options {
-		out = append(out, store.Option{Name: o.Name, Label: o.Label, Needs: string(o.Needs), Text: o.Text})
+		out = append(out, store.Option{Name: o.Name, Label: o.Label, Needs: string(o.Needs), Text: o.Text, Optional: o.Optional})
 	}
 	if !spec.Moves {
 		return out

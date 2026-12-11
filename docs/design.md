@@ -159,6 +159,7 @@ A revision is a proposed change to the plan, the spec or both. It is the one way
 
 - A revision that changes only the plan is a manager decision.
 - A revision that changes the spec is an owner decision.
+- You can send a proposed revision back to the architect for a redraft, optionally with a note, instead of approving or rejecting it. Only you can: Jev and the manager can pass the decision to you, but neither can redraft it. The architect is given the proposed draft, its account and the committee's standing objections, and answers each objection. Nothing is applied. The redraft is debated again when it changes a spec or the charter and debate is on, and a new decision shows only the objections to the new draft.
 - An applied revision adds, changes or removes units. A unit the revised plan drops is removed, with its open decisions, unless it is approved or merged: its work is already landing or landed. A started unit the plan keeps is left with its task and its work.
 - A builder whose turn ends with a conflict unresolved is given the same conflict on its next turn.
 
