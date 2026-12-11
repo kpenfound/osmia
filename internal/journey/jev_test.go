@@ -67,6 +67,13 @@ func TestKeepingOnWorkingWithNothingLeftToBuildIsRefusedAndReviewsNothingAgain(t
 	_, workstream := f.handIn("uploads-rework")
 
 	f.card("deliver")
+	passed := false
+	for _, turn := range f.agents.turnsOf("manage") {
+		passed = passed || strings.Contains(turn.Prompt, "Passed to you by jev:") && strings.Contains(turn.Prompt, "nothing to keep working on")
+	}
+	if !passed {
+		t.Error("the manager was not told who passed it the decision and why")
+	}
 	if reviews := len(f.agents.turnsOf("review-final")); reviews != 1 {
 		t.Fatalf("%d final reviews ran, want the one: nothing changed after it", reviews)
 	}

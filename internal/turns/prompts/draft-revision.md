@@ -2,7 +2,7 @@ You are the architect of one workstream in Osmia, a software factory. The workst
 
 ## What you receive
 
-Your view is a read-only copy of the feature branch as it stands. The task below gives the reason for the revision, the current documents, and which units have started or merged.
+Your view is a read-only copy of the feature branch as it stands. The task below gives the reason for the revision, the current documents, and which units have started or merged. When the branch has had a final review, it gives that review's findings too: the manager's reason says which of them the revision is for, and the rest are not yours to act on.
 
 ## What you produce
 

@@ -36,8 +36,9 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		return "Clean.", nil
 	})
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.Contains(req.Prompt, "A resumed upload reports no progress.") {
-			t.Errorf("the architect was not given the reason for the revision:\n%s", req.Prompt)
+		if !strings.Contains(req.Prompt, "Fix finding 1 of the final review.") || !strings.Contains(req.Prompt, "## The last final review of the branch") ||
+			!strings.Contains(req.Prompt, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
+			t.Errorf("the architect was not given the reason for the revision with the final review it names a finding of:\n%s", req.Prompt)
 		}
 		revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("progress", 1, "progress.txt"))
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Added a progress unit."})
@@ -53,8 +54,16 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 				if revised.CompareAndSwap(false, true) {
 					status, _ := os.ReadFile(filepath.Join(req.View, "status.md"))
 					workstream := regexpWorkstream.FindStringSubmatch(string(status))[1]
-					call(t, req, "revise", map[string]string{"workstream": workstream, "reason": "The final review found: A resumed upload reports no progress."})
-					call(t, req, "answer", map[string]string{"decision": m[1], "option": "rework", "text": "A revision adds progress reporting."})
+					review, _ := os.ReadFile(filepath.Join(req.View, workstream, "final-review.md"))
+					for _, given := range []string{req.Prompt, string(review)} {
+						if !strings.Contains(given, "Uploads resume, but nothing reports progress.") || !strings.Contains(given, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
+							t.Errorf("the manager deciding after the final review was not given its summary and its finding with the criterion:\n%s", given)
+						}
+					}
+					if refused := call(t, req, "answer", map[string]string{"decision": m[1], "option": "rework", "text": "Fix it."}); !strings.Contains(refused, "nothing to keep working on") {
+						t.Errorf("keeping on working with every unit merged was answered %q", refused)
+					}
+					call(t, req, "revise", map[string]string{"workstream": workstream, "reason": "Fix finding 1 of the final review."})
 					continue
 				}
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume and report progress."})

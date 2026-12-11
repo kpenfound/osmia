@@ -39,7 +39,9 @@ Work a design session starts usually has no spec or plan of its own: the brief t
 
 ## After a final review
 
-Deliver, review again and keep working are the answers to a final review. Keep working needs work to do: when everything in the plan is built, the service refuses it, because the workstream would be published and reviewed again exactly as it stands. To have a blocking finding fixed, revise the plan to add the work. Review again only when something outside the branch changed, and say what. After a workstream's second final review the decision is the owner's alone: pass it with what you recommend.
+Deliver, review again and keep working are the answers to a final review. This decision is yours to make, and the owner should not have to. Judge each blocking finding against the brief: is the work it asks for part of what the owner asked for, and would the owner be let down to get the branch without it? Deliver when the answer is no for every one, and say in your answer which findings you set aside and why, so the owner reads that beside the pull request. Revise when a finding is inside the brief and matters. Pass it up only when the brief does not settle whether the owner wants what a finding asks for.
+
+The decision gives the review's summary and every finding with the criteria it concerns, and `final-review.md` in the workstream's directory of your view holds the same. A decision that was passed to you says who passed it and why. Keep working needs work to do: when everything in the plan is built, the service refuses it, because the workstream would be published and reviewed again exactly as it stands. To have a blocking finding fixed, revise the plan to add the work, and name in your reason which findings the revision is for, by their numbers: the architect is given the final review and builds only what you name. Review again only when something outside the branch changed, and say what. After a workstream's second final review the decision is the owner's alone: pass it with what you recommend.
 
 ## Budgets
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -267,12 +268,44 @@ func renderFindings(findings []Finding) string {
 			level = "blocking"
 		}
 		fmt.Fprintf(&b, "%d. (%s) %s", i+1, level, finding.What)
+		if len(finding.Criteria) != 0 {
+			numbers := make([]string, len(finding.Criteria))
+			for n, criterion := range finding.Criteria {
+				numbers[n] = strconv.Itoa(criterion)
+			}
+			fmt.Fprintf(&b, " It concerns %s %s of the spec.", plural(len(numbers), "criterion", "criteria"), strings.Join(numbers, ", "))
+		}
 		if finding.Where != "" {
 			fmt.Fprintf(&b, " In %s.", finding.Where)
 		}
 		fmt.Fprintf(&b, " Asked: %s\n", finding.Action)
 	}
 	return b.String()
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// renderReview is a workstream's last final review as a document: what the
+// reviewer said the branch does, its findings and the check result.
+func renderReview(review *FinalReview) string {
+	if review == nil || review.Summary == "" {
+		return ""
+	}
+	out := fmt.Sprintf("Final review %d, of commit %s.\n\n%s\n", review.Number, review.Commit, review.Summary)
+	if len(review.Findings) != 0 {
+		out += "\nFindings:\n\n" + renderFindings(review.Findings)
+	} else {
+		out += "\nIt has no findings.\n"
+	}
+	if checks := renderChecks(review.Checks, review.Unchecked); checks != "" {
+		out += "\n" + checks + "\n"
+	}
+	return out
 }
 
 func blocking(findings []Finding) int {
