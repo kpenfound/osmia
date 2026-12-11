@@ -176,8 +176,10 @@ func (f *Factory) moveNamed(tx *store.Tx, design string, revision int, plan *boo
 		return err
 	}
 	if plan != nil {
-		if err := f.planFits(*plan, data.Kind, data.Projects, s.Name, brief.Content); err != nil {
-			return err
+		if to == machine.Ready {
+			if err := f.planFits(*plan, data.Kind, data.Projects, s.Name, brief.Content); err != nil {
+				return err
+			}
 		}
 		data.Plan = *plan
 	}

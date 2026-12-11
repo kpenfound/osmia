@@ -252,3 +252,57 @@ func TestWithTheAgentWebProviderATurnWithWebAccessIsLeftToItsAgentsOwnWebTools(t
 		t.Fatalf("the health of a factory that sets no provider and no Jev: %s", health)
 	}
 }
+
+func TestAnImmediateStartWithNoPlanIsPlannedWhenItCannotBeBuiltStraightFromTheBrief(t *testing.T) {
+	cases := []struct {
+		name    string
+		several bool
+		brief   map[string]any
+		direct  bool
+	}{
+		{"a kind that is always planned", false, map[string]any{"title": "Faster uploads", "brief": "# Faster uploads\n\nLower upload latency.", "kind": "hill-climb"}, false},
+		{"work in several projects", true, map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nBoth projects store chunks.", "projects": []string{"widgets", "gadgets"}}, false},
+		{"a kind with a direct form", false, map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nUploads should survive a dropped connection."}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFactory(t, nil)
+			projects := []string{f.project}
+			if c.several {
+				projects = append(projects, f.gadgets())
+			}
+			f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
+				if c.several {
+					call(t, req, "open_project", map[string]string{"project": "gadgets"})
+				}
+				call(t, req, "draft_brief", c.brief)
+				return "I drafted the brief.", nil
+			})
+			session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+			f.post("/design/"+session+"/message", map[string]string{"text": "Uploads keep failing."}, http.StatusAccepted)
+			f.eventually("the designer's reply", func(server.Board) bool {
+				return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "I drafted the brief.")
+			})
+
+			f.post("/design/"+session+"/start", map[string]any{"revision": 1, "plan": false}, http.StatusAccepted)
+			b := f.board()
+			group, _ := subject(b, "workgroup", "")
+			var started []string
+			for _, m := range members(b, group.ID) {
+				data, err := flow.Workstream(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if data.Direct != c.direct || !c.direct && m.State != "handed" {
+					t.Errorf("member %s in %s is %s with %+v, want direct %v", m.ID, m.Project, m.State, data, c.direct)
+				}
+				started = append(started, m.Project)
+			}
+			slices.Sort(started)
+			slices.Sort(projects)
+			if !slices.Equal(started, projects) {
+				t.Fatalf("the started workgroup %q has members in %v, want one in each of %v", group.Name, started, projects)
+			}
+		})
+	}
+}

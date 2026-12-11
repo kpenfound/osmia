@@ -79,6 +79,9 @@ func (f *Factory) Design(tx *store.Tx, session, message string) error {
 
 // StartDesign starts the work a design session's brief describes. Revision is
 // the brief revision the owner saw; a brief that changed since is refused.
+// Plan, when given, records the owner's plan choice as it is: the hand-in
+// still plans a choice of no plan for work it cannot build straight from the
+// brief, such as work in several projects or a kind that is always planned.
 func (f *Factory) StartDesign(tx *store.Tx, session string, revision int, plan *bool) error {
 	s, err := tx.Reader().Subject(session)
 	if err != nil {
