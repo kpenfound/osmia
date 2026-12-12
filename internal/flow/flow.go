@@ -377,6 +377,25 @@ func decode[T any](s store.Subject) (T, error) {
 // Workstream reads a workstream subject's data.
 func Workstream(s store.Subject) (WorkstreamData, error) { return decode[WorkstreamData](s) }
 
+// FindProject resolves an exact project ID before considering a project name.
+func FindProject(reader *store.Reader, ref string) (store.Subject, error) {
+	projects, err := reader.ByKind(string(machine.Project))
+	if err != nil {
+		return store.Subject{}, err
+	}
+	for _, project := range projects {
+		if project.ID == ref {
+			return project, nil
+		}
+	}
+	for _, project := range projects {
+		if project.Name == ref {
+			return project, nil
+		}
+	}
+	return store.Subject{}, store.ErrNotFound
+}
+
 // Project reads the project subject a subject belongs to.
 func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectData, error) {
 	s, err := r.Subject(id)

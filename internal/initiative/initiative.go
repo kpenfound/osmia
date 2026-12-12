@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/core"
-	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/store"
 )
 
@@ -26,16 +26,14 @@ func refused(reason string) error { return &core.Refused{Reason: reason} }
 
 // Create registers an initiative due immediately.
 func Create(tx *store.Tx, project string, settings Settings) (store.Initiative, error) {
-	projects, err := tx.Reader().ByKind(string(machine.Project))
+	registered, err := flow.FindProject(tx.Reader(), project)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Initiative{}, refused("an initiative needs a registered project")
+	}
 	if err != nil {
 		return store.Initiative{}, err
 	}
-	for _, registered := range projects {
-		if project == registered.ID || project == registered.Name {
-			return save(tx, store.Initiative{ID: core.NewID("i"), Project: registered.ID, Next: tx.Now(), Inputs: []string{}}, settings)
-		}
-	}
-	return store.Initiative{}, refused("an initiative needs a registered project")
+	return save(tx, store.Initiative{ID: core.NewID("i"), Project: registered.ID, Next: tx.Now(), Inputs: []string{}}, settings)
 }
 
 // Change updates the definition. An interval runs from the last start.

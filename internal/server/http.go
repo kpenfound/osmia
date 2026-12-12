@@ -676,16 +676,12 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 	}
 	var project store.Subject
 	err := s.write(r, func(tx *store.Tx) error {
-		projects, err := tx.Reader().ByKind(string(machine.Project))
+		registered, err := flow.FindProject(tx.Reader(), r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		at := slices.IndexFunc(projects, func(p store.Subject) bool { return p.ID == r.PathValue("id") || p.Name == r.PathValue("id") })
-		if at < 0 {
-			return store.ErrNotFound
-		}
 		var data flow.ProjectData
-		if err := projects[at].Decode(&data); err != nil {
+		if err := registered.Decode(&data); err != nil {
 			return err
 		}
 		if in.Checks != "" {
@@ -700,7 +696,7 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		if data, err = s.Flow.Settle(data); err != nil {
 			return err
 		}
-		project, err = tx.SetData(projects[at], data)
+		project, err = tx.SetData(registered, data)
 		return err
 	})
 	if err != nil {
