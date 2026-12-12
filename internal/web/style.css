@@ -961,6 +961,7 @@ ftl-power {
 .brief-bar .field-error,
 .brief-bar .hint {
   grid-column: 1 / -1;
+  overflow-wrap: anywhere;
 }
 
 .brief,
@@ -1563,6 +1564,10 @@ li[data-dragging] > .queue-row {
     gap: 0.5rem;
   }
 
+  body:has(.brief-bar) .bar {
+    flex-wrap: wrap;
+  }
+
   body[data-connection="live"] #connection {
     display: none;
   }
@@ -1621,6 +1626,12 @@ li[data-dragging] > .queue-row {
   }
 }
 
+@container main (max-width: 56rem) {
+  .brief-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @container main (max-width: 38rem) {
   .queue-view {
     grid-template-columns: minmax(0, 1fr);
@@ -1658,6 +1669,15 @@ li[data-dragging] > .queue-row {
 }
 
 @media (max-width: 720px), (pointer: coarse) {
+  .brief-bar summary {
+    min-height: 2.75rem;
+    padding-block: 0.75rem;
+  }
+
+  .start-row ftl-checkbox {
+    line-height: 2.75rem;
+  }
+
   .initiatives a,
   .initiatives ftl-checkbox {
     display: inline-flex;
