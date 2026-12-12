@@ -105,6 +105,7 @@ label,
 summary,
 .pair .label,
 .entry .who,
+.meter-name,
 .unit-state {
   font-family: var(--ftl-font-display);
   font-weight: 400;
@@ -478,30 +479,29 @@ main {
   min-width: 0;
 }
 
-.overview[data-collapsed="true"] {
-  align-items: center;
-  padding-bottom: 0.5rem;
-}
-
-.overview[data-collapsed="true"] > .region:last-child,
-.overview[data-collapsed="true"] .meta {
-  display: none;
-}
-
-.overview[data-collapsed="true"] h2 {
-  overflow: hidden;
-  font-size: var(--fs-h3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .overview .view-head {
   min-width: 0;
 }
 
-.meters {
-  display: grid;
+.workgroup-head {
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.4rem;
+  padding-bottom: 0.5rem;
+}
+
+.workgroup-head .view-head,
+.meters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+}
+
+.workgroup-head h2,
+.workstream ftl-panel::part(heading),
+.workstream ftl-panel::part(body),
+.subject-id {
+  overflow-wrap: anywhere;
 }
 
 .parts {
@@ -588,7 +588,6 @@ main {
   color: var(--ftl-red);
 }
 
-.progress-project,
 .progress-detail {
   color: var(--ftl-text-dim);
   font-size: var(--fs-small);
@@ -597,6 +596,14 @@ main {
 .tabs {
   min-width: 0;
   --ftl-tabs-sticky-top: calc(var(--overview-height, 0px) - 5px);
+}
+
+.tabs ftl-tab {
+  scroll-margin-inline: 0.5rem;
+}
+
+.tabs ftl-tab ftl-badge {
+  margin-left: 0.4rem;
 }
 
 .view-head {
@@ -616,6 +623,10 @@ main {
 ftl-panel > :not([slot]) ~ :not([slot]),
 ftl-tab-panel > * + * {
   margin-top: var(--gap);
+}
+
+ftl-tab-panel[name="overview"] > .region:empty + * {
+  margin-top: 0;
 }
 
 .decision .question {
@@ -724,26 +735,50 @@ ftl-tab-panel > * + * {
   font-size: var(--fs-prose);
 }
 
+.workstreams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 1.25rem;
+  margin-bottom: var(--gap);
+}
+
+.workstream-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ftl-gap);
+  width: 100%;
+}
+
 .subject-id {
   margin-right: auto;
   align-self: center;
   color: var(--ftl-text-dim);
+  font-size: var(--fs-small);
 }
 
 .meter-row {
   display: flex;
+  flex: 1 1 20rem;
+  min-width: 0;
   align-items: center;
-  gap: 0.6rem 1.5rem;
-  overflow-x: auto;
+  gap: 0.6rem;
   padding: 3px;
-  scrollbar-width: none;
+  container-type: inline-size;
+  overflow: clip;
+}
+
+.meter-name {
+  min-width: 4rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-label);
 }
 
 ftl-power {
   flex: none;
   --ftl-power-bar-length: 24px;
-  --ftl-power-bar-thickness: 12px;
-  --ftl-power-label-width: 7rem;
+  --ftl-power-bar-thickness: min(12px, calc(75cqi / var(--units) - 3px));
 }
 
 .units-fold[open] summary {
@@ -759,7 +794,6 @@ ftl-power {
 }
 
 .legend {
-  flex: none;
   gap: 0.25rem 1.1rem;
   color: var(--ftl-text-dim);
   font-size: var(--fs-small);
@@ -1543,12 +1577,7 @@ li[data-dragging] > .queue-row {
 
   ftl-power {
     --ftl-power-bar-length: 20px;
-    --ftl-power-bar-thickness: 9px;
-    --ftl-power-label-width: 5rem;
-  }
-
-  .meter-row .legend {
-    display: none;
+    --ftl-power-bar-thickness: min(9px, calc(75cqi / var(--units) - 3px));
   }
 
   .tabs > ftl-tab {
@@ -1600,6 +1629,21 @@ li[data-dragging] > .queue-row {
 
   .queue-at {
     flex-basis: 100%;
+  }
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+  .tabs > ftl-tab {
+    display: flex;
+    align-items: flex-end;
+    min-height: 2.75rem;
+  }
+
+  .progress-unit {
+    display: flex;
+    align-items: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
   }
 }
 
