@@ -38,6 +38,16 @@ func (f *Factory) ExportView(ctx context.Context, git *workspace.Git, turn store
 	return dir, release, nil
 }
 
+// BaseView exports the project's upstream base for a read-only turn.
+func (f *Factory) BaseView(ctx context.Context, turn store.Turn, project ProjectData) (string, func(), error) {
+	git := f.Git(turn.Project, project)
+	base, err := f.upstreamBase(ctx, git, project)
+	if err != nil {
+		return "", nil, err
+	}
+	return f.ExportView(ctx, git, turn, base, nil)
+}
+
 // projectsView makes a read-only view that holds every project's code at its
 // upstream base commit, each in a directory named for the project. A project
 // whose upstream cannot be fetched or exported is left out and returned with

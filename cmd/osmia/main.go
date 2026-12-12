@@ -42,7 +42,8 @@ const usage = `osmia runs a personal software factory.
   osmia serve                               run the service
   osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]
                                             [--checks agent|dagger] [--ci none|dagger-cloud]
-  osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud] [--flake-fixes on|off]
+  osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud]
+                              [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
   osmia handin <project>... --brief <file> | --issue <url> [--direct] [--skip-debate] [--kind feature]
   osmia status                              show every workstream and what it waits on
@@ -98,7 +99,14 @@ func run(args []string, out io.Writer) error {
 	base := flags.String("base", "main", "the upstream base branch")
 	projectChecks := flags.String("checks", "", "what checks a project's candidates: agent, or a check runner such as dagger")
 	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
-	flakeFixes := flags.String("flake-fixes", "", "on or off: whether a flaky check of the project opens a decision to fix it")
+	var telemetryServices []string
+	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
+		telemetryServices = []string{}
+		if value != "" {
+			telemetryServices = strings.Split(value, ",")
+		}
+		return nil
+	})
 	key := flags.String("key", "", "the hand-in key; handing in the same key twice makes one workgroup")
 	serverURL := flags.String("server", "", "the service's base URL, for osmia client")
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
@@ -198,30 +206,20 @@ func run(args []string, out io.Writer) error {
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
-				if data.FlakeFixes {
-					line += "  flake fixes on"
-				}
+				line += "  telemetry services " + serviceNames(data.TelemetryServices)
 				fmt.Fprintln(out, line)
 			}
 			return nil
 		}
 		if len(positional) == 2 && positional[0] == "set" {
-			settings := server.ProjectSettings{Checks: *projectChecks, CI: *projectCI}
-			switch *flakeFixes {
-			case "":
-			case "on", "off":
-				on := *flakeFixes == "on"
-				settings.FlakeFixes = &on
-			default:
-				return errors.New("--flake-fixes is on or off")
-			}
+			settings := server.ProjectSettings{Checks: *projectChecks, CI: *projectCI, TelemetryServices: telemetryServices}
 			var changed store.Subject
 			if err := c.call(ctx, http.MethodPatch, "/projects/"+positional[1], settings, &changed); err != nil {
 				return err
 			}
 			var data flow.ProjectData
 			json.Unmarshal(changed.Data, &data)
-			fmt.Fprintf(out, "Project %s: checks %s, ci %s.\n", changed.Name, data.Checks, data.CI)
+			fmt.Fprintf(out, "Project %s: checks %s, ci %s, telemetry services %s.\n", changed.Name, data.Checks, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
 		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
@@ -358,6 +356,13 @@ func newSessions(ctx context.Context, root string, cfg *config.Config, log *slog
 	return sandboxes, nil
 }
 
+func serviceNames(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -375,6 +380,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+		Issues:   issues.GitHub{Token: github.Token},
 		Checks:   map[string]flow.Checks{checks.Provider: dagger},
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{Reader: github}}})
 	if err != nil {

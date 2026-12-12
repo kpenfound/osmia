@@ -72,6 +72,13 @@ func (f *Factory) Sweep(ctx context.Context) error {
 				projects = append(projects, s)
 			}
 		}
+		initiatives, err := r.Initiatives()
+		if err != nil {
+			return err
+		}
+		for _, def := range initiatives {
+			known[def.ID] = true
+		}
 		turns, err := r.ActiveTurns()
 		if err != nil {
 			return err

@@ -21,6 +21,7 @@ time; every other span is instantaneous.
 | Span | When | Duration | Attributes beyond the common ones |
 | --- | --- | --- | --- |
 | `osmia.transition` | A subject changed state. | none | `subject_kind`, `name`, `from`, `to`, `note` |
+| `osmia.initiative` | An initiative recorded an activity event. | the whole activation for `ended`, otherwise none | `initiative`, `activation`, `event`, and where applicable `input`, `outcome`, `design`, `work`, `suggestion` |
 | `osmia.turn` | A session ended and its turn is done. | the attempt | `turn`, `type`, `role`, `attempt`, `outcome`, `profile`, `model`, `agent`, `client`, `cost_usd`, `cost_known`, `wait_ms`, `tokens_total`, `tokens_input`, `tokens_cache_read`, `tokens_cache_write`, `tokens_output`, `tokens_sessions`, `tokens_unreported`, `tokens_known`, `turn_tokens_total`, `turn_tokens_unreported`, `turn_tokens_known` |
 | `osmia.turn-retry` | A session failed and the turn is queued again. | none | as `osmia.turn`, without `wait_ms` and the `turn_tokens_*` attributes |
 | `osmia.turn-failed` | A turn spent its retry budget. | the attempt | as `osmia.turn` |
@@ -35,6 +36,16 @@ time; every other span is instantaneous.
 | `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `recommended`, `recommended_by`, `question`, `text` |
 | `osmia.research` | A session searched the web or read a page. | none | `turn`, `tool`, `about`, `found`, `ok`, `error` |
 | `osmia.decision-void` | A decision was voided by a move of its subject. | none | `decision`, `decision_kind`, `answerer` |
+
+Group `osmia.initiative` spans by `osmia.project`, `osmia.initiative` and
+`osmia.activation`. The initiative is the subject and the activation is its
+turn ID. `osmia.event` is `started`, `input`, `unavailable`, `finding`,
+`attempt-failed` or `ended`. Count `ended` spans by `osmia.outcome`:
+`proposed` (with `osmia.design`), `nothing-actionable`, `overlap` (with
+`osmia.work`), `repeat-suppressed` (with `osmia.suggestion`),
+`insufficient-evidence` or `failed`. An ending span runs from the first
+attempt's start to the activation's end. The feed keeps 500 history rows per
+initiative. A row trimmed before the exporter reads it is not sent.
 
 `outcome` on `osmia.jev` says what became of Jev's look at the decision:
 `decided` when its pick was the answer, `recommended` when the pick fell below

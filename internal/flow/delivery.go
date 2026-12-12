@@ -671,12 +671,21 @@ func (f *Factory) registerDelivery() {
 
 	c.On(machine.EnterDelete, func(tx *store.Tx, in core.Entered) error {
 		s := in.Subject
-		if s.Kind == string(machine.Workstream) {
+		switch machine.Kind(s.Kind) {
+		case machine.Design:
+			if err := tx.AdvanceSuggestion(s.Project, s.ID, store.SuggestionChange{Status: "discarded"}); err != nil {
+				return err
+			}
+		case machine.Workstream:
 			data, err := Workstream(s)
 			if err != nil {
 				return err
 			}
-			if err := f.releaseEdges(tx, s, firstNonEmpty(data.Outcome, "abandoned")); err != nil {
+			outcome := firstNonEmpty(data.Outcome, "abandoned")
+			if err := tx.AdvanceSuggestion(s.Project, s.Workgroup, store.SuggestionChange{Status: outcome}); err != nil {
+				return err
+			}
+			if err := f.releaseEdges(tx, s, outcome); err != nil {
 				return err
 			}
 		}

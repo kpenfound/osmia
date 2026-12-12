@@ -80,3 +80,14 @@ agent = "claude"
 # [telemetry]        # export of history as OpenTelemetry spans
 # [transcribe]       # dictation on the page
 # [notify]           # a webhook for decisions that wait on you
+
+# To read application spans, set these variables in the service's environment
+# and map each project to its service.name values (telemetry_services in
+# PATCH /v1/projects/{id}), for example:
+# osmia project set widgets --telemetry-services widgets-api,widgets-worker
+# osmia project set widgets --telemetry-services ""  # clear the mapping
+# [telemetry_read]
+# url = "http://127.0.0.1:8123"
+# database_env = "CLICKHOUSE_DATABASE"
+# user = "osmia_reader"
+# password_env = "CLICKHOUSE_READER_PASSWORD"

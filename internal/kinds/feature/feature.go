@@ -924,6 +924,7 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	started := k.f.Now()
 	result, output, err := runner.Run(ctx, c.project, dir, diff)
 	if err != nil {
 		return nil, err
@@ -933,11 +934,12 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 			return nil, err
 		}
 	}
-	return checkRun{Candidate: c.data.Candidate, Result: result}, nil
+	return checkRun{Candidate: c.data.Candidate, Started: started, Result: result}, nil
 }
 
 type checkRun struct {
 	Candidate string           `json:"candidate"`
+	Started   time.Time        `json:"started,omitzero"`
 	Result    flow.CheckResult `json:"result"`
 }
 
@@ -972,12 +974,14 @@ func (k *Kind) recordChecks(tx *store.Tx, id string, run checkRun, attempt int, 
 		if _, err := tx.SetData(s, data); err != nil {
 			return err
 		}
-		ws, err := tx.Reader().Subject(s.Workstream)
-		if err != nil {
-			return err
-		}
-		if err := k.f.FlakeNotice(tx, ws, run.Result.Flaky, run.Result.Output); err != nil {
-			return err
+		if len(run.Result.Flaky) != 0 {
+			ws, err := tx.Reader().Subject(s.Workstream)
+			if err != nil {
+				return err
+			}
+			if err := tx.RecordFlake(ws, s.Name, run.Result.Selection, run.Result.Output, run.Started); err != nil {
+				return err
+			}
 		}
 		_, err = k.f.Core.Transition(tx, s.ID, Reviewing, core.ServiceActor("feature"), "")
 		return err

@@ -1,7 +1,8 @@
 // Package store keeps the factory's state in one SQLite database under the
-// Osmia root: current state in ordinary rows, an append-only history, large
-// bodies as files, and the queue of posts waiting for Hearsay. Reads of
-// current state never touch history.
+// Osmia root: current state in ordinary rows, history, large bodies as files,
+// and the queue of posts waiting for Hearsay. Initiative feed events are
+// history rows trimmed to 500 per initiative. Reads of current state never
+// touch history.
 package store
 
 import (
@@ -129,6 +130,18 @@ CREATE TABLE publish_queue (
 
 const schemaVersion = "1"
 
+const flakeSchema = `
+CREATE TABLE IF NOT EXISTS flakes (
+  project TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  workstream TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  output TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS flakes_project ON flakes (project, at);
+`
+
 // ErrConflict is the error of a write whose expected version is not the
 // stored one.
 var ErrConflict = errors.New("state changed since it was read")
@@ -206,7 +219,9 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO meta (key, value) VALUES ('schema', ?)", schemaVersion); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	var version string
 	if err := s.write.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = 'schema'").Scan(&version); err != nil {
@@ -215,7 +230,8 @@ func (s *Store) initialize(ctx context.Context) error {
 	if version != schemaVersion {
 		return fmt.Errorf("database has schema %s and this build reads schema %s", version, schemaVersion)
 	}
-	return nil
+	_, err := s.write.ExecContext(ctx, flakeSchema+suggestionSchema+initiativeSchema+backfillWorkgroupProjects)
+	return err
 }
 
 // Close closes the database.

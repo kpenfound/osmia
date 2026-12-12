@@ -120,10 +120,7 @@ func TestAProjectChoosesItsChecksAndItsCIWhenRegisteredAndAfterwards(t *testing.
 	if refused := string(f.request(http.MethodPatch, "/projects/gadgets", server.ProjectSettings{CI: "jenkins"}, http.StatusConflict)); !strings.Contains(refused, "ci is none or scripted") {
 		t.Fatalf("a CI the service does not read: %s", refused)
 	}
-	on := true
-	if refused := string(f.request(http.MethodPatch, "/projects/gadgets", server.ProjectSettings{Checks: flow.AgentChecks, FlakeFixes: &on}, http.StatusConflict)); !strings.Contains(refused, "flake fixes need checks the service runs") {
-		t.Fatalf("flake fixes on a project an agent checks: %s", refused)
-	}
+	f.request(http.MethodPatch, "/projects/gadgets", map[string]bool{"flake_fixes": true}, http.StatusBadRequest)
 	f.request(http.MethodPatch, "/projects/nothing", server.ProjectSettings{CI: provider}, http.StatusNotFound)
 }
 

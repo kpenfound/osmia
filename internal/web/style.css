@@ -1507,6 +1507,19 @@ li[data-dragging] > .queue-row {
   max-width: 40rem;
 }
 
+.initiatives {
+  overflow-wrap: anywhere;
+}
+
+.initiatives .status {
+  white-space: pre-wrap;
+  max-width: 70ch;
+}
+
+.initiatives .event {
+  grid-template-columns: 7rem 9rem minmax(0, 1fr);
+}
+
 .field-error {
   color: var(--ftl-red);
 }
@@ -1585,6 +1598,7 @@ li[data-dragging] > .queue-row {
   }
 
   .pair,
+  .initiatives .event,
   .event,
   .composer {
     grid-template-columns: 1fr;
@@ -1633,6 +1647,14 @@ li[data-dragging] > .queue-row {
 }
 
 @media (max-width: 720px), (pointer: coarse) {
+  .initiatives a,
+  .initiatives ftl-checkbox {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+
   .tabs > ftl-tab {
     display: flex;
     align-items: flex-end;

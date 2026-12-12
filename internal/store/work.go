@@ -31,7 +31,7 @@ type Turn struct {
 	State   string `json:"state"`
 	Attempt int    `json:"attempt"`
 	// Note is what the turn is told beyond its standing task: a send-back,
-	// an answer, the note of a move.
+	// an answer, the note of a move or the initiative at activation start.
 	Note string `json:"note,omitempty"`
 	// Cause names the history entry or decision that queued the turn.
 	Cause string `json:"cause,omitempty"`

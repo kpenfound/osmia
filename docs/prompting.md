@@ -68,6 +68,7 @@ per-model variant. Put model-specific advice by role, where it belongs to the
 work:
 
 - the architect is told to finish the whole task;
+- the advocate's `initiative` turn requires a check of existing work and suggestion memory before drafting, support for each claim and one outcome even when it stays quiet;
 - the designer and the manager are told how to write a short report that stands
   alone, and the manager how to give progress updates;
 - no role is asked to write out its reasoning in a reply;

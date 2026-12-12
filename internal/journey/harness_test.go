@@ -26,6 +26,7 @@ import (
 	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -186,21 +187,29 @@ func (h *host) merge(number int) {
 }
 
 type checks struct {
-	mu   sync.Mutex
-	fail int
-	runs int
+	mu              sync.Mutex
+	fail            int
+	runs            int
+	onRun           func()
+	flakySelections []string
 }
 
 func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir, _ string) (flow.CheckResult, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.runs++
+	if c.onRun != nil {
+		c.onRun()
+	}
 	if _, err := os.Stat(filepath.Join(dir, "README")); err != nil {
 		return flow.CheckResult{}, "", fmt.Errorf("the checks ran on a directory that is not the candidate: %w", err)
 	}
 	if c.fail > 0 {
 		c.fail--
 		return flow.CheckResult{State: "failed", Failed: []string{"go:test"}}, "FAIL: TestResume", nil
+	}
+	if c.runs <= len(c.flakySelections) {
+		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: c.flakySelections[c.runs-1]}, "FAIL: TestResume\n\n--- rerun ---\n\nPASS: TestResume", nil
 	}
 	return flow.CheckResult{State: "passed"}, "ok", nil
 }
@@ -278,6 +287,7 @@ type factory struct {
 	server    *server.Server
 	agents    *agents
 	host      *host
+	issues    issues.GitHub
 	checks    *checks
 	project   string
 	stop      func()
@@ -381,6 +391,7 @@ func (f *factory) start(cfg *config.Config) {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
+	options.Issues = f.issues
 	options.Now = f.now
 	options.Measure = f.evaluator
 	srv, err := server.New(ctx, options)

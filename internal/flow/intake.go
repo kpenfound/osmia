@@ -109,7 +109,7 @@ func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject,
 		return store.Subject{}, nil, err
 	}
 	title := handInTitle(in.Title, in.Brief)
-	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Kind: in.Kind, SkipDebate: in.SkipDebate})
+	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Projects: in.Projects, Kind: in.Kind, SkipDebate: in.SkipDebate})
 	if err != nil {
 		return store.Subject{}, nil, err
 	}
@@ -482,7 +482,7 @@ func (f *Factory) registerIntake() {
 		section(b, "The documents to draft", kind.Guidance())
 		currentDocuments(b, kind, docs)
 		section(b, "What this turn is for", firstNonEmpty(turn.Note, "Draft the documents from the brief."))
-		tools := append([]turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}, f.memory(ws.Project)...)
+		tools := append([]turns.Tool{f.submitDraft(turn, ws, kind, false), f.AskTool(turn)}, f.MemoryTools(ws.Project)...)
 		return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: tools}, nil
 	}})
 	f.WhenTurnEnds("draft", func(tx *store.Tx, turn store.Turn) error {
@@ -559,7 +559,7 @@ func (f *Factory) registerIntake() {
 			if name == "debate" {
 				section(b, "The architect's reply to the last round", data.Reply)
 				section(b, "What this turn is for", fmt.Sprintf("This is debate round %d. %s", data.Round, turn.Note))
-				prepared.Tools = append(f.debateTools(turn, false), f.memory(ws.Project)...)
+				prepared.Tools = append(f.debateTools(turn, false), f.MemoryTools(ws.Project)...)
 			} else {
 				section(b, "The objections of this round", renderObjections(data.Objections))
 				prepared.Tools = []turns.Tool{f.submitDraft(turn, ws, kind, true)}
@@ -814,9 +814,9 @@ func (f *Factory) registerIntake() {
 	})
 }
 
-// memory returns the tools a planning turn reads project memory with. They
+// MemoryTools returns the tools a turn reads project memory with. They
 // read the project's entity in the source its records are posted to.
-func (f *Factory) memory(project string) []turns.Tool {
+func (f *Factory) MemoryTools(project string) []turns.Tool {
 	if f.Memory == nil || project == "" {
 		return nil
 	}

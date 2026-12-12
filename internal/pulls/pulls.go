@@ -225,7 +225,7 @@ func (g GitHub) do(ctx context.Context, action, access, repository, method, path
 	return err
 }
 
-func (g GitHub) doStatusRead(ctx context.Context, action, repository, path string, out any) error {
+func (g GitHub) doRead(ctx context.Context, action, repository, path string, out any) error {
 	start := time.Now()
 	status, err := g.send(ctx, true, http.MethodGet, path, nil, http.StatusOK, out)
 	ghlog.Log(ctx, start, ghlog.Entry{Action: action, Access: ghlog.Read, Repository: repository, Method: http.MethodGet, Path: path, Status: status, NoResponse: status == 0, Err: err})

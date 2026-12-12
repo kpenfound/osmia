@@ -119,20 +119,18 @@ const (
 	EnterStart        Entry = "start-workgroup"
 	EnterQueue        Entry = "queue-design"
 
-	RunAnswerAsker  Entry = "answer-asker"
-	RunRatify       Entry = "ratify-members"
-	RunRedraft      Entry = "redraft-members"
-	RunDebate       Entry = "debate-members"
-	RunRetry        Entry = "retry-work"
-	RunKeepWaiting  Entry = "keep-waiting"
-	RunRerunChecks  Entry = "rerun-checks"
-	RunSkipChecks   Entry = "continue-without-checks"
-	RunRaiseBudget  Entry = "raise-budget"
-	RunRevise       Entry = "revise"
-	RunPause        Entry = "pause"
-	RunOpenFlakeFix Entry = "open-flake-fix"
-	RunDeclineFlake Entry = "decline-flake"
-	RunLand         Entry = "land"
+	RunAnswerAsker Entry = "answer-asker"
+	RunRatify      Entry = "ratify-members"
+	RunRedraft     Entry = "redraft-members"
+	RunDebate      Entry = "debate-members"
+	RunRetry       Entry = "retry-work"
+	RunKeepWaiting Entry = "keep-waiting"
+	RunRerunChecks Entry = "rerun-checks"
+	RunSkipChecks  Entry = "continue-without-checks"
+	RunRaiseBudget Entry = "raise-budget"
+	RunRevise      Entry = "revise"
+	RunPause       Entry = "pause"
+	RunLand        Entry = "land"
 )
 
 // Decision kinds of the spine.
@@ -149,7 +147,6 @@ const (
 	Deliver        DecisionKind = "deliver"
 	ChecksMissing  DecisionKind = "checks-missing"
 	Budget         DecisionKind = "budget"
-	Flake          DecisionKind = "flake"
 	EdgeEnded      DecisionKind = "edge-ended"
 	QueueBlocked   DecisionKind = "queue-blocked"
 )
@@ -307,10 +304,6 @@ func Spine() *Table {
 			{Name: "raise", Label: "Raise the budget", Needs: Owner, Text: true, Effect: Effect{Run: RunRaiseBudget}},
 			{Name: "pause", Label: "Pause", Needs: Owner, Effect: Effect{Run: RunPause}},
 			{Name: "abandon", Label: "Abandon", Needs: Owner, Effect: Effect{Move: Gone}},
-		}},
-		DecisionSpec{Kind: Flake, Subjects: []Kind{Project, Workstream}, Chain: managed, Survives: true, Options: []Option{
-			{Name: "open", Label: "Open a flake-fix workstream", Effect: Effect{Run: RunOpenFlakeFix}},
-			{Name: "decline", Label: "Decline", Text: true, Effect: Effect{Run: RunDeclineFlake}},
 		}},
 		DecisionSpec{Kind: EdgeEnded, Subjects: []Kind{Edge}, Chain: judged, Options: []Option{
 			{Name: "drop", Label: "Drop the dependency", Effect: Effect{Move: Dropped}},

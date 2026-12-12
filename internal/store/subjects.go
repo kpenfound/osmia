@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+const backfillWorkgroupProjects = `
+UPDATE subjects AS groups SET data = json_set(data, '$.projects', json(coalesce(
+  (SELECT json_extract(design.data, '$.projects') FROM subjects AS design
+   WHERE design.kind = 'design' AND json_extract(design.data, '$.workgroup') = groups.id),
+  (SELECT json_group_array(project) FROM (
+    SELECT groups.project AS project
+    UNION ALL
+    SELECT member.project FROM subjects AS member
+    WHERE member.workgroup = groups.id AND member.kind = 'workstream' AND member.project != groups.project
+  ))
+))) WHERE kind = 'workgroup' AND json_type(data, '$.projects') IS NULL;`
+
 // Subject is one row of current state: anything that has a state. Data holds
 // the fields its kind owns.
 type Subject struct {

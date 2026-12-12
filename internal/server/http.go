@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -83,11 +84,33 @@ var Routes = []Route{
 		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
-		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes", ID: "setProject",
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's checks, CI or telemetry services", ID: "setProject",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name."}},
-		Request:    jsonBody[ProjectSettings]("The settings to change. A setting left out keeps its value."),
+		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
 	}, (*Server).setProject},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/initiatives", Summary: "Schedule a recurring project advocate", ID: "createInitiative",
+		Request:   jsonBody[InitiativeRequest]("Give a registered project, a unique one-line name, a concern, an interval from 1h to 720h and any of telemetry, issues, reviews and flakes.", "project", "name", "concern", "interval"),
+		Responses: responses{http.StatusCreated: jsonReply[store.Initiative]("The initiative, due immediately.")},
+	}, (*Server).createInitiative},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/initiatives", Summary: "List initiatives by project and name", ID: "listInitiatives",
+		Responses: responses{http.StatusOK: jsonReply[Initiatives]("Definitions with last and next activation times.")},
+	}, (*Server).listInitiatives},
+	{openapi.Operation{
+		Method: http.MethodPatch, Path: "/initiatives/{id}", Summary: "Change a project's initiative", ID: "changeInitiative", PathParams: initiativeParams,
+		Request:   jsonBody[initiative.Settings]("Omitted fields keep their values. Intervals from 1h to 720h run from the last activation start. An empty inputs list clears the selection."),
+		Responses: responses{http.StatusOK: jsonReply[store.Initiative]("The updated initiative.")},
+	}, (*Server).changeInitiative},
+	{openapi.Operation{
+		Method: http.MethodDelete, Path: "/initiatives/{id}", Summary: "Delete an initiative and its activity feed", ID: "deleteInitiative", PathParams: initiativeParams,
+		Responses: responses{http.StatusNoContent: {Description: "The initiative is deleted. Suggestions and proposals remain."}},
+	}, (*Server).deleteInitiative},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/initiatives/{id}/activity", Summary: "Read an initiative's activity feed", ID: "initiativeActivity", PathParams: initiativeParams,
+		Responses: responses{http.StatusOK: jsonReply[InitiativeActivity]("The latest 500 events, oldest first. Each body names its activation and event. An ended event includes the outcome and any proposed design.")},
+	}, (*Server).initiativeActivity},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/handin", Summary: "Hand in work to one project or an ordered list of projects", ID: "handIn",
 		Request:   jsonBody[flow.HandIn]("The work to hand in.", "key", "projects", "brief"),
@@ -274,10 +297,11 @@ var Routes = []Route{
 }
 
 var (
-	queueParam     = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
-	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
-	turnParam      = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
-	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
+	queueParam       = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
+	clientParam      = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
+	turnParam        = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
+	documentParams   = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
+	initiativeParams = []openapi.PathParam{{Name: "id", Description: "The initiative's identifier."}}
 )
 
 func jsonBody[T any](description string, required ...string) *openapi.Request {
@@ -640,9 +664,9 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 // value. Checks is "agent" or the name of a check runner the service has, and
 // CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	Checks     string `json:"checks,omitempty"`
-	CI         string `json:"ci,omitempty"`
-	FlakeFixes *bool  `json:"flake_fixes,omitempty"`
+	Checks            string   `json:"checks,omitempty"`
+	CI                string   `json:"ci,omitempty"`
+	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
 
 func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
@@ -652,16 +676,12 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 	}
 	var project store.Subject
 	err := s.write(r, func(tx *store.Tx) error {
-		projects, err := tx.Reader().ByKind(string(machine.Project))
+		registered, err := flow.FindProject(tx.Reader(), r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		at := slices.IndexFunc(projects, func(p store.Subject) bool { return p.ID == r.PathValue("id") || p.Name == r.PathValue("id") })
-		if at < 0 {
-			return store.ErrNotFound
-		}
 		var data flow.ProjectData
-		if err := projects[at].Decode(&data); err != nil {
+		if err := registered.Decode(&data); err != nil {
 			return err
 		}
 		if in.Checks != "" {
@@ -670,13 +690,13 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		if in.CI != "" {
 			data.CI = in.CI
 		}
-		if in.FlakeFixes != nil {
-			data.FlakeFixes = *in.FlakeFixes
+		if in.TelemetryServices != nil {
+			data.TelemetryServices = in.TelemetryServices
 		}
 		if data, err = s.Flow.Settle(data); err != nil {
 			return err
 		}
-		project, err = tx.SetData(projects[at], data)
+		project, err = tx.SetData(registered, data)
 		return err
 	})
 	if err != nil {

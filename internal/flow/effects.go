@@ -2,8 +2,6 @@ package flow
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -22,26 +20,6 @@ type Rerunner interface {
 
 // PausedSetting is the runtime setting that holds the factory's pause.
 const PausedSetting = "paused"
-
-// FlakeNotice records that a check failed once and passed its rerun, and
-// asks the workstream's manager whether to open a workstream that fixes it.
-// It does nothing on a project that has not turned flake fixes on.
-func (f *Factory) FlakeNotice(tx *store.Tx, ws store.Subject, flaky []string, output string) error {
-	if len(flaky) == 0 {
-		return nil
-	}
-	_, project, err := f.Project(tx.Reader(), ws.Project)
-	if err != nil || !project.FlakeFixes {
-		return err
-	}
-	detail := fmt.Sprintf("These checks failed once and passed their rerun: %s.", strings.Join(flaky, ", "))
-	if output != "" {
-		detail += " The run's output is stored as " + output + "."
-	}
-	_, err = f.Core.Open(tx, core.Ask{Kind: machine.Flake, Subject: ws.ID, Asker: strings.Join(flaky, ","),
-		Question: fmt.Sprintf("A check of %q flaked. Open a workstream to find and fix the cause?", ws.Name), Detail: detail})
-	return err
-}
 
 func (f *Factory) registerEffects() {
 	c := f.Core
@@ -185,18 +163,6 @@ func (f *Factory) registerEffects() {
 		_, err = f.Core.Transition(tx, ws.ID, machine.Gone, core.ServiceActor("delivery"), "landed on the base branch")
 		return err
 	})
-
-	c.On(machine.RunOpenFlakeFix, func(tx *store.Tx, in core.Entered) error {
-		d := in.Decision
-		sum := sha256.Sum256([]byte(in.Subject.Project + "/" + d.Asker))
-		brief := fmt.Sprintf("# Fix the flaky check %s\n\n%s\n\nFind the cause of the flakiness and fix it. The cause may be in the test, in another test, in a shared fixture, in production code or in the project's check setup. The work is done when the cause is addressed and the pull request says what the cause was and why the change addresses it.\n", d.Asker, d.Detail)
-		if strings.TrimSpace(in.Note) != "" {
-			brief += "\nThe manager's notes: " + in.Note + "\n"
-		}
-		_, _, err := f.HandIn(tx, HandIn{Key: "flake-" + hex.EncodeToString(sum[:8]), Projects: []string{in.Subject.Project}, Brief: brief, Title: "Fix the flaky check " + d.Asker})
-		return err
-	})
-	c.On(machine.RunDeclineFlake, func(*store.Tx, core.Entered) error { return nil })
 }
 
 func (f *Factory) check(r *store.Reader, requirement machine.Requirement, s store.Subject) (bool, string, error) {
