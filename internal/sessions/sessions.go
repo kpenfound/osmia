@@ -102,7 +102,10 @@ func (r *Runner) Reap(ctx context.Context) error {
 }
 
 func (r *Runner) runner() agent.Runner {
-	return agent.Runner{SessionsDir: r.Directory, Skills: r.Skills, SkillMountDirs: []string{r.Skills.Dir}, NamePrefix: "osmia", Confiner: r.Confiner}
+	return agent.Runner{
+		SessionsDir: r.Directory, Skills: r.Skills, SkillMountDirs: []string{r.Skills.Dir},
+		NamePrefix: "osmia", Confiner: r.Confiner, TokenPrices: codexPrices(),
+	}
 }
 
 func nativeTools(backend string, t turns.Type, withSkills bool) []string {

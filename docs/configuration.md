@@ -218,6 +218,21 @@ answer or for a pull request's checks, adds nothing. Reaching either holds the w
 you to raise the budget, pause or abandon. A raise is dollars, hours or both:
 `40`, `6h`, or `40 6h`.
 
+The workstream cost and dollar budget include the amounts Claude reports and
+estimates for Codex sessions. When a turn succeeds or exhausts its retries,
+Osmia counts each session once, including retries and fallbacks.
+
+Codex estimates are not invoiced spend. The Osmia binary running the session
+uses the OpenAI rates in Catwalk's embedded catalog. Agentcore matches the
+exact model ID Codex returns, using the
+profile model only if Codex omits it. It prices uncached input, cache reads
+and output (including reasoning). If the model, any rate or usage is missing,
+the session runs without adding a cost. Osmia keeps any reported tokens.
+
+Osmia never fetches prices at runtime. Rates can lag behind provider prices.
+To refresh them, update the `charm.land/catwalk/v3` dependency, rebuild Osmia
+and redeploy the service and every fleet client that runs sessions.
+
 A failed turn or operation runs again until `retries` is spent. A unit whose
 checks fail or whose reviewer has findings returns to its builder until
 `send_backs` is spent. Either one then opens a decision for the manager, and a

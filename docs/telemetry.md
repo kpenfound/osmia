@@ -61,9 +61,15 @@ who passed it on with that option, so an answer can be compared with what Jev
 or the manager recommended.
 
 `wait_ms` is how long the turn was queued before its session started.
-`cost_known` is false when the backend reported no cost. `outcome` on a turn
-is the outcome its tool recorded, such as `done`, `verdict` or `asked`, and
+`outcome` on a turn is the outcome its tool recorded, such as `done`, `verdict` or `asked`, and
 the turn's state when it recorded none. Attribute values are strings.
+
+`cost_usd` is the turn's cumulative cost through that attempt, including
+earlier attempts and sessions that led to a fallback. Do not sum these values
+across spans of one turn. `osmia.turn-fallback` carries tokens but no cost
+fields. `cost_known` is true when the turn's accumulated cost is positive,
+not a guarantee that every session had a price. Claude reports its cost;
+[Codex costs are estimates](configuration.md#what-each-budget-does).
 
 `attempt` is the turn's running attempt number on `osmia.turn`,
 `osmia.turn-retry`, `osmia.turn-failed` and `osmia.turn-fallback`. On

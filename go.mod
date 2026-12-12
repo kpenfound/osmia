@@ -3,9 +3,10 @@ module github.com/kpenfound/osmia
 go 1.27.1
 
 require (
+	charm.land/catwalk/v3 v3.7.10
 	github.com/BurntSushi/toml v1.6.0
 	github.com/google/jsonschema-go v0.4.3
-	github.com/kpenfound/agentcore v1.2.5-0.20261210190034-c4d0f34de2c9
+	github.com/kpenfound/agentcore v1.2.5-0.20261212064919-ab2885a88ecb
 	github.com/kpenfound/hearsay v0.11.2-0.20261209021931-3e3af9baf73d
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	modernc.org/sqlite v1.60.1
@@ -16,6 +17,7 @@ require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/alexbrainman/sspi v0.0.0-20231016080023-1a75b4708caa // indirect
+	github.com/charmbracelet/x/etag v0.2.0 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/creachadair/msync v0.8.1 // indirect
 	github.com/dblohm7/wingoes v0.0.0-20240119213807-a09d6be7affa // indirect

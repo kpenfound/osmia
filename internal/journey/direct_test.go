@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -139,6 +141,50 @@ func TestAWorkstreamThatReachesItsHoursHoldsUntilTheOwnerRaisesThem(t *testing.T
 	ws, _ := subject(f.board(), "workstream", "")
 	if data, err := flow.Workstream(ws); err != nil || data.BudgetHours != 3 {
 		t.Fatalf("the raised budget is %+v, %v", data, err)
+	}
+}
+
+func TestAFailedTurnChargesItsRetriesAndFallbacksOnceAgainstTheWorkstreamBudget(t *testing.T) {
+	collector := newOutside(t)
+	factory := newFactory(t, func(cfg *config.Config) {
+		cfg.Telemetry.Endpoint = collector.server.URL + "/otel"
+		cfg.Budget.Retries = 1
+		cfg.Budget.DirectUSD = 3
+		cfg.Profiles["default"] = config.Profile{Agent: "codex", Model: "gpt-6.3-astra", Fallback: "backup"}
+		cfg.Profiles["backup"] = config.Profile{Agent: "codex", Model: "gpt-6.2-sol"}
+	})
+	factory.agents.on("implement", func(test *testing.T, req turns.Request) (string, error) {
+		if req.Profile.Fallback != "" {
+			return "", &turns.Limited{Profile: "default", Why: "usage limit reached"}
+		}
+		return "", fmt.Errorf("session interrupted")
+	})
+	factory.agents.reports("implement", func(req turns.Request) (*store.Usage, float64) {
+		if req.Profile.Fallback != "" {
+			return tokens(125_000, 0, 0, 0), 1
+		}
+		return tokens(250_000, 0, 0, 0), 0.5
+	})
+	factory.handInDirect("uploads-failed-budget")
+	var spans []exportedSpan
+	factory.eventually("the failed builder's session spans", func(server.Board) bool {
+		spans = collector.turnSpansOf("implement")
+		return len(spans) >= 4
+	})
+	if spanNames(spans) != "osmia.turn-fallback, osmia.turn-retry, osmia.turn-fallback, osmia.turn-failed" || spans[1].attrs["osmia.cost_usd"] != "1.5" || spans[3].attrs["osmia.cost_usd"] != "3" {
+		t.Fatalf("builder spans: %v", spans)
+	}
+	board := factory.board()
+	if !slices.ContainsFunc(board.Decisions, func(decision store.Decision) bool { return decision.Kind == "work-stuck" }) {
+		t.Fatalf("want a stuck decision for the failed builder, got %v", board.Decisions)
+	}
+	workstream, _ := subject(board, "workstream", "")
+	data, err := flow.Workstream(workstream)
+	if err != nil || data.CostUSD != 3 {
+		t.Fatalf("workstream cost %g USD (%v), want 3 USD for two attempts with fallback", data.CostUSD, err)
+	}
+	if budget := factory.card("budget"); !strings.Contains(budget.Question, "cost 3.00 USD of its 3.00 USD") {
+		t.Fatalf("budget card: %q", budget.Question)
 	}
 }
 
