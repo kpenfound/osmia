@@ -33,6 +33,14 @@ type query struct {
 	Since     time.Time
 }
 
+func readLimit(ctx context.Context) time.Duration {
+	const limit = 30 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		return min(limit, time.Until(deadline)/2)
+	}
+	return limit
+}
+
 func (run *activation) input(name string) turns.Tool {
 	tool := turns.Tool{Name: name}
 	switch name {
@@ -62,10 +70,7 @@ func (run *activation) input(name string) turns.Tool {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return "", refused("check the arguments and use RFC3339 times: " + err.Error())
 		}
-		limit := 30 * time.Second
-		if deadline, ok := ctx.Deadline(); ok {
-			limit = min(limit, time.Until(deadline)/2)
-		}
+		limit := readLimit(ctx)
 		bounded, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
 		observations, err := run.read(bounded, name, in)

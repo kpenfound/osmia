@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/issues"
+	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/traces"
@@ -207,6 +209,9 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 		tools = append(tools, run.input(input))
 	}
 	fmt.Fprintf(&prompt, "\n## Project charter\n\n%s", run.charter)
+	for _, tool := range svc.factory.MemoryTools(turn.Project) {
+		tools = append(tools, run.memoryTool(tool))
+	}
 	var mu sync.Mutex
 	for index, tool := range tools {
 		tools[index].Call = func(ctx context.Context, data json.RawMessage) (string, error) {
@@ -215,6 +220,23 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 			return tool.Call(ctx, data)
 		}
 	}
-	tools = append(tools, svc.factory.MemoryTools(turn.Project)...)
 	return turns.Prepared{Prompt: prompt.String(), View: view, Release: release, Tools: tools}, nil
+}
+
+func (run *activation) memoryTool(tool turns.Tool) turns.Tool {
+	name, call := tool.Name, tool.Call
+	tool.Call = func(ctx context.Context, data json.RawMessage) (string, error) {
+		bounded, cancel := context.WithTimeout(ctx, readLimit(ctx))
+		defer cancel()
+		answer, err := call(bounded, data)
+		kind, summary := "input", fmt.Sprintf("%s returned %d bytes", name, len(answer))
+		if err != nil {
+			kind, summary = "unavailable", name+": "+memory.FailureReason(err)
+		}
+		if logErr := run.log(ctx, kind, "memory", summary); logErr != nil {
+			slog.ErrorContext(ctx, "record project memory activity", "activation", run.turn.ID, "error", logErr)
+		}
+		return answer, err
+	}
+	return tool
 }

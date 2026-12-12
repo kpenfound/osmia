@@ -81,7 +81,7 @@ The service writes the brief from the title, initiative, problem or opportunity,
 
 Each activation ends once: `proposed` with its design, `nothing-actionable`, `overlap` naming covering work, `repeat-suppressed` naming the suggestion, `insufficient-evidence` or `failed`. A session ending without an outcome or a turn exhausting its retries fails without opening a decision. The next activation remains on schedule.
 
-The activity feed groups the latest 500 events by activation, even when its start has aged out. It shows times, inputs checked and what they returned, unavailable inputs, failed attempts, findings and the outcome with its design or quiet reason. Deleting an initiative stops its turns and removes its feed. Its designs stay in the queue.
+The activity feed groups the latest 500 events by activation, even when its start has aged out. It shows times, inputs checked and what they returned, unavailable inputs, failed attempts, findings and the outcome with its design or quiet reason. For each project memory read, the feed records the tool name and the size of the reply in bytes or why the read was unavailable. It never includes Hearsay's reply or credential. Deleting an initiative stops its turns and removes its feed. Its designs stay in the queue.
 
 ## 2. Principles
 
