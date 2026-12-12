@@ -502,8 +502,8 @@ func TestActivityRetentionIsPerInitiative(test *testing.T) {
 	}
 }
 
-func TestRevisitingAMergeRequiresAWhollyLaterObservation(test *testing.T) {
-	factory := newFactory(test, nil)
+func (factory *factory) mergeUploadSuggestion() (string, time.Time) {
+	factory.t.Helper()
 	factory.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	earlier := factory.suggestUploads()
 	factory.post("/queue/"+earlier+"/ready", nil, http.StatusOK)
@@ -515,6 +515,12 @@ func TestRevisitingAMergeRequiresAWhollyLaterObservation(test *testing.T) {
 	factory.host.merge(1)
 	factory.eventually("the merged work deleted", func(board server.Board) bool { return state(board, delivery.Subject) == "" })
 	merged := factory.suggestion(earlier, "proposed", "ready", "started", "merged").History[3].At
+	return earlier, merged
+}
+
+func TestRevisitingAMergeRequiresAWhollyLaterObservation(test *testing.T) {
+	factory := newFactory(test, nil)
+	earlier, merged := factory.mergeUploadSuggestion()
 	factory.stop()
 	test.Setenv("TRACE_DB", "default")
 	test.Setenv("TRACE_PASS", "secret")

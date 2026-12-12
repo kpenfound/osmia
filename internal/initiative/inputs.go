@@ -151,7 +151,11 @@ func (run *activation) read(ctx context.Context, name string, in query) ([]obser
 			out = append(out, observation{At: flake.At, Data: flake})
 		}
 	case "telemetry":
-		return run.telemetry(ctx, in)
+		observations, err := run.telemetry(ctx, in)
+		if errors.Is(err, traces.ErrWindowRange) {
+			return nil, refused(err.Error())
+		}
+		return observations, err
 	case "issues":
 		return run.issue(ctx, in)
 	case "reviews":

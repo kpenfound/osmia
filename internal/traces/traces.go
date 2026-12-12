@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,11 @@ type Window struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
 }
+
+// ErrWindowRange means a bound cannot be expressed in signed Unix nanoseconds.
+var ErrWindowRange = fmt.Errorf("telemetry start and end must both be in the range %s through %s",
+	time.Unix(0, math.MinInt64).UTC().Format(time.RFC3339Nano),
+	time.Unix(0, math.MaxInt64).UTC().Format(time.RFC3339Nano))
 
 // Result pairs the returned rows with the window the query covered.
 type Result[Row any] struct {
@@ -141,12 +147,20 @@ var client = &http.Client{
 var escape = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`)
 
 func query[Row any](ctx context.Context, reader Reader, services []string, window Window, sql string, params url.Values) (Result[Row], error) {
-	result := Result[Row]{Window: window}
+	var result Result[Row]
 	database, password, err := reader.credentials(services)
 	if err != nil {
 		return result, err
 	}
-	if !window.Start.Before(window.End) {
+	start, end := window.Start.UnixNano(), window.End.UnixNano()
+	queried := Window{
+		Start: time.Unix(0, start).In(window.Start.Location()),
+		End:   time.Unix(0, end).In(window.End.Location()),
+	}
+	if !queried.Start.Equal(window.Start) || !queried.End.Equal(window.End) {
+		return result, ErrWindowRange
+	}
+	if start >= end {
 		return result, errors.New("the telemetry window must start before it ends")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, reader.Config.URL, strings.NewReader(sql))
@@ -160,8 +174,8 @@ func query[Row any](ctx context.Context, reader Reader, services []string, windo
 	params.Set("database", database)
 	params.Set("readonly", "1")
 	params.Set("param_services", "["+strings.Join(names, ",")+"]")
-	params.Set("param_start", strconv.FormatInt(window.Start.UnixNano(), 10))
-	params.Set("param_end", strconv.FormatInt(window.End.UnixNano(), 10))
+	params.Set("param_start", strconv.FormatInt(start, 10))
+	params.Set("param_end", strconv.FormatInt(end, 10))
 	request.URL.RawQuery = params.Encode()
 	request.Header.Set("X-ClickHouse-User", reader.Config.User)
 	request.Header.Set("X-ClickHouse-Key", password)
@@ -180,6 +194,7 @@ func query[Row any](ctx context.Context, reader Reader, services []string, windo
 	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&reply); err != nil || reply.Data == nil || reply.Exception != "" {
 		return result, errors.New("ClickHouse did not return a complete result")
 	}
+	result.Window = queried
 	result.Rows = reply.Data
 	return result, nil
 }

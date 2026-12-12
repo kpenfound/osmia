@@ -3,6 +3,7 @@ package traces_test
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -105,6 +106,29 @@ func TestMissingTelemetrySettingsMakeNoRequest(t *testing.T) {
 	t.Setenv("DB", "applications")
 	t.Setenv("PASS", "")
 	check(services, "PASS")
+}
+
+func TestUnrepresentableWindowsNeverReachClickHouse(t *testing.T) {
+	t.Setenv("DB", "applications")
+	t.Setenv("PASS", "secret")
+	endpoint := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		params := request.URL.Query()
+		t.Errorf("unexpected query from %s to %s", params.Get("param_start"), params.Get("param_end"))
+		fmt.Fprint(writer, `{"data":[]}`)
+	}))
+	defer endpoint.Close()
+	reader := traces.Reader{Config: &config.TelemetryRead{URL: endpoint.URL, User: "reader", DatabaseEnv: "DB", PasswordEnv: "PASS"}}
+	first := time.Unix(0, math.MinInt64).UTC()
+	last := time.Unix(0, math.MaxInt64).UTC()
+	for _, window := range []traces.Window{
+		{Start: first.Add(-time.Nanosecond), End: first},
+		{Start: last, End: last.Add(time.Nanosecond)},
+	} {
+		_, err := reader.Latency(t.Context(), []string{"checkout"}, window)
+		if err == nil || !strings.Contains(err.Error(), first.Format(time.RFC3339Nano)) || !strings.Contains(err.Error(), last.Format(time.RFC3339Nano)) {
+			t.Errorf("window %+v: expected refusal naming both bounds, got %v", window, err)
+		}
+	}
 }
 
 func TestClickHouseFailuresDoNotExposeCredentials(t *testing.T) {
