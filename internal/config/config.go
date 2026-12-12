@@ -6,9 +6,11 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -38,23 +40,24 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config is the loaded configuration file.
 type Config struct {
-	Listen     Listen             `toml:"listen" json:"listen"`
-	Capacity   Capacity           `toml:"capacity" json:"capacity"`
-	Budget     Budget             `toml:"budget" json:"budget"`
-	Shed       Shed               `toml:"shed" json:"shed"`
-	Poll       Poll               `toml:"poll" json:"poll"`
-	Profiles   map[string]Profile `toml:"profiles" json:"profiles"`
-	Roles      map[string]Role    `toml:"roles" json:"roles"`
-	Turns      map[string]Turn    `toml:"turns" json:"turns,omitempty"`
-	Sandbox    Sandbox            `toml:"sandbox" json:"sandbox"`
-	Dagger     Dagger             `toml:"dagger" json:"dagger"`
-	Jev        Jev                `toml:"jev" json:"jev"`
-	Hearsay    Hearsay            `toml:"hearsay" json:"hearsay"`
-	Research   Research           `toml:"research" json:"research"`
-	Notify     Notify             `toml:"notify" json:"notify"`
-	Telemetry  Telemetry          `toml:"telemetry" json:"telemetry"`
-	Transcribe Transcribe         `toml:"transcribe" json:"transcribe"`
-	Kinds      Kinds              `toml:"kinds" json:"kinds"`
+	Listen        Listen             `toml:"listen" json:"listen"`
+	Capacity      Capacity           `toml:"capacity" json:"capacity"`
+	Budget        Budget             `toml:"budget" json:"budget"`
+	Shed          Shed               `toml:"shed" json:"shed"`
+	Poll          Poll               `toml:"poll" json:"poll"`
+	Profiles      map[string]Profile `toml:"profiles" json:"profiles"`
+	Roles         map[string]Role    `toml:"roles" json:"roles"`
+	Turns         map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Sandbox       Sandbox            `toml:"sandbox" json:"sandbox"`
+	Dagger        Dagger             `toml:"dagger" json:"dagger"`
+	Jev           Jev                `toml:"jev" json:"jev"`
+	Hearsay       Hearsay            `toml:"hearsay" json:"hearsay"`
+	Research      Research           `toml:"research" json:"research"`
+	Notify        Notify             `toml:"notify" json:"notify"`
+	Telemetry     Telemetry          `toml:"telemetry" json:"telemetry"`
+	TelemetryRead *TelemetryRead     `toml:"telemetry_read" json:"telemetry_read,omitempty"`
+	Transcribe    Transcribe         `toml:"transcribe" json:"transcribe"`
+	Kinds         Kinds              `toml:"kinds" json:"kinds"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -249,6 +252,15 @@ type Telemetry struct {
 	Endpoint string `toml:"endpoint" json:"endpoint,omitempty"`
 }
 
+// TelemetryRead names the ClickHouse endpoint and the service environment
+// variables that supply the database and password for application span reads.
+type TelemetryRead struct {
+	URL         string `toml:"url" json:"url"`
+	DatabaseEnv string `toml:"database_env" json:"database_env"`
+	User        string `toml:"user" json:"user"`
+	PasswordEnv string `toml:"password_env" json:"password_env"`
+}
+
 // Kinds holds the settings each workstream kind owns.
 type Kinds struct {
 	HillClimb HillClimb `toml:"hill-climb" json:"hill-climb"`
@@ -413,6 +425,18 @@ func (c *Config) validate(path string) error {
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env and source with url")
+	}
+	if read := c.TelemetryRead; read != nil {
+		endpoint, err := url.Parse(read.URL)
+		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fail("telemetry_read.url", "must be an HTTP or HTTPS endpoint without credentials, query or fragment")
+		}
+		if strings.TrimSpace(read.DatabaseEnv) == "" || strings.TrimSpace(read.User) == "" || strings.TrimSpace(read.PasswordEnv) == "" {
+			return fail("telemetry_read", "needs database_env, user and password_env")
+		}
+		if read.PasswordEnv == read.DatabaseEnv || slices.Contains(c.Sandbox.Env, read.PasswordEnv) {
+			return fail("telemetry_read.password_env", "must name a variable separate from database_env and sandbox.env")
+		}
 	}
 	for name, p := range c.Profiles {
 		field := "profiles." + name

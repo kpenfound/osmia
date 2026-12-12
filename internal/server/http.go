@@ -83,9 +83,9 @@ var Routes = []Route{
 		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
-		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change what checks a project's candidates and which CI its final review waits for", ID: "setProject",
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's checks, CI or telemetry services", ID: "setProject",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name."}},
-		Request:    jsonBody[ProjectSettings]("The settings to change. A setting left out keeps its value."),
+		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
 	}, (*Server).setProject},
 	{openapi.Operation{
@@ -640,8 +640,9 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 // value. Checks is "agent" or the name of a check runner the service has, and
 // CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	Checks string `json:"checks,omitempty"`
-	CI     string `json:"ci,omitempty"`
+	Checks            string   `json:"checks,omitempty"`
+	CI                string   `json:"ci,omitempty"`
+	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
 
 func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
@@ -668,6 +669,9 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		}
 		if in.CI != "" {
 			data.CI = in.CI
+		}
+		if in.TelemetryServices != nil {
+			data.TelemetryServices = in.TelemetryServices
 		}
 		if data, err = s.Flow.Settle(data); err != nil {
 			return err

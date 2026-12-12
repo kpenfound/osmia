@@ -995,6 +995,12 @@
           "name": {
             "type": "string"
           },
+          "telemetry_services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "upstream": {
             "type": "string"
           }
@@ -1015,6 +1021,12 @@
           },
           "ci": {
             "type": "string"
+          },
+          "telemetry_services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -2459,7 +2471,7 @@
               }
             }
           },
-          "description": "The settings to change. A setting left out keeps its value. The body is at most 4 MiB.",
+          "description": "A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -2477,7 +2489,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Change what checks a project's candidates and which CI its final review waits for"
+        "summary": "Change a project's checks, CI or telemetry services"
       }
     },
     "/v1/queue": {

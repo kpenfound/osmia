@@ -27,6 +27,7 @@ import (
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/telemetry"
+	"github.com/kpenfound/osmia/internal/traces"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -76,6 +77,7 @@ type Server struct {
 	Decider   *decide.Decider
 	Fleet     *fleet.Fleet
 	Config    *config.Config
+	Traces    traces.Reader
 
 	now      func() time.Time
 	http     *http.Client
@@ -128,6 +130,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
+	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	judge := o.Judge
 	if judge == nil {
 		judge = decide.NewJudge(o.Config.Jev, o.Jev)

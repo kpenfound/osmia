@@ -40,6 +40,8 @@ type ProjectData struct {
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
 	CI string `json:"ci,omitempty"`
+	// TelemetryServices lists the service.name values this project may read.
+	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
 
 const (
@@ -406,6 +408,13 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	}
 	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
 		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
+	}
+	seen := make(map[string]bool)
+	for _, name := range p.TelemetryServices {
+		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n\v\f\u0085\u2028\u2029") || seen[name] {
+			return p, &core.Refused{Reason: "telemetry_services must be distinct, non-blank, single-line names"}
+		}
+		seen[name] = true
 	}
 	return p, nil
 }
