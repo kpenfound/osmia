@@ -1,6 +1,6 @@
 ---
 name: osmia-design-language
-description: Defines Osmia's design language for the web page in internal/web, covering the ftlui components and which one each part of the page uses, tokens, type, decision cards, the units meter, the Conversation, Activity and Documents tabs, banned defaults, and the quieter, distill and polish passes. Use when building, changing or reviewing any page in internal/web, including CSS, markup and page copy.
+description: Defines Osmia's design language for the web page in internal/web, covering the ftlui components and which one each part of the page uses, tokens, type, decision cards, the units meter, the Overview, Conversation, Activity and Documents tabs, banned defaults, and the quieter, distill and polish passes. Use when building, changing or reviewing any page in internal/web, including CSS, markup and page copy.
 ---
 
 # Osmia design language
@@ -26,7 +26,7 @@ Read only the file that matches the change:
 | --- | --- |
 | Colour, surfaces, status colours, fonts, sizes, density, copy style | [references/tokens-and-type.md](references/tokens-and-type.md) |
 | Which ftlui element a part of the page uses, buttons, forms, dialogs, empty and error states, decision cards, state display, the units meter | [references/components.md](references/components.md) |
-| The Conversation, Activity and Documents tabs, milestones, unread markers, workgroup events | [references/conversation-and-activity.md](references/conversation-and-activity.md) |
+| The Overview, Conversation, Activity and Documents tabs, milestones, unread markers, workgroup events | [references/conversation-and-activity.md](references/conversation-and-activity.md) |
 | Quieter, distill and polish passes on a finished view | [references/passes.md](references/passes.md) |
 | The ftlui build and how to refresh it, the chosen fonts, files and hashes | [references/records.md](references/records.md) |
 

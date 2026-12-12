@@ -6,7 +6,10 @@
 - Buttons
 - Component rules
 - Showing decisions, state and units
+- The pinned header
+- Project cards
 - The units meter
+- A workstream's budget
 
 ## Which element for what
 
@@ -16,7 +19,7 @@
 | A decision card | `ftl-panel variant="event"`; `variant="danger"` when the decision says work is stuck (`work-stuck`, `stalled`, `budget`) |
 | The options on a decision | `ftl-choice-list` of `ftl-choice` |
 | Any other action | `ftl-button` |
-| Conversation, Activity and Documents | `ftl-tabs` with one `ftl-tab-panel` for the tab in the URL |
+| Overview, Conversation, Activity and Documents | `ftl-tabs` with one `ftl-tab-panel` for the selected tab |
 | A state, a count, the connection | `ftl-badge` |
 | The glyph on a sidebar row | `ftl-icon` |
 | Units of a workstream | `ftl-power orientation="horizontal"` |
@@ -60,7 +63,22 @@ One hierarchy per view, in `ftl-button` variants:
 - **A diff.** One line per row with a sign column: `−` and the line dimmed for removed, `+` for added, inside `del` and `ins` with hidden words for a screen reader, and a red or green rule at the left edge. The sign and the words carry the change; colour only repeats it. Unchanged runs away from a change collapse to one line saying how many lines it hides, with three lines of context kept beside each change. A plan diffs per unit: a word in the display face says Added, Changed or Removed, a changed unit lists each changed field with its old and new value, a changed list field shows its items in order with each removed or added item signed and the kept ones plain, and the unchanged units are one count. A plan the service cannot read as a plan says so above its text.
 - **Needs you.** Anything waiting on the owner shows the amber "needs you" badge, filled. The home view lists these decisions across all work. Sidebar rows show a state icon and an amber count: `bolt` for work in progress, `check` for a pull request that is open, `standby` for an open design session, `warning` for needs you. The icon repeats the row's state, which its title gives in words.
 - **State.** A state shows as a badge with a word: blue for work in progress, yellow for waiting, amber for needs you, red for failed. A workstream panel carries its badge opposite the heading and its identifier in the footer. The connection is a badge in the top bar, and adds a sentence only when it is lost.
-- **Units.** Units appear as the units meter. The list of units is one step away, folded.
+- **Units.** The header shows a meter per project. The project card gives the counts in words and the full list in a fold.
+
+## The pinned header
+
+The pinned header holds only the workgroup's name, its state badge and one wrapping row of meters. Each project name and its meter form one item. Items share a row while they fit. A long name ends in an ellipsis inside its item so the header never scrolls sideways.
+
+The header and the `ftl-tabs` strip stay pinned on every tab. The page measures the header and sets `--ftl-tabs-sticky-top` so the `sticky` strip sits just beneath it.
+
+## Project cards
+
+Only Overview shows project cards, one per project, below any decisions waiting on the owner.
+
+- Each card is an `ftl-panel` with the project name as its heading and the workstream's state badge opposite. The card shows who the project waits on, the manager's status and the build and budget figures.
+- The unit counts in words come next, followed by "In progress" and the fold for all units in plan order.
+- "In progress" lists the units the meter counts as in progress or stuck. Each name links to Activity filtered to that unit. The row shows the state in the display face, what the unit waits on and how often it was sent back, if at all. Omit the section when the list is empty.
+- The footer holds the workstream identifier in the mono, the pull request link when there is one and Abandon. The link opens in a new tab. Abandon asks for confirmation in the danger dialog.
 
 ## The units meter
 
@@ -75,14 +93,14 @@ One horizontal `ftl-power` per workstream, labelled with the project, a bar per 
 
 Removed units have no bar.
 
-- The meters live in the overview, one row per workstream. A legend beside each gives the counts with their words, so the meter never reads by colour alone. On a phone the legend is dropped and the meter's own accessible text carries the counts.
-- The summary is the default. The units themselves are a folded list in the workstream's panel, titled with their count, in plan order, each with a swatch, its name and its state in words. The fold opens by itself when the URL names one of its units, and stays as the owner left it while the board changes.
+- The project card shows the counts in words: merged, in progress, planned, stuck. Name only states with units, as in "2 merged, 1 in progress", or say "No units yet". At every width the header meter's accessible name gives the project name and those same words.
+- The units fold on the card is titled with the count. Each unit has a swatch, its name and its state in words. The fold opens by itself when the URL names one of its units, and stays as the owner left it while the board changes.
 - A unit is a link that opens Activity filtered to that unit, through the URL state, and the unit in the URL is marked.
-- The mapping from a unit to a bar lives in one function in `app.js`. The meter, the legend and the list all read it.
+- The meter, the counts and both lists use the same mapping from a unit to a bar in `app.js`.
 
 ## A workstream's budget
 
-A workstream's panel shows, once it is building, three label and value pairs under its status: how it is built ("Straight from the brief" or "From a plan of units"), the hours it has built of the hours it has, and what it has cost of what it may. The time and cost turn red when either limit is reached, beside the budget decision card that says so in words.
+Once building starts, the project card on Overview shows three label and value pairs under the status. Built says "Straight from the brief" or "From a plan of units". Time and Cost show hours and dollars spent against their limits, or say "no limit". Both turn red when either reaches its limit. The budget decision card above the project cards says so in words.
 
 ## This factory
 
@@ -98,16 +116,6 @@ The top bar shows the sessions that are running now, beside Pause. Queued work i
 - The strip is a button. It opens a panel, "Running", with a row for each session and check run: the role in the display face, what it works on as a link, and under it the project, how long it has run and the machine when it is not the service's own. Below the rows, each machine with its slots, once a second machine is connected.
 - The panel is a `popover`, so Escape and a click outside close it, and following a link in it closes it.
 - On a phone the hull bar is too wide, so the strip is one badge with the count, and the connection badge shows only when the connection is not live, so the top bar fits.
-
-## The overview
-
-A workgroup's view opens with an overview that stays pinned while the conversation or the activity scrolls under it: the name, the state badge, the identifier, the meters and the units in progress. The tab strip is pinned directly under it.
-
-- "Hide overview" collapses it to one line with the name, and hides the workstream panels with it. "Show overview" brings both back.
-- The choice is the owner's and is kept in the browser. Until they choose, the overview starts hidden on a phone and shown on anything wider.
-- Under the meters, "In progress" lists each unit that is being built, checked or reviewed, or that waits on a decision: its name as a link to its activity, its state in the display face, what it waits on, and how often it was sent back. The section is absent when no unit is in progress. The meter's legend keeps its counts.
-- Nothing else taller than a meter row goes in the pinned part. Status text, the unit list and a workstream's actions belong to its panel, which scrolls.
-- The tab strip is `ftl-tabs` with `sticky`. The page measures the overview and gives the strip its resting place through `--ftl-tabs-sticky-top`, so the strip also stays when the overview is collapsed to one line.
 
 ## The queue
 
