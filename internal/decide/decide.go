@@ -121,10 +121,12 @@ func (d *Decider) Run(ctx context.Context) {
 }
 
 type state struct {
-	Decision       string `json:"decision"`
-	Question       string `json:"question"`
-	Detail         string `json:"detail,omitempty"`
-	Recommendation string `json:"recommendation,omitempty"`
+	Decision       string   `json:"decision"`
+	Question       string   `json:"question"`
+	Detail         string   `json:"detail,omitempty"`
+	Departures     []string `json:"departures,omitempty"`
+	Spend          string   `json:"spend,omitempty"`
+	Recommendation string   `json:"recommendation,omitempty"`
 }
 
 func (d *Decider) pass(ctx context.Context, decision store.Decision, why string) error {
@@ -226,7 +228,7 @@ func (d *Decider) evaluate(ctx context.Context, decision store.Decision) (evalua
 	instructions := "Choose the option the question, its detail and the recommendation support. Choose defer when they do not settle it; a recommendation alone is not a reason."
 	e.started = time.Now().UTC()
 	result := d.judge.Evaluate(ctx, systemone.Request{
-		State:     state{decision.Kind, decision.Question, decision.Detail, decision.Recommendation},
+		State:     state{decision.Kind, decision.Question, decision.Detail, decision.Departures, decision.Spend, decision.Recommendation},
 		Questions: map[string]systemone.Question{questionID: systemone.Choice(instructions, options...)},
 	})
 	if result.Outcome != corejev.Accepted || result.Response == nil {

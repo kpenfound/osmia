@@ -920,6 +920,39 @@ function confirmDanger(title, consequence, action) {
 const abandonConsequence = "The workstream and everything the factory recorded for it are deleted. Your branch and pull request are left as they are.";
 const stuckKinds = new Set(["work-stuck", "stalled", "budget"]);
 
+const documentKinds = new Set(["shed-outcome", "ratify", "revision", "intent-revision"]);
+const rawOpen = new Map();
+const recommenders = { jev: "Jev recommends", owner: "Your words" };
+
+function summarised(d) {
+  return d.recommendation_by === "manager" && Boolean(d.recommendation);
+}
+
+function documentLead(d) {
+  const departures = d.departures || [];
+  const others = !summarised(d) && d.recommendation;
+  return el(
+    "div",
+    { class: "summary-block" },
+    d.kind === "intent-revision" &&
+      (departures.length
+        ? el("div", { class: "departures", "data-field": "departures" }, el("p", { class: "part-label", text: "Departs from the brief" }), el("ul", {}, departures.map((line) => el("li", {}, markdownInline(line)))))
+        : el("p", { class: "departures none", "data-field": "departures", text: "Nothing departs from the brief" })),
+    summarised(d)
+      ? el("div", { class: "recommendation", "data-field": "summary" }, el("p", { class: "part-label", text: "The manager's summary" }), renderMarkdown(d.recommendation))
+      : el("p", { class: "no-summary", "data-field": "summary", text: d.detail ? "The manager gave no summary. What the agents wrote is below." : "The manager gave no summary." }),
+    others && el("div", { class: "recommendation" }, recommenders[d.recommendation_by] && el("p", { class: "part-label", text: recommenders[d.recommendation_by] }), renderMarkdown(d.recommendation)),
+    d.spend && el("p", { class: "spend", "data-field": "spend", text: d.spend })
+  );
+}
+
+function rawDetail(d) {
+  if (!d.detail) return null;
+  const fold = el("details", { class: "raw", "data-field": "detail", open: rawOpen.has(d.id) ? rawOpen.get(d.id) : !summarised(d) }, el("summary", { text: "What the agents wrote" }), el("div", { class: "detail" }, renderMarkdown(d.detail)));
+  fold.addEventListener("toggle", () => rawOpen.set(d.id, fold.open));
+  return fold;
+}
+
 function decisionCard(d) {
   const subject = byID(d.subject);
   const error = el("p", { class: "field-error", role: "alert" });
@@ -957,6 +990,7 @@ function decisionCard(d) {
   }
   const passed = (d.passed || []).map((p) => el("div", { class: "pair" }, el("span", { class: "label", text: p.by === "jev" ? "Passed by Jev" : `Passed by the ${p.by}` }), el("span", { text: p.why })));
   const documents = decisionDocuments(d);
+  const lead = documentKinds.has(d.kind) ? documentLead(d) : [d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)), d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation))];
   const node = el(
     "article",
     { class: "decision", "data-kind": d.kind, "data-decision": d.id },
@@ -964,12 +998,12 @@ function decisionCard(d) {
       "ftl-panel",
       { heading: d.kind.replaceAll("-", " "), variant: stuckKinds.has(d.kind) ? "danger" : "event" },
       el("p", { class: "question", text: d.question }),
-      d.detail && el("div", { class: "detail" }, renderMarkdown(d.detail)),
-      d.recommendation && el("div", { class: "recommendation" }, renderMarkdown(d.recommendation)),
+      lead,
       documents?.node,
       note,
       choices,
       error,
+      documentKinds.has(d.kind) && rawDetail(d),
       el(
         "details",
         { class: "footnote" },

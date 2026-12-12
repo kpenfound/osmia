@@ -80,7 +80,7 @@ func TestARevisionThatDropsAUnitThatCannotBeBuiltRemovesItAndItsCard(t *testing.
 	})
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
 		revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe-again", 2, "dedupe-again.txt"))
-		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Replaced the unit that cannot be built."})
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Replaced the unit that cannot be built.", "title": "Replace the dedupe unit"})
 		return "Revised.", nil
 	})
 	var revised atomic.Bool

@@ -284,6 +284,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "departures": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "detail": {
             "type": "string"
           },
@@ -322,7 +328,13 @@
           "recommendation": {
             "type": "string"
           },
+          "recommendation_by": {
+            "type": "string"
+          },
           "recommended": {
+            "type": "string"
+          },
+          "spend": {
             "type": "string"
           },
           "state": {

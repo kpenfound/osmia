@@ -559,7 +559,7 @@ func (f *Factory) registerIntake() {
 			if name == "debate" {
 				section(b, "The architect's reply to the last round", data.Reply)
 				section(b, "What this turn is for", fmt.Sprintf("This is debate round %d. %s", data.Round, turn.Note))
-				prepared.Tools = append(f.debateTools(turn), f.memory(ws.Project)...)
+				prepared.Tools = append(f.debateTools(turn, false), f.memory(ws.Project)...)
 			} else {
 				section(b, "The objections of this round", renderObjections(data.Objections))
 				prepared.Tools = []turns.Tool{f.submitDraft(turn, ws, kind, true)}
@@ -829,6 +829,9 @@ func renderObjections(objections []Objection) string {
 	var b strings.Builder
 	for i, o := range objections {
 		fmt.Fprintf(&b, "%d. (%s) %s", i+1, o.By, o.What)
+		if o.Brief {
+			b.WriteString(" An objection on the brief's grounds.")
+		}
 		if o.Cites != "" {
 			fmt.Fprintf(&b, " Cites: %s.", o.Cites)
 		}
@@ -955,12 +958,12 @@ func (f *Factory) shedOutcome(tx *store.Tx, group store.Subject) error {
 		}
 	}
 	usd, hours := f.Budget(false)
-	fmt.Fprintf(&detail, "Ratifying gives each workstream %s. It asks the owner before going past either.\n", describeBudget(usd, hours))
+	spend := fmt.Sprintf("Ratifying gives each workstream %s. It asks the owner before going past either.", describeBudget(usd, hours))
 	question := fmt.Sprintf("The spec and plan of %q are drafted and no objection stands. Recommend ratification?", group.Name)
 	if standing > 0 {
 		question = fmt.Sprintf("Debate on %q ended with %d objections standing. Recommend ratification, redraft or debate again?", group.Name, standing)
 	}
-	_, err = f.Core.Open(tx, core.Ask{Kind: machine.ShedOutcome, Subject: group.ID, Question: question, Detail: detail.String()})
+	_, err = f.Core.Open(tx, core.Ask{Kind: machine.ShedOutcome, Subject: group.ID, Question: question, Detail: detail.String(), Spend: spend})
 	return err
 }
 
@@ -993,7 +996,7 @@ func (f *Factory) membersSealed(members []store.Subject) (bool, string, error) {
 	return true, "", nil
 }
 
-func (f *Factory) debateTools(turn store.Turn) []turns.Tool {
+func (f *Factory) debateTools(turn store.Turn, revision bool) []turns.Tool {
 	record := func(ctx context.Context, report debateReport) (string, error) {
 		err := f.Store.Update(ctx, func(tx *store.Tx) error {
 			return turns.Record(tx, turn.ID, "debated", report)
@@ -1003,11 +1006,17 @@ func (f *Factory) debateTools(turn store.Turn) []turns.Tool {
 		}
 		return "Recorded. End your turn now.", nil
 	}
+	description := "Record every material objection you have to the spec and plan, in one call. Each says what is wrong, what it conflicts with and what change would resolve it."
+	properties := `"what":{"type":"string"},"cites":{"type":"string"},"change":{"type":"string"}`
+	if revision {
+		description += " Set brief on an objection that a spec change contradicts the brief or goes beyond it, and cite the brief in cites."
+		properties += `,"brief":{"type":"boolean","description":"The objection is on the brief's grounds."}`
+	}
 	return []turns.Tool{
 		{
 			Name:        "object",
-			Description: "Record every material objection you have to the spec and plan, in one call. Each says what is wrong, what it conflicts with and what change would resolve it.",
-			Schema:      schema(`"objections":{"type":"array","minItems":1,"items":{"type":"object","properties":{"what":{"type":"string"},"cites":{"type":"string"},"change":{"type":"string"}},"required":["what","cites","change"]}}`, "objections"),
+			Description: description,
+			Schema:      schema(`"objections":{"type":"array","minItems":1,"items":{"type":"object","properties":{`+properties+`},"required":["what","cites","change"]}}`, "objections"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in debateReport
 				if err := json.Unmarshal(input, &in); err != nil || len(in.Objections) == 0 {

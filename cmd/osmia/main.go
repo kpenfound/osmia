@@ -538,6 +538,12 @@ func (c client) inbox(ctx context.Context, out io.Writer) error {
 		if d.Detail != "" {
 			fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(strings.TrimSpace(d.Detail), "\n", "\n  "))
 		}
+		for _, departure := range d.Departures {
+			fmt.Fprintf(out, "  Departs from the brief: %s\n", departure)
+		}
+		if d.Spend != "" {
+			fmt.Fprintf(out, "  %s\n", d.Spend)
+		}
 		if d.Recommendation != "" {
 			fmt.Fprintf(out, "  Recommended: %s\n", d.Recommendation)
 		}

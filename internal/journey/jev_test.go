@@ -99,6 +99,7 @@ func TestJevCannotSendAReviewedBranchRoundAgain(t *testing.T) {
 func TestAfterTwoFinalReviewsWhatHappensNextIsTheOwners(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	const brief = "Uploads resume without duplicating chunks. Deliver it."
 	var refused string
 	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
 		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
@@ -108,7 +109,7 @@ func TestAfterTwoFinalReviewsWhatHappensNextIsTheOwners(t *testing.T) {
 			case "final-outcome":
 				if out := call(t, req, "answer", map[string]string{"decision": m[1], "option": "review", "text": "Look again."}); strings.HasPrefix(out, "Refused: ") {
 					refused = out
-					call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "It has been reviewed enough.", "recommendation": "Deliver it.", "option": "deliver"}})
+					call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "It has been reviewed enough.", "recommendation": brief, "option": "deliver"}})
 				}
 			}
 		}
@@ -130,5 +131,8 @@ func TestAfterTwoFinalReviewsWhatHappensNextIsTheOwners(t *testing.T) {
 		}
 	}
 	f.answer(outcome, "deliver", "")
-	f.card("deliver")
+	deliver := f.card("deliver")
+	if deliver.Recommendation != brief || deliver.RecommendationBy != "manager" {
+		t.Fatalf("the deliver card carries %q by %q, want the manager's brief %q", deliver.Recommendation, deliver.RecommendationBy, brief)
+	}
 }

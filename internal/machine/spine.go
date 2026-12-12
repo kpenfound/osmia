@@ -279,7 +279,7 @@ func Spine() *Table {
 			{Name: "reject", Label: "Reject", Effect: Effect{Move: Rejected}},
 			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Optional: true, Effect: Effect{Move: Drafting}},
 		}},
-		DecisionSpec{Kind: IntentRevision, Subjects: []Kind{Revision}, Chain: owned, OwnerThreshold: true, Options: []Option{
+		DecisionSpec{Kind: IntentRevision, Subjects: []Kind{Revision}, Chain: judged, OwnerThreshold: true, Options: []Option{
 			{Name: "approve", Label: "Approve", Needs: Owner, Effect: Effect{Move: Applied}},
 			{Name: "reject", Label: "Reject", Needs: Owner, Effect: Effect{Move: Rejected}},
 			{Name: "redraft", Label: "Redraft", Needs: Owner, Text: true, Optional: true, Effect: Effect{Move: Drafting}},
