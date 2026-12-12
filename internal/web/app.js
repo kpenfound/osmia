@@ -2284,12 +2284,24 @@ function projectsView() {
   return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, clone, base, error, add), factoryPanel()), update: list.update };
 }
 
+function queueCounts() {
+  const counts = { proposed: 0, ready: 0 };
+  for (const item of queued()) counts[item.status]++;
+  const visible = Object.entries(counts).filter(([, count]) => count);
+  const row = document.querySelector('#sidebar [data-view="queue"]');
+  row.querySelector(".queue-counts").replaceChildren(...visible.map(([status, count]) => el("span", { "data-status": status, text: count })));
+  const words = visible.map(([status, count]) => `${count} ${status}`).join(", ");
+  row.title = words;
+  row.setAttribute("aria-label", words ? `Queue: ${words}` : "Queue");
+}
+
 function sidebar() {
   const r = route();
   const needs = ownerDecisions().length;
   const count = document.getElementById("needs-count");
   count.hidden = !needs;
   count.textContent = needs;
+  queueCounts();
   const row = (subject, view) => {
     const waiting = ownerDecisions(subject.id).length;
     const [name, icon, word] = tone(subject);

@@ -20,7 +20,7 @@
 | The options on a decision | `ftl-choice-list` of `ftl-choice` |
 | Any other action | `ftl-button` |
 | Overview, Conversation, Activity and Documents | `ftl-tabs` with one `ftl-tab-panel` for the selected tab |
-| A state, a count, the connection | `ftl-badge` |
+| A state, a count, the connection | `ftl-badge`, except for the plain text counts on the sidebar Queue row |
 | The glyph on a sidebar row | `ftl-icon` |
 | Units of a workstream | `ftl-power orientation="horizontal"` |
 | What is running, in the top bar | A ghost `ftl-button` holding an `ftl-bar` for sessions against their limit; it opens a `popover` that holds an `ftl-panel` |
@@ -120,7 +120,7 @@ The top bar shows the sessions that are running now, beside Pause. Queued work i
 
 ## The queue
 
-The Queue row in the sidebar, under the design sessions, opens the factory queue. It carries no count, because a queued design waits on nobody.
+The Queue row under Design sessions opens the factory queue. Its counts are informational, not calls for an owner decision. At the right end of the row, show plain digits for proposed designs in grey, then ready designs in green, with a small gap. Omit each count when it is zero. Name each visible count in the link’s accessible name and hover text, for example “3 proposed, 2 ready”.
 
 - The view has two columns. On the left is the list, in queue order with the front at the top. Each row gives the title, cut to 47 characters and "…" past 48, the projects in the small dim face, all of them up to three and otherwise the first two and "…", and a badge with the status: `proposed` in grey, `ready` in green. The selected row is marked as a sidebar row is.
 - On the right is the selected design: its full title, every project and the status badge, with Redesign and the step forward on the right (Mark ready for a proposal, Start for a ready design, which is the primary button). Start is offered once the brief is rendered. Under the facts, its place reads "3 of 7 in the queue", with small ghost buttons First, Up, Down and Last; a button that would not move the design is disabled. The brief is rendered beneath in a well; a brief that could not be read shows the reason and "Read the brief again", and is read again when the connection recovers. When the main pane is too narrow for two readable columns, the selected design comes first and the list follows; when the selected design's column is narrow, its actions go under its facts. Selecting another design keeps the list as it is and replaces only the selected design.
