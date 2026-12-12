@@ -436,6 +436,17 @@ body[data-connection="lost"] #connection {
   white-space: nowrap;
 }
 
+.queue-counts {
+  display: flex;
+  gap: 0.5rem;
+  color: var(--ftl-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-counts [data-status="ready"] {
+  color: var(--ftl-green);
+}
+
 main {
   container: main / inline-size;
   overflow-y: auto;
