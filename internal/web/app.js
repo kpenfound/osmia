@@ -2137,7 +2137,7 @@ function projectsView() {
       const projects = subjects("project");
       if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
       return projects.map((p) =>
-        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks), pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci), p.data.flake_fixes && pair("Flake fixes", "on"))))
+        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" }, pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true), pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"), pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks), pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci))))
       );
     },
     () => JSON.stringify(subjects("project"))

@@ -285,7 +285,7 @@ the service runs without is `off`.
 `--fork owner/repo` when you deliver through a fork and `--base` for a base
 branch other than `main`. The API's `POST /v1/projects` also takes
 `delivery` (`"jev"` lets a workstream land on the base branch of a project
-without a fork) and `flake_fixes`.
+without a fork).
 
 Each project makes two choices of its own:
 
@@ -302,12 +302,10 @@ applies to the next check run and the next push:
 ```sh
 osmia project add widgets acme/widgets ~/src/widgets --checks dagger --ci dagger-cloud
 osmia project set widgets --checks agent --ci none
-osmia project set widgets --flake-fixes on
 ```
 
-`PATCH /v1/projects/{id}` does the same with `checks`, `ci` and `flake_fixes`,
-and takes the project's identifier or its name. Flake fixes need `dagger`
-checks, because an agent's check run is not rerun.
+`PATCH /v1/projects/{id}` does the same with `checks` and `ci`, and takes
+the project's identifier or its name.
 
 `osmia serve` gives a project whose stored record names no checks `dagger`,
 and one that names no CI `dagger-cloud`. Every project registered through

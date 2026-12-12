@@ -83,7 +83,7 @@ var Routes = []Route{
 		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
-		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes", ID: "setProject",
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change what checks a project's candidates and which CI its final review waits for", ID: "setProject",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name."}},
 		Request:    jsonBody[ProjectSettings]("The settings to change. A setting left out keeps its value."),
 		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
@@ -640,9 +640,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 // value. Checks is "agent" or the name of a check runner the service has, and
 // CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	Checks     string `json:"checks,omitempty"`
-	CI         string `json:"ci,omitempty"`
-	FlakeFixes *bool  `json:"flake_fixes,omitempty"`
+	Checks string `json:"checks,omitempty"`
+	CI     string `json:"ci,omitempty"`
 }
 
 func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
@@ -669,9 +668,6 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		}
 		if in.CI != "" {
 			data.CI = in.CI
-		}
-		if in.FlakeFixes != nil {
-			data.FlakeFixes = *in.FlakeFixes
 		}
 		if data, err = s.Flow.Settle(data); err != nil {
 			return err

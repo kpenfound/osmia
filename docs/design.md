@@ -57,7 +57,7 @@ The service also starts `ready` items by itself, front first, while fewer workgr
 ## 2. Principles
 
 1. **No factory state in the target repository.** The repository sees a feature branch and a pull request. Factory state lives under the Osmia root.
-2. **Work is handed, not mined.** The factory holds only work you handed it, queued or accepted. Its one queue holds designs you queued and proposals the service accepted, and a proposal starts only after you mark it ready (section 1.2). The one exception is a flake-fix workstream on a project that opted in (section 7.4).
+2. **Work is handed, not mined.** The factory holds only work you handed it, queued or accepted. Its one queue holds designs you queued and proposals the service accepted, and a proposal starts only after you mark it ready (section 1.2).
 3. **The owner talks to one role.** The manager faces you. No other agent addresses you.
 4. **The outer machine is Go.** States, transitions, readiness, capacity and landing order are code. Models work inside turns. Nothing on the scheduling path waits on a model.
 5. **Agents never touch version control or credentials.** A session gets a directory of files and scoped tools. The service commits, rebases, signs and pushes.
@@ -116,7 +116,7 @@ When a subject cannot continue without an answer, the service writes one decisio
 
 - A subject is blocked on a decision exactly when an open decision names it. There is no other representation of "waiting on someone".
 - The inbox is a query over open decisions whose answerer is the owner. A blocked subject without a card cannot occur, because both are the same row.
-- Answering a decision is a transition. Otherwise a decision is voided when its subject moves, unless its kind survives the move, or withdrawn when the cause it names is gone while its subject stays where it is: a stall whose subject meets its conditions again (section 4.5), or a `queue-blocked` design that can start again (section 7.5). Owner questions (`owner-question`), exhausted budgets (`budget`) and flakes (`flake`) survive a move, because what they ask about does not end when the subject moves. A `queue-blocked` decision needs no answer: it is voided when the design starts, by hand or by refill, or is redesigned, and withdrawn when its start no longer fails.
+- Answering a decision is a transition. Otherwise a decision is voided when its subject moves, unless its kind survives the move, or withdrawn when the cause it names is gone while its subject stays where it is: a stall whose subject meets its conditions again (section 4.5), or a `queue-blocked` design that can start again (section 7.5). Owner questions (`owner-question`) and exhausted budgets (`budget`) survive a move, because what they ask about does not end when the subject moves. A `queue-blocked` decision needs no answer: it is voided when the design starts, by hand or by refill, or is redesigned, and withdrawn when its start no longer fails.
 
 Questions from agents, ratification, exhausted budgets, revisions that change intent, delivery approval, missing check results, a queued design that cannot start, a kind's own approvals and stalls all use this one record.
 
@@ -246,7 +246,7 @@ Every role's tools are scoped to its turn. The manager has six:
 
 The manager needs no tool to read factory records. Its read-only view holds the documents of every member of its workgroup (briefs, specs, plans, unit reports, verdicts, check results, final reports) and the project's charter as files, and it reads them with the backend's own file tools.
 
-Everything else the manager does is one of the six. Ruling on a unit that ran out of send-backs, deciding a plan revision, opening a flake-fix workstream and recommending delivery are each an `answer` to a decision the service opened. Kicking, retrying, reopening or sending work back is a `transition`.
+Everything else the manager does is one of the six. Ruling on a unit that ran out of send-backs, deciding a plan revision and recommending delivery are each an `answer` to a decision the service opened. Kicking, retrying, reopening or sending work back is a `transition`.
 
 Worker roles have `ask`, which opens a decision for the manager, `done`, and the outcome tool of their turn type (`verdict`, `object`, `concede`, `final_report`). They read through their view the same way.
 
@@ -291,11 +291,9 @@ Each project chooses what checks a unit's candidate and which CI its final revie
 - **`agent`, the default.** A builder-role session, `check-unit`, is given a copy of the exact candidate in the environment a builder works in. It runs the project's own tests and reports each command with the exit code it read. The report is the check result. The service runs nothing and reads no exit status itself, so the result is marked as reported by an agent wherever it is shown: to the reviewer, on the page and in the pull request. The session cannot change the candidate, and a report that says passed beside a failed command is refused. A check turn counts against the limit on sessions.
 - **A check runner of the service.** `dagger` runs the project's Dagger checks on the service's engine against the exact candidate, and the service decides pass or fail from the exit code. With Jev configured, the service asks it which of the project's checks the change can affect and runs those; otherwise it runs them all. A failed check is rerun once, and one that passes its rerun is a flake and counts as a pass. A check run counts against the limit on check runs.
 
-Selection and reruns belong to the runner. An agent's check run has neither.
+Selection and reruns belong to the runner. An agent's check run has neither. The reviewer sees when a run passed on rerun. For each flaky run the project keeps the start time, workstream and unit names, the selection note (empty when all checks ran) and the output of both attempts. The run opens no decision and starts no work.
 
 **Final checks** are the statuses the project's CI posts on the pushed commit. `dagger-cloud` reads Dagger Cloud's. With `none`, the default, the final review starts as soon as the branch is pushed.
-
-On a project with `flake_fixes` on, the service opens a decision for the workstream's manager when a check flaked, with two options: open a flake-fix workstream or decline with a reason. The service writes the hand-in from the recorded check output. That workstream is an ordinary hand-in: you ratify it and approve its delivery. Flake fixes need a check runner of the service.
 
 ### 7.5 Scheduling
 
@@ -346,9 +344,9 @@ On reaching a terminal state the service:
 
 Deletion waits on nothing outside the service. A Hearsay post that has not been accepted yet is held in the project's publish queue with its full content, so it does not depend on the workstream that produced it (section 10).
 
-A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief: its history, conversation, stored replies and kept transcript go in the same change. After deletion the factory holds no record of the workstream. The branch and the pull request are yours and are not touched.
+A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief: its history, conversation, stored replies and kept transcript go in the same change. The branch and the pull request are yours and are not touched.
 
-Project state outlives workstreams: the charter, the project's settings and its Hearsay publish queue.
+Project state outlives workstreams: the charter, the project's settings, its flake records and their output, and its Hearsay publish queue.
 
 ## 9. Kinds
 

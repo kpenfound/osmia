@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -135,6 +136,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Slots: placement.Slots}
 	s.Scheduler.SetPaused(s.paused.Load)
+	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
@@ -150,6 +155,37 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		}
 	})
 	return s, nil
+}
+
+func (s *Server) retireFlakeFixes(tx *store.Tx) error {
+	open, err := tx.Reader().OpenDecisions()
+	if err != nil {
+		return err
+	}
+	for _, decision := range open {
+		if decision.Kind == "flake" {
+			if err := s.Core.Withdraw(tx, decision.ID, "flaky checks require no decision"); err != nil {
+				return err
+			}
+		}
+	}
+	projects, err := tx.Reader().ByKind(string(machine.Project))
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		var data map[string]json.RawMessage
+		if err := project.Decode(&data); err != nil {
+			return err
+		}
+		if _, ok := data["flake_fixes"]; ok {
+			delete(data, "flake_fixes")
+			if _, err := tx.SetData(project, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Run runs the scheduler and keeps the board current until the context ends.

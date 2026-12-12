@@ -33,8 +33,7 @@ type ProjectData struct {
 	Clone      string `json:"clone"`
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
-	Delivery   string `json:"delivery,omitempty"`
-	FlakeFixes bool   `json:"flake_fixes,omitempty"`
+	Delivery string `json:"delivery,omitempty"`
 	// Checks names what checks a unit's candidate: AgentChecks, or a check
 	// runner the service has.
 	Checks string `json:"checks,omitempty"`
@@ -407,9 +406,6 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	}
 	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
 		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
-	}
-	if p.FlakeFixes && p.Checks == AgentChecks {
-		return p, &core.Refused{Reason: "flake fixes need checks the service runs and reruns; an agent's check run is not rerun"}
 	}
 	return p, nil
 }

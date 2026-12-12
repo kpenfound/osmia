@@ -986,9 +986,6 @@
           "delivery": {
             "type": "string"
           },
-          "flake_fixes": {
-            "type": "boolean"
-          },
           "fork": {
             "type": "string"
           },
@@ -1018,9 +1015,6 @@
           },
           "ci": {
             "type": "string"
-          },
-          "flake_fixes": {
-            "type": "boolean"
           }
         },
         "type": "object"
@@ -2483,7 +2477,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes"
+        "summary": "Change what checks a project's candidates and which CI its final review waits for"
       }
     },
     "/v1/queue": {
