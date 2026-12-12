@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,84 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/server"
 )
+
+func TestProjectTelemetryMapping(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	service, err := server.New(t.Context(), server.Options{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	socket, err := net.Listen("unix", filepath.Join(root, service.Config.Listen.Socket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &http.Server{Handler: service.Handler()}
+	go api.Serve(socket)
+	defer api.Close()
+	project := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(append([]string{"project", "--root", root}, args...), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	project("add", "widgets", "acme/widgets", root, "--id", "p_widgets")
+	project("set", "widgets", "--telemetry-services", "checkout,jobs")
+	project("set", "widgets", "--checks", "agent")
+	owner := client{root: root}
+	for _, invalid := range [][]string{{"checkout", "checkout"}, {"  "}, {"jobs\ncheckout"}, {"jobs\r"}} {
+		err := owner.call(t.Context(), http.MethodPatch, "/projects/p_widgets", map[string][]string{"telemetry_services": invalid}, nil)
+		if err == nil || !strings.Contains(err.Error(), "telemetry_services") {
+			t.Errorf("setting %q: %v", invalid, err)
+		}
+	}
+	if list := project("list"); !strings.Contains(list, "checkout, jobs") {
+		t.Fatalf("project list after unrelated and refused settings: %s", list)
+	}
+	project("set", "p_widgets", "--telemetry-services", "")
+	if list := project("list"); !strings.Contains(list, "telemetry services none") {
+		t.Errorf("project list after clearing the mapping: %s", list)
+	}
+}
+
+func TestTelemetryReadConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	load := func(text string) (*config.Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return config.LoadFile(path)
+	}
+	const export = "[telemetry]\nendpoint = 'http://collector:4318'\n"
+	const read = `[telemetry_read]
+url = "http://127.0.0.1:8123"
+database_env = "CLICKHOUSE_DATABASE"
+user = "osmia_reader"
+password_env = "CLICKHOUSE_READER_PASSWORD"
+`
+	if cfg, err := load(export); err != nil || cfg.TelemetryRead != nil || cfg.Telemetry.Endpoint != "http://collector:4318" {
+		t.Fatalf("export alone: %+v, %v", cfg, err)
+	}
+	want := config.TelemetryRead{URL: "http://127.0.0.1:8123", DatabaseEnv: "CLICKHOUSE_DATABASE", User: "osmia_reader", PasswordEnv: "CLICKHOUSE_READER_PASSWORD"}
+	if cfg, err := load(export + read); err != nil || cfg.TelemetryRead == nil || *cfg.TelemetryRead != want || cfg.Telemetry.Endpoint != "http://collector:4318" {
+		t.Fatalf("export and reads: %+v, %v", cfg, err)
+	}
+	if _, err := load(read + "password = 'secret'"); err == nil || !strings.Contains(err.Error(), "telemetry_read.password") || strings.Contains(err.Error(), "secret") {
+		t.Errorf("literal password: %v", err)
+	}
+	for _, unsafe := range []string{
+		strings.Replace(read, "CLICKHOUSE_DATABASE", "CLICKHOUSE_READER_PASSWORD", 1),
+		read + "[sandbox]\nenv = ['CLICKHOUSE_READER_PASSWORD']\n",
+	} {
+		if _, err := load(unsafe); err == nil || !strings.Contains(err.Error(), "telemetry_read.password_env") {
+			t.Errorf("sharing the password variable: %v", err)
+		}
+	}
+}
 
 func TestOpenAPIPrintsTheDocumentBuiltFromTheRoutesAndHelpListsIt(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

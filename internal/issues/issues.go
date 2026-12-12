@@ -1,4 +1,4 @@
-// Package issues fetches handed-in issues for the service. Credentials stay in
+// Package issues finds and reads GitHub issues for the service. Credentials stay in
 // the service process: callers hold them in a Client and no session receives
 // them.
 package issues
@@ -67,7 +67,7 @@ func Render(title, body string) string {
 	return text
 }
 
-// MaxResponse bounds the API response GitHub.Fetch reads.
+// MaxResponse bounds each API response GitHub reads.
 const MaxResponse = 4 << 20
 
 // GitHub reads issues through the GitHub REST API. Token, when set, is sent
@@ -78,57 +78,78 @@ type GitHub struct {
 	HTTP    *http.Client
 }
 
-func (g GitHub) Fetch(ctx context.Context, ref Ref) (string, error) {
-	start := time.Now()
-	text, status, err := g.fetch(ctx, ref)
-	ghlog.Log(ctx, start, ghlog.Entry{Action: "issues.fetch", Access: ghlog.Read, Repository: ref.Owner + "/" + ref.Repo, Method: http.MethodGet, Path: fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Owner, ref.Repo, ref.Number), Status: status, NoResponse: status == 0, Err: err})
-	return text, err
+func (ref Ref) path() string {
+	return fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(ref.Owner), url.PathEscape(ref.Repo), ref.Number)
 }
 
-func (g GitHub) fetch(ctx context.Context, ref Ref) (text string, status int, err error) {
-	base := g.BaseURL
+// Fetch returns the title and body of an issue as a Markdown brief.
+func (g GitHub) Fetch(ctx context.Context, ref Ref) (string, error) {
+	var issue issueText
+	if err := g.get(ctx, "issues.fetch", ref.Owner+"/"+ref.Repo, ref.path(), ref.URL(), &issue); err != nil {
+		return "", err
+	}
+	return Render(*issue.Title, issue.Body), nil
+}
+
+type issueText struct {
+	Title       *string         `json:"title"`
+	Body        string          `json:"body"`
+	PullRequest json.RawMessage `json:"pull_request"`
+}
+
+func (issue issueText) validate() error {
+	if issue.Title == nil {
+		return errors.New("invalid response")
+	}
+	if issue.PullRequest != nil {
+		return errors.New("the number is a pull request, not an issue")
+	}
+	return nil
+}
+
+func (github GitHub) get(ctx context.Context, action, repository, path, target string, out any) (err error) {
+	start := time.Now()
+	var status int
+	defer func() {
+		endpoint, _, _ := strings.Cut(path, "?")
+		ghlog.Log(ctx, start, ghlog.Entry{Action: action, Access: ghlog.Read, Repository: repository, Method: http.MethodGet, Path: endpoint, Status: status, NoResponse: status == 0, Err: err})
+	}()
+	base := github.BaseURL
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/%s/issues/%d", strings.TrimSuffix(base, "/"), url.PathEscape(ref.Owner), url.PathEscape(ref.Repo), ref.Number), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+path, nil)
 	if err != nil {
-		return "", 0, err
+		return fmt.Errorf("fetch %s: invalid request", target)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	if g.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.Token)
+	if github.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+github.Token)
 	}
-	client := g.HTTP
+	client := github.HTTP
 	if client == nil {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("fetch %s: request failed", ref.URL())
+		return fmt.Errorf("fetch %s: request failed", target)
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
 	if status != http.StatusOK {
-		return "", status, fmt.Errorf("fetch %s: GitHub answered %d", ref.URL(), status)
-	}
-	var issue struct {
-		Title       *string         `json:"title"`
-		Body        *string         `json:"body"`
-		PullRequest json.RawMessage `json:"pull_request"`
+		return fmt.Errorf("fetch %s: GitHub answered %d", target, status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
 	if err != nil || len(data) > MaxResponse {
-		return "", status, fmt.Errorf("fetch %s: unreadable or oversized response", ref.URL())
+		return fmt.Errorf("fetch %s: unreadable or oversized response", target)
 	}
-	if err := json.Unmarshal(data, &issue); err != nil || issue.Title == nil {
-		return "", status, fmt.Errorf("fetch %s: invalid response", ref.URL())
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("fetch %s: invalid response", target)
 	}
-	if issue.PullRequest != nil {
-		return "", status, fmt.Errorf("fetch %s: the number is a pull request, not an issue", ref.URL())
+	if issue, ok := out.(interface{ validate() error }); ok {
+		if err := issue.validate(); err != nil {
+			return fmt.Errorf("fetch %s: %w", target, err)
+		}
 	}
-	body := ""
-	if issue.Body != nil {
-		body = *issue.Body
-	}
-	return Render(*issue.Title, body), status, nil
+	return nil
 }

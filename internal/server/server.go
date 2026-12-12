@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -16,6 +17,8 @@ import (
 	"github.com/kpenfound/osmia/internal/decide"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/initiative"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -26,6 +29,7 @@ import (
 	"github.com/kpenfound/osmia/internal/scheduler"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/telemetry"
+	"github.com/kpenfound/osmia/internal/traces"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -37,6 +41,7 @@ type Options struct {
 	Config   *config.Config
 	Sessions turns.Sessions
 	Pulls    pulls.Client
+	Issues   issues.GitHub
 	// Checks are the check runners a project may choose and Statuses the
 	// CI services, each by the name a project chooses it with.
 	Checks   map[string]flow.Checks
@@ -75,6 +80,7 @@ type Server struct {
 	Decider   *decide.Decider
 	Fleet     *fleet.Fleet
 	Config    *config.Config
+	Traces    traces.Reader
 
 	now      func() time.Time
 	http     *http.Client
@@ -127,6 +133,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
+	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
+	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
 	if judge == nil {
 		judge = decide.NewJudge(o.Config.Jev, o.Jev)
@@ -135,6 +143,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Slots: placement.Slots}
 	s.Scheduler.SetPaused(s.paused.Load)
+	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
@@ -150,6 +162,37 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		}
 	})
 	return s, nil
+}
+
+func (s *Server) retireFlakeFixes(tx *store.Tx) error {
+	open, err := tx.Reader().OpenDecisions()
+	if err != nil {
+		return err
+	}
+	for _, decision := range open {
+		if decision.Kind == "flake" {
+			if err := s.Core.Withdraw(tx, decision.ID, "flaky checks require no decision"); err != nil {
+				return err
+			}
+		}
+	}
+	projects, err := tx.Reader().ByKind(string(machine.Project))
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		var data map[string]json.RawMessage
+		if err := project.Decode(&data); err != nil {
+			return err
+		}
+		if _, ok := data["flake_fixes"]; ok {
+			delete(data, "flake_fixes")
+			if _, err := tx.SetData(project, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Run runs the scheduler and keeps the board current until the context ends.

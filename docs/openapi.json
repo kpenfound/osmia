@@ -648,6 +648,116 @@
         ],
         "type": "object"
       },
+      "Initiative": {
+        "properties": {
+          "concern": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "interval": {
+            "type": "string"
+          },
+          "last": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "name",
+          "concern",
+          "interval",
+          "inputs",
+          "next"
+        ],
+        "type": "object"
+      },
+      "InitiativeActivity": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "InitiativeRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "concern": {
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "interval": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "name",
+          "concern",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "Initiatives": {
+        "properties": {
+          "initiatives": {
+            "items": {
+              "$ref": "#/components/schemas/Initiative"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "initiatives"
+        ],
+        "type": "object"
+      },
       "Message": {
         "properties": {
           "at": {
@@ -986,9 +1096,6 @@
           "delivery": {
             "type": "string"
           },
-          "flake_fixes": {
-            "type": "boolean"
-          },
           "fork": {
             "type": "string"
           },
@@ -997,6 +1104,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "telemetry_services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "upstream": {
             "type": "string"
@@ -1019,8 +1132,11 @@
           "ci": {
             "type": "string"
           },
-          "flake_fixes": {
-            "type": "boolean"
+          "telemetry_services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1184,6 +1300,27 @@
         "required": [
           "profile"
         ],
+        "type": "object"
+      },
+      "SettingsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "concern": {
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "interval": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "StartDesignRequestInput": {
@@ -2349,6 +2486,155 @@
         "summary": "List the open decisions that wait on the owner"
       }
     },
+    "/v1/initiatives": {
+      "get": {
+        "operationId": "listInitiatives",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Initiatives"
+                }
+              }
+            },
+            "description": "Definitions with last and next activation times."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List initiatives by project and name"
+      },
+      "post": {
+        "operationId": "createInitiative",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InitiativeRequestInput"
+              }
+            }
+          },
+          "description": "Give a registered project, a unique one-line name, a concern, an interval from 1h to 720h and any of telemetry, issues, reviews and flakes. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Initiative"
+                }
+              }
+            },
+            "description": "The initiative, due immediately."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Schedule a recurring project advocate"
+      }
+    },
+    "/v1/initiatives/{id}": {
+      "delete": {
+        "operationId": "deleteInitiative",
+        "parameters": [
+          {
+            "description": "The initiative's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The initiative is deleted. Suggestions and proposals remain."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete an initiative and its activity feed"
+      },
+      "patch": {
+        "operationId": "changeInitiative",
+        "parameters": [
+          {
+            "description": "The initiative's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsInput"
+              }
+            }
+          },
+          "description": "Omitted fields keep their values. Intervals from 1h to 720h run from the last activation start. An empty inputs list clears the selection. The body is at most 4 MiB.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Initiative"
+                }
+              }
+            },
+            "description": "The updated initiative."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Change a project's initiative"
+      }
+    },
+    "/v1/initiatives/{id}/activity": {
+      "get": {
+        "operationId": "initiativeActivity",
+        "parameters": [
+          {
+            "description": "The initiative's identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InitiativeActivity"
+                }
+              }
+            },
+            "description": "The latest 500 events, oldest first. Each body names its activation and event. An ended event includes the outcome and any proposed design."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read an initiative's activity feed"
+      }
+    },
     "/v1/openapi.json": {
       "get": {
         "operationId": "getOpenAPI",
@@ -2465,7 +2751,7 @@
               }
             }
           },
-          "description": "The settings to change. A setting left out keeps its value. The body is at most 4 MiB.",
+          "description": "A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -2483,7 +2769,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Change a project's settings: what checks its candidates, the CI its final review waits for, and flake fixes"
+        "summary": "Change a project's checks, CI or telemetry services"
       }
     },
     "/v1/queue": {

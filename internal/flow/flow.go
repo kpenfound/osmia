@@ -33,14 +33,15 @@ type ProjectData struct {
 	Clone      string `json:"clone"`
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
-	Delivery   string `json:"delivery,omitempty"`
-	FlakeFixes bool   `json:"flake_fixes,omitempty"`
+	Delivery string `json:"delivery,omitempty"`
 	// Checks names what checks a unit's candidate: AgentChecks, or a check
 	// runner the service has.
 	Checks string `json:"checks,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
 	CI string `json:"ci,omitempty"`
+	// TelemetryServices lists the service.name values this project may read.
+	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
 
 const (
@@ -54,8 +55,9 @@ const (
 
 // WorkgroupData is what a workgroup subject holds.
 type WorkgroupData struct {
-	Kind       string `json:"kind"`
-	SkipDebate bool   `json:"skip_debate,omitempty"`
+	Projects   []string `json:"projects"`
+	Kind       string   `json:"kind"`
+	SkipDebate bool     `json:"skip_debate,omitempty"`
 	// Round is the debate round in progress or last finished.
 	Round int `json:"round,omitempty"`
 }
@@ -375,6 +377,25 @@ func decode[T any](s store.Subject) (T, error) {
 // Workstream reads a workstream subject's data.
 func Workstream(s store.Subject) (WorkstreamData, error) { return decode[WorkstreamData](s) }
 
+// FindProject resolves an exact project ID before considering a project name.
+func FindProject(reader *store.Reader, ref string) (store.Subject, error) {
+	projects, err := reader.ByKind(string(machine.Project))
+	if err != nil {
+		return store.Subject{}, err
+	}
+	for _, project := range projects {
+		if project.ID == ref {
+			return project, nil
+		}
+	}
+	for _, project := range projects {
+		if project.Name == ref {
+			return project, nil
+		}
+	}
+	return store.Subject{}, store.ErrNotFound
+}
+
 // Project reads the project subject a subject belongs to.
 func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectData, error) {
 	s, err := r.Subject(id)
@@ -408,8 +429,12 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
 		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
 	}
-	if p.FlakeFixes && p.Checks == AgentChecks {
-		return p, &core.Refused{Reason: "flake fixes need checks the service runs and reruns; an agent's check run is not rerun"}
+	seen := make(map[string]bool)
+	for _, name := range p.TelemetryServices {
+		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n\v\f\u0085\u2028\u2029") || seen[name] {
+			return p, &core.Refused{Reason: "telemetry_services must be distinct, non-blank, single-line names"}
+		}
+		seen[name] = true
 	}
 	return p, nil
 }
@@ -507,6 +532,9 @@ func (f *Factory) moved(tx *store.Tx, s store.Subject) error {
 		if err := tx.SaveOperation(op, from); err != nil {
 			return err
 		}
+	}
+	if s.Kind == string(machine.Design) && s.State == string(machine.Ready) {
+		return tx.AdvanceSuggestion(s.Project, s.ID, store.SuggestionChange{Status: s.State, Design: s.ID})
 	}
 	return nil
 }

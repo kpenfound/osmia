@@ -7,9 +7,9 @@ the service runs with the defaults below. `osmia config validate --config
 <file>` checks a file without starting anything. A key the file sets that the service does
 not read is an error, so a typing mistake never passes silently.
 
-Projects are not in the file. Register one with `osmia project add`; it is
-stored with the factory's state, and so are the two choices each project
-makes: its checks and its CI ([Projects](#projects)).
+Projects are not in the file. Register one with `osmia project add`. The
+factory stores the project, its checks, CI and telemetry mapping with its
+state ([Projects](#projects)).
 
 ```toml
 [listen]
@@ -61,7 +61,7 @@ effort = ""
 fallback = ""              # the profile a turn runs on when this one has no capacity
 timeout = "2h"             # how long one session may run; a longer one is stopped and retried
 
-[roles.builder]              # designer, manager, architect, committee, builder, reviewer, integrator
+[roles.builder]              # advocate, designer, manager, architect, committee, builder, reviewer, integrator
 profile = "default"
 cpus = 0                   # size of an sbx sandbox; 0 and "" leave it to sbx
 memory = ""
@@ -108,6 +108,33 @@ endpoint = ""              # an OTLP/HTTP collector's base URL
 [notify]
 webhook = ""
 ```
+
+## Reading application spans
+
+To let initiatives read application spans, configure the ClickHouse HTTP
+endpoint and [map each project](#projects) to its `service.name` values.
+This optional section is independent of `[telemetry]`, which exports
+Osmia's history.
+
+```toml
+[telemetry_read]
+url = "http://127.0.0.1:8123"
+database_env = "CLICKHOUSE_DATABASE"
+user = "osmia_reader"
+password_env = "CLICKHOUSE_READER_PASSWORD"
+```
+
+Set `CLICKHOUSE_DATABASE` to the database that holds the OpenTelemetry
+Collector's `otel_traces` table and `CLICKHOUSE_READER_PASSWORD` to the
+reader's password in the environment of `osmia serve`. The password variable
+must be separate from the database variable and must not appear in
+`sandbox.env`. The service reads both variables at query time. Give the user
+`SELECT` on that table.
+The service sends read-only queries and puts the credentials in HTTP
+headers. Use HTTPS for a remote server.
+
+Without the section, either variable or a project mapping, the service
+reports telemetry as unavailable without contacting ClickHouse.
 
 ## Sandbox
 
@@ -247,7 +274,9 @@ until the limit lifts and spends no retry.
 
 A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `[roles.<role>]` load on every turn type of the role, and skills under
-`[turns.<type>]` load on that turn type as well. The turn types are `design`,
+`[turns.<type>]` load on that turn type as well. For example, an advocate loads
+skills from `[roles.advocate]` and `[turns.initiative]`.
+The turn types are `initiative`, `design`,
 `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
 `debate-revision`, `implement`, `check-unit`, `review-unit`, `resolve-conflict`,
 `review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
@@ -259,6 +288,8 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 | `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
+| The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
+| The variable `telemetry_read.password_env` names | Password for `telemetry_read.user`. Keep it out of `sandbox.env`. |
 
 ## What is on
 
@@ -285,9 +316,9 @@ the service runs without is `off`.
 `--fork owner/repo` when you deliver through a fork and `--base` for a base
 branch other than `main`. The API's `POST /v1/projects` also takes
 `delivery` (`"jev"` lets a workstream land on the base branch of a project
-without a fork) and `flake_fixes`.
+without a fork).
 
-Each project makes two choices of its own:
+Each project chooses its checks and CI:
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
@@ -302,19 +333,32 @@ applies to the next check run and the next push:
 ```sh
 osmia project add widgets acme/widgets ~/src/widgets --checks dagger --ci dagger-cloud
 osmia project set widgets --checks agent --ci none
-osmia project set widgets --flake-fixes on
 ```
 
-`PATCH /v1/projects/{id}` does the same with `checks`, `ci` and `flake_fixes`,
-and takes the project's identifier or its name. Flake fixes need `dagger`
-checks, because an agent's check run is not rerun.
+`PATCH /v1/projects/{id}` does the same with `checks` and `ci`, and takes
+the project's identifier or its name.
 
 `osmia serve` gives a project whose stored record names no checks `dagger`,
 and one that names no CI `dagger-cloud`. Every project registered through
 the command line or the API names both.
 
-`osmia project list` shows every project with its identifier, repository,
-clone, base branch, checks and CI.
+The telemetry mapping limits reads to spans whose `ServiceName` matches
+one of the project's `service.name` values. Names must be distinct, non-blank
+and each on one line. Set the whole list with comma-separated names or
+clear it with an empty string:
+
+```sh
+osmia project set widgets --telemetry-services widgets-api,widgets-worker
+osmia project set widgets --telemetry-services ""
+```
+
+`PATCH /v1/projects/{id}` accepts
+`{"telemetry_services":["widgets-api","widgets-worker"]}`. An empty list
+clears the mapping. Omitting the field keeps it. A project without a mapping
+cannot read any spans.
+
+`osmia project list` and the Projects view show every project's identifier,
+repository, clone, base branch, checks, CI and telemetry services.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again

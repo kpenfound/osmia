@@ -147,12 +147,14 @@ Turns and operations are not moved by people. They have one shared lifecycle, an
 
 | Subject | States | Failure handling |
 |---|---|---|
-| turn | queued, running, done, failed, cancelled | A failed turn is retried within its retry budget. A spent budget opens `work-stuck` on the turn's subject. |
+| turn | queued, running, done, failed, cancelled | A failed turn is retried within its retry budget. A spent budget opens `work-stuck` on the turn's subject except for an initiative. |
 | operation | pending, running, succeeded, failed | Before each retry the service checks what the last attempt already did. A spent budget opens `work-stuck`. |
+
+An initiative is a project schedule, not a subject with moves. Each activation uses the turn lifecycle. Its `advocate` can submit one proposal through the design row `(none) → proposed` or record a quiet outcome. A session ending without an outcome or a turn exhausting its retries records `failed` and opens no decision. Deletion cancels queued and running turns. The schedule runs from the last activation start, independent of its outcome.
 
 ## Decisions
 
-A decision moves `open -> answered`, or `open -> void` when its subject moves or is gone, or when the cause it names is gone while its subject stays where it is (`stalled`, `queue-blocked`). `owner-question`, `budget` and `flake` stay open through a move of their subject. `budget` blocks every subject of the workstream or project it names; every other decision blocks only its own subject. Passing a decision changes its answerer and keeps it open. Every chain ends with the owner, who may answer any open decision.
+A decision moves `open -> answered`, or `open -> void` when its subject moves or is gone, or when the cause it names is gone while its subject stays where it is (`stalled`, `queue-blocked`). `owner-question` and `budget` stay open through a move of their subject. `budget` blocks every subject of the workstream or project it names; every other decision blocks only its own subject. Passing a decision changes its answerer and keeps it open. Every chain ends with the owner, who may answer any open decision.
 
 Jev is asked first only where the options are fixed. "Owner threshold" means Jev's pick must reach the separate owner threshold.
 
@@ -171,7 +173,6 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, offered on a project with `delivery = "jev"` while no edge of the workstream is waiting: fast-forward the base branch. Revise: opens a revision of the plan. |
 | `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |
-| `flake` | A check run recorded a flake on a project with `flake_fixes` on. | Workstream | manager | Open a flake-fix workstream. Decline with a reason. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
 | `queue-blocked` | Refill's start of the first `ready` design in the queue is refused. Withdrawn when the design starts, leaves the queue, or its start no longer fails. While the design is the first `ready` one, a new reason withdraws it and opens one for that reason, also while the factory is paused or at its minimum. | The queued design | owner | Pause the factory: the factory pauses as the pause switch does, and the design stays queued, `ready` and in its place. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |

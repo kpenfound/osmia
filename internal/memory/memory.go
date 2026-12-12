@@ -45,10 +45,27 @@ var calls = []struct {
 	{hearsay.CallGetL0, "Read one source record by its id.", `"id":{"type":"string"}`, []string{"id"}},
 }
 
+var (
+	errNoCredential = &core.Refused{Reason: "project memory is not available: its credential is not set"}
+	errNoAnswer     = &core.Refused{Reason: "project memory did not answer; work from the documents you were given"}
+)
+
+// FailureReason describes a failed memory read without quoting the server's reply.
+func FailureReason(err error) string {
+	switch {
+	case errors.Is(err, errNoCredential):
+		return "credential is not set"
+	case errors.Is(err, errNoAnswer):
+		return "project memory did not answer"
+	default:
+		return "request refused"
+	}
+}
+
 func (c *Client) call(ctx context.Context, name, project string, input map[string]any) (string, error) {
 	token := os.Getenv(c.Config.TokenEnv)
 	if token == "" {
-		return "", &core.Refused{Reason: "project memory is not available: its credential is not set"}
+		return "", errNoCredential
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -60,7 +77,7 @@ func (c *Client) call(ctx context.Context, name, project string, input map[strin
 	case errors.As(err, &refused):
 		return "", &core.Refused{Reason: fmt.Sprintf("project memory answered: %s; work from the documents you were given", refused.Message)}
 	case err != nil:
-		return "", &core.Refused{Reason: "project memory did not answer; work from the documents you were given"}
+		return "", errNoAnswer
 	}
 	return string(body), nil
 }

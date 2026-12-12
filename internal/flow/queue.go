@@ -453,6 +453,9 @@ func (f *Factory) Redesign(tx *store.Tx, item string) (store.Subject, error) {
 	if _, err := tx.PutDocument(session.ID, briefPath, brief.Content, "queue", 0); err != nil {
 		return store.Subject{}, err
 	}
+	if err := tx.AdvanceSuggestion(s.Project, item, store.SuggestionChange{Status: "redesigned", Design: session.ID}); err != nil {
+		return store.Subject{}, err
+	}
 	if _, err := f.Core.Transition(tx, item, machine.Gone, core.OwnerActor, "redesigned as "+session.ID); err != nil {
 		return store.Subject{}, err
 	}

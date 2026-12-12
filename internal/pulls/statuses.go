@@ -69,7 +69,7 @@ func (g GitHub) CommitStatuses(ctx context.Context, repository, commit string) (
 		query := url.Values{"per_page": {strconv.Itoa(statusPageSize)}, "page": {strconv.Itoa(page)}}
 		path := "/repos/" + repository + "/commits/" + url.PathEscape(commit) + "/status?" + query.Encode()
 		var combined githubCombinedStatus
-		if err := g.doStatusRead(ctx, "commits.status", repository, path, &combined); err != nil {
+		if err := g.doRead(ctx, "commits.status", repository, path, &combined); err != nil {
 			return CommitStatuses{}, fmt.Errorf("read the statuses of %s@%s: %w", repository, commit, err)
 		}
 		for _, s := range combined.Statuses {
