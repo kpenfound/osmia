@@ -229,7 +229,7 @@ func (s *Store) initialize(ctx context.Context) error {
 	if version != schemaVersion {
 		return fmt.Errorf("database has schema %s and this build reads schema %s", version, schemaVersion)
 	}
-	_, err := s.write.ExecContext(ctx, flakeSchema)
+	_, err := s.write.ExecContext(ctx, flakeSchema+suggestionSchema)
 	return err
 }
 

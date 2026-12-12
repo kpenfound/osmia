@@ -153,8 +153,10 @@ func (f *Factory) registerDesign() {
 			}
 		}
 		data.Workgroup, data.Named = group.ID, 0
-		_, err = tx.SetData(in.Subject, data)
-		return err
+		if _, err := tx.SetData(in.Subject, data); err != nil {
+			return err
+		}
+		return tx.AdvanceSuggestion(in.Subject.Project, in.Subject.ID, store.SuggestionChange{Status: in.Subject.State, Workgroup: group.ID})
 	})
 
 	f.Turns.Register(turns.Type{Name: "design", Role: "designer", Web: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {

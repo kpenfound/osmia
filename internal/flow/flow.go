@@ -504,6 +504,9 @@ func (f *Factory) moved(tx *store.Tx, s store.Subject) error {
 			return err
 		}
 	}
+	if s.Kind == string(machine.Design) && s.State == string(machine.Ready) {
+		return tx.AdvanceSuggestion(s.Project, s.ID, store.SuggestionChange{Status: s.State, Design: s.ID})
+	}
 	return nil
 }
 
