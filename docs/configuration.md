@@ -61,7 +61,7 @@ effort = ""
 fallback = ""              # the profile a turn runs on when this one has no capacity
 timeout = "2h"             # how long one session may run; a longer one is stopped and retried
 
-[roles.builder]              # designer, manager, architect, committee, builder, reviewer, integrator
+[roles.builder]              # advocate, designer, manager, architect, committee, builder, reviewer, integrator
 profile = "default"
 cpus = 0                   # size of an sbx sandbox; 0 and "" leave it to sbx
 memory = ""
@@ -274,7 +274,9 @@ until the limit lifts and spends no retry.
 
 A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `[roles.<role>]` load on every turn type of the role, and skills under
-`[turns.<type>]` load on that turn type as well. The turn types are `design`,
+`[turns.<type>]` load on that turn type as well. For example, an advocate loads
+skills from `[roles.advocate]` and `[turns.initiative]`.
+The turn types are `initiative`, `design`,
 `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
 `debate-revision`, `implement`, `check-unit`, `review-unit`, `resolve-conflict`,
 `review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.

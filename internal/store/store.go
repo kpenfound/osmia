@@ -1,7 +1,8 @@
 // Package store keeps the factory's state in one SQLite database under the
-// Osmia root: current state in ordinary rows, an append-only history, large
-// bodies as files, and the queue of posts waiting for Hearsay. Reads of
-// current state never touch history.
+// Osmia root: current state in ordinary rows, history, large bodies as files,
+// and the queue of posts waiting for Hearsay. Initiative feed events are
+// history rows trimmed to 500 per initiative. Reads of current state never
+// touch history.
 package store
 
 import (
@@ -229,7 +230,7 @@ func (s *Store) initialize(ctx context.Context) error {
 	if version != schemaVersion {
 		return fmt.Errorf("database has schema %s and this build reads schema %s", version, schemaVersion)
 	}
-	_, err := s.write.ExecContext(ctx, flakeSchema+suggestionSchema)
+	_, err := s.write.ExecContext(ctx, flakeSchema+suggestionSchema+initiativeSchema+backfillWorkgroupProjects)
 	return err
 }
 

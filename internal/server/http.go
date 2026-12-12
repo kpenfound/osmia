@@ -22,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -88,6 +89,28 @@ var Routes = []Route{
 		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
 	}, (*Server).setProject},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/initiatives", Summary: "Schedule a recurring project advocate", ID: "createInitiative",
+		Request:   jsonBody[InitiativeRequest]("Give a registered project, a unique one-line name, a concern, an interval from 1h to 720h and any of telemetry, issues, reviews and flakes.", "project", "name", "concern", "interval"),
+		Responses: responses{http.StatusCreated: jsonReply[store.Initiative]("The initiative, due immediately.")},
+	}, (*Server).createInitiative},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/initiatives", Summary: "List initiatives by project and name", ID: "listInitiatives",
+		Responses: responses{http.StatusOK: jsonReply[Initiatives]("Definitions with last and next activation times.")},
+	}, (*Server).listInitiatives},
+	{openapi.Operation{
+		Method: http.MethodPatch, Path: "/initiatives/{id}", Summary: "Change a project's initiative", ID: "changeInitiative", PathParams: initiativeParams,
+		Request:   jsonBody[initiative.Settings]("Omitted fields keep their values. Intervals from 1h to 720h run from the last activation start. An empty inputs list clears the selection."),
+		Responses: responses{http.StatusOK: jsonReply[store.Initiative]("The updated initiative.")},
+	}, (*Server).changeInitiative},
+	{openapi.Operation{
+		Method: http.MethodDelete, Path: "/initiatives/{id}", Summary: "Delete an initiative and its activity feed", ID: "deleteInitiative", PathParams: initiativeParams,
+		Responses: responses{http.StatusNoContent: {Description: "The initiative is deleted. Suggestions and proposals remain."}},
+	}, (*Server).deleteInitiative},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/initiatives/{id}/activity", Summary: "Read an initiative's activity feed", ID: "initiativeActivity", PathParams: initiativeParams,
+		Responses: responses{http.StatusOK: jsonReply[InitiativeActivity]("The latest 500 events, oldest first. Each body names its activation and event. An ended event includes the outcome and any proposed design.")},
+	}, (*Server).initiativeActivity},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/handin", Summary: "Hand in work to one project or an ordered list of projects", ID: "handIn",
 		Request:   jsonBody[flow.HandIn]("The work to hand in.", "key", "projects", "brief"),
@@ -274,10 +297,11 @@ var Routes = []Route{
 }
 
 var (
-	queueParam     = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
-	clientParam    = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
-	turnParam      = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
-	documentParams = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
+	queueParam       = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
+	clientParam      = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
+	turnParam        = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}
+	documentParams   = []openapi.PathParam{{Name: "scope", Description: "The subject the document belongs to."}, {Name: "path", Description: "The document's path within its scope."}}
+	initiativeParams = []openapi.PathParam{{Name: "id", Description: "The initiative's identifier."}}
 )
 
 func jsonBody[T any](description string, required ...string) *openapi.Request {

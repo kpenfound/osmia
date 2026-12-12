@@ -178,8 +178,8 @@ func (r *Reader) HistoryOf(scope, kind string, after int64, limit int) ([]Event,
 
 func blobDir(dir, scope string) string { return filepath.Join(dir, "blobs", scope) }
 
-// PutBlob stores a large body as a file of a workstream, workgroup or design
-// session and returns its reference. Storing the same bytes twice keeps one
+// PutBlob stores a large body as a file of a workstream, workgroup, design
+// session or initiative and returns its reference. Storing the same bytes twice keeps one
 // file.
 func (s *Store) PutBlob(scope string, data []byte) (string, error) {
 	if scope == "" || strings.ContainsAny(scope, `/\.`) {
@@ -215,7 +215,7 @@ func (s *Store) PutBlob(scope string, data []byte) (string, error) {
 }
 
 // Blob reads a stored body by its reference. A body is read only while the
-// subject it belongs to is held: once Forget removes that subject, its bodies
+// subject or initiative it belongs to is held: once deleted, its bodies
 // are not found, before RemoveBlobs or the sweep deletes their files.
 func (s *Store) Blob(ref string) ([]byte, error) {
 	scope, name, ok := strings.Cut(ref, "/")
@@ -223,7 +223,7 @@ func (s *Store) Blob(ref string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid blob reference %q", ref)
 	}
 	var held int
-	if err := s.read.QueryRow(`SELECT count(*) FROM subjects WHERE id = ?`, scope).Scan(&held); err != nil {
+	if err := s.read.QueryRow(`SELECT EXISTS(SELECT 1 FROM subjects WHERE id=?1) OR EXISTS(SELECT 1 FROM initiatives WHERE id=?1)`, scope).Scan(&held); err != nil {
 		return nil, err
 	}
 	if held == 0 {

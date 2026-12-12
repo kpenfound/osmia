@@ -31,7 +31,9 @@ transaction, and their results come back as further transactions.
 | Package | Owns |
 | --- | --- |
 | [machine](../internal/machine) | The transition table: subjects, states, moves, decisions, and the check that every state has an exit. It reads and writes nothing. |
-| [store](../internal/store) | The database: current state rows, documents, the append-only history, stored bodies as files, and the queue of posts for Hearsay. |
+| [store](../internal/store) | The database: current state rows, documents, history, stored bodies as files, and the queue of posts for Hearsay. Initiative feed events are history rows trimmed to 500 per initiative. |
+| [initiative](../internal/initiative) | Initiative definitions, the advocate turn and its input tools, proposal and repeat checks, brief writing and the activity feed. The scheduler queues due activations and `flow` tracks suggestions through design and delivery. |
+| [traces](../internal/traces) | Read-only queries for application spans in ClickHouse, scoped to a project's mapped services. |
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
 | [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, design sessions and the factory queue. It calls a kind through the `Kind` interface. |
 | [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks by a runner or by an agent's `check-unit` turn, reviewers and landing. |
@@ -51,7 +53,7 @@ transaction, and their results come back as further transactions.
 | [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
 | [checks](../internal/checks), [checkselect](../internal/checkselect) | The `dagger` check runner and the `dagger-cloud` CI: selecting and running a project's Dagger checks on an exported commit, and reading the statuses Dagger Cloud posts on a commit from GitHub. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
-| [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, commit statuses and issue text through the GitHub API. |
+| [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, reviews, commit statuses, issue searches and discussions through the GitHub API. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` template of the `sbx` sandbox. |
 

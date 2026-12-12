@@ -70,6 +70,12 @@ type Type struct {
 	// Outcome is true for a turn that must end by recording an outcome
 	// through one of its tools. A turn that ends without one failed.
 	Outcome bool
+	// Started records the start of an attempt in the claim transaction.
+	Started func(tx *store.Tx, turn *store.Turn) error
+	// Failure records an attempt error for turns that settle their own
+	// outcomes instead of opening a work-stuck decision. A recorded outcome
+	// on these turns is final even if the session disconnects.
+	Failure func(tx *store.Tx, turn store.Turn, final bool) error
 	Prepare func(ctx context.Context, turn store.Turn) (Prepared, error)
 }
 
@@ -288,25 +294,35 @@ func (r *Runner) skills(t Type) []string {
 	return append(out, r.Config.Turns[t.Name].Skills...)
 }
 
-// Run runs one queued turn to its end and records the result. A turn that
-// fails is queued again until its retry budget is spent; then it is failed
-// and its subject gets a work-stuck decision.
-func (r *Runner) Run(ctx context.Context, id string) error {
-	var turn store.Turn
-	err := r.Store.Update(ctx, func(tx *store.Tx) (err error) {
-		if turn, err = tx.Reader().Turn(id); err != nil {
+// Claim starts a queued turn in the scheduler's readiness transaction.
+func (r *Runner) Claim(tx *store.Tx, turn *store.Turn) error {
+	turn.State, turn.Started, turn.Attempt = store.TurnRunning, tx.Now(), turn.Attempt+1
+	kind := r.Types[turn.Type]
+	turn.Error = ""
+	if kind.Failure == nil {
+		turn.Outcome, turn.Report = "", nil
+	}
+	if kind.Started != nil {
+		if err := kind.Started(tx, turn); err != nil {
 			return err
 		}
-		turn.State, turn.Started, turn.Attempt = store.TurnRunning, tx.Now(), turn.Attempt+1
-		turn.Outcome, turn.Report, turn.Error = "", nil, ""
-		return tx.SaveTurn(turn, store.TurnQueued)
-	})
-	if err != nil {
-		return err
 	}
-	result, response, pending, runErr := r.session(ctx, turn)
+	return tx.SaveTurn(*turn, store.TurnQueued)
+}
+
+// Run runs one claimed turn to its end and records the result. A turn that
+// fails is queued again until its retry budget is spent; then it is failed
+// and its subject gets a work-stuck decision unless its type handles failure.
+func (r *Runner) Run(ctx context.Context, turn store.Turn) error {
+	var result Result
+	var response string
+	var pending []fallback
+	var runErr error
+	if turn.Outcome == "" {
+		result, response, pending, runErr = r.session(ctx, turn)
+	}
 	return r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
-		current, err := tx.Reader().Turn(id)
+		current, err := tx.Reader().Turn(turn.ID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil
@@ -332,9 +348,16 @@ func (r *Runner) Run(ctx context.Context, id string) error {
 		}
 		current.Tokens = current.Tokens.Add(result.Usage)
 		if runErr == nil && t.Outcome && current.Outcome == "" {
-			runErr = errors.New("the session ended without recording an outcome")
+			runErr = errMissingOutcome
 		}
 		covers := span{usage: result.Usage, client: firstNonEmpty(result.Client, result.Abandoned)}
+		if runErr != nil && t.Failure != nil && current.Outcome != "" {
+			current.Error = runErr.Error()
+			if err := t.Failure(tx, current, false); err != nil {
+				return err
+			}
+			runErr = nil
+		}
 		if runErr != nil {
 			return r.failed(tx, current, covers, runErr)
 		}
@@ -362,10 +385,20 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+var errMissingOutcome = errors.New("the session ended without recording an outcome")
+
 func (r *Runner) failed(tx *store.Tx, turn store.Turn, covers span, cause error) error {
 	turn.Error = cause.Error()
+	failure := r.Types[turn.Type].Failure
+	retry := turn.Attempt <= r.Config.Budget.Retries && !(failure != nil && errors.Is(cause, errMissingOutcome))
 	var limited *Limited
-	if errors.As(cause, &limited) {
+	hold := errors.As(cause, &limited)
+	if failure != nil {
+		if err := failure(tx, turn, !hold && !retry); err != nil {
+			return err
+		}
+	}
+	if hold {
 		until := limited.Until
 		if !until.After(tx.Now()) {
 			until = tx.Now().Add(15 * time.Minute)
@@ -381,7 +414,7 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, covers span, cause error)
 			Summary: fmt.Sprintf("%s turn waits until %s: %s", turn.Type, until.Format(time.Kitchen), turn.Error)})
 	}
 	summary := fmt.Sprintf("%s turn failed (attempt %d): %s", turn.Type, turn.Attempt, turn.Error)
-	if turn.Attempt <= r.Config.Budget.Retries {
+	if retry {
 		turn.State, turn.Started, turn.Ended = store.TurnQueued, time.Time{}, time.Time{}
 		if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
 			return err
@@ -395,9 +428,29 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, covers span, cause error)
 	if err := tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-failed", Actor: turn.Role, Summary: summary, Body: facts(turn, covers)}); err != nil {
 		return err
 	}
+	if failure != nil {
+		return nil
+	}
 	_, err := r.Core.Open(tx, core.Ask{Kind: machine.WorkStuck, Subject: turn.Subject,
 		Question: fmt.Sprintf("The %s turn failed %d times and will not run again by itself.", turn.Type, turn.Attempt), Detail: turn.Error})
 	return err
+}
+
+func sessionTools(offered []Tool, deadline time.Time) []Tool {
+	tools := slices.Clone(offered)
+	for index, tool := range offered {
+		tools[index].Call = func(ctx context.Context, input json.RawMessage) (string, error) {
+			bounded, cancel := context.WithDeadline(ctx, deadline)
+			defer cancel()
+			out, err := tool.Call(bounded, input)
+			var refused *core.Refused
+			if errors.As(err, &refused) {
+				return "Refused: " + refused.Reason, nil
+			}
+			return out, err
+		}
+	}
+	return tools
 }
 
 func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, response string, pending []fallback, err error) {
@@ -442,19 +495,6 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		offered = append(slices.Clone(offered), r.research(turn)...)
 		given.Web = false
 	}
-	tools := make([]Tool, len(offered))
-	for i, tool := range offered {
-		call := tool.Call
-		tool.Call = func(ctx context.Context, input json.RawMessage) (string, error) {
-			out, err := call(ctx, input)
-			var refused *core.Refused
-			if errors.As(err, &refused) {
-				return "Refused: " + refused.Reason, nil
-			}
-			return out, err
-		}
-		tools[i] = tool
-	}
 	run := func(req Request) (Result, error) {
 		limit := req.Profile.Timeout.D()
 		if limit <= 0 {
@@ -462,13 +502,15 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		bounded, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
+		deadline, _ := bounded.Deadline()
+		req.Tools = sessionTools(offered, deadline)
 		out, err := r.Sessions.Run(bounded, req)
 		if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			return out, fmt.Errorf("the session ran past its %s timeout and was stopped", limit)
 		}
 		return out, err
 	}
-	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t), View: prepared.View, Tools: tools, Profile: profile, Role: role, History: history}
+	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t), View: prepared.View, Profile: profile, Role: role, History: history}
 	used := role.Profile
 	result, err = run(session)
 	var limited *Limited
@@ -480,7 +522,11 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		result.Profile, result.Model = used, session.Profile.Model
 		f := fallback{session: result, next: name, cause: limited}
-		if r.fellBack(ctx, turn.ID, f) != nil {
+		ended, recordErr := r.fellBack(ctx, turn.ID, f)
+		if ended {
+			break
+		}
+		if recordErr != nil {
 			pending = append(pending, f)
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prompt)
@@ -516,16 +562,19 @@ type span struct {
 	client string
 }
 
-func (r *Runner) fellBack(ctx context.Context, id string, f fallback) error {
-	return r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+func (r *Runner) fellBack(ctx context.Context, id string, f fallback) (bool, error) {
+	var ended bool
+	err := r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
 		current, err := tx.Reader().Turn(id)
 		if errors.Is(err, store.ErrNotFound) {
+			ended = true
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if current.State != store.TurnRunning {
+		if current.State != store.TurnRunning || (current.Outcome != "" && r.Types[current.Type].Failure != nil) {
+			ended = true
 			return nil
 		}
 		if err := fallbackRow(tx, &current, f); err != nil {
@@ -533,6 +582,7 @@ func (r *Runner) fellBack(ctx context.Context, id string, f fallback) error {
 		}
 		return tx.SaveTurn(current, store.TurnRunning)
 	})
+	return ended, err
 }
 
 func fallbackRow(tx *store.Tx, turn *store.Turn, f fallback) error {

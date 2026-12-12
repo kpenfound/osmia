@@ -55,8 +55,9 @@ const (
 
 // WorkgroupData is what a workgroup subject holds.
 type WorkgroupData struct {
-	Kind       string `json:"kind"`
-	SkipDebate bool   `json:"skip_debate,omitempty"`
+	Projects   []string `json:"projects"`
+	Kind       string   `json:"kind"`
+	SkipDebate bool     `json:"skip_debate,omitempty"`
 	// Round is the debate round in progress or last finished.
 	Round int `json:"round,omitempty"`
 }

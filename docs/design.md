@@ -39,7 +39,7 @@ The whole path is for work that is large: several components, or several project
 The factory holds one queue of designs waiting to start, across every project. A design enters it in two ways:
 
 - you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions, and its conversation is kept with the item as the design transcript its workgroup gets when it starts;
-- the service accepts a design proposed from outside, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
+- the service accepts a design proposed from outside or by an initiative, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
 
 A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects, and a kind that is always planned such as `hill-climb`, are queued planned. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
 
@@ -54,10 +54,39 @@ Each action checks the item's state in its own transaction, so of two actions on
 
 The service also starts `ready` items by itself, front first, while fewer workgroups are active than a configured minimum. When the first `ready` item cannot start, nothing behind it starts by itself and you get a decision that says why (section 7.5).
 
+### 1.3 Initiatives
+
+An initiative advocates for one concern in one registered project. On the Initiatives page or through `/v1/initiatives` you can create, list, change and delete initiatives. Give each a one-line name unique in its project, a concern in words, an interval from `1h` to `720h` (30 days) and any selection of the inputs below, including none.
+
+The first activation is due immediately. Each later one is due one interval after the last start. The scheduler queues at most one activation per initiative and runs at most one at a time per project. A paused factory starts none. On resume each overdue initiative runs once, however many intervals passed. The schedule is its only budget. Each activation takes a session slot like any other turn.
+
+The `advocate` runs an `initiative` turn with a read-only view of the project's code at its upstream base commit, the charter, the initiative and its previous start time. It has project memory tools when Hearsay is configured. The service offers one tool for each selected input:
+
+- `telemetry`: error counts and messages, latency percentiles and sample spans with attributes, for a chosen window and only for the project's mapped services in ClickHouse;
+- `issues`: search the upstream GitHub repository by text and state, and read issues with their comments;
+- `reviews`: read reviews and file comments on recently updated upstream pull requests;
+- `flakes`: read the project's flaky check runs since a chosen time, including the check selection and the output of both runs.
+
+Credentials stay in the service. If a read is unavailable the service gives the advocate the reason, records it in the feed and lets the turn continue. It reports known gaps at the start.
+
+Before drafting, the advocate must list existing work and read the project's suggestion memory. The list covers queued designs and live workgroups naming the project in any position, with their status, queue position where applicable, proposing initiative and readable brief. Each workgroup keeps its original project list and shared brief until the last member finishes. Its states describe the remaining work. If work covers the case, the advocate stays quiet.
+
+Suggestion memory keeps each proposal's initiative, title, design, submitted brief and time. It records when a design becomes ready, is redesigned or discarded, or starts as a workgroup. It follows a redesign into the replacement session and follows the initiative project's workstream through merge, closure or abandonment. The record survives deletion of the design, work, feed or initiative and a restart.
+
+The service refuses a proposal until both reads have happened. It requires a project goal and support. Every citation must identify an observation the activation received, the charter or a file in the project view. The advocate checks each claim against the evidence and goals, and revises or withholds unsupported claims. The service explains a refusal so the advocate can revise or stay quiet.
+
+A repeat names the earlier suggestion. The service refuses a repeat still queued, in design or in work. After discard, abandonment or closure without merge, the advocate must state what changed and raise the case only if new evidence or a change of goals materially changes it. After a merge it must also say what shows the fix was running and use observations from after it took effect. The service requires at least one observation wholly after the merge. It checks when the span, check, issue opening, comment or review occurred, or when the aggregate window began. A later read or update does not count.
+
+The service writes the brief from the title, initiative, problem or opportunity, full supporting observations, proposed work, why now and project goal, with any links and what to monitor. A repeat includes the earlier suggestion, its outcome and what changed. The design joins the back of the ordinary queue as `proposed` for this project alone, with the default kind and plan choice. No activation can submit a second proposal, even on retry.
+
+Each activation ends once: `proposed` with its design, `nothing-actionable`, `overlap` naming covering work, `repeat-suppressed` naming the suggestion, `insufficient-evidence` or `failed`. A session ending without an outcome or a turn exhausting its retries fails without opening a decision. The next activation remains on schedule.
+
+The activity feed groups the latest 500 events by activation, even when its start has aged out. It shows times, inputs checked and what they returned, unavailable inputs, failed attempts, findings and the outcome with its design or quiet reason. Deleting an initiative stops its turns and removes its feed. Its designs stay in the queue.
+
 ## 2. Principles
 
 1. **No factory state in the target repository.** The repository sees a feature branch and a pull request. Factory state lives under the Osmia root.
-2. **Work is handed, not mined.** The factory holds only work you handed it, queued or accepted. Its one queue holds designs you queued and proposals the service accepted, and a proposal starts only after you mark it ready (section 1.2).
+2. **Work is handed, not mined.** An initiative you schedule may propose a design to the queue. It cannot hand in or start work. Only you mark a proposal ready (sections 1.2 and 1.3).
 3. **The owner talks to one role.** The manager faces you. No other agent addresses you.
 4. **The outer machine is Go.** States, transitions, readiness, capacity and landing order are code. Models work inside turns. Nothing on the scheduling path waits on a model.
 5. **Agents never touch version control or credentials.** A session gets a directory of files and scoped tools. The service commits, rebases, signs and pushes.
@@ -88,7 +117,7 @@ The service also starts `ready` items by itself, front first, while fewer workgr
 | operation | A side effect the service carries out and reconciles: a check run, a landing, a rebase, a push. |
 | kind | The code that runs a workstream's building state (section 9). |
 
-Roles: **owner** (you), **designer**, **manager**, **architect**, **committee**, **builder**, **reviewer** and **integrator**. The integrator is mostly code and holds a session only to resolve conflicts.
+Roles: **owner** (you), **advocate**, **designer**, **manager**, **architect**, **committee**, **builder**, **reviewer** and **integrator**. The integrator is mostly code and holds a session only to resolve conflicts.
 
 ## 4. The state core
 
@@ -155,7 +184,7 @@ A stalled decision is withdrawn when its subject meets one of the conditions aga
 
 A workgroup's members are ratified together. A member the owner ratified alone stays ratified: ratifying, redrafting or debating the workgroup afterwards applies to the members still in planning.
 
-Failures feed the same policy. A turn has a retry budget. A unit has a send-back budget. A workstream has a budget of hours and of money. Exhausting any of them opens a decision. This policy is the only mechanism that handles stuck work.
+Failures feed the same policy. A turn has a retry budget. A unit has a send-back budget. A workstream has a budget of hours and of money. Exhausting any of them opens a decision, except for an initiative turn: its failure blocks no work (section 1.3). This policy is the only mechanism that handles stuck work.
 
 ## 5. Workflow details
 
@@ -221,6 +250,8 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
 The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement`, `check-unit` and `review-unit`, and Hill Climb adds `climb-evaluator` and `climb-attempt`.
+
+The `advocate` runs the `initiative` turn on the initiative's schedule, independently of hand-in (section 1.3).
 
 ### 6.2 Skills
 
@@ -307,7 +338,7 @@ The queue is served head of line. The pass skips proposals only, which keep thei
 
 ### 8.1 State
 
-Current state lives in one SQLite database under the Osmia root, in ordinary tables with indexed columns: projects, workgroups, workstreams, units, documents, turns, decisions, operations and edges. A transition is one transaction that updates the subject's row and appends one history row.
+Current state lives in one SQLite database under the Osmia root, in ordinary tables with indexed columns: projects, initiatives, suggestions, workgroups, workstreams, units, documents, turns, decisions, operations and edges. A transition is one transaction that updates the subject's row and appends one history row.
 
 Readers query the rows they need. Nothing is replayed to learn current state, and no read loads a workstream's whole record.
 
@@ -327,7 +358,7 @@ Any document can also be read through the API: `GET /v1/documents/{scope}` lists
 
 ### 8.3 History
 
-History is what happened: transitions, turn requests and responses, tool calls, check output and Jev judgments. It is append-only and exists for the trace view and for telemetry.
+History is what happened: transitions, turn requests and responses, tool calls, check output and Jev judgments. It exists for the trace view and for telemetry. History is append-only while its scope lives except for initiative feed events. These are history rows the service trims to the latest 500 per initiative.
 
 - No scheduling, readiness, inbox or status read touches history.
 - Large bodies (prompts, tool results, check output) are stored once as blobs in the workstream's directory and referenced by row.
@@ -346,7 +377,7 @@ Deletion waits on nothing outside the service. A Hearsay post that has not been 
 
 A workgroup is deleted with its last member. A design session, or a design from the queue, is deleted with the workgroup it started, or when you discard it. A redesigned design is deleted when its new session opens, which holds its brief: its history, conversation, stored replies and kept transcript go in the same change. The branch and the pull request are yours and are not touched.
 
-Project state outlives workstreams: the charter, the project's settings, its flake records and their output, and its Hearsay publish queue.
+Project state outlives workstreams: the charter, the project's settings, initiatives, suggestion memory, flake records and their output, and the Hearsay publish queue.
 
 ## 9. Kinds
 
@@ -394,7 +425,7 @@ The board holds only current state, so its size follows the amount of live work 
 - The service owns version control and delivery. It makes every commit, rebase and push itself, from what a session leaves in its view, and a view holds no version control metadata.
 - A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service puts no delivery credential there.
 - What a session can reach beyond that is its sandbox's (section 7.1). Under `sbx` an agent holds no version control tool, no credential and no network path of its own. Under `confined` it holds no version control tool and reaches no file outside what it is given, and it does reach the network and its own login. Under `none` none of these hold: the session can read the owner's keys and push from the owner's clone.
-- Read-only roles are given no tool that writes, executes or fetches. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
+- Read-only roles cannot write to their view or run commands. The advocate has no general web access: the service reads only the selected inputs for its project. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
 - A Hill Climb evaluator runs outside every sandbox (section 9).
 - Every tool call is authorised by the service against the turn's grant.
 

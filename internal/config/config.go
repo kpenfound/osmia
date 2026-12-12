@@ -295,7 +295,7 @@ type Notify struct {
 const DefaultTurnTimeout = 2 * time.Hour
 
 // Roles lists the roles a configuration may bind.
-var Roles = []string{"designer", "manager", "architect", "committee", "builder", "reviewer", "integrator"}
+var Roles = []string{"designer", "advocate", "manager", "architect", "committee", "builder", "reviewer", "integrator"}
 
 // Agents lists the backends a profile may name.
 var Agents = []string{"claude", "codex"}

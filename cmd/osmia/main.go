@@ -380,6 +380,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+		Issues:   issues.GitHub{Token: github.Token},
 		Checks:   map[string]flow.Checks{checks.Provider: dagger},
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{Reader: github}}})
 	if err != nil {

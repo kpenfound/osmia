@@ -17,6 +17,8 @@ import (
 	"github.com/kpenfound/osmia/internal/decide"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/initiative"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -39,6 +41,7 @@ type Options struct {
 	Config   *config.Config
 	Sessions turns.Sessions
 	Pulls    pulls.Client
+	Issues   issues.GitHub
 	// Checks are the check runners a project may choose and Statuses the
 	// CI services, each by the name a project chooses it with.
 	Checks   map[string]flow.Checks
@@ -131,6 +134,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
+	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
 	if judge == nil {
 		judge = decide.NewJudge(o.Config.Jev, o.Jev)

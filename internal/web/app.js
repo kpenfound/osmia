@@ -2111,6 +2111,140 @@ function factoryPanel() {
   return el("ftl-panel", { heading: "This factory" }, body);
 }
 
+function pair(label, value, mono) {
+  return value && el("div", { class: "pair" }, el("span", { class: "label", text: label }), el("span", { class: mono ? "mono" : "", translate: mono ? "no" : false, text: value }));
+}
+
+function initiativeForm(item) {
+  const project = projectOptions(el("select", { name: "project", id: "initiative-project" }));
+  const name = el("ftl-input", { name: "name", label: "Name", autocomplete: "off" });
+  const concern = el("ftl-input", { class: "prose-field", name: "concern", label: "Concern", multiline: true, rows: 4, placeholder: "What should this initiative look after?", autocomplete: "off" });
+  const interval = el("ftl-input", { name: "interval", label: "Interval (1h to 720h)", autocomplete: "off" });
+  name.value = item?.name || "";
+  concern.value = item?.concern || "";
+  interval.value = item?.interval || "24h";
+  const inputs = ["telemetry", "issues", "reviews", "flakes"].map((input) => {
+    const box = el("ftl-checkbox", { name: input, text: input });
+    box.checked = item?.inputs.includes(input) || false;
+    return box;
+  });
+  const error = el("p", { class: "field-error", role: "alert" });
+  const save = el("ftl-button", { slot: "footer", variant: "primary", text: item ? "Save changes" : "Create initiative" });
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    error.textContent = "";
+    try {
+      const settings = { name: name.value, concern: concern.value, interval: interval.value, inputs: inputs.filter((box) => box.checked).map((box) => box.getAttribute("name")) };
+      if (item) await call("PATCH", `/initiatives/${item.id}`, settings);
+      else await call("POST", "/initiatives", { project: project.value, ...settings });
+      go({ view: "initiatives" });
+    } catch (e) {
+      error.textContent = e.message;
+      save.disabled = false;
+    }
+  });
+  return el("ftl-panel", { class: "form", heading: item ? "Edit initiative" : "New initiative" },
+    item ? pair("Project", byID(item.project)?.name || item.project) : el("label", {}, "Project", project),
+    name, concern, interval, el("h3", { text: "Optional inputs" }), el("div", { class: "meta" }, inputs), error, save);
+}
+
+function initiativeCard(item) {
+  const error = el("p", { class: "field-error", role: "alert" });
+  const remove = el("ftl-button", { size: "sm", variant: "danger", text: "Delete", "aria-label": `Delete ${item.name}` });
+  remove.addEventListener("click", async () => {
+    if (!(await confirmDanger(`Delete ${item.name}?`, "This stops the initiative and deletes its activity. Its proposals and suggestion history stay.", "Delete initiative"))) return;
+    remove.disabled = true;
+    try {
+      await call("DELETE", `/initiatives/${item.id}`);
+      await refresh();
+    } catch (e) {
+      error.textContent = e.message;
+      remove.disabled = false;
+    }
+  });
+  const target = { view: "initiatives", id: item.id };
+  return el("section", { class: "workstream" }, el("ftl-panel", { heading: item.name },
+    el("p", { class: "status", text: item.concern }),
+    el("div", { class: "pairs" }, pair("Interval", item.interval), pair("Inputs", item.inputs.join(", ") || "None"),
+      pair("Last activation", clock(item.last) || "Not yet"), pair("Next due", clock(item.next))), error,
+    el("div", { class: "meta", slot: "footer" }, el("a", { href: link(target), text: "Activity", "aria-label": `Activity for ${item.name}` }),
+      el("a", { href: link({ ...target, tab: "edit" }), text: "Edit", "aria-label": `Edit ${item.name}` }), remove)));
+}
+
+function initiativeFeed(item, events) {
+  const groups = new Map();
+  for (const event of events) {
+    const id = event.body.activation;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(event);
+  }
+  const panels = [...groups.values()].reverse().map((entries) => {
+    const start = entries[0];
+    const rows = entries.map(({ at, body, summary }) => {
+      const what = el("span", { class: "what" });
+      if (body.event === "unavailable") what.append(`${body.input}: `);
+      if (body.design) what.append(el("a", { href: link({ view: "queue", id: body.design }), text: summary }));
+      else what.append(summary);
+      if (body.work || body.suggestion) what.append(" ", el("code", { text: body.work || body.suggestion }));
+      return el("div", { class: "event" }, el("time", { class: "at", datetime: at, text: clock(at) }),
+        el("span", { class: "actor", text: body.outcome || body.event }), what);
+    });
+    const heading = start.body.event === "started" ? `Activation ${clock(start.at)}` : `Events from ${clock(start.at)}`;
+    return el("ftl-panel", { heading }, el("div", { class: "activity-log" }, rows));
+  });
+  const heading = el("div", { class: "view-head" }, el("h2", { text: item.name }), el("span", { class: "hint", text: byID(item.project)?.name || item.project }));
+  return panels.length ? [heading, ...panels] : [heading, el("p", { class: "hint", text: "No activations yet." })];
+}
+
+function initiativesView(r) {
+  const list = el("div", { class: "region" }, el("p", { class: "hint", text: "Loading initiatives…" }));
+  const back = el("a", { href: link({ view: "initiatives" }), text: "All initiatives" });
+  const title = el("div", { class: "view-head" }, el("h2", { text: "Initiatives" }));
+  const projects = subjects("project");
+  if (projects.length) title.append(el("a", { href: link({ view: "initiatives", tab: "new" }), text: "New initiative" }));
+  const node = el("div", { class: "view initiatives" }, r.id || r.tab === "new" ? back : title, list);
+  if (!projects.length) {
+    list.replaceChildren(el("p", { class: "hint" }, el("a", { href: link({ view: "projects" }), text: "Register a project" }), " to schedule an initiative."));
+    return { node };
+  }
+  if (r.tab === "new") {
+    list.replaceChildren(initiativeForm());
+    return { node };
+  }
+  let request = 0;
+  let displayed;
+  async function update() {
+    const read = ++request;
+    try {
+      const { initiatives } = await call("GET", "/initiatives");
+      const item = initiatives.find((entry) => entry.id === r.id);
+      const feed = item && r.tab !== "edit" ? await call("GET", `/initiatives/${item.id}/activity`) : null;
+      const currentProjects = subjects("project");
+      const key = JSON.stringify([currentProjects, initiatives, feed]);
+      if (read !== request || key === displayed) return;
+      displayed = key;
+      if (r.id && !item) list.replaceChildren(failure("This initiative does not exist."));
+      else if (feed) list.replaceChildren(...initiativeFeed(item, feed.events));
+      else if (item) list.replaceChildren(initiativeForm(item));
+      else if (!initiatives.length) list.replaceChildren(el("p", { class: "hint", text: "Create an initiative to check a project regularly and propose designs to the queue." }));
+      else {
+        const rows = [];
+        for (const project of currentProjects) {
+          const group = initiatives.filter((entry) => entry.project === project.id);
+          if (group.length) rows.push(el("h3", { text: project.name }), ...group.map(initiativeCard));
+        }
+        list.replaceChildren(...rows);
+      }
+    } catch (e) {
+      if (read !== request) return;
+      displayed = null;
+      list.replaceChildren(failure(e.message));
+    }
+  }
+  update();
+  return { node, update: r.tab === "edit" ? null : update };
+}
+
 function projectsView() {
   const error = el("p", { class: "field-error", role: "alert" });
   const field = (id, label, hint) => el("ftl-input", { id, name: id, label, placeholder: hint, autocomplete: "off" });
@@ -2131,7 +2265,6 @@ function projectsView() {
     }
     add.disabled = false;
   });
-  const pair = (label, value, mono) => value && el("div", { class: "pair" }, el("span", { class: "label", text: label }), el("span", { class: mono ? "mono" : "", translate: mono ? "no" : false, text: value }));
   const list = region(
     () => {
       const projects = subjects("project");
@@ -2168,7 +2301,7 @@ function sidebar() {
   for (const fixed of document.querySelectorAll("#sidebar [data-view]")) fixed.setAttribute("aria-current", r.view === fixed.dataset.view ? "page" : "false");
 }
 
-const views = { home, workgroup: workgroupView, design: designView, queue: queueView, new: newView, projects: projectsView };
+const views = { home, workgroup: workgroupView, design: designView, queue: queueView, initiatives: initiativesView, new: newView, projects: projectsView };
 let shown = { key: "", update: null };
 
 function render(force) {

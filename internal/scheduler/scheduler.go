@@ -19,6 +19,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -42,10 +43,22 @@ type Scheduler struct {
 	Slots func() int
 
 	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	running map[string]running
 	wake    chan struct{}
 	done    sync.WaitGroup
 	paused  func() bool
+}
+
+type running struct {
+	cancel context.CancelFunc
+	lane   string
+}
+
+func lane(turn store.Turn) string {
+	if turn.Type == "initiative" {
+		return turn.Project + "/advocate"
+	}
+	return turn.Thread
 }
 
 // SetPaused sets the function that reports whether the factory is paused. A
@@ -65,7 +78,7 @@ func (s *Scheduler) defaults() {
 	if s.Sweep <= 0 {
 		s.Sweep = 30 * time.Second
 	}
-	s.running = map[string]context.CancelFunc{}
+	s.running = map[string]running{}
 	s.wake = make(chan struct{}, 1)
 }
 
@@ -144,8 +157,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
-			for _, cancel := range s.running {
-				cancel()
+			for _, job := range s.running {
+				job.cancel()
 			}
 			s.mu.Unlock()
 			s.done.Wait()
@@ -177,6 +190,7 @@ func watch(action string) bool { return strings.HasPrefix(action, "watch-") }
 func (s *Scheduler) pass(ctx context.Context) error {
 	var (
 		turnsNow   []store.Turn
+		due        []string
 		operations []store.Operation
 		blocked    = map[string]bool{}
 	)
@@ -184,11 +198,14 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if turnsNow, err = r.ActiveTurns(); err != nil {
 			return err
 		}
+		if due, err = r.DueInitiatives(s.Now()); err != nil {
+			return err
+		}
 		if operations, err = r.ActiveOperations(); err != nil {
 			return err
 		}
 		for _, turn := range turnsNow {
-			if turn.State != store.TurnQueued || turn.Role == "manager" || turn.Role == "designer" {
+			if turn.State != store.TurnQueued || turn.Role == "manager" || turn.Role == "designer" || turn.Role == "advocate" {
 				continue
 			}
 			subject, err := r.Subject(turn.Subject)
@@ -216,7 +233,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if turn.State == store.TurnRunning {
 			turnsRunning++
 			perWorkstream[turn.Workstream]++
-			threads[turn.Thread] = true
+			threads[lane(turn)] = true
 		}
 	}
 	checksRunning, busy := 0, map[string]bool{}
@@ -233,16 +250,20 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	for id, cancel := range s.running {
+	for id, job := range s.running {
 		if !live[id] {
-			cancel()
+			job.cancel()
+			if job.lane != "" {
+				turnsRunning++
+				threads[job.lane] = true
+			}
 		}
 	}
 	for _, turn := range turnsNow {
 		if _, launched := s.running[turn.ID]; launched && turn.State == store.TurnQueued {
 			turnsRunning++
 			perWorkstream[turn.Workstream]++
-			threads[turn.Thread] = true
+			threads[lane(turn)] = true
 		}
 	}
 	s.mu.Unlock()
@@ -252,9 +273,16 @@ func (s *Scheduler) pass(ctx context.Context) error {
 	if s.paused != nil && s.paused() {
 		return nil
 	}
+	if len(due) > 0 {
+		var queued []store.Turn
+		if err := s.Store.Update(ctx, func(tx *store.Tx) (err error) { queued, err = initiative.Queue(tx, due); return }); err != nil {
+			return err
+		}
+		turnsNow = append(turnsNow, queued...)
+	}
 	limit := s.Limit()
 	for _, turn := range turnsNow {
-		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[turn.Thread] || turn.NotBefore.After(s.Now()) {
+		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[lane(turn)] || turn.NotBefore.After(s.Now()) {
 			continue
 		}
 		if turnsRunning >= limit {
@@ -265,9 +293,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 		turnsRunning++
 		perWorkstream[turn.Workstream]++
-		threads[turn.Thread] = true
-		s.launch(ctx, turn.ID, func(ctx context.Context) {
-			if err := s.Turns.Run(ctx, turn.ID); err != nil && ctx.Err() == nil {
+		threads[lane(turn)] = true
+		s.launch(ctx, turn.ID, lane(turn), func(ctx context.Context) {
+			if err := s.runTurn(ctx, turn.ID); err != nil && ctx.Err() == nil {
 				s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
 			}
 		})
@@ -289,7 +317,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if !watch(op.Action) {
 			busy[op.Workstream] = true
 		}
-		s.launch(ctx, op.ID, func(ctx context.Context) {
+		s.launch(ctx, op.ID, "", func(ctx context.Context) {
 			if err := s.operate(ctx, op.ID); err != nil && ctx.Err() == nil {
 				s.Log.Error("operation did not run", "operation", op.ID, "action", op.Action, "error", err.Error())
 			}
@@ -324,14 +352,14 @@ func (s *Scheduler) refill(ctx context.Context) error {
 	}
 }
 
-func (s *Scheduler) launch(ctx context.Context, id string, run func(context.Context)) {
+func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(context.Context)) {
 	s.mu.Lock()
 	if _, already := s.running[id]; already {
 		s.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s.running[id] = cancel
+	s.running[id] = running{cancel, lane}
 	s.mu.Unlock()
 	s.done.Add(1)
 	go func() {
@@ -345,6 +373,26 @@ func (s *Scheduler) launch(ctx context.Context, id string, run func(context.Cont
 		}()
 		run(ctx)
 	}()
+}
+
+func (s *Scheduler) runTurn(ctx context.Context, id string) error {
+	var turn store.Turn
+	err := s.Store.Update(ctx, func(tx *store.Tx) error {
+		paused, err := tx.Reader().Setting(flow.PausedSetting)
+		if err != nil || paused == "true" {
+			return err
+		}
+		queued, err := tx.Reader().Turn(id)
+		if err != nil || queued.State != store.TurnQueued {
+			return err
+		}
+		turn = queued
+		return s.Turns.Claim(tx, &turn)
+	})
+	if err != nil || turn.State != store.TurnRunning {
+		return err
+	}
+	return s.Turns.Run(ctx, turn)
 }
 
 func (s *Scheduler) operate(ctx context.Context, id string) error {

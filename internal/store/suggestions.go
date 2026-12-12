@@ -93,3 +93,12 @@ func (reader *Reader) Suggestions(project, id string) ([]Suggestion, error) {
 	}
 	return out, rows.Err()
 }
+
+// Proposer identifies the initiative behind a design or workgroup, even
+// when a different project in the same design asks.
+func (reader *Reader) Proposer(id string) (string, error) {
+	var name string
+	err := reader.q.QueryRowContext(reader.ctx, `SELECT coalesce((SELECT initiative FROM suggestions WHERE following=?1),
+		(SELECT initiative FROM suggestions WHERE following IS NULL AND json_extract(history,'$[#-2].workgroup')=?1),'')`, id).Scan(&name)
+	return name, err
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -286,6 +287,7 @@ type factory struct {
 	server    *server.Server
 	agents    *agents
 	host      *host
+	issues    issues.GitHub
 	checks    *checks
 	project   string
 	stop      func()
@@ -389,6 +391,7 @@ func (f *factory) start(cfg *config.Config) {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
+	options.Issues = f.issues
 	options.Now = f.now
 	options.Measure = f.evaluator
 	srv, err := server.New(ctx, options)

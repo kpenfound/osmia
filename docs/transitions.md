@@ -147,8 +147,10 @@ Turns and operations are not moved by people. They have one shared lifecycle, an
 
 | Subject | States | Failure handling |
 |---|---|---|
-| turn | queued, running, done, failed, cancelled | A failed turn is retried within its retry budget. A spent budget opens `work-stuck` on the turn's subject. |
+| turn | queued, running, done, failed, cancelled | A failed turn is retried within its retry budget. A spent budget opens `work-stuck` on the turn's subject except for an initiative. |
 | operation | pending, running, succeeded, failed | Before each retry the service checks what the last attempt already did. A spent budget opens `work-stuck`. |
+
+An initiative is a project schedule, not a subject with moves. Each activation uses the turn lifecycle. Its `advocate` can submit one proposal through the design row `(none) → proposed` or record a quiet outcome. A session ending without an outcome or a turn exhausting its retries records `failed` and opens no decision. Deletion cancels queued and running turns. The schedule runs from the last activation start, independent of its outcome.
 
 ## Decisions
 
