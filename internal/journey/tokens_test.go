@@ -171,14 +171,14 @@ func TestATurnThatFallsBackAndThenReachesALimitReportsEachSessionsTokensOnceAcro
 		return "Drafted.", nil
 	})
 	var reported atomic.Int32
-	f.agents.reports("draft", func(req turns.Request) *store.Usage {
+	f.agents.reports("draft", func(req turns.Request) (*store.Usage, float64) {
 		switch reported.Add(1) {
 		case 1:
-			return onPrimary
+			return onPrimary, 0.5
 		case 2:
-			return onBackup
+			return onBackup, 0.25
 		}
-		return zero
+		return zero, 0
 	})
 	f.handIn("uploads-fallback-limit")
 	f.eventually("the draft turn waiting for its fallback's limit to lift in a paused factory", func(b server.Board) bool {
@@ -216,8 +216,13 @@ func TestATurnThatFallsBackAndThenReachesALimitReportsEachSessionsTokensOnceAcro
 	if limited.attrs["osmia.attempt"] != "0" || limited.attrs["osmia.profile"] != "backup" || limited.attrs["osmia.model"] != "backup" {
 		t.Errorf("osmia.turn-limited has attempt %q on %s/%s, want attempt 0 on the fallback profile backup", limited.attrs["osmia.attempt"], limited.attrs["osmia.profile"], limited.attrs["osmia.model"])
 	}
-	if limited.attrs["osmia.cost_known"] != "false" || limited.attrs["osmia.outcome"] != "queued" {
-		t.Errorf("osmia.turn-limited lost its cost or outcome: %v", limited.attrs)
+	if limited.attrs["osmia.outcome"] != "queued" {
+		t.Errorf("osmia.turn-limited lost its outcome: %v", limited.attrs)
+	}
+	for _, span := range []exportedSpan{limited, ended} {
+		if span.attrs["osmia.cost_known"] != "true" || span.attrs["osmia.cost_usd"] != "0.75" {
+			t.Errorf("%s: want the cost of both limited sessions exactly once, got %v", span.name, span.attrs)
+		}
 	}
 	wantTokens(t, limited, 1, 0, onBackup)
 	if ended.attrs["osmia.attempt"] != "1" || ended.attrs["osmia.profile"] != "default" {
@@ -251,14 +256,14 @@ func retriedDraft(f *factory) {
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))}})
 		return "Drafted.", nil
 	})
-	f.agents.reports("draft", func(req turns.Request) *store.Usage {
+	f.agents.reports("draft", func(req turns.Request) (*store.Usage, float64) {
 		switch reported.Add(1) {
 		case 1:
-			return tokens(500, 8000, 1000, 250)
+			return tokens(500, 8000, 1000, 250), 0
 		case 2:
-			return tokens(100, 2000, 0, 50)
+			return tokens(100, 2000, 0, 50), 0
 		}
-		return nil
+		return nil, 0
 	})
 }
 
@@ -306,6 +311,9 @@ func TestASessionOnAClientReportsTheSameTokensAsOnTheServiceAndNamesTheClient(t 
 		t.Fatalf("the remote draft turn exported %s, want two retries and its end", spanNames(remote))
 	}
 	for i := range remote {
+		if remote[i].attrs["osmia.cost_known"] != "false" || remote[i].attrs["osmia.cost_usd"] != "0" {
+			t.Errorf("%s: want unknown cost, got %v", remote[i].name, remote[i].attrs)
+		}
 		if remote[i].attrs["osmia.client"] != "workshop" {
 			t.Errorf("%s names the client %q, want workshop", remote[i].name, remote[i].attrs["osmia.client"])
 		}

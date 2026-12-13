@@ -81,6 +81,9 @@ func TestAReadOnlyTurnAsksForTheTemplateAndAReadOnlyViewAndReturnsItsReply(t *te
 			if result.Reply != "The unit holds." || result.Session != "session-7" || result.Backend != backend {
 				t.Fatalf("result %+v", result)
 			}
+			if backend == "claude" && result.CostUSD != 0.5 {
+				t.Errorf("Claude cost %g USD, want its reported 0.50 USD", result.CostUSD)
+			}
 			view, _ := filepath.EvalSymlinks(h.view)
 			create := h.recorded(t, "sbx-create.txt")
 			if i := slices.Index(create, "--template"); i < 0 || create[i+1] != sandbox.Template {

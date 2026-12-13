@@ -147,8 +147,7 @@ type Runner struct {
 	// have Web. Nil leaves those turns to the agent backend's web tools.
 	Research Research
 	Types    map[string]Type
-	// Ended is called in the transaction that records a turn's end, for a
-	// turn that ended done.
+	// Ended is called in the transaction that marks a turn done or failed.
 	Ended func(tx *store.Tx, turn store.Turn) error
 	// Ran is called in the transaction that records the end of each
 	// attempt of a turn, with how long the attempt ran.
@@ -362,18 +361,22 @@ func (r *Runner) Run(ctx context.Context, turn store.Turn) error {
 			return r.failed(tx, current, covers, runErr)
 		}
 		current.State = store.TurnDone
-		if err := tx.SaveTurn(current, store.TurnRunning); err != nil {
-			return err
-		}
-		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "turn", Actor: current.Role,
-			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response, Body: facts(current, covers)}); err != nil {
-			return err
-		}
-		if r.Ended == nil {
-			return nil
-		}
-		return r.Ended(tx, current)
+		return r.end(tx, current, store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "turn", Actor: current.Role,
+			Summary: fmt.Sprintf("%s turn ended: %s", current.Type, firstNonEmpty(current.Outcome, "done")), Blob: current.Response, Body: facts(current, covers)})
 	})
+}
+
+func (r *Runner) end(tx *store.Tx, turn store.Turn, event store.Event) error {
+	if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
+		return err
+	}
+	if err := tx.Append(event); err != nil {
+		return err
+	}
+	if r.Ended == nil {
+		return nil
+	}
+	return r.Ended(tx, turn)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -422,10 +425,7 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, covers span, cause error)
 		return tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-retry", Actor: turn.Role, Summary: summary, Body: facts(turn, covers)})
 	}
 	turn.State = store.TurnFailed
-	if err := tx.SaveTurn(turn, store.TurnRunning); err != nil {
-		return err
-	}
-	if err := tx.Append(store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-failed", Actor: turn.Role, Summary: summary, Body: facts(turn, covers)}); err != nil {
+	if err := r.end(tx, turn, store.Event{Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject, Kind: "turn-failed", Actor: turn.Role, Summary: summary, Body: facts(turn, covers)}); err != nil {
 		return err
 	}
 	if failure != nil {
@@ -586,6 +586,7 @@ func (r *Runner) fellBack(ctx context.Context, id string, f fallback) (bool, err
 }
 
 func fallbackRow(tx *store.Tx, turn *store.Turn, f fallback) error {
+	turn.CostUSD += f.session.CostUSD
 	turn.Tokens = turn.Tokens.Add(f.session.Usage)
 	body := map[string]any{
 		"turn": turn.ID, "type": turn.Type, "role": turn.Role, "attempt": turn.Attempt,

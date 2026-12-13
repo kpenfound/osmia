@@ -39,7 +39,7 @@ import (
 // session's final reply.
 type script func(t *testing.T, req turns.Request) (string, error)
 
-type usage func(req turns.Request) *store.Usage
+type usage func(req turns.Request) (tokens *store.Usage, usd float64)
 
 type agents struct {
 	t       *testing.T
@@ -81,13 +81,16 @@ func (a *agents) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	}()
 	select {
 	case out := <-done:
+		var usd float64
 		if report != nil {
-			if counts := report(req); counts != nil {
+			var counts *store.Usage
+			counts, usd = report(req)
+			if counts != nil {
 				spent = *counts
 				spent.Sessions, spent.Unreported = 1, 0
 			}
 		}
-		return turns.Result{Reply: out.reply, Backend: "scripted", Usage: spent}, out.err
+		return turns.Result{Reply: out.reply, Backend: "scripted", Usage: spent, CostUSD: usd}, out.err
 	case <-ctx.Done():
 		return turns.Result{Usage: spent}, ctx.Err()
 	}
