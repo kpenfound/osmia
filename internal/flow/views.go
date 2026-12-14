@@ -7,9 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
+	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
 	"github.com/kpenfound/osmia/internal/workspace"
 )
 
@@ -137,7 +140,84 @@ func (f *Factory) WritableView(turn store.Turn, w workspace.Worktree) (dir strin
 	return dir, func() error { return mirror(dir, w.Path) }, release, nil
 }
 
-func metadata(name string) bool { return name == ".git" }
+// ReferencesDir is the directory of a turn's view that holds the projects its
+// work reads and does not change. It is never part of the project's branch.
+const ReferencesDir = ".osmia-references"
+
+func metadata(name string) bool { return name == ".git" || name == ReferencesDir }
+
+type reference struct {
+	id, name, commit string
+	project          ProjectData
+}
+
+func (f *Factory) references(r *store.Reader, ws store.Subject) ([]reference, error) {
+	if ws.Kind != string(machine.Workstream) {
+		return nil, nil
+	}
+	group, err := r.Subject(ws.Workgroup)
+	if err != nil {
+		return nil, err
+	}
+	held, err := decode[WorkgroupData](group)
+	if err != nil {
+		return nil, err
+	}
+	data, err := Workstream(ws)
+	if err != nil {
+		return nil, err
+	}
+	var out []reference
+	for _, id := range held.References {
+		p, project, err := f.Project(r, id)
+		if err != nil {
+			return nil, err
+		}
+		ref := reference{id: id, name: p.Name, project: project}
+		if data.Seal != nil {
+			ref.commit = data.Seal.References[id]
+		}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *turns.Prepared) error {
+	if turn.Workstream == "" || prepared.View == "" {
+		return nil
+	}
+	var references []reference
+	err := f.Store.View(ctx, func(r *store.Reader) error {
+		ws, err := r.Subject(turn.Workstream)
+		if err != nil {
+			return err
+		}
+		references, err = f.references(r, ws)
+		return err
+	})
+	if err != nil || len(references) == 0 {
+		return err
+	}
+	var listed strings.Builder
+	fmt.Fprintf(&listed, "This work reads these projects and does not change them. Your view holds each one's code under `%s/`, in a directory named for it:\n\n", ReferencesDir)
+	for _, ref := range references {
+		git := f.Git(ref.id, ref.project)
+		if ref.commit == "" {
+			if ref.commit, err = f.upstreamBase(ctx, git, ref.project); err != nil {
+				return fmt.Errorf("read the reference project %s: %w", ref.name, err)
+			}
+		}
+		if err := git.Export(ctx, ref.commit, filepath.Join(prepared.View, ReferencesDir, ref.name)); err != nil {
+			return fmt.Errorf("export the reference project %s at %s: %w", ref.name, ref.commit, err)
+		}
+		fmt.Fprintf(&listed, "- `%s/%s/`: `%s` at commit `%s`\n", ReferencesDir, ref.name, ref.project.Upstream, ref.commit)
+	}
+	listed.WriteString("\nThat directory is not part of this project. Nothing in it is delivered, and a change made there is discarded.")
+	var b strings.Builder
+	section(&b, "Projects this work reads", listed.String())
+	prepared.Prompt = b.String() + prepared.Prompt
+	return nil
+}
 
 func mirror(from, to string) error {
 	kept := map[string]bool{}

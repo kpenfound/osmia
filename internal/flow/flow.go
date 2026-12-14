@@ -58,15 +58,20 @@ type WorkgroupData struct {
 	Projects   []string `json:"projects"`
 	Kind       string   `json:"kind"`
 	SkipDebate bool     `json:"skip_debate,omitempty"`
+	// References are the projects the work reads and does not change.
+	References []string `json:"references,omitempty"`
 	// Round is the debate round in progress or last finished.
 	Round int `json:"round,omitempty"`
 }
 
-// Seal pins what a ratification approved.
+// Seal pins what a ratification approved. References holds, for each
+// project the work reads and does not change, the commit its turns read it
+// at from then on.
 type Seal struct {
-	Base  string         `json:"base"`
-	Pins  map[string]int `json:"pins"`
-	Draft string         `json:"draft,omitempty"`
+	Base       string            `json:"base"`
+	Pins       map[string]int    `json:"pins"`
+	Draft      string            `json:"draft,omitempty"`
+	References map[string]string `json:"references,omitempty"`
 }
 
 // PullRequest is what the service knows of a workstream's pull request.
@@ -306,6 +311,7 @@ func New(f *Factory) *Factory {
 		}
 	}
 	f.Turns.Ended = f.turnEnd
+	f.Turns.Extend = f.addReferences
 	f.Turns.Ran = func(tx *store.Tx, turn store.Turn, ran time.Duration) error { return f.Ran(tx, turn.Workstream, ran) }
 	f.Core.Moved = f.moved
 	f.Core.Waiting = f.waiting

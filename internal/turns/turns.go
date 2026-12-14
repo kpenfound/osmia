@@ -149,6 +149,9 @@ type Runner struct {
 	Types    map[string]Type
 	// Ended is called in the transaction that marks a turn done or failed.
 	Ended func(tx *store.Tx, turn store.Turn) error
+	// Extend is called after a turn type prepared a turn, to add what
+	// every turn is given whatever its type.
+	Extend func(ctx context.Context, turn store.Turn, prepared *Prepared) error
 	// Ran is called in the transaction that records the end of each
 	// attempt of a turn, with how long the attempt ran.
 	Ran func(tx *store.Tx, turn store.Turn, ran time.Duration) error
@@ -468,6 +471,11 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 	}
 	if prepared.Release != nil {
 		defer prepared.Release()
+	}
+	if r.Extend != nil {
+		if err := r.Extend(ctx, turn, &prepared); err != nil {
+			return Result{}, "", nil, fmt.Errorf("prepare: %w", err)
+		}
 	}
 	scope := firstNonEmpty(turn.Workstream, turn.Workgroup, turn.Subject)
 	request, err := r.Store.PutBlob(scope, []byte(prepared.Prompt))
