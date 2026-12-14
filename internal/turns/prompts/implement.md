@@ -22,4 +22,4 @@ Also `ask` when an acceptance item or a finding can only be met at a cost out of
 
 ## When you are done
 
-Call `done` with a summary of what you changed and how you checked each acceptance item. The turn is done when `done` or `ask` was accepted.
+Call `done` with a summary of what you changed and how you checked each acceptance item. The turn is done when `done` or `ask` was accepted, or `open_project` when your task offers it.

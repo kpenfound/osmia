@@ -21,4 +21,4 @@ Call `submit_draft` once with:
 
 ## When you are done
 
-The turn is done when `submit_draft` accepted your documents. If it refuses the draft, it says what is wrong; fix it and call it again.
+The turn is done when `submit_draft` accepted your documents, or `open_project` when your task offers it. If it refuses the draft, it says what is wrong; fix it and call it again.

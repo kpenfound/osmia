@@ -14,4 +14,4 @@ Call `submit_draft` once with the full text of every document, changed or not, a
 
 ## When you are done
 
-The turn is done when `submit_draft` accepted your documents and reply. If it refuses a document, it says what is wrong; fix it and call it again.
+The turn is done when `submit_draft` accepted your documents and reply, or `open_project` when your task offers it. If it refuses a document, it says what is wrong; fix it and call it again.

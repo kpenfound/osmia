@@ -116,3 +116,118 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 		t.Fatalf("the pushed branch holds:\n%s", files)
 	}
 }
+
+func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
+	f := newFactory(t, nil)
+	gadgets := f.gadgets()
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	type seen struct{ prompt, readme, unknown, opened string }
+	var mu sync.Mutex
+	var builds []seen
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
+		data, err := os.ReadFile(filepath.Join(req.View, flow.ReferencesDir, "gadgets", "README"))
+		s := seen{prompt: req.Prompt, readme: strings.TrimSpace(string(data))}
+		if err != nil {
+			s.readme = "absent"
+			if err := os.WriteFile(filepath.Join(req.View, "notes.txt"), []byte("written before asking\n"), 0600); err != nil {
+				return "", err
+			}
+			s.unknown = call(t, req, "open_project", map[string]string{"project": "sprockets"})
+			s.opened = call(t, req, "open_project", map[string]string{"project": "gadgets"})
+			mu.Lock()
+			builds = append(builds, s)
+			mu.Unlock()
+			return "I need the gadgets API.", nil
+		}
+		mu.Lock()
+		builds = append(builds, s)
+		mu.Unlock()
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Wrote " + name + ".txt."})
+		return "Done.", nil
+	})
+	_, workstream := f.handIn("uploads-open-project")
+	f.answer(f.card("ratify"), "ratify", "")
+	sealedAt := git(t, "-C", filepath.Join(filepath.Dir(f.clone), "remotes", "acme", "gadgets.git"), "rev-parse", "main")
+	f.card("deliver")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(builds) != 3 {
+		t.Fatalf("the builders had %d turns, want three: one that asked for the project, the same one again, and the second unit's", len(builds))
+	}
+	first, again, later := builds[0], builds[1], builds[2]
+	if first.readme != "absent" || !strings.Contains(first.prompt, "## Projects you can ask to read") || !strings.Contains(first.prompt, "- `gadgets` (`acme/gadgets`)") {
+		t.Fatalf("the first builder read gadgets as %q and its task says:\n%s", first.readme, first.prompt)
+	}
+	if !strings.Contains(first.unknown, "Refused: ") || !strings.Contains(first.unknown, "the ones you can are gadgets") {
+		t.Fatalf("opening a project that is not registered was answered: %s", first.unknown)
+	}
+	if !strings.Contains(first.opened, "End your turn now") {
+		t.Fatalf("opening gadgets was answered: %s", first.opened)
+	}
+	for which, turn := range map[string]seen{"asked again": again, "of the second unit": later} {
+		if turn.readme != "gadgets" || !strings.Contains(turn.prompt, "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `"+sealedAt+"`") || strings.Contains(turn.prompt, "## Projects you can ask to read") {
+			t.Fatalf("the builder turn %s read gadgets as %q and its task says:\n%s", which, turn.readme, turn.prompt)
+		}
+	}
+	b := f.board()
+	group, _ := subject(b, "workgroup", "")
+	var held flow.WorkgroupData
+	if err := group.Decode(&held); err != nil || len(held.References) != 1 || held.References[0] != gadgets {
+		t.Fatalf("the workgroup's references are %v, want gadgets: %v", held.References, err)
+	}
+	if data, err := flow.Workstream(findSubject(b, workstream)); err != nil || data.Seal.References[gadgets] != sealedAt {
+		t.Fatalf("the seal pins gadgets at %+v, want %s: %v", data.Seal, sealedAt, err)
+	}
+	for _, d := range b.Decisions {
+		if d.Kind != "deliver" {
+			t.Fatalf("opening a project opened a %s decision: %s", d.Kind, d.Question)
+		}
+	}
+	if managed := f.agents.turnsOf("manage"); len(managed) != 2 {
+		t.Fatalf("the manager had %d turns, want the two that recommend ratification and delivery", len(managed))
+	}
+	opened := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=reference-opened", nil, http.StatusOK))
+	if strings.Count(opened, `"kind":"reference-opened"`) != 1 || !strings.Contains(opened, `"reference":"gadgets"`) || !strings.Contains(opened, `"commit":"`+sealedAt+`"`) || !strings.Contains(opened, `"role":"builder"`) {
+		t.Fatalf("the history of opened references: %s", opened)
+	}
+	ended := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=turn", nil, http.StatusOK))
+	if strings.Count(ended, `"outcome":"opened"`) != 1 {
+		t.Fatalf("the history does not show one turn that ended by opening a project: %s", ended)
+	}
+	pr := f.host.pull(1)
+	if files := git(t, "-C", f.upstream, "ls-tree", "-r", "--name-only", pr.Head); strings.Contains(files, flow.ReferencesDir) || !strings.Contains(files, "notes.txt") {
+		t.Fatalf("the pushed branch does not keep what the builder wrote before it asked, or holds the reference:\n%s", files)
+	}
+}
+
+func TestAnArchitectEndsItsDraftToReadAProjectAndDraftsWithIt(t *testing.T) {
+	f := newFactory(t, nil)
+	f.gadgets()
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.agents.mu.Lock()
+	draft := f.agents.scripts["draft"]
+	f.agents.mu.Unlock()
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		if _, err := os.Stat(filepath.Join(req.View, flow.ReferencesDir, "gadgets", "README")); err != nil {
+			call(t, req, "open_project", map[string]string{"project": "gadgets"})
+			return "I need the gadgets API to plan this.", nil
+		}
+		return draft(t, req)
+	})
+	f.handIn("uploads-architect-opens")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+	if drafts := f.agents.turnsOf("draft"); len(drafts) != 2 || !strings.Contains(drafts[1].Prompt, "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `") {
+		t.Fatalf("the architect had %d draft turns, want one that asked and one that drafted with gadgets in its view", len(drafts))
+	}
+	for _, build := range f.agents.turnsOf("implement") {
+		if !strings.Contains(build.Prompt, "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `") {
+			t.Fatalf("a builder was not given the project the architect opened:\n%s", build.Prompt)
+		}
+	}
+}

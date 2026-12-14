@@ -371,6 +371,9 @@ func (f *Factory) turnEnd(tx *store.Tx, turn store.Turn) error {
 	if turn.State != store.TurnDone {
 		return nil
 	}
+	if opened, err := f.opened(tx, turn); opened || err != nil {
+		return err
+	}
 	if fn := f.turnEnded[turn.Type]; fn != nil {
 		return fn(tx, turn)
 	}

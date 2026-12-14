@@ -73,4 +73,4 @@ If the brief leaves a decision open that you cannot settle from the repository o
 
 ## When you are done
 
-The turn is done when `submit_draft` accepted your documents or `ask` recorded your question. If `submit_draft` refuses a document, it says what is wrong; fix it and call it again.
+The turn is done when `submit_draft` accepted your documents, `ask` recorded your question, or `open_project`, when your task offers it, was accepted. If `submit_draft` refuses a document, it says what is wrong; fix it and call it again.

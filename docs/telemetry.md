@@ -27,6 +27,7 @@ time; every other span is instantaneous.
 | `osmia.turn-failed` | A turn spent its retry budget. | the attempt | as `osmia.turn` |
 | `osmia.turn-limited` | A turn waits because its provider has no capacity. | none | as `osmia.turn`, without `wait_ms` and the `turn_tokens_*` attributes |
 | `osmia.turn-fallback` | A session's provider had no capacity and the turn starts again on the fallback profile, within the same attempt. Written when the fallback starts, it covers the limited session. | none | `turn`, `type`, `role`, `attempt`, and the limited session's `profile`, `model`, `agent`, `client`, and its `tokens_total`, `tokens_input`, `tokens_cache_read`, `tokens_cache_write`, `tokens_output`, `tokens_sessions`, `tokens_unreported`, `tokens_known`; no `cost_usd`, `cost_known`, `outcome` or `wait_ms` |
+| `osmia.reference-opened` | A builder or an architect ended its turn with `open_project`, and the project became one the work reads. | none | `reference`, `reference_project`, `commit`, `turn`, `type`, `role` |
 | `osmia.operation` | An operation succeeded. | from its start | `operation`, `action`, `attempt`, `outcome` |
 | `osmia.operation-retry`, `osmia.operation-failed` | An attempt failed, or the retry budget is spent. | from its start | as `osmia.operation` |
 | `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `reported`, `attempt` |
@@ -61,7 +62,7 @@ who passed it on with that option, so an answer can be compared with what Jev
 or the manager recommended.
 
 `wait_ms` is how long the turn was queued before its session started.
-`outcome` on a turn is the outcome its tool recorded, such as `done`, `verdict` or `asked`, and
+`outcome` on a turn is the outcome its tool recorded, such as `done`, `verdict`, `asked` or `opened`, and
 the turn's state when it recorded none. Attribute values are strings.
 
 `cost_usd` is the turn's cumulative cost through that attempt, including
