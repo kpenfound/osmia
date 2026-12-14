@@ -137,7 +137,11 @@ func (f *Factory) WritableView(turn store.Turn, w workspace.Worktree) (dir strin
 	return dir, func() error { return mirror(dir, w.Path) }, release, nil
 }
 
-func metadata(name string) bool { return name == ".git" }
+// ReferencesDir is the directory of a turn's view that holds the projects its
+// work reads and does not change. It is never part of the project's branch.
+const ReferencesDir = ".osmia-references"
+
+func metadata(name string) bool { return name == ".git" || name == ReferencesDir }
 
 func mirror(from, to string) error {
 	kept := map[string]bool{}

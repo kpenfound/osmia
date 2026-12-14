@@ -134,7 +134,8 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return err
 		}
-		group, _, err := f.handIn(tx, HandIn{Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Direct: !data.Plan}, startIDs(in.Subject.ID))
+		references := slices.DeleteFunc(slices.Clone(data.Opened), func(id string) bool { return slices.Contains(data.Projects, id) })
+		group, _, err := f.handIn(tx, HandIn{Projects: data.Projects, Brief: brief.Content, Title: in.Subject.Name, Kind: data.Kind, Direct: !data.Plan, References: references}, startIDs(in.Subject.ID))
 		if err != nil {
 			return err
 		}

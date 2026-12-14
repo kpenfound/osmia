@@ -48,6 +48,10 @@ type HandIn struct {
 	// new workstream starts from its branch and is delivered after it
 	// merges.
 	Base string `json:"base,omitempty"`
+	// References are registered projects the work reads and does not
+	// change, such as the service whose API it calls. Every turn of the
+	// work that is given a project's code is given theirs beside it.
+	References []string `json:"references,omitempty"`
 }
 
 func keyed(prefix, key string) string {
@@ -108,8 +112,16 @@ func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject,
 	if err := registered(r, in.Projects); err != nil {
 		return store.Subject{}, nil, err
 	}
+	if err := registered(r, in.References); err != nil {
+		return store.Subject{}, nil, err
+	}
+	for _, reference := range in.References {
+		if slices.Contains(in.Projects, reference) {
+			return store.Subject{}, nil, &core.Refused{Reason: fmt.Sprintf("project %s is one the work changes; a reference is a project it only reads", reference)}
+		}
+	}
 	title := handInTitle(in.Title, in.Brief)
-	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Projects: in.Projects, Kind: in.Kind, SkipDebate: in.SkipDebate})
+	group, err := tx.Create(store.Subject{ID: id, Kind: string(machine.Workgroup), Project: in.Projects[0], Workgroup: id, Name: title, State: string(machine.Open)}, WorkgroupData{Projects: in.Projects, Kind: in.Kind, SkipDebate: in.SkipDebate, References: in.References})
 	if err != nil {
 		return store.Subject{}, nil, err
 	}
@@ -270,8 +282,9 @@ type debateReport struct {
 }
 
 type sealResult struct {
-	Base   string `json:"base"`
-	Branch string `json:"branch"`
+	Base       string            `json:"base"`
+	Branch     string            `json:"branch"`
+	References map[string]string `json:"references,omitempty"`
 }
 
 func schema(properties string, required ...string) json.RawMessage {
@@ -655,11 +668,15 @@ func (f *Factory) registerIntake() {
 	f.Act("seal", func(ctx context.Context, op store.Operation) (any, error) {
 		var ws store.Subject
 		var project ProjectData
+		var references []reference
 		if err := f.Store.View(ctx, func(r *store.Reader) (err error) {
 			if ws, err = r.Subject(op.Subject); err != nil {
 				return err
 			}
-			_, project, err = f.Project(r, ws.Project)
+			if _, project, err = f.Project(r, ws.Project); err != nil {
+				return err
+			}
+			references, err = f.references(r, ws)
 			return err
 		}); err != nil {
 			return nil, err
@@ -668,6 +685,12 @@ func (f *Factory) registerIntake() {
 		base, err := f.upstreamBase(ctx, git, project)
 		if err != nil {
 			return nil, err
+		}
+		pinned := map[string]string{}
+		for _, ref := range references {
+			if pinned[ref.id], err = f.upstreamBase(ctx, f.Git(ref.id, ref.project), ref.project); err != nil {
+				return nil, fmt.Errorf("read the reference project %s: %w", ref.name, err)
+			}
 		}
 		if data, err := Workstream(ws); err != nil {
 			return nil, err
@@ -692,7 +715,7 @@ func (f *Factory) registerIntake() {
 		if err != nil {
 			return nil, err
 		}
-		return sealResult{Base: head, Branch: branch}, nil
+		return sealResult{Base: head, Branch: branch, References: pinned}, nil
 	}, func(tx *store.Tx, op store.Operation) error {
 		var result sealResult
 		if err := json.Unmarshal(op.Result, &result); err != nil {
@@ -716,7 +739,7 @@ func (f *Factory) registerIntake() {
 			pins[path] = d.Revision
 		}
 		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
-			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins}, result.Branch, result.Base
+			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins, References: result.References}, result.Branch, result.Base
 			if d.Started.IsZero() {
 				d.Started = tx.Now()
 				d.BudgetUSD, d.BudgetHours = f.Budget(d.Direct)
