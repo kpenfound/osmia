@@ -224,3 +224,38 @@ func resolveSchema(t *testing.T, components map[string]json.RawMessage, schema j
 	}
 	return resolved
 }
+
+func TestTheFlakeContractRequiresOnlyTheDeletionCutoffAndAlwaysReturnsAnArray(t *testing.T) {
+	url := freshService(t, server.Options{})
+	served, _ := get(t, url+server.Prefix+"/openapi.json", http.StatusOK)
+	const path = "/v1/projects/{id}/flakes"
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct {
+				Name, In string
+				Required bool
+			}
+		}
+	}
+	if err := json.Unmarshal(served, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var required []string
+	for method, op := range doc.Paths[path] {
+		for _, param := range op.Parameters {
+			if param.In == "query" && param.Required {
+				required = append(required, method+" "+param.Name)
+			}
+		}
+	}
+	if len(required) != 1 || required[0] != "delete before" {
+		t.Errorf("required flake query parameters: %v", required)
+	}
+	page := responseSchema(t, served, path, "get", "200")
+	if err := page.Validate(map[string]any{"flakes": []any{}}); err != nil {
+		t.Errorf("empty page rejected: %v", err)
+	}
+	if page.Validate(map[string]any{"flakes": nil}) == nil {
+		t.Error("flake page permits null instead of an array")
+	}
+}

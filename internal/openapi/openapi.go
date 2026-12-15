@@ -4,7 +4,8 @@
 // A struct field tagged openapi:"nonempty" is described as holding at least
 // one character, item or member: its schema carries minLength, minItems or
 // minProperties 1. The tag applies to a field described as a string, array
-// or object, and any other openapi tag fails the build.
+// or object. A field tagged openapi:"nonnull" always has a non-null
+// value. Any other openapi tag fails the build.
 package openapi
 
 import (
@@ -23,8 +24,7 @@ import (
 // Title is the document's info title.
 const Title = "Osmia API"
 
-// Operation is one route's contract: what it accepts and what it answers on
-// success.
+// Operation describes what one route accepts and returns.
 type Operation struct {
 	Method  string
 	Path    string
@@ -40,6 +40,8 @@ type Operation struct {
 	// Responses maps each success status, 200 to 299, to what the operation
 	// answers with it. It holds at least one.
 	Responses map[int]Response
+	// Errors describes specific failures that use the shared error reply.
+	Errors map[int]string
 }
 
 // PathParam is one parameter named in an operation's path.
@@ -50,7 +52,9 @@ type PathParam struct {
 
 // QueryParam is one query parameter an operation reads.
 type QueryParam struct {
-	Name string
+	Name     string
+	Required bool
+	Format   string
 	// Type is the parameter's JSON Schema type: string, integer, number or
 	// boolean. Empty is string.
 	Type        string
@@ -237,6 +241,12 @@ func (g *generator) operation(op Operation) (string, map[string]any, error) {
 		}
 		responses[strconv.Itoa(status)] = r
 	}
+	for _, status := range sortedKeys(op.Errors) {
+		if status < 400 || status > 599 || op.Errors[status] == "" {
+			return "", nil, fmt.Errorf("invalid error response %d", status)
+		}
+		responses[strconv.Itoa(status)] = map[string]any{"$ref": "#/components/responses/" + errorComponent, "description": op.Errors[status]}
+	}
 	item["responses"] = responses
 	return path, item, nil
 }
@@ -317,6 +327,9 @@ func queryParameters(query []QueryParam) ([]any, error) {
 			return nil, fmt.Errorf("query parameter %q has type %q, not one of %s", q.Name, q.Type, strings.Join(jsonTypes, ", "))
 		}
 		schema := map[string]any{"type": typ}
+		if q.Format != "" {
+			schema["format"] = q.Format
+		}
 		if q.Default != nil {
 			schema["default"] = q.Default
 		}
@@ -326,12 +339,16 @@ func queryParameters(query []QueryParam) ([]any, error) {
 		if q.Maximum != nil {
 			schema["maximum"] = *q.Maximum
 		}
-		params = append(params, map[string]any{
+		param := map[string]any{
 			"name":        q.Name,
 			"in":          "query",
 			"description": q.Description,
 			"schema":      schema,
-		})
+		}
+		if q.Required {
+			param["required"] = true
+		}
+		params = append(params, param)
 	}
 	return params, nil
 }

@@ -383,6 +383,18 @@ A workgroup is deleted with its last member. A design session, or a design from 
 
 Project state outlives workstreams: the charter, the project's settings, initiatives, suggestion memory, flake records and their output, and the Hearsay publish queue.
 
+### 8.5 Managing project flakes
+
+Use `/v1/projects/{id}/flakes` with a registered project's ID or name. An exact ID takes precedence. Both methods return 404 for an unknown project.
+
+`GET` returns 200 with a `flakes` array, empty when nothing matches. Omit `since` to browse all retained runs, or supply an RFC3339 instant to include runs starting at or after it. Each entry gives the run's start in `at`, its `workstream`, `unit` and `selection`, and the full stored text in `output`, including larger historical logs. Empty output is `""`.
+
+Pages hold up to 200 runs by default. Set `limit` to a value from 1 to 200. Runs appear oldest first, with simultaneous starts in recording order. When the reply includes `next`, pass it as `after` with the same project and `since` filter. The cursor resumes after that particular run, even among ties. An invalid or repeated cutoff, cursor or limit returns 400.
+
+`DELETE` requires exactly one RFC3339 `before`. A missing, empty, repeated or malformed cutoff returns 400 and changes nothing. The service compares instants at the stored nanosecond precision and removes only that project's runs starting strictly before the cutoff. It returns 200 with the number of records removed, for example `{"deleted":12}`. Each record counts even when its output is empty or shared. A retry with no new matches returns `{"deleted":0}`.
+
+Owner and initiative reads reflect the deletion once it commits. Evidence copied into proposals stays there. When the last project reference goes away, its output becomes unavailable under that project. The service removes the project link after commit and retries interrupted cleanup on another deletion or at startup. Other projects and live workstreams keep their links. Disk space is released only after the last link is gone.
+
 ## 9. Kinds
 
 A kind is the code that runs a workstream while it is building. The spine calls a kind through one interface and never names one:
