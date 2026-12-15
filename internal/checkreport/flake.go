@@ -57,19 +57,37 @@ lines:
 }
 
 var goTestEvent = regexp.MustCompile(`^(=== (?:RUN|NAME|CONT|PAUSE)|--- (?:FAIL|PASS|SKIP):)\s+(\S+)`)
+var goPackageSummary = regexp.MustCompile(`^(?:(?:ok *|FAIL)\t\S+\t[0-9]+(?:\.[0-9]+)?s|ok *\t\S+\t\(cached\)|\? *\t\S+\t\[no test files\])\s*$`)
 
 func (check *failure) testFailures() []*failure {
 	log := check.log.String()
-	if !strings.Contains(log, "--- ") {
+	hasResults := strings.Contains(log, "--- ")
+	if !hasResults && !strings.Contains(log, "\t") {
 		return []*failure{check}
 	}
 	running := make(map[string]*failure)
 	var failed []*failure
 	other := &failure{name: check.name}
+	fallback := []*failure{other}
 	current := other
 	for line := range strings.Lines(log) {
 		text := strings.TrimLeft(line, " \t┃!")
-		event := goTestEvent.FindStringSubmatch(text)
+		if goPackageSummary.MatchString(text) {
+			if strings.HasPrefix(text, "FAIL") {
+				current.log.WriteString(line)
+			}
+			if len(failed) == 0 && current != other {
+				other = new(failure)
+				fallback = append(fallback, current, other)
+			}
+			clear(running)
+			current = other
+			continue
+		}
+		var event []string
+		if hasResults {
+			event = goTestEvent.FindStringSubmatch(text)
+		}
 		if event == nil {
 			current.log.WriteString(line)
 			continue
@@ -98,9 +116,9 @@ func (check *failure) testFailures() []*failure {
 	}
 	if len(failed) == 0 {
 		if current != other {
-			return []*failure{other, current}
+			fallback = append(fallback, current)
 		}
-		return []*failure{other}
+		return fallback
 	}
 	if check.name == "" {
 		return failed

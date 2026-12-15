@@ -107,6 +107,73 @@ func TestFlakeKeepsOnlyFailedGoTestsAndTheirDiagnostics(t *testing.T) {
 	}
 }
 
+func TestFlakeExcludesPassingGoPackages(t *testing.T) {
+	var passing strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&passing, "ok  \texample/pass%d\t0.012s\nok  \texample/cached%d\t(cached)\n?   \texample/empty%d\t[no test files]\n", i, i, i)
+	}
+	const failure = "--- FAIL: TestUpload (0.1s)\n"
+	const assertion = "    upload_test.go:42: offset mismatch\n"
+	log := failure + assertion + "FAIL\nFAIL\texample/upload\t0.101s\n" + passing.String()
+	for _, report := range []string{
+		log,
+		"✘ contract 1s ERROR\n  ┃ " + strings.ReplaceAll(strings.TrimSpace(log), "\n", "\n  ┃ "),
+		"=== RUN   TestUpload\n" + assertion + failure + passing.String(),
+	} {
+		got := checkreport.Flake(report)
+		if strings.HasPrefix(report, "✘") && !strings.Contains(got, "✘ contract") {
+			t.Errorf("missing failed check in %.300q", got)
+		}
+		if !strings.Contains(got, "TestUpload") || !strings.Contains(got, "upload_test.go:42: offset mismatch") {
+			t.Errorf("missing failed test or assertion in %.300q", got)
+		}
+		if len(got) > 256 || strings.Contains(got, "example/pass") || strings.Contains(got, "example/cached") || strings.Contains(got, "example/empty") {
+			t.Errorf("passing packages in %d bytes of evidence: %.300q", len(got), got)
+		}
+	}
+}
+
+func TestFlakeStopsGoTestDiagnosticsAtPackageBoundaries(t *testing.T) {
+	got := checkreport.Flake("--- FAIL: TestRead (0.1s)\n    read_test.go:8: unexpected EOF\n" +
+		"FAIL\texample/read\t0.101s\nloading next package\nok  \texample/list\t(cached)\n" +
+		"--- FAIL: TestWrite (0.1s)\n    write_test.go:5: short write\n?   \texample/empty\t[no test files]\ncleanup")
+	read, write, found := strings.Cut(got, "--- FAIL: TestWrite")
+	if !found || !strings.Contains(read, "TestRead") || !strings.Contains(read, "unexpected EOF") || !strings.Contains(write, "short write") {
+		t.Errorf("misplaced package diagnostics in %q", got)
+	}
+	for _, omit := range []string{"loading next package", "example/list", "example/empty", "cleanup"} {
+		if strings.Contains(got, omit) {
+			t.Errorf("included %q in %q", omit, got)
+		}
+	}
+}
+
+func TestFlakeKeepsATimedOutTestWithoutAFailureEvent(t *testing.T) {
+	got := checkreport.Flake("=== RUN   TestQuick\n--- PASS: TestQuick (0.01s)\n" +
+		"=== RUN   TestHang\npanic: test timed out after 30s\nFAIL\texample/hang\t30.001s\n" +
+		"ok  \texample/list\t(cached)\nFAIL")
+	if !strings.Contains(got, "TestHang") || !strings.Contains(got, "panic: test timed out after 30s") || !strings.HasSuffix(got, "\nFAIL") {
+		t.Errorf("missing timeout evidence in %q", got)
+	}
+	if strings.Contains(got, "TestQuick") || strings.Contains(got, "example/list") {
+		t.Errorf("included passing output in %q", got)
+	}
+}
+
+func TestFlakeDistinguishesGoPackageSummariesFromDiagnostics(t *testing.T) {
+	const diagnostics = "ok to retry\n? missing input\nok  \tgot\twant\nok  example/list  0.012s"
+	for _, prefix := range []string{"", "✘ contract 1s ERROR\n", "--- FAIL: TestRead (0.1s)\n"} {
+		got := checkreport.Flake(prefix + diagnostics + "\nok  \texample/pass\t0.012s")
+		if got != prefix+diagnostics {
+			t.Errorf("unexpected diagnostics in %q", got)
+		}
+	}
+	got := checkreport.Flake("connection lost\nok  \texample/list\t(cached)\n" + strings.Repeat("界", 2000) + "\nend of log")
+	if len(got) > 4096 || !utf8.ValidString(got) || !strings.HasPrefix(got, "connection lost") || !strings.HasSuffix(got, "end of log") || !strings.Contains(got, "left out") || strings.Contains(got, "✘") {
+		t.Errorf("unexpected fallback excerpt of %d bytes: %.300q", len(got), got)
+	}
+}
+
 func TestFlakeKeepsParallelTestLogsWithTheirResults(t *testing.T) {
 	got := checkreport.Flake(`=== RUN   TestRead
 === PAUSE TestRead
