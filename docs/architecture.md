@@ -66,7 +66,10 @@ for citing the contract at a given commit. All three are generated from
 `server.Routes` and the Go types the handlers decode and encode, so nobody
 edits the document by hand. A struct field tagged `openapi:"nonempty"` is
 described as holding at least one character, item or member, for a value the
-handler refuses when it is empty. After changing a route, regenerate the committed
+handler refuses when it is empty. A field tagged `openapi:"nonnull"` excludes
+null, as for a flake page that always returns an array. Routes can mark a
+query parameter required and describe individual failure statuses using the
+shared error reply. After changing a route, regenerate the committed
 copy with:
 
 ```sh

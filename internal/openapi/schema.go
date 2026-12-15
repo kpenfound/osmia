@@ -155,7 +155,7 @@ func (g *generator) structSchema(t reflect.Type, m mode, required []string) (map
 	var always []any
 	for _, f := range structFields(t) {
 		omitted := f.omitZero || (f.omitEmpty && canBeEmpty(f.typ))
-		orNull := nullable(f.typ) && !f.omitEmpty && !f.omitZero
+		orNull := nullable(f.typ) && !f.omitEmpty && !f.omitZero && f.openapi != "nonnull"
 		s, err := g.valueSchema(f.typ, m, orNull)
 		if err != nil {
 			return nil, err
@@ -196,11 +196,11 @@ func (g *generator) structSchema(t reflect.Type, m mode, required []string) (map
 
 func fieldOptions(t reflect.Type, f field, s map[string]any) (map[string]any, error) {
 	switch f.openapi {
-	case "":
+	case "", "nonnull":
 		return s, nil
 	case "nonempty":
 	default:
-		return nil, fmt.Errorf("field %q of type %s has openapi tag %q: the one option is nonempty", f.name, t, f.openapi)
+		return nil, fmt.Errorf("field %q of type %s has openapi tag %q: expected nonempty or nonnull", f.name, t, f.openapi)
 	}
 	base := s["type"]
 	if types, ok := base.([]any); ok && len(types) > 0 {

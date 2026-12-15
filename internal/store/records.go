@@ -223,7 +223,8 @@ func (s *Store) Blob(ref string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid blob reference %q", ref)
 	}
 	var held int
-	if err := s.read.QueryRow(`SELECT EXISTS(SELECT 1 FROM subjects WHERE id=?1) OR EXISTS(SELECT 1 FROM initiatives WHERE id=?1)`, scope).Scan(&held); err != nil {
+	if err := s.read.QueryRow(`SELECT (EXISTS(SELECT 1 FROM subjects WHERE id=?1) OR EXISTS(SELECT 1 FROM initiatives WHERE id=?1))
+		AND NOT EXISTS(SELECT 1 FROM flake_cleanup WHERE project=?1 AND output=?2)`, scope, name).Scan(&held); err != nil {
 		return nil, err
 	}
 	if held == 0 {

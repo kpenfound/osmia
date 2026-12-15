@@ -111,6 +111,9 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := st.CleanFlakeOutputs(ctx, ""); err != nil {
+		o.Log.Error("cleanup of deleted flake output failed", "error", err)
+	}
 	c := core.New(machine.Spine())
 	c.StallAfter = o.Config.Budget.StallAfter.D()
 	slots := o.Config.Capacity.Turns

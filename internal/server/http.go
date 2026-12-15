@@ -85,10 +85,36 @@ var Routes = []Route{
 	}, (*Server).addProject},
 	{openapi.Operation{
 		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's checks, CI or telemetry services", ID: "setProject",
-		PathParams: []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name."}},
+		PathParams: projectParams,
 		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[store.Subject]("The project with its settings as they now stand.")},
 	}, (*Server).setProject},
+	{openapi.Operation{
+		Method: http.MethodGet, Path: "/projects/{id}/flakes", Summary: "List a project's flaky check runs", ID: "listProjectFlakes",
+		PathParams: projectParams,
+		Query: []openapi.QueryParam{
+			{Name: "since", Format: "date-time", Description: "Include runs starting at or after this RFC3339 instant. Omit to browse all retained runs."},
+			{Name: "after", Description: "Pass next from the preceding page for this project with the same since filter. This resumes after the last run even when start times tie."},
+			{Name: "limit", Type: "integer", Default: maxFlakes, Minimum: bound(1), Maximum: bound(maxFlakes), Description: "The most runs to return per page."},
+		},
+		Responses: responses{http.StatusOK: jsonReply[store.FlakePage]("Runs in start order, oldest first, with ties in recording order. Each output is the full stored text, including historical logs, or an empty string. An empty array means no matches. The final page omits next.")},
+		Errors: map[int]string{
+			http.StatusBadRequest: "A cutoff, cursor or limit is invalid or repeated.",
+			http.StatusNotFound:   "No registered project matches the identifier or name.",
+		},
+	}, (*Server).listProjectFlakes},
+	{openapi.Operation{
+		Method: http.MethodDelete, Path: "/projects/{id}/flakes", Summary: "Delete older flaky check runs and their unreferenced project output", ID: "deleteProjectFlakes",
+		PathParams: projectParams,
+		Query: []openapi.QueryParam{
+			{Name: "before", Format: "date-time", Required: true, Description: "Supply exactly one RFC3339 instant. Delete only runs starting strictly before it, keeping runs at that instant and later."},
+		},
+		Responses: responses{http.StatusOK: jsonReply[DeletedFlakes]("The number of records removed, counting shared and empty outputs separately. Zero when nothing matched, including on retry without new matches.")},
+		Errors: map[int]string{
+			http.StatusBadRequest: "The before cutoff is missing, empty, repeated or malformed. Nothing changes.",
+			http.StatusNotFound:   "No registered project matches the identifier or name.",
+		},
+	}, (*Server).deleteProjectFlakes},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/initiatives", Summary: "Schedule a recurring project advocate", ID: "createInitiative",
 		Request:   jsonBody[InitiativeRequest]("Give a registered project, a unique one-line name, a concern, an interval from 1h to 720h and any of telemetry, issues, reviews and flakes.", "project", "name", "concern", "interval"),
@@ -297,6 +323,7 @@ var Routes = []Route{
 }
 
 var (
+	projectParams    = []openapi.PathParam{{Name: "id", Description: "The project's identifier or its name. An exact identifier takes precedence."}}
 	queueParam       = openapi.PathParam{Name: "id", Description: "The queued design's identifier."}
 	clientParam      = openapi.PathParam{Name: "id", Description: "The client's identifier, as connect returned it."}
 	turnParam        = openapi.PathParam{Name: "turn", Description: "The placement's identifier, as the claim response's turn field returned it."}

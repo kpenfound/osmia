@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -140,6 +141,24 @@ CREATE TABLE IF NOT EXISTS flakes (
   output TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS flakes_project ON flakes (project, at);
+CREATE INDEX IF NOT EXISTS flakes_output ON flakes (project, output);
+CREATE TABLE IF NOT EXISTS flake_cleanup (
+  project TEXT NOT NULL,
+  output TEXT NOT NULL,
+  PRIMARY KEY (project, output)
+);
+CREATE TRIGGER IF NOT EXISTS retire_flake_output AFTER DELETE ON flakes
+WHEN OLD.output <> '' AND NOT EXISTS (
+  SELECT 1 FROM flakes WHERE project = OLD.project AND output = OLD.output
+)
+BEGIN
+  INSERT INTO flake_cleanup VALUES (OLD.project, OLD.output);
+END;
+CREATE TRIGGER IF NOT EXISTS reuse_flake_output AFTER INSERT ON flakes
+WHEN NEW.output <> ''
+BEGIN
+  DELETE FROM flake_cleanup WHERE project = NEW.project AND output = NEW.output;
+END;
 `
 
 // ErrConflict is the error of a write whose expected version is not the
@@ -156,8 +175,9 @@ type Store struct {
 	read  *sql.DB
 	now   func() time.Time
 
-	mu        sync.Mutex
-	listeners []func(Change)
+	flakeCleanup atomic.Uint64
+	mu           sync.Mutex
+	listeners    []func(Change)
 }
 
 // Change describes one committed transaction: the last history row it wrote
@@ -297,7 +317,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 // View runs fn against the read-only connections. It never waits on a
 // writer.
 func (s *Store) View(ctx context.Context, fn func(*Reader) error) error {
-	return fn(&Reader{q: s.read, ctx: ctx, dir: s.dir})
+	return fn(&Reader{q: s.read, ctx: ctx, dir: s.dir, flakeCleanup: &s.flakeCleanup})
 }
 
 type querier interface {
@@ -307,9 +327,10 @@ type querier interface {
 
 // Reader reads committed state.
 type Reader struct {
-	q   querier
-	ctx context.Context
-	dir string
+	flakeCleanup *atomic.Uint64
+	q            querier
+	ctx          context.Context
+	dir          string
 }
 
 // Reader returns a reader that sees the transaction's own writes.

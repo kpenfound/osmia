@@ -377,6 +377,17 @@
         ],
         "type": "object"
       },
+      "DeletedFlakes": {
+        "properties": {
+          "deleted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
       "DesignAck": {
         "properties": {
           "design": {
@@ -512,6 +523,51 @@
           "seq",
           "at",
           "kind"
+        ],
+        "type": "object"
+      },
+      "Flake": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "selection": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "workstream",
+          "unit",
+          "selection",
+          "output"
+        ],
+        "type": "object"
+      },
+      "FlakePage": {
+        "properties": {
+          "flakes": {
+            "items": {
+              "$ref": "#/components/schemas/Flake"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "flakes"
         ],
         "type": "object"
       },
@@ -2740,7 +2796,7 @@
         "operationId": "setProject",
         "parameters": [
           {
-            "description": "The project's identifier or its name.",
+            "description": "The project's identifier or its name. An exact identifier takes precedence.",
             "in": "path",
             "name": "id",
             "required": true,
@@ -2776,6 +2832,122 @@
           }
         },
         "summary": "Change a project's checks, CI or telemetry services"
+      }
+    },
+    "/v1/projects/{id}/flakes": {
+      "delete": {
+        "operationId": "deleteProjectFlakes",
+        "parameters": [
+          {
+            "description": "The project's identifier or its name. An exact identifier takes precedence.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Supply exactly one RFC3339 instant. Delete only runs starting strictly before it, keeping runs at that instant and later.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedFlakes"
+                }
+              }
+            },
+            "description": "The number of records removed, counting shared and empty outputs separately. Zero when nothing matched, including on retry without new matches."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "The before cutoff is missing, empty, repeated or malformed. Nothing changes."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "No registered project matches the identifier or name."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete older flaky check runs and their unreferenced project output"
+      },
+      "get": {
+        "operationId": "listProjectFlakes",
+        "parameters": [
+          {
+            "description": "The project's identifier or its name. An exact identifier takes precedence.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include runs starting at or after this RFC3339 instant. Omit to browse all retained runs.",
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Pass next from the preceding page for this project with the same since filter. This resumes after the last run even when start times tie.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The most runs to return per page.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlakePage"
+                }
+              }
+            },
+            "description": "Runs in start order, oldest first, with ties in recording order. Each output is the full stored text, including historical logs, or an empty string. An empty array means no matches. The final page omits next."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "A cutoff, cursor or limit is invalid or repeated."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "No registered project matches the identifier or name."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List a project's flaky check runs"
       }
     },
     "/v1/queue": {
