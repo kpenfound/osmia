@@ -61,7 +61,8 @@ func (run *activation) input(name string) turns.Tool {
 			"Pull requests without feedback produce no rows. A response over 8 MiB or 50 full pages of 100 reviews or comments of one kind on one pull request makes the read unavailable."
 		tool.Schema = noArgs
 	case "flakes":
-		tool.Description = "Read all recorded flaky checks for this project starting at or after since (RFC3339), oldest first. The field 'at' is the run start. Each row gives the workstream, unit, check selection (empty means all checks) and output of the failed run and passing rerun."
+		tool.Description = "Read all recorded flaky checks for this project starting at or after since (RFC3339), oldest first. The field 'at' is the run start. Each row gives the workstream, unit, check selection (empty means all checks) and stored output. " +
+			"New flakes contain up to 4 KiB of failure evidence from the failed invocation alone, empty if it was silent. Older records may include larger logs from both attempts. Citations include the output as stored."
 		tool.Schema = json.RawMessage(`{"type":"object","properties":{"since":{"type":"string"}},"required":["since"]}`)
 	}
 	tool.Description += " Returns an array of observations with input, data, event time (at) or aggregate window, and an id to cite in propose.observations. The whole read has up to 30 seconds. An unavailable read returns the reason instead."

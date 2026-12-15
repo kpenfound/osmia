@@ -10,7 +10,8 @@ import (
 )
 
 // Flake is a project's record of a check run that passed its rerun. At is
-// the start of the run. Output contains both attempts.
+// the start of the run. Output holds failure evidence or, for older records,
+// logs from both attempts.
 type Flake struct {
 	At         time.Time `json:"at"`
 	Workstream string    `json:"workstream"`

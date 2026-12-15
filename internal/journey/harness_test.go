@@ -212,7 +212,7 @@ func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir, _ string) (flow
 		return flow.CheckResult{State: "failed", Failed: []string{"go:test"}}, "FAIL: TestResume", nil
 	}
 	if c.runs <= len(c.flakySelections) {
-		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: c.flakySelections[c.runs-1]}, "FAIL: TestResume\n\n--- rerun ---\n\nPASS: TestResume", nil
+		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: c.flakySelections[c.runs-1]}, "FAIL: TestResume", nil
 	}
 	return flow.CheckResult{State: "passed"}, "ok", nil
 }

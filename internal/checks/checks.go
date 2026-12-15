@@ -17,6 +17,7 @@ import (
 
 	corejev "github.com/kpenfound/agentcore/jev"
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/checkreport"
 	"github.com/kpenfound/osmia/internal/checkselect"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
@@ -190,24 +191,26 @@ func (d Dagger) selectChecks(ctx context.Context, dir, diff string) ([]string, s
 	return selected, fmt.Sprintf("The service ran the %d of %d checks this change can affect.", covered, total)
 }
 
-func (d Dagger) runs(ctx context.Context, dir string, links []string) (bool, string, error) {
+type attempt struct {
+	passed           bool
+	output           string
+	failedInvocation string
+}
+
+func (d Dagger) runs(ctx context.Context, dir string, links []string) (attempt, error) {
 	var all strings.Builder
 	for _, addresses := range checkselect.Invocations(links) {
-		var out bytes.Buffer
-		exit, err := d.command(ctx, dir, &out, &out, append([]string{"check", "--progress=report"}, addresses...)...)
-		all.Write(out.Bytes())
-		if err != nil {
-			return false, all.String(), err
-		}
-		if exit != 0 {
-			return false, all.String(), nil
+		start := all.Len()
+		exit, err := d.command(ctx, dir, &all, &all, append([]string{"check", "--progress=report"}, addresses...)...)
+		if err != nil || exit != 0 {
+			return attempt{output: all.String(), failedInvocation: all.String()[start:]}, err
 		}
 	}
 	text := all.String()
 	if len(text) > maxOutput {
 		text = text[len(text)-maxOutput:]
 	}
-	return true, text, nil
+	return attempt{passed: true, output: text}, nil
 }
 
 // Run runs the project's checks on the exported commit in dir: the checks
@@ -219,21 +222,21 @@ func (d Dagger) Run(ctx context.Context, _ flow.ProjectData, dir, diff string) (
 		return flow.CheckResult{}, "", err
 	}
 	links, selection := d.selectChecks(ctx, dir, diff)
-	passed, output, err := d.runs(ctx, dir, links)
+	first, err := d.runs(ctx, dir, links)
 	if err != nil {
-		return flow.CheckResult{}, output, err
+		return flow.CheckResult{}, first.output, err
 	}
-	if passed {
-		return flow.CheckResult{State: "passed", Selection: selection}, output, nil
+	if first.passed {
+		return flow.CheckResult{State: "passed", Selection: selection}, first.output, nil
 	}
-	again, second, err := d.runs(ctx, dir, links)
+	second, err := d.runs(ctx, dir, links)
 	if err != nil {
-		return flow.CheckResult{}, output, err
+		return flow.CheckResult{}, first.output, err
 	}
-	if again {
-		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: selection}, output + "\n\n--- rerun ---\n\n" + second, nil
+	if second.passed {
+		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: selection}, checkreport.Flake(first.failedInvocation), nil
 	}
-	return flow.CheckResult{State: "failed", Failed: []string{"dagger check"}, Selection: selection}, output, nil
+	return flow.CheckResult{State: "failed", Failed: []string{"dagger check"}, Selection: selection}, first.output, nil
 }
 
 // The status contexts Dagger Cloud posts on a commit: one when it loaded the
