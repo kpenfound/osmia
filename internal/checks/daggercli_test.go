@@ -133,19 +133,19 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("a selection runs its checks and no others", func(t *testing.T) {
-		passed, output, err := d.runs(ctx, failing, []string{testOne})
+		run, err := d.runs(ctx, failing, []string{testOne})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !passed || !strings.Contains(output, "TestOne") || strings.Contains(output, "TestBroken") {
-			t.Fatalf("passed %v\n%s", passed, output)
+		if !run.passed || !strings.Contains(run.output, "TestOne") || strings.Contains(run.output, "TestBroken") {
+			t.Fatalf("passed %v\n%s", run.passed, run.output)
 		}
-		passed, output, err = d.runs(ctx, failing, []string{testOne, testBreak})
+		run, err = d.runs(ctx, failing, []string{testOne, testBreak})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if passed || !strings.Contains(output, "TestBroken") {
-			t.Fatalf("passed %v\n%s", passed, output)
+		if run.passed || !strings.Contains(run.output, "TestBroken") {
+			t.Fatalf("passed %v\n%s", run.passed, run.output)
 		}
 	})
 }

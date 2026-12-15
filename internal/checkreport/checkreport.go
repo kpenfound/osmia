@@ -16,7 +16,10 @@ func Failures(output string, limit int) string {
 		}
 		kept = append(kept, line)
 	}
-	text := strings.TrimSpace(strings.Join(kept, "\n"))
+	return shorten(strings.TrimSpace(strings.Join(kept, "\n")), limit)
+}
+
+func shorten(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}

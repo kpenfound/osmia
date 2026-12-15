@@ -97,7 +97,7 @@ type CheckResult struct {
 	Failed []string `json:"failed,omitempty"`
 	Flaky  []string `json:"flaky,omitempty"`
 	URL    string   `json:"url,omitempty"`
-	// Output is a blob reference of the run's full output.
+	// Output references the stored check output, if any.
 	Output string `json:"output,omitempty"`
 	// Selection says which checks ran and why, when fewer than all did.
 	Selection string `json:"selection,omitempty"`

@@ -65,7 +65,7 @@ The `advocate` runs an `initiative` turn with a read-only view of the project's 
 - `telemetry`: error counts and messages, latency percentiles and sample spans with attributes, for a chosen window and only for the project's mapped services in ClickHouse;
 - `issues`: search the upstream GitHub repository by text and state, and read issues with their comments;
 - `reviews`: read reviews and file comments on recently updated upstream pull requests;
-- `flakes`: read the project's flaky check runs since a chosen time, including the check selection and the output of both runs.
+- `flakes`: read the project's flaky check runs since a chosen time, including the check selection and stored failure evidence (up to 4 KiB per new flake). Older records may contain both attempts in full. A proposal that cites a flake includes its output as stored.
 
 Credentials stay in the service. If a read is unavailable the service gives the advocate the reason, records it in the feed and lets the turn continue. It reports known gaps at the start.
 
@@ -324,7 +324,9 @@ Each project chooses what checks a unit's candidate and which CI its final revie
 - **`agent`, the default.** A builder-role session, `check-unit`, is given a copy of the exact candidate in the environment a builder works in. It runs the project's own tests and reports each command with the exit code it read. The report is the check result. The service runs nothing and reads no exit status itself, so the result is marked as reported by an agent wherever it is shown: to the reviewer, on the page and in the pull request. The session cannot change the candidate, and a report that says passed beside a failed command is refused. A check turn counts against the limit on sessions.
 - **A check runner of the service.** `dagger` runs the project's Dagger checks on the service's engine against the exact candidate, and the service decides pass or fail from the exit code. With Jev configured, the service asks it which of the project's checks the change can affect and runs those; otherwise it runs them all. A failed check is rerun once, and one that passes its rerun is a flake and counts as a pass. A check run counts against the limit on check runs.
 
-Selection and reruns belong to the runner. An agent's check run has neither. The reviewer sees when a run passed on rerun. For each flaky run the project keeps the start time, workstream and unit names, the selection note (empty when all checks ran) and the output of both attempts. The run opens no decision and starts no work.
+Selection and reruns belong to the runner. An agent's check run has neither. The reviewer sees when a run passed on rerun. For each flaky run the project keeps the start time, workstream and unit names, the selection note (empty when all checks ran) and the failure evidence. The run opens no decision and starts no work.
+
+For each new flake the runner keeps up to 4 KiB (4,096 bytes) of UTF-8 from the failed invocation, including a marker if truncated. It keeps named failures and nearby diagnostics, omitting passing checks, rerun instructions and the successful retry. If the report lacks structured failures, it keeps an excerpt of the failed invocation. If that invocation was silent, the output is empty. The workstream and project store the same evidence. Older records retain their original output, which can include both attempts and exceed 4 KiB.
 
 **Final checks** are the statuses the project's CI posts on the pushed commit. `dagger-cloud` reads Dagger Cloud's. With `none`, the default, the final review starts as soon as the branch is pushed.
 
