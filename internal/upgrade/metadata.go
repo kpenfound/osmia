@@ -100,6 +100,8 @@ type link struct {
 	Original string
 }
 
+var errUnverifiedBranch = errors.New("cannot verify ownership of branch")
+
 func (m *manifest) worktree(src repository, target string, g *workspace.Git, name string, t tree) error {
 	path := filepath.Join(g.Directory, name)
 	if !filepath.IsLocal(name) || filepath.Base(name) != name {
@@ -110,10 +112,10 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	if err != nil && !absent {
 		return err
 	}
+	if absent && (t.branch == "" || !t.started) {
+		return nil
+	}
 	if t.branch == "" {
-		if absent {
-			return nil
-		}
 		return errors.New("no recorded branch for this workspace")
 	}
 	ref := "refs/heads/" + t.branch
@@ -124,6 +126,9 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	}
 	if err != nil {
 		return fmt.Errorf("missing branch %s: %w", ref, err)
+	}
+	if absent && !t.recordedTip(oid) {
+		return fmt.Errorf("%w %s", errUnverifiedBranch, t.branch)
 	}
 	m.Refs[ref] = oid
 	if absent {

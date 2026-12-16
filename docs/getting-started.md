@@ -147,10 +147,12 @@ with work in progress. Check the **Storage** line in **Projects** or run
   Work that needs it waits. Other projects can run.
 - **Needs repair** points to a decision in **Needs you** or `osmia inbox`.
   Restore the checkout at the path shown there and any missing workspace,
-  index or replay records. If you no longer need the named workstream,
-  you can abandon it. Choose **Retry upgrade**, run `osmia answer <decision> retry`,
-  or restart the service. Osmia checks the remaining work and rebuilds a
-  damaged copy from the checkout.
+  index or replay records. If the decision says Osmia cannot verify who
+  owns a branch and it is yours, rename or remove it in the checkout.
+  You can abandon the named workstream if you no longer need it. Choose
+  **Retry upgrade**, run `osmia answer <decision> retry`, or restart the
+  service. Osmia checks the remaining work and rebuilds a damaged copy
+  from the checkout.
 - **On Osmia's storage** means the repository is ready. When the message
   says the old checkout is no longer used, you may move or delete it. Save
   any personal work you want to keep first. Osmia leaves it in the checkout.

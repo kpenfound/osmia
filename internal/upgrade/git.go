@@ -114,6 +114,7 @@ func (rec *record) prepare(ctx context.Context, target string, g *workspace.Git,
 		return nil, err
 	}
 	for name, t := range n.trees {
+		t.started = t.started || rec.Interrupted[name] || slices.ContainsFunc(t.commits, func(id string) bool { return id != "" })
 		if rec.Prepared != nil {
 			t.prior = rec.Prepared.Trees[name]
 		}

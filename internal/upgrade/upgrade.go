@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/kpenfound/osmia/internal/core"
@@ -17,9 +18,10 @@ import (
 )
 
 type record struct {
-	Checkout string
-	Stage    string
-	Prepared *manifest
+	Checkout    string
+	Stage       string
+	Interrupted map[string]bool
+	Prepared    *manifest
 }
 
 func key(id string) string { return "storage-upgrade:" + id }
@@ -30,6 +32,29 @@ func (rec record) save(tx *store.Tx, id string) error {
 		return err
 	}
 	return tx.SetSetting(key(id), string(body))
+}
+
+func capture(tx *store.Tx, id, checkout string) error {
+	rec := record{Checkout: checkout, Stage: core.NewID("upgrade"), Interrupted: map[string]bool{}}
+	turns, err := tx.Reader().ActiveTurns()
+	if err != nil {
+		return err
+	}
+	for _, turn := range turns {
+		if turn.Project == id && turn.State == store.TurnRunning && turn.Subject != turn.Workstream {
+			rec.Interrupted[turn.Subject] = true
+		}
+	}
+	ops, err := tx.Reader().ActiveOperations()
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if op.Project == id && op.State == store.OperationRunning && op.Action == "seal" {
+			rec.Interrupted[op.Subject] = true
+		}
+	}
+	return rec.save(tx, id)
 }
 
 func begin(tx *store.Tx, project store.Subject) error {
@@ -47,8 +72,9 @@ func begin(tx *store.Tx, project store.Subject) error {
 	return err
 }
 
-// Prepare captures private checkout paths before any settings changes. It
-// returns the work to run alongside the scheduler.
+// Prepare captures private checkout paths and running acquisitions before
+// scheduler recovery returns them to the queue and rolls back their attempt
+// counts. It returns the work to run alongside the scheduler.
 func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(context.Context), error) {
 	f.Core.On(machine.RetryStorage, func(tx *store.Tx, in core.Entered) error { return begin(tx, in.Subject) })
 	pending := map[string]chan struct{}{}
@@ -66,7 +92,7 @@ func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(conte
 				return err
 			}
 			if p.Clone != nil {
-				if err := (record{Checkout: *p.Clone, Stage: core.NewID("upgrade")}).save(tx, s.ID); err != nil {
+				if err := capture(tx, s.ID, *p.Clone); err != nil {
 					return err
 				}
 			} else if !p.Storage.Held() {
@@ -160,12 +186,15 @@ func attempt(ctx context.Context, f *flow.Factory, id string) (bool, error) {
 				return err
 			}
 		} else {
-			repair := "Restore the checkout at the path in the decision and any missing workspace or Git metadata"
+			repair := "Restore the checkout at the path in the decision and any missing workspace or Git metadata."
 			var missing *workError
 			if errors.As(failure, &missing) {
-				repair += " or abandon workstream " + missing.workstream
+				if errors.Is(missing.cause, errUnverifiedBranch) {
+					repair = "If the branch is yours, rename or remove it in the checkout yourself."
+				}
+				repair += " You can also abandon workstream " + missing.workstream + "."
 			}
-			repair += ", then retry the upgrade."
+			repair += " Then retry the upgrade."
 			d, err := f.Core.Open(tx, core.Ask{Kind: machine.StorageRepair, Subject: id,
 				Question: fmt.Sprintf("Repair storage for %s (%s)", s.Name, id),
 				Detail:   fmt.Sprintf("Checkout: %s\n\n%v\n\n%s", rec.Checkout, failure, repair)})
@@ -250,8 +279,18 @@ func (m *manifest) current(work needs) bool {
 			return false
 		}
 	}
+	branches := map[string]bool{}
 	for name, t := range work.trees {
 		if t.required && m.Trees[name].Head == "" {
+			return false
+		}
+		ref := "refs/heads/" + t.branch
+		if m.Trees[name].Head != "" || t.recordedTip(m.Refs[ref]) {
+			branches[ref] = true
+		}
+	}
+	for ref := range m.Refs {
+		if strings.HasPrefix(ref, "refs/heads/") && !branches[ref] {
 			return false
 		}
 	}

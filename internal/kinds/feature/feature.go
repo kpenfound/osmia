@@ -1361,13 +1361,23 @@ func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitSta
 		if err != nil {
 			return state, err
 		}
-		state.Workspaces = append(state.Workspaces, flow.GitWorkspace{
+		w := flow.GitWorkspace{
 			Name: s.ID, Branch: branch + "--" + s.Name, Required: data.Candidate != "" || data.Merged != "",
-		})
-		state.Commits = append(state.Commits, data.Base, data.Candidate, data.CheckedCandidate, data.Merged)
-		if v := data.Verdict; v != nil {
-			state.Commits = append(state.Commits, v.Candidate, v.Base)
+			Commits: []string{data.Base, data.Candidate, data.CheckedCandidate, data.Merged},
 		}
+		if v := data.Verdict; v != nil {
+			w.Commits = append(w.Commits, v.Candidate, v.Base)
+		}
+		if !w.Required {
+			turns, err := r.TurnsOn(s.ID)
+			if err != nil {
+				return state, err
+			}
+			w.Started = slices.ContainsFunc(turns, func(turn store.Turn) bool {
+				return turn.Type == "implement" && (turn.Attempt > 0 || !turn.Started.IsZero() || !turn.NotBefore.IsZero())
+			})
+		}
+		state.Workspaces = append(state.Workspaces, w)
 	}
 	return state, nil
 }

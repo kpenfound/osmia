@@ -333,7 +333,7 @@ See **Projects**, `osmia project list` or the project’s `data.storage` on
 | State | What to do |
 | --- | --- |
 | `upgrading` | Leave the checkout in place. Osmia holds work that uses the repository until verification finishes. Other projects keep running. |
-| `needs_repair` | Follow `decision` to the inbox for the path and missing state. Restore the checkout there, including its Git metadata and any missing workspaces under `<root>/workspaces/<project ID>`. If the decision names a workstream you no longer need, you can abandon that workstream instead. Choose **Retry upgrade** or run `osmia answer <decision> retry`. Startup also retries unfinished upgrades. |
+| `needs_repair` | Follow `decision` to the inbox for the path and repair. Restore the checkout there, including its Git metadata and any missing workspaces under `<root>/workspaces/<project ID>`. If Osmia cannot verify ownership of a branch and it is yours, rename or remove it in the checkout. You can abandon a named workstream you no longer need. Choose **Retry upgrade** or run `osmia answer <decision> retry`. Startup also retries unfinished upgrades. |
 | `managed` | The project uses Osmia's storage. After an upgrade, `message` says the old checkout is no longer used and may be removed. Personal branches and edits stay in the old checkout. |
 
 ## What is on

@@ -193,11 +193,16 @@ type DirectReview struct {
 	Open    []Finding
 }
 
-// GitWorkspace identifies a build workspace. Until its first turn acquires
-// it, both the workspace and its branch may be absent.
+// GitWorkspace identifies a build workspace. Required workspaces must be
+// present. For an optional workspace, a linked worktree or an exact branch
+// tip in this subject's Commits establishes ownership. A shared ancestor
+// does not. Started means acquisition was attempted, so an unverified
+// branch needs repair instead of being ignored.
 type GitWorkspace struct {
 	Name, Branch string
 	Required     bool
+	Started      bool
+	Commits      []string
 }
 
 // GitState lists the commits and workspaces a build has recorded.

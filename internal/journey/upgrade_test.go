@@ -26,6 +26,7 @@ const oldBranch = "osmia/uploads-widgets"
 type checkoutFactory struct {
 	*factory
 	checkout, repo, work, base string
+	plan                       string
 }
 
 func putFile(t *testing.T, path, text string) {
@@ -54,8 +55,9 @@ func checkoutProject(t *testing.T) *checkoutFactory {
 	git(t, "-C", old, "config", "credential.helper", "private-helper")
 	work := filepath.Join(f.root, "workspaces", f.project, "w_widgets")
 	git(t, "-C", old, "worktree", "add", "-q", "-b", oldBranch, work, "main")
-	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
-	return &checkoutFactory{f, old, filepath.Join(f.root, "repositories", f.project+".git"), work, git(t, "-C", old, "rev-parse", "HEAD")}
+	text := plan(unitPlan("resume", 1, "resume.txt"))
+	f.builders(text)
+	return &checkoutFactory{f, old, filepath.Join(f.root, "repositories", f.project+".git"), work, git(t, "-C", old, "rev-parse", "HEAD"), text}
 }
 
 func (f *checkoutFactory) seed(state string, extra func(*store.Tx, *flow.WorkstreamData) error) {
@@ -74,8 +76,10 @@ func (f *checkoutFactory) seed(state string, extra func(*store.Tx, *flow.Workstr
 			return err
 		}
 		group := flow.WorkgroupData{Projects: []string{f.project}, Kind: ws.Kind}
-		for ref := range ws.Seal.References {
-			group.References = append(group.References, ref)
+		if ws.Seal != nil {
+			for ref := range ws.Seal.References {
+				group.References = append(group.References, ref)
+			}
 		}
 		if _, err := tx.Create(store.Subject{ID: "g_widgets", Name: "Uploads", Kind: "workgroup", Project: f.project, Workgroup: "g_widgets", State: "open"}, group); err != nil {
 			return err
@@ -83,7 +87,7 @@ func (f *checkoutFactory) seed(state string, extra func(*store.Tx, *flow.Workstr
 		if _, err := tx.Create(store.Subject{ID: "w_widgets", Name: "Uploads", Kind: "workstream", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: state}, ws); err != nil {
 			return err
 		}
-		for path, text := range map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"))} {
+		for path, text := range map[string]string{"spec.md": spec, "plan.json": f.plan} {
 			if _, err := tx.PutDocument("w_widgets", path, text, "architect", 0); err != nil {
 				return err
 			}
@@ -680,7 +684,7 @@ func TestUpgradeRecognizesADirectLandingEvenAfterTheBaseAdvances(t *testing.T) {
 }
 
 func (f *checkoutFactory) queueBuilder(tx *store.Tx, unit feature.UnitData) error {
-	plan, err := feature.ParsePlan(plan(unitPlan("resume", 1, "resume.txt")))
+	plan, err := feature.ParsePlan(f.plan)
 	if err != nil {
 		return err
 	}
@@ -742,6 +746,142 @@ func TestUpgradeAllowsTheFirstBuilderToAcquireItsWorkspace(t *testing.T) {
 	f.card("deliver")
 	if got := git(t, "-C", f.upstream, "show", oldBranch+":resume.txt"); got != "built by w_widgets/builder/resume" {
 		t.Fatal(got)
+	}
+}
+
+func TestUpgradeSkipsAPersonalBranchNamedForAPlannedUnit(t *testing.T) {
+	f := checkoutProject(t)
+	f.plan = plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedup", 2, "dedup.txt", "resume"))
+	branch := oldBranch + "--dedup"
+	personal := filepath.Join(t.TempDir(), "u_dedup")
+	git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", branch, personal, oldBranch)
+	putFile(t, filepath.Join(personal, "README"), "personal work")
+	git(t, "-C", personal, "commit", "-qam", "personal")
+	putFile(t, filepath.Join(personal, "README"), "private notes")
+	f.seed("building", func(tx *store.Tx, _ *flow.WorkstreamData) error {
+		if err := f.queueBuilder(tx, feature.UnitData{}); err != nil {
+			return err
+		}
+		plan, err := feature.ParsePlan(f.plan)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Create(store.Subject{ID: "u_dedup", Name: "dedup", Kind: "unit", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "planned"}, feature.UnitData{PlanUnit: plan.Units[1]})
+		return err
+	})
+	checkoutBefore, personalBefore := snapshotCheckout(t, f.checkout), snapshotCheckout(t, personal)
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	if !maps.Equal(checkoutBefore, snapshotCheckout(t, f.checkout)) || !maps.Equal(personalBefore, snapshotCheckout(t, personal)) {
+		t.Fatal("the owner's checkout or worktree changed")
+	}
+	f.removeCheckout()
+	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		if r.Turn.Subject == "u_resume" {
+			putFile(t, filepath.Join(r.View, "resume.txt"), "built")
+		} else {
+			head := git(t, "-C", f.repo, "rev-parse", oldBranch)
+			if got := git(t, "-C", f.repo, "rev-parse", branch); got != head || head == f.base {
+				t.Errorf("builder started at %s, want feature head %s after resume landed", got, head)
+			}
+			putFile(t, filepath.Join(r.View, "dedup.txt"), "built")
+		}
+		call(t, r, "done", map[string]string{"summary": "Built the unit."})
+		return "Done", nil
+	})
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", f.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); got != oldBranch {
+		t.Fatalf("upgraded branches: %s", got)
+	}
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "widgets" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradeKeepsAnUnlinkedBranchAtTheUnitsRecordedBase(t *testing.T) {
+	f := checkoutProject(t)
+	branch := oldBranch + "--resume"
+	git(t, "-C", f.checkout, "branch", branch, f.base)
+	f.seed("building", func(tx *store.Tx, _ *flow.WorkstreamData) error {
+		return f.queueBuilder(tx, feature.UnitData{Base: f.base})
+	})
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", f.repo, "rev-parse", branch); got != f.base {
+		t.Fatalf("unit branch at %s, want %s", got, f.base)
+	}
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+}
+
+func TestUpgradeHoldsAnInterruptedBuilderWithAnUnverifiedBranch(t *testing.T) {
+	f := checkoutProject(t)
+	branch := oldBranch + "--resume"
+	git(t, "-C", f.checkout, "branch", branch, oldBranch)
+	f.seed("building", func(tx *store.Tx, _ *flow.WorkstreamData) error {
+		if err := f.queueBuilder(tx, feature.UnitData{}); err != nil {
+			return err
+		}
+		turn, err := tx.Reader().Turn("t_builder")
+		if err != nil {
+			return err
+		}
+		turn.State, turn.Started, turn.Attempt = store.TurnRunning, tx.Now(), 1
+		return tx.SaveTurn(turn, store.TurnQueued)
+	})
+	before := snapshotCheckout(t, f.checkout)
+	f.unitRepairDecision(branch)
+	f.stop()
+	d := f.unitRepairDecision(branch)
+	if !strings.Contains(d.Question, "widgets") || !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "rename or remove") {
+		t.Fatalf("repair: %+v", d)
+	}
+	if !maps.Equal(before, snapshotCheckout(t, f.checkout)) {
+		t.Fatal("the checkout changed while held")
+	}
+	git(t, "-C", f.checkout, "branch", "-m", branch, "mine")
+	f.answer(d, "retry", "")
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+}
+
+func TestUpgradeChecksWhetherSealingStartedBeforeClaimingAFeatureBranch(t *testing.T) {
+	for _, state := range []string{"pending", "running"} {
+		t.Run(state, func(t *testing.T) {
+			f := checkoutProject(t)
+			f.seed("ratified", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+				ws.Branch, ws.Head, ws.Seal = "", "", nil
+				op, err := tx.StartOperation(store.Operation{ID: "o_seal", Subject: "w_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "seal"})
+				if err != nil || state == "pending" {
+					return err
+				}
+				op.State, op.Attempts = store.OperationRunning, 1
+				return tx.SaveOperation(op, store.OperationPending)
+			})
+			git(t, "-C", f.checkout, "worktree", "remove", f.work)
+			branch := "osmia/uploads-idgets"
+			git(t, "-C", f.checkout, "branch", branch, "main")
+			if state == "running" {
+				d := f.unitRepairDecision(branch)
+				git(t, "-C", f.checkout, "branch", "-m", branch, "mine")
+				f.answer(d, "retry", "")
+			} else {
+				f.start(journeyConfig(nil))
+			}
+			f.removeCheckout()
+			f.start(journeyConfig(nil))
+			if got := git(t, "-C", f.repo, "for-each-ref", "--format=%(refname)", "refs/heads"); got != "" {
+				t.Fatalf("imported personal branches: %s", got)
+			}
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			f.card("deliver")
+			git(t, "-C", f.upstream, "show", branch+":resume.txt")
+		})
 	}
 }
 

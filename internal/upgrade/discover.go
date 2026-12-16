@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kpenfound/osmia/internal/flow"
@@ -28,7 +29,13 @@ type tree struct {
 	publishing    bool
 	prior         link
 	required      bool
+	started       bool
+	commits       []string
 	conflict      *flow.RebaseData
+}
+
+func (t tree) recordedTip(oid string) bool {
+	return oid != "" && slices.Contains(t.commits, oid)
 }
 
 type needs struct {
@@ -94,19 +101,26 @@ func discover(ctx context.Context, f *flow.Factory, id string) (needs, error) {
 }
 
 func (n *needs) stream(f *flow.Factory, r *store.Reader, s store.Subject, d flow.WorkstreamData) error {
-	n.keep(s.ID, d.Head)
+	t := tree{owner: s.ID, branch: d.Branch, head: d.Head, required: d.Branch != "", commits: []string{d.Head}}
 	if d.Seal != nil {
-		n.keep(s.ID, d.Seal.Base)
+		t.commits = append(t.commits, d.Seal.Base)
 	}
+	n.keep(s.ID, t.commits...)
 	if pr := d.PullRequest; pr != nil {
 		n.keep(s.ID, pr.Pushed, pr.Reviewed, pr.Base)
 	}
 	if d.Review != nil {
 		n.keep(s.ID, d.Review.Commit)
 	}
-	t := tree{owner: s.ID, branch: d.Branch, head: d.Head, required: d.Branch != ""}
 	if d.Branch == "" && s.State == string(machine.Ratified) {
 		t.branch = flow.BranchName(s)
+		ops, err := r.OperationsOn(s.ID)
+		if err != nil {
+			return err
+		}
+		t.started = slices.ContainsFunc(ops, func(op store.Operation) bool {
+			return op.Action == "seal" && (op.Attempts > 0 || !op.Retry.IsZero())
+		})
 	}
 	children, err := r.SubjectsOf(s.ID)
 	if err != nil {
@@ -130,13 +144,14 @@ func (n *needs) stream(f *flow.Factory, r *store.Reader, s store.Subject, d flow
 	if err != nil {
 		return err
 	}
-	build, err := kind.GitState(r, s.ID, d.Branch)
+	build, err := kind.GitState(r, s.ID, t.branch)
 	if err != nil {
 		return err
 	}
 	n.keep(s.ID, build.Commits...)
 	for _, w := range build.Workspaces {
-		n.trees[w.Name] = tree{owner: s.ID, branch: w.Branch, required: w.Required}
+		n.keep(s.ID, w.Commits...)
+		n.trees[w.Name] = tree{owner: s.ID, branch: w.Branch, required: w.Required, started: w.Started, commits: w.Commits}
 	}
 	return nil
 }
