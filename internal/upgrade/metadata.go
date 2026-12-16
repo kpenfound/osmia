@@ -262,11 +262,7 @@ type replayState struct {
 	detached bool
 	pick     string
 	osmia    workspace.ReplayRecord
-	core     struct {
-		Request                      vcs.ReplayRequest
-		Commits, Replayed, Conflicts []string
-		Tip, Restore                 string
-	}
+	core     workspace.ReplayProgress
 }
 
 func (r *replayState) verify(wt repository, head, branchTip string, t tree) error {
@@ -275,43 +271,19 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 		return err
 	}
 	core, rec := r.core, r.osmia
+	if err := rec.CheckProgress(core, head, r.pick, unmerged, wt.git); err != nil {
+		return err
+	}
 	if r.detached {
 		if rec.Head == "" {
 			return errors.New("missing osmia-replay.json for detached HEAD")
 		}
-		if err := rec.CheckDetached(head, branchTip, core.Tip, wt.git); err != nil {
+		if err := rec.CheckDetached(head, branchTip, core.Tip != "", wt.git); err != nil {
 			return err
 		}
-	}
-	if r.pick != "" && core.Tip == "" {
-		return fmt.Errorf("missing %s for CHERRY_PICK_HEAD", coregit.StateFile)
-	}
-	if r.pick == "" && (len(unmerged) != 0 || len(core.Conflicts) > 0 && head == core.Tip) {
-		return errors.New("missing CHERRY_PICK_HEAD for unresolved replay")
 	}
 	if core.Tip != "" {
-		if rec.Head == "" {
-			return errors.New("missing osmia-replay.json for active replay")
-		}
-		if rec.Attach != "" || rec.Head != core.Request.Head || rec.Onto != core.Request.Onto || rec.Base != "" && rec.Base != core.Request.OldBase {
-			return errors.New("replay records disagree")
-		}
-		originals, err := wt.git("rev-list", "--reverse", "--topo-order", core.Request.OldBase+".."+core.Request.Head)
-		if err != nil {
-			return err
-		}
-		if originals != strings.Join(core.Commits, "\n") {
-			return errors.New("core-replay.json does not list the commits to replay")
-		}
 		if r.pick != "" {
-			if r.pick != core.Commits[len(core.Replayed)] || head != core.Tip {
-				return errors.New("CHERRY_PICK_HEAD or HEAD disagrees with core-replay.json")
-			}
-			for _, path := range unmerged {
-				if len(core.Conflicts) != 0 && !slices.Contains(core.Conflicts, path) {
-					return fmt.Errorf("unmerged path %q disagrees with core-replay.json", path)
-				}
-			}
 			if t.prior.Pick == r.pick {
 				if rec.Pick != "" && rec.Pick != r.pick {
 					return errors.New("osmia-replay.json disagrees with the prepared pick")
@@ -324,12 +296,6 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 				core.Conflicts = t.prior.Conflicts
 			}
 			return r.osmia.RecordConflicts(r.pick, core.Conflicts, unmerged)
-		}
-		if head != core.Tip {
-			parent, err := wt.git("rev-parse", "--verify", "HEAD^")
-			if err != nil || parent != core.Tip {
-				return errors.New("HEAD does not match replay progress in core-replay.json")
-			}
 		}
 		return nil
 	}
@@ -448,13 +414,11 @@ func (m *manifest) stateObjects(name string, data []byte, t tree, replay *replay
 		}
 		ids = []string{rec.Head, rec.Base, rec.Onto, rec.Attach}
 	case coregit.StateFile:
-		rec := &replay.core
-		if err := json.Unmarshal(data, rec); err != nil {
+		rec, err := workspace.ParseReplayProgress(data)
+		if err != nil {
 			return err
 		}
-		if rec.Tip == "" || rec.Restore == "" || rec.Request.Head == "" || rec.Request.OldBase == "" || rec.Request.Onto == "" || len(rec.Replayed) >= len(rec.Commits) {
-			return errors.New("incomplete core replay record")
-		}
+		replay.core = rec
 		ids = append(rec.Commits, rec.Replayed...)
 		ids = append(ids, rec.Tip, rec.Request.OldBase, rec.Request.Head, rec.Request.Onto)
 		if !strings.HasPrefix(rec.Restore, "refs/") {

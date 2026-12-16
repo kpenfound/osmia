@@ -609,25 +609,6 @@ func (g *Git) attachedTo(ctx context.Context, dir, branch string) (bool, error) 
 	return ref == "refs/heads/"+branch, nil
 }
 
-func (g *Git) coreReplayTip(ctx context.Context, dir string) (string, error) {
-	path, err := g.runIn(ctx, dir, nil, "rev-parse", "--path-format=absolute", "--git-path", gitvcs.StateFile)
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	var core struct{ Tip string }
-	if err := json.Unmarshal(data, &core); err != nil {
-		return "", err
-	}
-	if core.Tip == "" {
-		return "", fmt.Errorf("missing replay tip in %s", path)
-	}
-	return core.Tip, nil
-}
-
 func (g *Git) reattach(ctx context.Context, w Worktree, rec ReplayRecord, inProgress bool) error {
 	attached, err := g.attachedTo(ctx, w.Path, rec.Branch)
 	if err != nil || attached {
@@ -643,14 +624,7 @@ func (g *Git) reattach(ctx context.Context, w Worktree, rec ReplayRecord, inProg
 	if err != nil {
 		return err
 	}
-	var coreTip string
-	if inProgress {
-		coreTip, err = g.coreReplayTip(ctx, w.Path)
-		if err != nil {
-			return err
-		}
-	}
-	if err := rec.CheckDetached(head, tip, coreTip, git); err != nil {
+	if err := rec.CheckDetached(head, tip, inProgress, git); err != nil {
 		return err
 	}
 	if tip != head {
@@ -665,13 +639,6 @@ func (g *Git) reattach(ctx context.Context, w Worktree, rec ReplayRecord, inProg
 	}
 	_, err = git("symbolic-ref", "HEAD", ref)
 	return err
-}
-
-func (g *Git) replayBase(ctx context.Context, rec ReplayRecord) (string, error) {
-	if rec.Base != "" {
-		return rec.Base, nil
-	}
-	return g.MergeBase(ctx, rec.Onto, rec.Head)
 }
 
 func (g *Git) replayFinishedButNotSettled(ctx context.Context, w Worktree, rec ReplayRecord) (bool, string, error) {
@@ -697,7 +664,7 @@ func (g *Git) replayFinishedButNotSettled(ctx context.Context, w Worktree, rec R
 	if tip == rec.Head && head == rec.Onto && rec.Attach == "" {
 		return false, head, nil
 	}
-	return true, head, rec.CheckDetached(head, tip, "", git)
+	return true, head, rec.CheckDetached(head, tip, false, git)
 }
 
 func (g *Git) settleReplay(ctx context.Context, w Worktree, rec ReplayRecord, r vcs.Replay) (string, []string, error) {
@@ -747,7 +714,7 @@ func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord) (
 	} else if done {
 		return g.settleReplay(ctx, w, rec, vcs.Replay{Candidate: head})
 	}
-	boundary, err := g.replayBase(ctx, rec)
+	boundary, err := rec.boundary(func(args ...string) (string, error) { return g.runIn(ctx, w.Path, nil, args...) })
 	if err != nil {
 		return "", nil, err
 	}

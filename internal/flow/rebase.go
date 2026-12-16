@@ -221,6 +221,10 @@ func (f *Factory) registerRebase() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
+		_, _, replaying, err := rc.git.Replaying(ctx, rc.feature)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
 		view, capture, release, err := f.WritableView(turn, rc.feature)
 		if err != nil {
 			return turns.Prepared{}, err
@@ -252,9 +256,8 @@ func (f *Factory) registerRebase() {
 			}
 			var result string
 			var left []string
-			if _, _, replaying, err := rc.git.Replaying(ctx, rc.feature); err != nil {
-				return err
-			} else if replaying {
+			var err error
+			if replaying {
 				if result, left, err = rc.git.ContinueReplay(ctx, rc.feature, f.Now()); err != nil {
 					return fmt.Errorf("the conflicts are not resolved: %w", err)
 				}

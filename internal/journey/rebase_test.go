@@ -76,6 +76,20 @@ exec "` + real + `" "$@"
 	}
 }
 
+func (f *checkoutFactory) seedRebase(running bool) {
+	f.seed("assembled", func(tx *store.Tx, _ *flow.WorkstreamData) error {
+		if _, err := tx.Create(store.Subject{ID: "b_pick", Name: "rebase", Kind: "rebase", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "rebasing"}, flow.RebaseData{}); err != nil {
+			return err
+		}
+		op, err := tx.StartOperation(store.Operation{ID: "o_pick", Subject: "b_pick", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "rebase"})
+		if err != nil || !running {
+			return err
+		}
+		op.State, op.Attempts = store.OperationRunning, 1
+		return tx.SaveOperation(op, store.OperationPending)
+	})
+}
+
 func stoppedPick(t *testing.T, upgrade, recorded bool, extra ...string) (*checkoutFactory, string, string) {
 	f := checkoutProject(t)
 	for _, name := range extra {
@@ -89,17 +103,7 @@ func stoppedPick(t *testing.T, upgrade, recorded bool, extra ...string) (*checko
 	f.upstreamCommit("README", "upstream\n")
 	git(t, "-C", f.checkout, "fetch", "-q", "origin")
 	onto := git(t, "-C", f.checkout, "rev-parse", "origin/main")
-	f.seed("assembled", func(tx *store.Tx, _ *flow.WorkstreamData) error {
-		if _, err := tx.Create(store.Subject{ID: "b_pick", Name: "rebase", Kind: "rebase", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "rebasing"}, flow.RebaseData{}); err != nil {
-			return err
-		}
-		op, err := tx.StartOperation(store.Operation{ID: "o_pick", Subject: "b_pick", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "rebase"})
-		if err != nil || !upgrade {
-			return err
-		}
-		op.State, op.Attempts = store.OperationRunning, 1
-		return tx.SaveOperation(op, store.OperationPending)
-	})
+	f.seedRebase(upgrade)
 	if !upgrade {
 		f.start(journeyConfig(nil))
 		f.removeCheckout()
