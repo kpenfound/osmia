@@ -75,17 +75,22 @@ func (g *Git) Setup(ctx context.Context) error {
 }
 
 func (g *Git) remoteChanges(ctx context.Context) ([][]string, error) {
-	out, err := g.execute(ctx, g.Repository, nil, nil, "config", "--local", "--get-regexp", `^remote\.(upstream|fork)\.(url|pushurl)$`)
+	out, err := g.execute(ctx, g.Repository, nil, nil, "config", "--local", "--null", "--get-regexp", `^(remote\.(upstream|fork)\.(url|pushurl)|url\..*\.(push)?insteadof)$`)
 	if err != nil && !exitCode(err, 1) {
 		return nil, err
 	}
 	values := map[string][]string{}
-	for line := range strings.SplitSeq(out, "\n") {
-		if key, value, ok := strings.Cut(line, " "); ok {
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if key, value, ok := strings.Cut(entry, "\n"); ok {
 			values[key] = append(values[key], value)
 		}
 	}
 	var changes [][]string
+	for key := range values {
+		if strings.HasPrefix(key, "url.") {
+			changes = append(changes, []string{"--unset-all", key})
+		}
+	}
 	for name, repo := range map[string]string{"upstream": g.upstream, "fork": g.fork} {
 		prefix := "remote." + name
 		if repo == "" {
@@ -122,6 +127,9 @@ func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if g.upstream != "" {
+		env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	}
 	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=")
 	if g.host.Token == "" {

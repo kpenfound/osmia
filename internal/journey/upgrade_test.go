@@ -336,6 +336,9 @@ func TestUpgradeReusesTheSignedPushAndOpenPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.seed("assembled", f.publish)
+	global := filepath.Join(home, "global.gitconfig")
+	git(t, "config", "--file", global, "url."+filepath.Join(home, "missing")+".insteadOf", f.upstream)
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	forbidPush(t)
 	f.start(journeyConfig(nil))
 	f.removeCheckout()

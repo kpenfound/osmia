@@ -50,6 +50,12 @@ func TestAPrivateProjectDeliversSignedCommitsToItsFork(t *testing.T) {
 	for k, v := range map[string]string{"user.name": "Service", "user.email": "service@example.test", "user.signingkey": key, "gpg.format": "ssh"} {
 		git(t, "config", "--file", global, k, v)
 	}
+	git(t, "config", "--file", global, "url.ssh://invalid/.insteadOf", remote.URL+"/acme/")
+	system := filepath.Join(home, "system.gitconfig")
+	git(t, "config", "--file", system, "url.ssh://invalid/.pushInsteadOf", remote.URL+"/owner/")
+	t.Setenv("GIT_CONFIG_SYSTEM", system)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+	t.Setenv("GIT_SSH_COMMAND", "false")
 	f.sign = nil
 	f.gitHost = workspace.Host{BaseURL: remote.URL, Token: token}
 	f.start(journeyConfig(nil))
@@ -144,6 +150,7 @@ func TestAFreshDesignLeavesSealedWorkIntactAfterUpstreamRewritesHistory(t *testi
 		t.Fatal(err)
 	}
 	branches := git(t, "-C", widgetsRepo, "for-each-ref", "refs/heads/")
+	git(t, "-C", widgetsRepo, "config", "url."+filepath.Join(f.remotes, "redirected")+".insteadOf", f.upstream)
 	git(t, "-C", widgetsRepo, "remote", "set-url", "upstream", filepath.Join(f.remotes, "missing"))
 	git(t, "-C", widgetsRepo, "remote", "set-url", "--push", "upstream", filepath.Join(f.remotes, "wrong"))
 	for name, scratch := range map[string]string{"widgets": f.scratch, "gadgets": filepath.Join(filepath.Dir(f.root), "gadgets-scratch")} {
