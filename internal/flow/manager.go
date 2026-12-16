@@ -91,6 +91,14 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 			files[m.ID+"/final-review.md"] = review
 			fmt.Fprintf(&status, " Its last final review is in `%s/final-review.md`.", m.ID)
 		}
+		history, err := f.correctionHistory(r, m)
+		if err != nil {
+			return nil, err
+		}
+		if history != "" {
+			files[m.ID+"/corrections.md"] = history
+			fmt.Fprintf(&status, " Earlier attempts and reviews are in `%s/corrections.md`.", m.ID)
+		}
 		if data.Direct {
 			status.WriteString(" Built straight from the brief: one unit, with its review as the only review.")
 		}

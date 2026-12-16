@@ -220,6 +220,8 @@ A revision is a proposed change to the plan, the spec or both. It is the one way
 
 A revision changes one workstream's documents, or its project's charter.
 
+The manager, revision architect, builders and reviewers can see what earlier attempts established. At turn preparation the service assembles recent builder summaries, unit verdicts, numbered final reviews and applied revision reasons and accounts from the workstream's stored records, newest first. The manager reads this under the workstream in `corrections.md`. Long reports and omitted older entries are marked. The original brief and current approved documents stand apart from this history. A finding describes a failure, not a binding choice of remedy. Replacing an approach within the spec takes no change of intent; changing a requirement still needs the owner's approval.
+
 ### 5.3 Final review and delivery
 
 At assembled, the service opens the draft pull request and waits for the statuses the project's CI posts on the pushed commit. A project that names no CI is not waited on, and the final reviewer is told that nothing checked the push. One reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. It also writes the pull request's title and description, which the service puts on the draft with its list of what landed beneath. The manager's brief stays on your decision card. The manager turns blocking findings that need code into a revision, or leaves them to you.

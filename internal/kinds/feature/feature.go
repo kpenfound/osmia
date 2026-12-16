@@ -216,9 +216,9 @@ func Register(f *flow.Factory) *Kind {
 	})
 
 	f.Turns.Register(
-		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareImplement},
+		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Outcome: true, Recap: recapImplementation, Prepare: k.prepareImplement},
 		turns.Type{Name: "check-unit", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareCheck},
-		turns.Type{Name: "review-unit", Role: "reviewer", Outcome: true, Prepare: k.prepareReview},
+		turns.Type{Name: "review-unit", Role: "reviewer", Outcome: true, Recap: recapVerdict, Prepare: k.prepareReview},
 	)
 	f.WhenTurnEnds("implement", k.implemented)
 	f.WhenTurnEnds("check-unit", k.reported)
@@ -724,7 +724,39 @@ func (c unitContext) featureHead(ctx context.Context) (string, error) {
 	return head, nil
 }
 
-func (c unitContext) task(b *strings.Builder) {
+func recapImplementation(turn store.Turn) (string, error) {
+	if turn.Outcome != "done" {
+		return "", nil
+	}
+	var summary string
+	if err := json.Unmarshal(turn.Report, &summary); err != nil {
+		return "", err
+	}
+	return "Builder: " + summary, nil
+}
+
+func recapVerdict(turn store.Turn) (string, error) {
+	if turn.Outcome != "verdict" {
+		return "", nil
+	}
+	var v Verdict
+	if err := json.Unmarshal(turn.Report, &v); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Unit review of %s (%s): %s", v.Candidate, v.Decision, v.Summary)
+	for i, finding := range v.Findings {
+		fmt.Fprintf(&b, "\n%d. %s %s Asked: %s", i+1, finding.What, finding.Where, finding.Action)
+	}
+	return b.String(), nil
+}
+
+func (k *Kind) task(ctx context.Context, c unitContext, b *strings.Builder) error {
+	if err := k.f.Store.View(ctx, func(r *store.Reader) error {
+		return k.f.CorrectionContext(r, c.ws, b)
+	}); err != nil {
+		return err
+	}
 	if c.charter != "" {
 		fmt.Fprintf(b, "## The project's charter\n\n%s\n\n", c.charter)
 	}
@@ -734,7 +766,7 @@ func (c unitContext) task(b *strings.Builder) {
 	}
 	b.WriteString("\n")
 	if len(c.others) == 0 {
-		return
+		return nil
 	}
 	b.WriteString("## The other units of the plan\n\nEach is a component of its own, built by another builder.\n\n")
 	for _, u := range c.others {
@@ -753,6 +785,7 @@ func (c unitContext) task(b *strings.Builder) {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
+	return nil
 }
 
 func (k *Kind) replayUnit(ctx context.Context, c unitContext, w workspace.Worktree, head string) (string, []string, error) {
@@ -793,7 +826,10 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 		return turns.Prepared{}, err
 	}
 	var b strings.Builder
-	c.task(&b)
+	if err := k.task(ctx, c, &b); err != nil {
+		release()
+		return turns.Prepared{}, err
+	}
 	if len(conflicts) != 0 {
 		fmt.Fprintf(&b, "## Conflicts to resolve first\n\nThe feature branch moved under this unit and these files hold conflict markers: %s. Resolve them so that both the landed work and yours stand, and remove every marker.\n\n", strings.Join(conflicts, ", "))
 	}
@@ -1119,7 +1155,10 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		return turns.Prepared{}, err
 	}
 	var b strings.Builder
-	c.task(&b)
+	if err := k.task(ctx, c, &b); err != nil {
+		release()
+		return turns.Prepared{}, err
+	}
 	fmt.Fprintf(&b, "## The builder's summary\n\n%s\n\n", c.data.Report)
 	if c.data.Checks != nil {
 		ran := "The service ran the project's checks on this exact candidate"
@@ -1135,6 +1174,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		}
 		b.WriteString("\n\n")
 	}
+	fmt.Fprintf(&b, "Unit review %d.\n\n", c.data.Reviewed+1)
 	purpose := "This is the first review of the unit, and its only full one. Review the candidate."
 	if len(earlier) != 0 {
 		b.WriteString("## Your earlier findings\n\n")

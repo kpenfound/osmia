@@ -41,6 +41,17 @@ type finalReport struct {
 	Findings []Finding `json:"findings,omitempty"`
 }
 
+func recapFinal(turn store.Turn) (string, error) {
+	if turn.Outcome != "reviewed" {
+		return "", nil
+	}
+	var report finalReport
+	if err := json.Unmarshal(turn.Report, &report); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Final review %s: %s\n%s", strings.TrimPrefix(turn.Cause, "review-"), report.Summary, renderFindings(report.Findings)), nil
+}
+
 func finalThread(workstream string) string { return workstream + "/final" }
 
 // finalReviews is how many final reviews a workstream gets before the
@@ -428,7 +439,7 @@ func (f *Factory) registerDelivery() {
 		return f.queueFinalReview(tx, in.Subject, nil, true, "")
 	})
 
-	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Outcome: true, Recap: recapFinal, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		ws, data, projectID, project, err := f.workstreamContext(ctx, turn.Subject)
 		if err != nil {
 			return turns.Prepared{}, err
@@ -457,6 +468,9 @@ func (f *Factory) registerDelivery() {
 			}
 			if charter, err := r.Document(ws.Project, charterPath, 0); err == nil {
 				section(&b, "The project's charter", charter.Content)
+			}
+			if err := f.CorrectionContext(r, ws, &b); err != nil {
+				return err
 			}
 			currentDocuments(&b, kind, docs)
 			summary, err := kind.Summary(r, ws)

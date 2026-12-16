@@ -25,6 +25,14 @@ import (
 func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		summary := "The file exists in the candidate."
+		if strings.HasSuffix(req.Turn.Thread, "/progress") {
+			summary += strings.Repeat(" Verified progress after interruption.", 1024)
+		}
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": summary})
+		return "Approved.", nil
+	})
 	var finals atomic.Int32
 	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
 		if finals.Add(1) == 1 {
@@ -38,7 +46,7 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		return "Clean.", nil
 	})
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.Contains(req.Prompt, "Fix finding 1 of the final review.") || !strings.Contains(req.Prompt, "## The last final review of the branch") ||
+		if !strings.Contains(req.Prompt, "Wrote resume.txt.") || !strings.Contains(req.Prompt, "Fix finding 1 of the final review.") || !strings.Contains(req.Prompt, "## The last final review of the branch") ||
 			!strings.Contains(req.Prompt, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
 			t.Errorf("the architect was not given the reason for the revision with the final review it names a finding of:\n%s", req.Prompt)
 		}
@@ -68,6 +76,15 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 					call(t, req, "answer", map[string]string{"decision": m[1], "option": "revise", "text": "Fix finding 1 of the final review."})
 					continue
 				}
+				status, err := os.ReadFile(filepath.Join(req.View, "status.md"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				workstream := regexpWorkstream.FindStringSubmatch(string(status))[1]
+				history, err := os.ReadFile(filepath.Join(req.View, workstream, "corrections.md"))
+				if err != nil || !strings.Contains(string(history), "[excerpt]") || !strings.Contains(string(history), "Added a progress unit.") || !strings.Contains(string(history), "Wrote progress.txt.") || !strings.Contains(string(history), "A resumed upload reports no progress.") {
+					t.Errorf("manager lacks the earlier finding, plan and builder report: %v\n%s", err, history)
+				}
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume and report progress."})
 			case "revision":
 				if !strings.Contains(req.Prompt, `Approve "Add a unit that reports progress", a revision of the plan?`) {
@@ -85,6 +102,15 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
 	f.checkRevisionDraft("manager")
+	for _, role := range []string{"implement", "review-unit", "review-final"} {
+		requests := f.agents.turnsOf(role)
+		last := requests[len(requests)-1]
+		for _, want := range []string{"Uploads should survive a dropped connection.", "Fix finding 1 of the final review.", "Added a progress unit.", "Wrote resume.txt.", "Final review 1", "A resumed upload reports no progress.", "Report progress after a resume."} {
+			if !strings.Contains(last.Prompt, want) {
+				t.Errorf("%s lacks %q in the correction context:\n%s", role, want, last.Prompt)
+			}
+		}
+	}
 	if finals.Load() != 2 {
 		t.Fatalf("%d final reviews", finals.Load())
 	}
