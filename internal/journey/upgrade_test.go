@@ -1,0 +1,819 @@
+package journey
+
+import (
+	"crypto/sha256"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/kinds/feature"
+	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
+	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
+)
+
+const oldBranch = "osmia/uploads-widgets"
+
+type checkoutFactory struct {
+	*factory
+	checkout, repo, work, base string
+}
+
+func putFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkoutProject(t *testing.T) *checkoutFactory {
+	f := emptyFactory(t)
+	f.project = "p_widgets"
+	home := filepath.Dir(f.root)
+	old := filepath.Join(home, "widgets")
+	f.scratch = filepath.Join(home, "scratch")
+	git(t, "init", "--quiet", "-b", "main", f.scratch)
+	putFile(t, filepath.Join(f.scratch, "README"), "widgets\n")
+	git(t, "-C", f.scratch, "add", "README")
+	git(t, "-C", f.scratch, "commit", "-qm", "base")
+	git(t, "clone", "-q", "--bare", f.scratch, f.upstream)
+	git(t, "-C", f.scratch, "remote", "add", "origin", f.upstream)
+	git(t, "clone", "-q", "--shared", f.upstream, old)
+	git(t, "-C", old, "branch", "personal")
+	putFile(t, filepath.Join(old, "README"), "private notes")
+	git(t, "-C", old, "add", "README")
+	git(t, "-C", old, "config", "credential.helper", "private-helper")
+	work := filepath.Join(f.root, "workspaces", f.project, "w_widgets")
+	git(t, "-C", old, "worktree", "add", "-q", "-b", oldBranch, work, "main")
+	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	return &checkoutFactory{f, old, filepath.Join(f.root, "repositories", f.project+".git"), work, git(t, "-C", old, "rev-parse", "HEAD")}
+}
+
+func (f *checkoutFactory) seed(state string, extra func(*store.Tx, *flow.WorkstreamData) error) {
+	t := f.t
+	st, err := store.Open(t.Context(), f.root, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws := flow.WorkstreamData{Kind: "feature", Branch: oldBranch, Head: git(t, "-C", f.checkout, "rev-parse", oldBranch), Seal: &flow.Seal{Base: f.base, Pins: map[string]int{"spec.md": 1, "plan.json": 1}}}
+	err = st.Update(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Create(store.Subject{ID: f.project, Name: "widgets", Kind: "project", Project: f.project, State: "active"}, map[string]any{"clone": f.checkout, "upstream": "acme/widgets", "base_branch": "main", "checks": provider, "ci": provider, "telemetry_services": []string{"uploads"}}); err != nil {
+			return err
+		}
+		if err := extra(tx, &ws); err != nil {
+			return err
+		}
+		group := flow.WorkgroupData{Projects: []string{f.project}, Kind: ws.Kind}
+		for ref := range ws.Seal.References {
+			group.References = append(group.References, ref)
+		}
+		if _, err := tx.Create(store.Subject{ID: "g_widgets", Name: "Uploads", Kind: "workgroup", Project: f.project, Workgroup: "g_widgets", State: "open"}, group); err != nil {
+			return err
+		}
+		if _, err := tx.Create(store.Subject{ID: "w_widgets", Name: "Uploads", Kind: "workstream", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: state}, ws); err != nil {
+			return err
+		}
+		for path, text := range map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"))} {
+			if _, err := tx.PutDocument("w_widgets", path, text, "architect", 0); err != nil {
+				return err
+			}
+		}
+		return tx.SetSetting(flow.PausedSetting, "true")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func snapshotCheckout(t *testing.T, dir string) map[string][32]byte {
+	files := map[string][32]byte{}
+	if err := filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		files[path] = sha256.Sum256(data)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func (f *checkoutFactory) waitForUpgrade() {
+	t := f.t
+	f.eventually("storage upgrade", func(b server.Board) bool {
+		for _, d := range b.Decisions {
+			if d.Kind == "storage-repair" {
+				t.Fatal(d.Detail)
+			}
+		}
+		for _, s := range b.Subjects {
+			if s.Kind != "project" {
+				continue
+			}
+			p := projectData(t, s)
+			if p.Storage.State != "managed" {
+				return false
+			}
+			upgraded := s.ID == f.project || s.ID == "p_library"
+			if (upgraded && !strings.Contains(p.Storage.Message, "may be removed")) || strings.Contains(string(s.Data), f.checkout) {
+				t.Fatalf("upgrade status: %s", s.Data)
+			}
+			if s.ID == f.project && (p.Checks != provider || p.CI != provider || strings.Join(p.TelemetryServices, ",") != "uploads") {
+				t.Fatalf("settings: %s", s.Data)
+			}
+		}
+		return true
+	})
+}
+
+func (f *checkoutFactory) removeCheckout() {
+	f.waitForUpgrade()
+	f.stop()
+	if err := os.RemoveAll(f.checkout); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestUpgradeResumesUnpublishedUnitWorkWithItsIndexAndPinnedReference(t *testing.T) {
+	f := checkoutProject(t)
+	unit := filepath.Join(filepath.Dir(f.work), "u_resume")
+	git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", oldBranch+"--resume", unit, "main")
+	putFile(t, filepath.Join(unit, "resume.txt"), "unpublished")
+	git(t, "-C", unit, "add", "resume.txt")
+	git(t, "-C", unit, "commit", "-qm", "resume")
+	tip := git(t, "-C", unit, "rev-parse", "HEAD")
+	putFile(t, filepath.Join(unit, "resume.txt"), "staged")
+	git(t, "-C", unit, "add", "resume.txt")
+	putFile(t, filepath.Join(unit, "resume.txt"), "pending")
+	candidate := git(t, "-C", unit, "commit-tree", "HEAD^{tree}", "-p", tip, "-m", "candidate")
+	reference := filepath.Join(filepath.Dir(f.root), "library")
+	git(t, "clone", "-q", f.upstream, reference)
+	blob := gitWithInput(t, "pinned library", "-C", reference, "hash-object", "-w", "--stdin")
+	tree := gitWithInput(t, "100644 blob "+blob+"\tlibrary.txt\n", "-C", reference, "mktree")
+	pin := git(t, "-C", reference, "commit-tree", tree, "-m", "library snapshot")
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		if _, err := tx.Create(store.Subject{ID: "p_library", Name: "library", Kind: "project", Project: "p_library", State: "active"}, map[string]string{"clone": reference, "upstream": "acme/library", "base_branch": "main"}); err != nil {
+			return err
+		}
+		ws.Seal.References = map[string]string{"p_library": pin}
+		return f.queueBuilder(tx, feature.UnitData{Base: f.base, Candidate: candidate})
+	})
+	before := snapshotCheckout(t, f.checkout)
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	if !maps.Equal(before, snapshotCheckout(t, f.checkout)) {
+		t.Fatal("the owner's checkout changed")
+	}
+	f.removeCheckout()
+	if err := os.RemoveAll(reference); err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", f.repo, "gc", "--prune=now")
+	git(t, "-C", f.repo, "cat-file", "-e", candidate+"^{commit}")
+	if branches := git(t, "-C", f.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); branches != oldBranch+"\n"+oldBranch+"--resume" {
+		t.Fatal(branches)
+	}
+	if got := git(t, "-C", f.repo, "rev-parse", "refs/remotes/upstream/main"); got != f.base {
+		t.Fatal(got)
+	}
+	if config := git(t, "-C", f.repo, "config", "--local", "--list"); strings.Contains(config, "private-helper") || strings.Contains(config, "remote.origin") {
+		t.Fatal(config)
+	}
+	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		for path, want := range map[string]string{"resume.txt": "pending", ".osmia-references/library/library.txt": "pinned library", "README": "widgets\n"} {
+			if got, err := os.ReadFile(filepath.Join(r.View, path)); err != nil || string(got) != want {
+				t.Errorf("%s: %q %v", path, got, err)
+			}
+		}
+		call(t, r, "done", map[string]string{"summary": "Kept the pending edit."})
+		return "Done", nil
+	})
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", unit, "rev-parse", "HEAD"); got != tip {
+		t.Fatalf("unit moved to %s", got)
+	}
+	if got := git(t, "-C", unit, "show", ":resume.txt"); got != "staged" {
+		t.Fatalf("index: %s", got)
+	}
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	d := f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":resume.txt"); got != "pending" {
+		t.Fatal(got)
+	}
+	f.answer(d, "ready", "")
+	f.host.merge(1)
+	f.eventually("workspaces removed after merge", func(server.Board) bool {
+		_, err := os.Stat(f.work)
+		return os.IsNotExist(err)
+	})
+}
+
+func (f *checkoutFactory) publish(tx *store.Tx, _ *flow.WorkstreamData) error {
+	op, err := tx.StartOperation(store.Operation{ID: "o_publish", Subject: "w_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "publish"})
+	if err != nil {
+		return err
+	}
+	op.State, op.Attempts = store.OperationRunning, 1
+	return tx.SaveOperation(op, store.OperationPending)
+}
+
+func TestUpgradeContinuesTheInterruptedReplayWithThePendingResolution(t *testing.T) {
+	for _, stop := range []string{"conflicted", "core finished", "settled"} {
+		t.Run(stop, func(t *testing.T) { resumeResolution(t, stop) })
+	}
+}
+
+func resumeResolution(t *testing.T, stop string) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "README"), "feature\n")
+	git(t, "-C", f.work, "commit", "-qam", "feature")
+	from := git(t, "-C", f.work, "rev-parse", "HEAD")
+	f.upstreamCommit("README", "upstream\n")
+	git(t, "-C", f.checkout, "fetch", "-q", "origin")
+	onto := git(t, "-C", f.checkout, "rev-parse", "origin/main")
+	provider := workspace.Git{Repository: f.checkout, Directory: filepath.Dir(f.work)}
+	_, conflicts, err := provider.ReplayIn(t.Context(), workspace.Worktree{Path: f.work, Branch: oldBranch}, onto, f.now())
+	if err != nil || strings.Join(conflicts, ",") != "README" {
+		t.Fatalf("start replay: %v %v", conflicts, err)
+	}
+	putFile(t, filepath.Join(f.work, "README"), "resolved before restart\n")
+	if stop != "conflicted" {
+		file := git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json")
+		record, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, left, err := provider.ContinueReplay(t.Context(), workspace.Worktree{Path: f.work, Branch: oldBranch}, f.now()); err != nil || len(left) != 0 {
+			t.Fatalf("finish replay: %v %v", left, err)
+		}
+		if stop == "core finished" {
+			putFile(t, file, string(record))
+		}
+	}
+	f.seed("assembled", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Head = from
+		if _, err := tx.Create(store.Subject{ID: "b_conflict", Name: "rebase", Kind: "rebase", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "conflicted"}, flow.RebaseData{From: ws.Head, Onto: onto, Conflicts: conflicts}); err != nil {
+			return err
+		}
+		_, err := tx.QueueTurn(store.Turn{ID: "t_resolve", Subject: "b_conflict", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Type: "resolve-conflict", Role: "integrator", Thread: "w_widgets/integrator"})
+		return err
+	})
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.agents.on("resolve-conflict", func(t *testing.T, r turns.Request) (string, error) {
+		if data, err := os.ReadFile(filepath.Join(r.View, "README")); err != nil || string(data) != "resolved before restart\n" {
+			t.Errorf("resolution: %q %v", data, err)
+		}
+		call(t, r, "done", map[string]string{"notes": "Kept the resolution."})
+		return "Resolved", nil
+	})
+	f.agents.on("review-conflict", func(t *testing.T, r turns.Request) (string, error) {
+		call(t, r, "verdict", map[string]string{"decision": "satisfactory", "summary": "Both changes stand."})
+		return "Reviewed", nil
+	})
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "resolved before restart" {
+		t.Fatal(got)
+	}
+	if parent := git(t, "-C", f.upstream, "rev-parse", oldBranch+"^"); parent != onto {
+		t.Fatal(parent)
+	}
+}
+
+func TestUpgradeReusesTheSignedPushAndOpenPullRequest(t *testing.T) {
+	f := checkoutProject(t)
+	f.sign = nil
+	home := t.TempDir()
+	key := filepath.Join(home, "signing")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	log := filepath.Join(home, "signed")
+	signer := filepath.Join(home, "sign")
+	if err := os.WriteFile(signer, []byte("#!/bin/sh\necho signing >> "+log+"\nexec ssh-keygen \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"user.name": "Project Owner", "user.email": "local@example.test",
+		"author.name": "Project Author", "author.email": "author@example.test",
+		"committer.name": "Project Committer", "committer.email": "committer@example.test",
+		"user.signingkey": key, "gpg.format": "ssh", "gpg.ssh.program": signer,
+	} {
+		git(t, "-C", f.checkout, "config", k, v)
+	}
+	putFile(t, filepath.Join(f.work, "README"), "delivered\n")
+	git(t, "-C", f.work, "commit", "-qam", "project work")
+	head := git(t, "-C", f.work, "rev-parse", "HEAD")
+	old := workspace.Git{Repository: f.checkout}
+	messages, err := old.DeliveryMessages(t.Context(), f.base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := old.SignDelivery(t.Context(), "o_publish", f.base, head, messages, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", f.checkout, "push", "-q", "origin", signed+":refs/heads/"+oldBranch)
+	if _, err := f.host.Create(t.Context(), "acme/widgets", pulls.New{HeadRepository: "acme/widgets", Head: oldBranch, Base: "main", Draft: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.seed("assembled", f.publish)
+	forbidPush(t)
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	ws, _ := subject(f.board(), "workstream", "")
+	state, err := flow.Workstream(ws)
+	if err != nil || state.PullRequest == nil || state.PullRequest.Pushed != signed || state.PullRequest.Number != 1 || f.host.pull(2).Number != 0 {
+		t.Fatalf("delivery: %+v %v", state, err)
+	}
+	if data, err := os.ReadFile(log); err != nil || string(data) != "signing\n" {
+		t.Fatalf("signatures: %q %v", data, err)
+	}
+	if got := git(t, "-C", f.upstream, "rev-parse", oldBranch); got != signed {
+		t.Fatalf("replaced signed commit: %s", got)
+	}
+	f.stop()
+	managed := f.gitHost.Project(f.root, f.project, "acme/widgets", "")
+	next, err := managed.SignDelivery(t.Context(), "o_another", f.base, head, messages, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, "-C", f.repo, "show", "-s", "--format=%an <%ae> %cn <%ce>%n%B", next); !strings.HasPrefix(got, "Project Author <author@example.test> Project Committer <committer@example.test>\n") || !strings.Contains(got, "Signed-off-by: Project Owner <local@example.test>") {
+		t.Fatal(got)
+	}
+	if data, err := os.ReadFile(log); err != nil || string(data) != "signing\nsigning\n" {
+		t.Fatalf("checkout signing program: %q %v", data, err)
+	}
+}
+
+func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "README"), "unpublished")
+	git(t, "-C", f.work, "commit", "-qam", "unpublished")
+	f.seed("assembled", f.publish)
+	stray := filepath.Join(filepath.Dir(f.work), "u_deleted")
+	if err := os.Mkdir(stray, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.checkout, f.checkout+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	f.start(journeyConfig(nil))
+	d := f.card("storage-repair")
+	if !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "no such file") || !strings.Contains(d.Question, "widgets") {
+		t.Fatalf("repair: %+v", d)
+	}
+	p, _ := subject(f.board(), "project", "widgets")
+	storage := projectData(t, p).Storage
+	if storage.State != "needs_repair" || storage.Decision != d.ID || storage.Repair == "" || strings.Contains(string(p.Data), f.checkout) {
+		t.Fatalf("repair status: %s", p.Data)
+	}
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	other := f.gadgets()
+	f.agents.on("design", func(t *testing.T, r turns.Request) (string, error) {
+		if r.Turn.Project != other {
+			t.Errorf("held project ran a design")
+		}
+		if got := call(t, r, "open_project", map[string]string{"project": "widgets"}); !strings.Contains(got, "could not be read") {
+			t.Errorf("opened held project: %s", got)
+		}
+		return "Read gadgets", nil
+	})
+	for _, id := range []string{f.project, other} {
+		session := f.post("/design", map[string]string{"project": id}, http.StatusCreated)["id"].(string)
+		f.post("/design/"+session+"/message", map[string]string{"text": "Read the project."}, http.StatusAccepted)
+		if id == other {
+			f.eventually("the other project runs", func(server.Board) bool {
+				return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "Read gadgets")
+			})
+		}
+	}
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatalf("held workspace swept: %v", err)
+	}
+	if _, err := os.Stat(f.repo); !os.IsNotExist(err) {
+		t.Fatalf("managed repository used: %v", err)
+	}
+	b := f.eventually("only the held design remains queued", func(b server.Board) bool { return len(b.Turns) == 1 && b.Turns[0].Project == f.project })
+	if len(b.Operations) != 1 || b.Operations[0].Attempts != 0 || len(b.Turns) != 1 || b.Turns[0].Project != f.project || b.Turns[0].Attempt != 0 {
+		t.Fatalf("held turns %+v, operations %+v", b.Turns, b.Operations)
+	}
+	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	if err := os.Rename(f.checkout+".moved", f.checkout); err != nil {
+		t.Fatal(err)
+	}
+	f.answer(d, "retry", "")
+	f.removeCheckout()
+	f.agents.on("design", func(t *testing.T, r turns.Request) (string, error) { return "Read widgets", nil })
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "unpublished" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradeRetriesAMissingReviewedCommitAtStartup(t *testing.T) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "README"), "unpublished feature")
+	git(t, "-C", f.work, "commit", "-qam", "feature")
+	reviewed := git(t, "-C", f.work, "commit-tree", "HEAD^{tree}", "-m", "reviewed")
+	f.seed("assembled", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Review = &flow.FinalReview{Number: 1, Commit: reviewed}
+		return f.publish(tx, ws)
+	})
+	object := filepath.Join(f.checkout, ".git", "objects", reviewed[:2], reviewed[2:])
+	backup := filepath.Join(t.TempDir(), "reviewed")
+	if err := os.Rename(object, backup); err != nil {
+		t.Fatal(err)
+	}
+	f.start(journeyConfig(nil))
+	d := f.card("storage-repair")
+	if !strings.Contains(d.Detail, reviewed) || !strings.Contains(d.Detail, "abandon workstream w_widgets") {
+		t.Fatalf("missing commit repair: %s", d.Detail)
+	}
+	f.stop()
+	if err := os.Rename(backup, object); err != nil {
+		t.Fatal(err)
+	}
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	git(t, "-C", f.repo, "cat-file", "-e", reviewed+"^{commit}")
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "unpublished feature" {
+		t.Fatal(got)
+	}
+}
+
+func interruptUpgrade(t *testing.T) (*checkoutFactory, string) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "README"), "unpublished feature")
+	git(t, "-C", f.work, "commit", "-qam", "feature")
+	unit := filepath.Join(filepath.Dir(f.work), "u_resume")
+	git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", oldBranch+"--resume", unit, oldBranch)
+	putFile(t, filepath.Join(unit, "resume.txt"), "staged")
+	git(t, "-C", unit, "add", "resume.txt")
+	f.seed("assembled", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		if _, err := tx.Create(store.Subject{ID: "u_resume", Name: "resume", Kind: "unit", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "merged"}, feature.UnitData{Merged: ws.Head}); err != nil {
+			return err
+		}
+		return f.publish(tx, ws)
+	})
+	bin := t.TempDir()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif test -f .git && grep -q '" + f.repo + "/worktrees/' .git; then exec sleep 60; fi\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+":"+path)
+	f.start(journeyConfig(nil))
+	f.eventually("one workspace linked and the other still held", func(b server.Board) bool {
+		for _, d := range b.Decisions {
+			if d.Kind == "storage-repair" {
+				t.Fatal(d.Detail)
+			}
+		}
+		p, _ := subject(b, "project", "widgets")
+		links := 0
+		for _, dir := range []string{unit, f.work} {
+			data, err := os.ReadFile(filepath.Join(dir, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), f.repo) {
+				links++
+			}
+		}
+		return links == 1 && projectData(t, p).Storage.State == "upgrading"
+	})
+	f.stop()
+	t.Setenv("PATH", path)
+	return f, unit
+}
+
+func TestUpgradeResumesAfterRelinkingAWorktree(t *testing.T) {
+	for _, damage := range []string{"intact", "missing pack", "damaged index"} {
+		t.Run(damage, func(t *testing.T) {
+			f, unit := interruptUpgrade(t)
+			putFile(t, filepath.Join(unit, "resume.txt"), "pending")
+			switch damage {
+			case "missing pack":
+				packs, err := filepath.Glob(filepath.Join(f.repo, "objects", "pack", "*.pack"))
+				if err != nil || len(packs) == 0 {
+					t.Fatalf("find prepared pack: %v %v", packs, err)
+				}
+				if err := os.Remove(packs[0]); err != nil {
+					t.Fatal(err)
+				}
+			case "damaged index":
+				putFile(t, filepath.Join(f.repo, "worktrees", "u_resume", "index"), "damaged")
+				if err := os.Rename(f.checkout, f.checkout+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				f.start(journeyConfig(nil))
+				d := f.card("storage-repair")
+				if err := os.Rename(f.checkout+".moved", f.checkout); err != nil {
+					t.Fatal(err)
+				}
+				f.answer(d, "retry", "")
+			}
+			if damage != "damaged index" {
+				f.start(journeyConfig(nil))
+			}
+			f.removeCheckout()
+			f.start(journeyConfig(nil))
+			if data, err := os.ReadFile(filepath.Join(unit, "resume.txt")); err != nil || string(data) != "pending" {
+				t.Fatalf("pending edit: %q %v", data, err)
+			}
+			if got := git(t, "-C", unit, "show", ":resume.txt"); got != "staged" {
+				t.Fatal(got)
+			}
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			f.card("deliver")
+			if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "unpublished feature" || f.host.pull(2).Number != 0 {
+				t.Fatalf("published %s", got)
+			}
+		})
+	}
+}
+
+func TestUpgradeRetryReleasesAbandonedWork(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	if err := os.Rename(unit, filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.start(journeyConfig(nil))
+	d := f.card("storage-repair")
+	if !strings.Contains(d.Detail, "u_resume") || !strings.Contains(d.Detail, "abandon workstream w_widgets") {
+		t.Fatal(d.Detail)
+	}
+	f.post("/transition", server.TransitionRequest{Subject: "w_widgets", To: "gone"}, http.StatusOK)
+	f.answer(d, "retry", "")
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	if got := git(t, "-C", f.repo, "for-each-ref", "--format=%(refname)", "refs/heads"); got != "" {
+		t.Fatalf("retained abandoned branches: %s", got)
+	}
+}
+
+func TestUpgradeContinuesAHillClimbFromTheBestAttempt(t *testing.T) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "score.txt"), "90\n")
+	git(t, "-C", f.work, "add", "score.txt")
+	git(t, "-C", f.work, "commit", "-qm", "attempt")
+	previous := git(t, "-C", f.work, "commit-tree", "HEAD^{tree}", "-m", "earlier attempt")
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Kind = "hill-climb"
+		ws.Seal.Pins = map[string]int{"climb-spec.json": 1}
+		if _, err := tx.PutDocument("w_widgets", "climb-spec.json", strings.Replace(climbSpec, "max_attempts\":4", "max_attempts\":3", 1), "architect", 0); err != nil {
+			return err
+		}
+		data := hillclimb.Data{BestAt: ws.Head, Baseline: 110, Best: 90, Units: map[string]string{"latency": "ms"}, Attempts: []hillclimb.Attempt{{Number: 1, Commit: previous, Kept: true}, {Number: 2, Commit: ws.Head, Kept: true}}}
+		if _, err := tx.Create(store.Subject{ID: "c_widgets", Name: "climb", Kind: "climb", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "climbing"}, data); err != nil {
+			return err
+		}
+		_, err := tx.QueueTurn(store.Turn{ID: "t_climb", Subject: "c_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Type: "climb-attempt", Role: "builder", Thread: "w_widgets/builder/climb"})
+		return err
+	})
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	git(t, "-C", f.repo, "gc", "--prune=now")
+	git(t, "-C", f.repo, "cat-file", "-e", previous+"^{commit}")
+	f.agents.on("climb-attempt", func(t *testing.T, r turns.Request) (string, error) {
+		file := filepath.Join(r.View, "score.txt")
+		if data, err := os.ReadFile(file); err != nil || string(data) != "90\n" {
+			t.Errorf("climb resumed at %q %v: %s", data, err, r.Prompt)
+		}
+		if err := os.WriteFile(file, []byte("70\n"), 0600); err != nil {
+			return "", err
+		}
+		call(t, r, "done", map[string]string{"summary": "Lowered latency."})
+		return "Done", nil
+	})
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if body := f.host.pull(1).Body; !strings.Contains(body, "best 70 after 3 attempts") {
+		t.Fatal(body)
+	}
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":score.txt"); got != "70" {
+		t.Fatal(got)
+	}
+}
+
+func forbidPush(t *testing.T) {
+	bin := t.TempDir()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nfor arg; do if [ \"$arg\" = push ]; then echo push >> " + bin + "/attempted; exit 1; fi; done\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		if _, err := os.Stat(filepath.Join(bin, "attempted")); !os.IsNotExist(err) {
+			t.Errorf("repeated a push already on the remote: %v", err)
+		}
+	})
+}
+
+func TestUpgradeRecognizesADirectLandingEvenAfterTheBaseAdvances(t *testing.T) {
+	f := checkoutProject(t)
+	putFile(t, filepath.Join(f.work, "README"), "already landed")
+	git(t, "-C", f.work, "commit", "-qam", "landed")
+	git(t, "-C", f.work, "push", "-q", "origin", "HEAD:main")
+	f.upstreamCommit("later", "more work")
+	tip := git(t, "-C", f.upstream, "rev-parse", "main")
+	f.seed("assembled", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		project, err := tx.Reader().Subject(f.project)
+		if err != nil {
+			return err
+		}
+		data := projectData(t, project)
+		data.Delivery = "jev"
+		if _, err := data.SaveSettings(tx, project); err != nil {
+			return err
+		}
+		ws.PullRequest = &flow.PullRequest{Number: 1, Base: f.base, Reviewed: ws.Head, Pushed: ws.Head}
+		op, err := tx.StartOperation(store.Operation{ID: "o_land", Subject: "w_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "land-delivery"})
+		if err != nil {
+			return err
+		}
+		op.State, op.Attempts = store.OperationRunning, 1
+		return tx.SaveOperation(op, store.OperationPending)
+	})
+	forbidPush(t)
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.eventually("the landed workstream is retired", func(b server.Board) bool { return state(b, "w_widgets") == "" })
+	if got := git(t, "-C", f.upstream, "rev-parse", "main"); got != tip {
+		t.Fatalf("base moved to %s", got)
+	}
+}
+
+func (f *checkoutFactory) queueBuilder(tx *store.Tx, unit feature.UnitData) error {
+	plan, err := feature.ParsePlan(plan(unitPlan("resume", 1, "resume.txt")))
+	if err != nil {
+		return err
+	}
+	unit.PlanUnit = plan.Units[0]
+	_, err = tx.Create(store.Subject{ID: "u_resume", Name: "resume", Kind: "unit", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "implementing"}, unit)
+	if err != nil {
+		return err
+	}
+	_, err = tx.QueueTurn(store.Turn{ID: "t_builder", Subject: "u_resume", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Type: "implement", Role: "builder", Thread: "w_widgets/builder/resume"})
+	return err
+}
+
+func (f *checkoutFactory) seedBuilder() {
+	f.seed("building", func(tx *store.Tx, _ *flow.WorkstreamData) error {
+		return f.queueBuilder(tx, feature.UnitData{})
+	})
+}
+
+func (f *checkoutFactory) repairUnit(path, problem string) {
+	t := f.t
+	backup := filepath.Join(t.TempDir(), "saved")
+	if err := os.Rename(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	f.start(journeyConfig(nil))
+	f.eventually("storage decision for interrupted unit", func(b server.Board) bool {
+		p, _ := subject(b, "project", "widgets")
+		if projectData(t, p).Storage.State == "managed" {
+			t.Fatal("checkout released with missing " + problem)
+		}
+		return projectData(t, p).Storage.State == "needs_repair"
+	})
+	d := f.card("storage-repair")
+	if !strings.Contains(d.Detail, problem) || !strings.Contains(d.Detail, "abandon workstream w_widgets") {
+		t.Fatal(d.Detail)
+	}
+	if err := os.Rename(backup, path); err != nil {
+		t.Fatal(err)
+	}
+	f.answer(d, "retry", "")
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+}
+
+func TestUpgradeAllowsTheFirstBuilderToAcquireItsWorkspace(t *testing.T) {
+	f := checkoutProject(t)
+	f.seedBuilder()
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":resume.txt"); got != "built by w_widgets/builder/resume" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradeProtectsTheIndexBeforeAUnitHasACandidate(t *testing.T) {
+	for _, missing := range []string{"u_resume", "index"} {
+		t.Run(missing, func(t *testing.T) {
+			f := checkoutProject(t)
+			unit := filepath.Join(filepath.Dir(f.work), "u_resume")
+			git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", oldBranch+"--resume", unit, oldBranch)
+			putFile(t, filepath.Join(unit, "resume.txt"), "staged")
+			git(t, "-C", unit, "add", "resume.txt")
+			putFile(t, filepath.Join(unit, "resume.txt"), "pending")
+			f.seedBuilder()
+			path := unit
+			if missing == "index" {
+				path = git(t, "-C", unit, "rev-parse", "--git-path", "index")
+			}
+			f.repairUnit(path, missing)
+			if got := git(t, "-C", unit, "show", ":resume.txt"); got != "staged" {
+				t.Fatal(got)
+			}
+			if data, err := os.ReadFile(filepath.Join(unit, "resume.txt")); err != nil || string(data) != "pending" {
+				t.Fatalf("pending edit: %q %v", data, err)
+			}
+		})
+	}
+}
+
+func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
+	f := checkoutProject(t)
+	unit := filepath.Join(filepath.Dir(f.work), "u_resume")
+	branch := oldBranch + "--resume"
+	git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", branch, unit, oldBranch)
+	putFile(t, filepath.Join(unit, "README"), "unit\n")
+	git(t, "-C", unit, "commit", "-qam", "unit")
+	putFile(t, filepath.Join(unit, "resume.txt"), "second pick")
+	git(t, "-C", unit, "add", "resume.txt")
+	git(t, "-C", unit, "commit", "-qm", "later")
+	putFile(t, filepath.Join(f.work, "README"), "feature\n")
+	git(t, "-C", f.work, "commit", "-qam", "feature")
+	onto := git(t, "-C", f.work, "rev-parse", "HEAD")
+	provider := workspace.Git{Repository: f.checkout, Directory: filepath.Dir(f.work)}
+	if _, conflicts, err := provider.ReplayIn(t.Context(), workspace.Worktree{Path: unit, Branch: branch}, onto, f.now()); err != nil || len(conflicts) != 1 {
+		t.Fatalf("start unit replay: %v %v", conflicts, err)
+	}
+	putFile(t, filepath.Join(unit, "README"), "resolved\n")
+	f.seedBuilder()
+	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		call(t, r, "done", map[string]string{"summary": "Kept the resolution."})
+		return "Done", nil
+	})
+	f.repairUnit(git(t, "-C", unit, "rev-parse", "--git-path", "core-replay.json"), "core-replay.json")
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if got := git(t, "-C", f.upstream, "show", oldBranch+":resume.txt"); got != "second pick" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradeDoesNotHoldDeliveryForAReferenceUnderRepair(t *testing.T) {
+	f := checkoutProject(t)
+	if _, err := f.host.Create(t.Context(), "acme/widgets", pulls.New{HeadRepository: "acme/widgets", Head: oldBranch, Base: "main", Draft: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.seed("delivered", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		if _, err := tx.Create(store.Subject{ID: "p_library", Name: "library", Kind: "project", Project: "p_library", State: "active"}, map[string]string{"clone": filepath.Join(t.TempDir(), "missing"), "upstream": "acme/library", "base_branch": "main"}); err != nil {
+			return err
+		}
+		ws.Seal.References = map[string]string{"p_library": f.base}
+		ws.PullRequest = &flow.PullRequest{Number: 1, Base: f.base, Reviewed: ws.Head, Pushed: ws.Head}
+		_, err := tx.StartOperation(store.Operation{ID: "o_ready", Subject: "w_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "mark-ready"})
+		return err
+	})
+	f.start(journeyConfig(nil))
+	d := f.card("storage-repair")
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.eventually("pull request ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	f.host.merge(1)
+	f.eventually("merged work retired", func(b server.Board) bool { return state(b, "w_widgets") == "" })
+	if got := f.card("storage-repair"); got.ID != d.ID {
+		t.Fatal(got)
+	}
+}

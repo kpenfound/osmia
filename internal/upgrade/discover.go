@@ -1,0 +1,168 @@
+package upgrade
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/store"
+)
+
+type workError struct {
+	workstream string
+	cause      error
+}
+
+func (e *workError) Error() string { return fmt.Sprintf("workstream %s: %v", e.workstream, e.cause) }
+
+type tree struct {
+	owner, branch string
+	admin         string
+	prior         link
+	required      bool
+	conflict      *flow.RebaseData
+}
+
+type needs struct {
+	commits map[string]string
+	trees   map[string]tree
+}
+
+func (n *needs) keep(ws string, ids ...string) {
+	for _, id := range ids {
+		if id != "" {
+			n.commits[id] = ws
+		}
+	}
+}
+
+func discover(ctx context.Context, f *flow.Factory, id string) (needs, error) {
+	n := needs{map[string]string{}, map[string]tree{}}
+	err := f.Store.View(ctx, func(r *store.Reader) error {
+		streams, err := r.ByKind(string(machine.Workstream))
+		if err != nil {
+			return err
+		}
+		for _, s := range streams {
+			if f.Core.Table.IsTerminal(machine.Workstream, machine.State(s.State)) {
+				continue
+			}
+			data, err := flow.Workstream(s)
+			if err != nil {
+				return err
+			}
+			if data.Seal != nil {
+				n.keep(s.ID, data.Seal.References[id])
+			}
+			if s.Project != id {
+				continue
+			}
+			if err := n.stream(f, r, s, data); err != nil {
+				return &workError{s.ID, err}
+			}
+		}
+		ops, err := r.ActiveOperations()
+		if err != nil {
+			return err
+		}
+		for _, op := range ops {
+			if op.Project == id && op.Action == "watch-checks" {
+				var watch struct{ Commit string }
+				if err := json.Unmarshal(op.Input, &watch); err != nil {
+					return err
+				}
+				n.keep(op.Workstream, watch.Commit)
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+func (n *needs) stream(f *flow.Factory, r *store.Reader, s store.Subject, d flow.WorkstreamData) error {
+	n.keep(s.ID, d.Head)
+	if d.Seal != nil {
+		n.keep(s.ID, d.Seal.Base)
+	}
+	if pr := d.PullRequest; pr != nil {
+		n.keep(s.ID, pr.Pushed, pr.Reviewed, pr.Base)
+	}
+	if d.Review != nil {
+		n.keep(s.ID, d.Review.Commit)
+	}
+	t := tree{owner: s.ID, branch: d.Branch, required: d.Branch != ""}
+	if d.Branch == "" && s.State == string(machine.Ratified) {
+		t.branch = flow.BranchName(s)
+	}
+	children, err := r.SubjectsOf(s.ID)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if child.Kind != string(machine.Rebase) {
+			continue
+		}
+		var rebase flow.RebaseData
+		if err := child.Decode(&rebase); err != nil {
+			return err
+		}
+		n.keep(s.ID, rebase.From, rebase.Onto, rebase.Result)
+		if child.State == string(machine.Conflicted) && rebase.Result == "" {
+			t.conflict = &rebase
+		}
+	}
+	n.trees[s.ID] = t
+	kind, err := f.KindOf(s)
+	if err != nil {
+		return err
+	}
+	build, err := kind.GitState(r, s.ID, d.Branch)
+	if err != nil {
+		return err
+	}
+	n.keep(s.ID, build.Commits...)
+	for _, w := range build.Workspaces {
+		n.trees[w.Name] = tree{owner: s.ID, branch: w.Branch, required: w.Required}
+	}
+	return nil
+}
+
+func (n needs) linkedWorktrees(common, directory string) error {
+	root := filepath.Join(common, "worktrees")
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		admin := filepath.Join(root, e.Name())
+		data, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			return err
+		}
+		back := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(back) {
+			back = filepath.Join(admin, back)
+		}
+		path := filepath.Dir(back)
+		name := filepath.Base(path)
+		t, ok := n.trees[name]
+		if !ok || filepath.Dir(path) != directory && !samePath(filepath.Dir(path), directory) {
+			continue
+		}
+		if filepath.Base(back) != ".git" || t.admin != "" {
+			return &workError{t.owner, fmt.Errorf("invalid or duplicate Git backlink for workspace %s in %s", name, admin)}
+		}
+		t.admin, t.required = admin, true
+		n.trees[name] = t
+	}
+	return nil
+}

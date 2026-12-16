@@ -126,6 +126,9 @@ func (f *Factory) Sweep(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
+		if data.Storage.Held() {
+			continue
+		}
 		git := f.Git(p.ID, data)
 		pruned := false
 		remove(git.Directory, func(name string) bool {

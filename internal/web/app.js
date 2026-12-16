@@ -921,7 +921,7 @@ function confirmDanger(title, consequence, action) {
 }
 
 const abandonConsequence = "The workstream and everything the factory recorded for it are deleted. Your branch and pull request are left as they are.";
-const stuckKinds = new Set(["work-stuck", "stalled", "budget"]);
+const stuckKinds = new Set(["work-stuck", "stalled", "budget", "storage-repair"]);
 
 const documentKinds = new Set(["shed-outcome", "ratify", "revision", "intent-revision"]);
 const rawOpen = new Map();
@@ -1382,8 +1382,9 @@ function activity(members, unit, entry) {
   return { node, update: () => logs.forEach((l) => l.update()) };
 }
 
-function home() {
+function home(r) {
   const decisions = decisionsRegion("");
+  if (r.id) requestAnimationFrame(() => decisions.node.querySelector(`[data-decision="${CSS.escape(r.id)}"]`)?.scrollIntoView({ block: "center" }));
   const empty = region(() => (ownerDecisions().length ? null : el("p", { class: "hint", text: "Nothing waits on you. A decision that is yours to make appears here." })));
   return { node: el("div", { class: "view" }, el("div", { class: "view-head" }, el("h2", { text: "Needs you" })), decisions.node, empty.node), update: () => (decisions.update(), empty.update()) };
 }
@@ -2245,6 +2246,17 @@ function initiativesView(r) {
   return { node, update: r.tab === "edit" ? null : update };
 }
 
+function projectStorage(storage) {
+  if (!storage || storage.state === "managed") return pair("Storage", storage?.message);
+  const repair = storage.state === "needs_repair";
+  return el("div", { class: "pair" }, el("span", { class: "label", text: "Storage" }),
+    el("div", {}, el("ftl-badge", { variant: repair ? "red" : "blue", text: repair ? "Needs repair" : "Upgrading" }),
+      repair && el("p", { text: storage.repair }),
+      repair && el("a", { href: link({ view: "home", id: storage.decision }), text: "Open repair decision" })
+    )
+  );
+}
+
 function projectsView() {
   const error = el("p", { class: "field-error", role: "alert" });
   const field = (id, label, hint) => el("ftl-input", { id, name: id, label, placeholder: hint, autocomplete: "off" });
@@ -2270,7 +2282,7 @@ function projectsView() {
       if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
       return projects.map((p) =>
         el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" },
-          pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
+          projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
           pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"),
           pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks),
           pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci),

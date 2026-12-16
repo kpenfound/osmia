@@ -63,6 +63,9 @@ func TestProjectRegistration(t *testing.T) {
 	project("add", "widgets", "acme/widgets")
 	project("add", "gadgets", "acme/gadgets", "--base", "release", "--fork", "owner/gadgets", "--id", "p_gadgets", "--checks", "dagger", "--ci", "dagger-cloud")
 	list := project("list")
+	if strings.Count(list, "On Osmia’s storage") != 2 {
+		t.Errorf("expected storage status for both projects: %s", list)
+	}
 	for _, want := range []string{"widgets  acme/widgets", "base main", "p_gadgets  gadgets  acme/gadgets", "base release", "checks dagger", "ci dagger-cloud", "fork owner/gadgets"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("project list missing %q: %s", want, list)

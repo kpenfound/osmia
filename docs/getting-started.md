@@ -138,6 +138,23 @@ On first use, Osmia creates a bare Git repository at
 worktrees under `<root>/workspaces/<project ID>/`. The default root is
 `~/.local/share/osmia`.
 
+If you already have projects that use checkouts, start the service with
+those checkouts in place. Osmia upgrades each project automatically, even
+with work in progress. Check the **Storage** line in **Projects** or run
+`osmia project list`.
+
+- **Upgrading** means Osmia is copying and checking the project's Git state.
+  Work that needs it waits. Other projects can run.
+- **Needs repair** points to a decision in **Needs you** or `osmia inbox`.
+  Restore the checkout at the path shown there and any missing workspace,
+  index or replay records. If you no longer need the named workstream,
+  you can abandon it. Choose **Retry upgrade**, run `osmia answer <decision> retry`,
+  or restart the service. Osmia checks the remaining work and rebuilds a
+  damaged copy from the checkout.
+- **On Osmia's storage** means the repository is ready. When the message
+  says the old checkout is no longer used, you may move or delete it. Save
+  any personal work you want to keep first. Osmia leaves it in the checkout.
+
 Write what you want in a file and hand it in, or start a design session on the
 page and talk it through first:
 

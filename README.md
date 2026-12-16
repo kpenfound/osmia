@@ -33,6 +33,20 @@ first pull request: what the factory needs, the credentials it uses, a
 starting configuration, and the optional parts with what each one gives you.
 `osmia doctor` checks what the machine needs.
 
+Osmia keeps each project's Git repository at
+`<root>/repositories/<project ID>.git`. Registration needs no checkout.
+Give `GITHUB_TOKEN` read access to the upstream and fork and push access to
+the fork, or to the upstream when there is no fork. Configure the service
+user's Git name, email and signing key for noninteractive signing.
+
+At startup Osmia automatically upgrades projects that used a checkout.
+Follow each project in **Projects** or `osmia project list`. While it is
+upgrading, leave its checkout in place. If it needs repair, open its inbox
+decision. Restore the checkout and any missing workspace or Git metadata at
+the listed paths. You can also abandon the named workstream if you no longer
+need it. Choose **Retry upgrade** or restart the service. You can delete the
+old checkout once the project's storage message says Osmia no longer uses it.
+
 ## How it works
 
 Work you talk through in a design session is built straight from its brief:

@@ -1348,3 +1348,26 @@ func (k *Kind) landed(tx *store.Tx, op store.Operation) error {
 	_, err = k.f.Core.Transition(tx, s.ID, Merged, service, "")
 	return err
 }
+
+// GitState lists the workspaces and commits of the workstream's units.
+func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitState, error) {
+	units, err := k.units(r, workstream)
+	if err != nil {
+		return flow.GitState{}, err
+	}
+	var state flow.GitState
+	for _, s := range units {
+		data, err := unit(s)
+		if err != nil {
+			return state, err
+		}
+		state.Workspaces = append(state.Workspaces, flow.GitWorkspace{
+			Name: s.ID, Branch: branch + "--" + s.Name, Required: data.Candidate != "" || data.Merged != "",
+		})
+		state.Commits = append(state.Commits, data.Base, data.Candidate, data.CheckedCandidate, data.Merged)
+		if v := data.Verdict; v != nil {
+			state.Commits = append(state.Commits, v.Candidate, v.Base)
+		}
+	}
+	return state, nil
+}

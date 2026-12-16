@@ -855,3 +855,21 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 }
 
 func (k *Kind) settings() config.HillClimb { return k.f.Config.Kinds.HillClimb }
+
+// GitState lists the commits the climb recorded on the workstream's branch.
+func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitState, error) {
+	var state flow.GitState
+	s, ok, err := k.climb(r, workstream)
+	if err != nil || !ok {
+		return state, err
+	}
+	data, err := climbData(s)
+	if err != nil {
+		return state, err
+	}
+	state.Commits = append(state.Commits, data.BestAt)
+	for _, attempt := range data.Attempts {
+		state.Commits = append(state.Commits, attempt.Commit)
+	}
+	return state, nil
+}

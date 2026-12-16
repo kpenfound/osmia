@@ -35,6 +35,9 @@ func (h Host) Project(root, id, upstream, fork string) *Git {
 // Setup initializes the bare repository if needed and reconciles remote URLs
 // without fetching or changing any refs or worktrees.
 func (g *Git) Setup(ctx context.Context) error {
+	if g.Unavailable {
+		return errors.New("project storage is being upgraded")
+	}
 	head := filepath.Join(g.Repository, "HEAD")
 	if _, err := os.Stat(head); err == nil {
 		if changes, err := g.remoteChanges(ctx); err == nil && len(changes) == 0 {

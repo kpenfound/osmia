@@ -209,6 +209,10 @@ func run(args []string, out io.Writer) error {
 					line += "  fork " + data.Fork
 				}
 				line += "  telemetry services " + serviceNames(data.TelemetryServices)
+				line += "  " + data.Storage.Message
+				if data.Storage.Decision != "" {
+					line += " " + data.Storage.Repair + " Decision " + data.Storage.Decision
+				}
 				fmt.Fprintln(out, line)
 			}
 			return nil

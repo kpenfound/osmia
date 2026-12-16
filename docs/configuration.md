@@ -316,6 +316,26 @@ user's Git configuration. Set `gpg.format` to match the key (for example,
 `ssh` for an SSH key). The signing program must be able to use the key
 without a prompt. Delivery signs each commit with these settings.
 
+### Automatic storage upgrade
+
+At startup Osmia upgrades projects registered with a checkout in place.
+No configuration change or new registration is needed. It copies the
+project's Git state, including unpublished work, staged edits, interrupted
+replays and signing records. It preserves the checkout's effective Git
+identity and signing settings where they differ from the service user's.
+This includes separate author and committer names and email addresses.
+Delivery uses the Git user name and email for sign-off. Keep the signing
+key and program available to the service.
+
+See **Projects**, `osmia project list` or the project’s `data.storage` on
+`GET /v1/board`. The `state` field has three values.
+
+| State | What to do |
+| --- | --- |
+| `upgrading` | Leave the checkout in place. Osmia holds work that uses the repository until verification finishes. Other projects keep running. |
+| `needs_repair` | Follow `decision` to the inbox for the path and missing state. Restore the checkout there, including its Git metadata and any missing workspaces under `<root>/workspaces/<project ID>`. If the decision names a workstream you no longer need, you can abandon that workstream instead. Choose **Retry upgrade** or run `osmia answer <decision> retry`. Startup also retries unfinished upgrades. |
+| `managed` | The project uses Osmia's storage. After an upgrade, `message` says the old checkout is no longer used and may be removed. Personal branches and edits stay in the old checkout. |
+
 ## What is on
 
 `GET /v1/health` lists what each part of the factory runs on, under

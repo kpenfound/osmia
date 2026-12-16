@@ -25,6 +25,7 @@ import (
 
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
+	Storage ProjectStorage `json:"storage,omitzero" openapi:"readonly"`
 	// Upstream and Fork are owner/repository names. Fork is empty for a
 	// project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
@@ -192,8 +193,22 @@ type DirectReview struct {
 	Open    []Finding
 }
 
+// GitWorkspace identifies a build workspace. Until its first turn acquires
+// it, both the workspace and its branch may be absent.
+type GitWorkspace struct {
+	Name, Branch string
+	Required     bool
+}
+
+// GitState lists the commits and workspaces a build has recorded.
+type GitState struct {
+	Commits    []string
+	Workspaces []GitWorkspace
+}
+
 // Kind is the code that runs a workstream while it is building.
 type Kind interface {
+	GitState(r *store.Reader, workstream, branch string) (GitState, error)
 	Name() string
 	// Documents lists the documents the architect drafts and the owner
 	// ratifies for this kind.
@@ -509,7 +524,9 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 
 // Git returns the workspace provider of a project.
 func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
-	return f.GitHost.Project(f.Root, projectID, p.Upstream, p.Fork)
+	git := f.GitHost.Project(f.Root, projectID, p.Upstream, p.Fork)
+	git.Unavailable = p.Storage.Held()
+	return git
 }
 
 // KindOf returns the kind of a workstream.

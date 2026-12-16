@@ -317,6 +317,10 @@ On first use, Osmia creates a bare Git repository at `<root>/repositories/<proje
 
 Design, `open_project`, initiatives and planning read the commit captured by a fetch of the configured upstream base branch. README summaries use the last fetched base without fetching. Osmia keeps recorded commits reachable in the repository so a rewritten upstream branch cannot invalidate a sealed base, a reference pin or a workstream's history.
 
+At startup, Osmia upgrades each project registered with a checkout in place. It records the source privately before changing any settings. It copies the Git objects, branches, worktree metadata, replay and signing records and effective signing configuration the project needs. It leaves the checkout untouched. The scheduler holds work that needs that repository and cleanup leaves its workspaces alone until verification and a durable switch. Other projects and reads continue. An interruption resumes at startup. A missing or unverifiable item opens a `storage-repair` decision for the owner with the checkout path, the problem and a retry option.
+
+The Projects view, `osmia project list` and project data show whether storage is upgrading, needs repair or is managed by Osmia. The owner can restore the checkout at the recorded path or abandon the workstream named in the decision, then retry or restart the service. The owner may remove the checkout when the storage message says it is no longer used.
+
 ### 7.4 Checks
 
 Each project chooses what checks a unit's candidate and which CI its final review waits for. Both are set when the project is registered and can be changed afterwards.

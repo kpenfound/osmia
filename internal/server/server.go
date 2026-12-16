@@ -32,6 +32,7 @@ import (
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/traces"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/upgrade"
 	"github.com/kpenfound/osmia/internal/workspace"
 )
 
@@ -94,6 +95,7 @@ type Server struct {
 	paused    atomic.Bool
 	events    *hub
 	describe  func() ([]byte, error)
+	upgrade   func(context.Context)
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -139,11 +141,17 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
+	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := c.Ready(); err != nil {
 		st.Close()
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
+	s.upgrade = runUpgrade
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
@@ -234,7 +242,10 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()
+	upgraded := make(chan struct{})
+	go func() { defer close(upgraded); s.upgrade(ctx) }()
 	err := s.Scheduler.Run(ctx)
+	<-upgraded
 	<-done
 	<-deciding
 	<-sending

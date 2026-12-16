@@ -27,6 +27,7 @@ import (
 
 // Git provides worktrees under Directory backed by the Git directory Repository.
 type Git struct {
+	Unavailable    bool
 	Repository     string
 	Directory      string
 	host           Host

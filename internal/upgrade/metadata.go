@@ -1,0 +1,450 @@
+package upgrade
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/kpenfound/agentcore/vcs"
+	coregit "github.com/kpenfound/agentcore/vcs/git"
+	"github.com/kpenfound/osmia/internal/workspace"
+)
+
+func hash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+func (m *manifest) write(dir, name string, data []byte) error {
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	m.Files[name] = hash(data)
+	return nil
+}
+
+func (m *manifest) signing(ctx context.Context, common, dst string) error {
+	refs, err := (repository{ctx, common}).refs(coregit.RefPrefix)
+	if err != nil {
+		return err
+	}
+	maps.Copy(m.Refs, refs)
+	entries, err := os.ReadDir(filepath.Join(common, coregit.StateDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			return fmt.Errorf("unexpected signing record %s", e.Name())
+		}
+		name := filepath.Join(coregit.StateDir, e.Name())
+		data, err := os.ReadFile(filepath.Join(common, name))
+		if err != nil {
+			return err
+		}
+		if err := m.write(dst, name, data); err != nil {
+			return err
+		}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		var signing struct {
+			Request vcs.SignRequest
+			Commits []string
+		}
+		if err := json.Unmarshal(data, &signing); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if signing.Request.ID+".json" != e.Name() || len(signing.Request.Commits) == 0 || len(signing.Commits) > len(signing.Request.Commits) {
+			return fmt.Errorf("invalid signing record %s", name)
+		}
+		for i, id := range signing.Commits {
+			ref := fmt.Sprintf("%s%s/%d", coregit.RefPrefix, signing.Request.ID, i)
+			if m.Refs[ref] != id {
+				return fmt.Errorf("missing signing ref %s at %s", ref, id)
+			}
+		}
+		for _, spec := range signing.Request.Commits {
+			if err := m.object(spec.Tree, "tree"); err != nil {
+				return err
+			}
+			for _, id := range spec.Parents {
+				if err := m.object(id, "commit"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for ref := range refs {
+		signing := strings.TrimPrefix(ref, coregit.RefPrefix)
+		id, _, ok := strings.Cut(signing, "/")
+		if !ok || m.Files[filepath.Join(coregit.StateDir, id+".json")] == "" {
+			return fmt.Errorf("missing signing record for %s", ref)
+		}
+	}
+	return nil
+}
+
+type link struct {
+	Head     string
+	Original string
+}
+
+func (m *manifest) worktree(src repository, target string, g *workspace.Git, name string, t tree) error {
+	path := filepath.Join(g.Directory, name)
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return fmt.Errorf("invalid workspace name %q", name)
+	}
+	info, err := os.Lstat(path)
+	absent := errors.Is(err, os.ErrNotExist) && !t.required && t.prior.Head == ""
+	if err != nil && !absent {
+		return err
+	}
+	if t.branch == "" {
+		if absent {
+			return nil
+		}
+		return errors.New("no recorded branch for this workspace")
+	}
+	ref := "refs/heads/" + t.branch
+	oid, err := src.git("rev-parse", "--verify", "--quiet", ref)
+	var exit *exec.ExitError
+	if absent && errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("missing branch %s: %w", ref, err)
+	}
+	m.Refs[ref] = oid
+	if absent {
+		return nil
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("expected directory %s", path)
+	}
+	if t.admin == "" {
+		return errors.New("missing checkout worktree administration directory or backlink")
+	}
+	linkPath := filepath.Join(path, ".git")
+	old, err := os.ReadFile(linkPath)
+	if err != nil {
+		return err
+	}
+	if t.prior.Head != "" && string(old) == managedLink(target, name) {
+		old = []byte(t.prior.Original)
+	} else {
+		admin, err := (repository{src.ctx, path}).git("rev-parse", "--absolute-git-dir")
+		if err != nil || !samePath(admin, t.admin) {
+			return errors.New("workspace is not linked to the checkout")
+		}
+	}
+	wt := repository{src.ctx, t.admin}
+	head, err := wt.git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if t.prior.Head != "" && t.prior.Head != head {
+		return fmt.Errorf("restore the original HEAD at %s", t.prior.Head)
+	}
+	if err := m.object(head, "commit"); err != nil {
+		return err
+	}
+	m.Trees[name] = link{head, string(old)}
+	prefix := filepath.Join("worktrees", name)
+	if err := m.write(g.Repository, filepath.Join(prefix, "gitdir"), []byte(linkPath+"\n")); err != nil {
+		return err
+	}
+	if err := m.write(g.Repository, filepath.Join(prefix, "commondir"), []byte("../..\n")); err != nil {
+		return err
+	}
+	if err := m.copyState(wt, head, g.Repository, prefix, t); err != nil {
+		return err
+	}
+	index, err := wt.git("ls-files", "--stage", "--resolve-undo", "-z")
+	if err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(index, "\x00") {
+		if entry == "" {
+			continue
+		}
+		header, _, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(header)
+		if len(fields) != 3 {
+			return fmt.Errorf("invalid index entry %q", header)
+		}
+		if fields[0] == "160000" {
+			continue
+		}
+		if err := m.object(fields[1], "blob"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func samePath(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+type replayState struct {
+	detached bool
+	pick     string
+	osmia    struct{ Head, Base, Onto, Branch string }
+	core     struct {
+		Request                      vcs.ReplayRequest
+		Commits, Replayed, Conflicts []string
+		Tip, Restore                 string
+	}
+}
+
+func (r *replayState) verify(wt repository, head string, t tree) error {
+	unmerged, err := wt.git("ls-files", "--unmerged", "-z")
+	if err != nil {
+		return err
+	}
+	core, rec := r.core, r.osmia
+	if r.pick != "" && core.Tip == "" {
+		return fmt.Errorf("missing %s for CHERRY_PICK_HEAD", coregit.StateFile)
+	}
+	if r.pick == "" && (unmerged != "" || len(core.Conflicts) > 0 && head == core.Tip) {
+		return errors.New("missing CHERRY_PICK_HEAD for unresolved replay")
+	}
+	if core.Tip != "" {
+		if rec.Head == "" {
+			return errors.New("missing osmia-replay.json for active replay")
+		}
+		if rec.Head != core.Request.Head || rec.Onto != core.Request.Onto || rec.Base != "" && rec.Base != core.Request.OldBase {
+			return errors.New("replay records disagree")
+		}
+		originals, err := wt.git("rev-list", "--reverse", "--topo-order", core.Request.OldBase+".."+core.Request.Head)
+		if err != nil {
+			return err
+		}
+		if originals != strings.Join(core.Commits, "\n") {
+			return errors.New("core-replay.json does not list the commits to replay")
+		}
+		if r.pick != "" && (r.pick != core.Commits[len(core.Replayed)] || head != core.Tip) {
+			return errors.New("CHERRY_PICK_HEAD or HEAD disagrees with core-replay.json")
+		}
+		if head != core.Tip {
+			parent, err := wt.git("rev-parse", "--verify", "HEAD^")
+			if err != nil || parent != core.Tip {
+				return errors.New("HEAD does not match replay progress in core-replay.json")
+			}
+		}
+		return nil
+	}
+	if rec.Head == "" && r.detached {
+		return errors.New("missing osmia-replay.json for detached HEAD")
+	}
+	if t.conflict != nil {
+		if rec.Head == "" {
+			rec.Head, rec.Onto = t.conflict.From, t.conflict.Onto
+		}
+	} else if rec.Head == "" || !r.detached && head == rec.Head || r.detached && head == rec.Onto {
+		return nil
+	}
+	if rec.Head == "" || rec.Onto == "" || head == rec.Onto {
+		return errors.New("missing replay records for unfinished resolution")
+	}
+	if _, err := wt.git("merge-base", "--is-ancestor", rec.Onto, head); err != nil {
+		return fmt.Errorf("cannot verify replay onto %s: %w", rec.Onto, err)
+	}
+	base := rec.Base
+	if base == "" {
+		base = rec.Onto
+	}
+	want, err := wt.git("rev-list", "--count", base+".."+rec.Head)
+	if err != nil {
+		return err
+	}
+	got, err := wt.git("rev-list", "--count", rec.Onto+".."+head)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("missing %s after %s of %s picks", coregit.StateFile, got, want)
+	}
+	return nil
+}
+
+func (m *manifest) copyState(wt repository, head, dst, prefix string, t tree) error {
+	admin := wt.dir
+	var replay replayState
+	err := filepath.WalkDir(admin, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == admin {
+			return nil
+		}
+		name, err := filepath.Rel(admin, path)
+		if err != nil {
+			return err
+		}
+		top, _, _ := strings.Cut(name, string(filepath.Separator))
+		switch top {
+		case "rebase-merge", "rebase-apply", "sequencer", "refs":
+			if e.IsDir() {
+				return nil
+			}
+		case "HEAD", "index", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD", "AUTO_MERGE", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH", "REVERT_HEAD", "SQUASH_MSG", "osmia-replay.json", coregit.StateFile:
+		default:
+			if e.IsDir() {
+				return fs.SkipDir
+			}
+			if !strings.HasPrefix(name, "sharedindex.") {
+				return nil
+			}
+		}
+		if !e.Type().IsRegular() {
+			return fmt.Errorf("invalid Git metadata %s", name)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := m.stateObjects(name, data, t, &replay); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		return m.write(dst, filepath.Join(prefix, name), data)
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"HEAD", "index"} {
+		if m.Files[filepath.Join(prefix, name)] == "" {
+			return fmt.Errorf("missing %s", name)
+		}
+	}
+	return replay.verify(wt, head, t)
+}
+
+func (m *manifest) stateObjects(name string, data []byte, t tree, replay *replayState) error {
+	value := strings.TrimSpace(string(data))
+	var ids []string
+	switch name {
+	case "HEAD":
+		if ref, ok := strings.CutPrefix(value, "ref: "); ok {
+			if ref != "refs/heads/"+t.branch {
+				return fmt.Errorf("expected branch %s, found %s", t.branch, ref)
+			}
+		} else {
+			replay.detached = true
+		}
+	case "CHERRY_PICK_HEAD":
+		if value == "" {
+			return errors.New("empty cherry-pick commit")
+		}
+		replay.pick = value
+		ids = []string{value}
+	case "osmia-replay.json":
+		rec := &replay.osmia
+		if err := json.Unmarshal(data, rec); err != nil {
+			return err
+		}
+		if rec.Branch != t.branch || rec.Head == "" || rec.Onto == "" {
+			return errors.New("incomplete replay record")
+		}
+		ids = []string{rec.Head, rec.Base, rec.Onto}
+	case coregit.StateFile:
+		rec := &replay.core
+		if err := json.Unmarshal(data, rec); err != nil {
+			return err
+		}
+		if rec.Tip == "" || rec.Restore == "" || rec.Request.Head == "" || rec.Request.OldBase == "" || rec.Request.Onto == "" || len(rec.Replayed) >= len(rec.Commits) {
+			return errors.New("incomplete core replay record")
+		}
+		ids = append(rec.Commits, rec.Replayed...)
+		ids = append(ids, rec.Tip, rec.Request.OldBase, rec.Request.Head, rec.Request.Onto)
+		if !strings.HasPrefix(rec.Restore, "refs/") {
+			ids = append(ids, rec.Restore)
+		}
+	case "AUTO_MERGE":
+		return m.object(value, "tree")
+	case "ORIG_HEAD", "REBASE_HEAD", "MERGE_HEAD", "MERGE_AUTOSTASH", "REVERT_HEAD",
+		"sequencer/head", "sequencer/abort-safety", "rebase-merge/onto", "rebase-merge/orig-head", "rebase-merge/stopped-sha",
+		"rebase-merge/autostash", "rebase-merge/rewritten-list", "rebase-merge/rewritten-pending",
+		"rebase-apply/onto", "rebase-apply/orig-head", "rebase-apply/original-commit", "rebase-apply/autostash":
+		ids = strings.Fields(value)
+	default:
+		if strings.HasPrefix(name, "refs/") {
+			ids = []string{value}
+		}
+	}
+	for _, id := range ids {
+		if id != "" {
+			if err := m.object(id, "commit"); err != nil {
+				return err
+			}
+			m.Refs["refs/osmia/keep/"+id] = id
+		}
+	}
+	return nil
+}
+
+func managedLink(target, name string) string {
+	return "gitdir: " + filepath.Join(target, "worktrees", name) + "\n"
+}
+
+func (m *manifest) link(ctx context.Context, target, dir string, work needs) error {
+	for name, l := range m.Trees {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := l.install(ctx, target, dir, name); err != nil {
+			return &workError{work.trees[name].owner, fmt.Errorf("workspace %s: %w", name, err)}
+		}
+	}
+	return nil
+}
+
+func (l link) install(ctx context.Context, target, dir, name string) error {
+	path := filepath.Join(dir, name)
+	file := filepath.Join(path, ".git")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	admin := filepath.Join(target, "worktrees", name)
+	want := []byte(managedLink(target, name))
+	if !bytes.Equal(data, want) {
+		if string(data) != l.Original {
+			return fmt.Errorf("workspace link changed at %s", file)
+		}
+		tmp := filepath.Join(admin, "osmia-link")
+		if err := os.WriteFile(tmp, want, 0600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, file); err != nil {
+			return err
+		}
+	}
+	wt := repository{ctx, path}
+	common, err := wt.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || !samePath(common, target) {
+		return fmt.Errorf("verify link for %s: %s (%v)", name, common, err)
+	}
+	head, err := wt.git("rev-parse", "--verify", "HEAD")
+	if err != nil || head != l.Head {
+		return fmt.Errorf("verify HEAD for %s: expected %s, got %s (%v)", name, l.Head, head, err)
+	}
+	_, err = wt.git("ls-files", "--stage", "-z")
+	return err
+}
