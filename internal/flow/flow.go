@@ -206,10 +206,12 @@ type GitWorkspace struct {
 }
 
 // GitMove describes a branch move an active operation may have started.
+// Untouched means the operation still appears to be awaiting its first run.
 // OutcomeRecorded means a retry can return the original decision.
 type GitMove struct {
 	Workspace, Operation string
 	From, To             string
+	Untouched            bool
 	OutcomeRecorded      bool
 }
 

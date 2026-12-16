@@ -13,16 +13,22 @@ import (
 
 func (m *manifest) copyMove(wt repository, work, head, dst, prefix string, t tree, replay replayState) error {
 	replaying := replay.detached || replay.osmia.Head != ""
+	path := filepath.Join(wt.dir, workspace.MoveFile)
+	info, err := os.Lstat(path)
 	if pending := t.move; pending != nil {
-		if !pending.OutcomeRecorded || pending.From == "" || pending.To == "" {
-			return errors.New("cannot verify the move without the original commits and recorded operation outcome")
-		}
 		if replaying || m.Refs["refs/heads/"+t.branch] != head {
 			return fmt.Errorf("HEAD must be attached to %s at the source or target of the move", t.branch)
 		}
+		if !pending.OutcomeRecorded && pending.To != "" && errors.Is(err, os.ErrNotExist) {
+			if head != pending.To || pending.Untouched {
+				return nil
+			}
+			return errors.New("the branch is at the move target without a recorded outcome. Restore the branch, index and files to their state before the move")
+		}
+		if !pending.OutcomeRecorded || pending.From == "" || pending.To == "" {
+			return errors.New("cannot verify the move without the original commits and recorded operation outcome")
+		}
 	}
-	path := filepath.Join(wt.dir, workspace.MoveFile)
-	info, err := os.Lstat(path)
 	var move workspace.MoveRecord
 	var data []byte
 	switch {

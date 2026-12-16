@@ -18,12 +18,13 @@ import (
 )
 
 type record struct {
-	Checkout    string
-	Stage       string
-	Retained    []string
-	Interrupted map[string]bool
-	Prepared    *manifest
-	Installing  bool
+	Checkout          string
+	Stage             string
+	Retained          []string
+	Interrupted       map[string]bool
+	RunningOperations map[string]int
+	Prepared          *manifest
+	Installing        bool
 }
 
 func key(id string) string { return "storage-upgrade:" + id }
@@ -37,7 +38,10 @@ func (rec record) save(tx *store.Tx, id string) error {
 }
 
 func capture(tx *store.Tx, id, checkout string) error {
-	rec := record{Checkout: checkout, Stage: core.NewID("upgrade"), Interrupted: map[string]bool{}}
+	rec := record{
+		Checkout: checkout, Stage: core.NewID("upgrade"),
+		Interrupted: map[string]bool{}, RunningOperations: map[string]int{},
+	}
 	turns, err := tx.Reader().ActiveTurns()
 	if err != nil {
 		return err
@@ -52,7 +56,11 @@ func capture(tx *store.Tx, id, checkout string) error {
 		return err
 	}
 	for _, op := range ops {
-		if op.Project == id && op.State == store.OperationRunning && op.Action == "seal" {
+		if op.Project != id || op.State != store.OperationRunning {
+			continue
+		}
+		rec.RunningOperations[op.ID] = op.Attempts
+		if op.Action == "seal" {
 			rec.Interrupted[op.Subject] = true
 		}
 	}
@@ -74,9 +82,9 @@ func begin(tx *store.Tx, project store.Subject) error {
 	return err
 }
 
-// Prepare captures private checkout paths and running acquisitions before
-// scheduler recovery returns them to the queue and rolls back their attempt
-// counts. It returns the work to run alongside the scheduler.
+// Prepare saves the checkout path, running operations and workspace acquisitions
+// before scheduler recovery rolls back attempt counts. It returns the upgrades
+// to run alongside the scheduler.
 func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(context.Context), error) {
 	f.Core.On(machine.RetryStorage, func(tx *store.Tx, in core.Entered) error { return begin(tx, in.Subject) })
 	pending := map[string]chan struct{}{}

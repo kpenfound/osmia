@@ -908,9 +908,14 @@ func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitSta
 		}
 		move := flow.GitMove{Workspace: workstream, Operation: op.ID, To: data.BestAt}
 		if d := in.Discard; d != nil {
+			if in.Calibrate || d.Calibrate || d.Kept || d.Commit == "" || strings.TrimSpace(d.Reason) == "" ||
+				d.BestAt != "" && d.BestAt != data.BestAt {
+				return state, fmt.Errorf("workspace %s: invalid move outcome for operation %s", workstream, op.ID)
+			}
 			move.From = d.Commit
-			move.OutcomeRecorded = !in.Calibrate && !d.Calibrate && !d.Kept && strings.TrimSpace(d.Reason) != "" &&
-				(d.BestAt == "" || d.BestAt == data.BestAt)
+			move.OutcomeRecorded = true
+		} else {
+			move.Untouched = op.State == store.OperationPending && op.Attempts == 0 && op.Error == "" && op.Retry.IsZero()
 		}
 		state.Moves = append(state.Moves, move)
 	}

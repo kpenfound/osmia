@@ -325,7 +325,9 @@ If an upgrade stops partway through linking worktrees, a retry reads each index 
 
 If both indexes changed and disagree, Osmia keeps both copies and holds the project for repair. A moved HEAD, a missing object or conflicting records also require repair. Osmia keeps the intermediate copies until it has linked and verified every worktree.
 
-For an interrupted hill-climb discard, the upgrade checks the branch, HEAD and index against the recorded attempt and best commit, even without reflogs. If only the branch moved, the first use of the managed worktree finishes updating its files. A missing discard result or conflicting evidence holds the project for repair.
+The upgrade records running operations before the scheduler requeues them. A pending hill-climb measurement can resume when the branch still holds the attempt. If the branch is already at the best commit and the measurement never started, the attempt changed nothing. If the measurement may have started, Osmia needs the recorded discard result to distinguish a discard from an unchanged attempt. Without that evidence it holds the project for repair.
+
+For a recorded discard, the upgrade checks the branch, HEAD and index against the recorded attempt and best commit, even without reflogs. If only the branch moved, the first use of the managed worktree finishes updating its files. Conflicting evidence holds the project for repair.
 
 Before a workspace is required, Osmia copies a branch only if a linked Osmia worktree uses it or its tip matches a commit recorded for that unit or workstream. It ignores a matching name for work that has never started. If a builder or seal operation started and Osmia cannot verify the branch's ownership, the project stays held. The decision names the branch so the owner can rename or remove it in the checkout if it is theirs.
 

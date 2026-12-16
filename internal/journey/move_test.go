@@ -3,6 +3,7 @@ package journey
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -63,35 +64,41 @@ func TestInterruptedDiscardKeepsTheFailedChecksDecision(t *testing.T) {
 	t.Run("intervening rebase", func(t *testing.T) { retryDiscard(t, true) })
 }
 
-func retryDiscard(t *testing.T, rebase bool) {
-	stop := stopAtMove(t)
-	f := newFactory(t, nil)
+func climbScore(value string) script {
+	return func(t *testing.T, req turns.Request) (string, error) {
+		putFile(t, filepath.Join(req.View, "score.txt"), value)
+		call(t, req, "done", map[string]string{"summary": "Set latency to " + value})
+		return "Done.", nil
+	}
+}
+
+func (f *factory) startClimb(spec string, attempt script) store.Subject {
 	f.builders(plan())
-	f.checks.fail = 1
 	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
-		spec := strings.Replace(climbSpec, `"stop":{"max_attempts":4}`, `"guardrails":{"checks":true},"stop":{"max_attempts":2}`, 1)
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"climb-spec.json": spec}})
 		return "Drafted.", nil
 	})
-	score := func(value string) script {
-		return func(t *testing.T, req turns.Request) (string, error) {
-			putFile(t, filepath.Join(req.View, "score.txt"), value)
-			call(t, req, "done", map[string]string{"summary": "Set latency to " + value})
-			return "Done.", nil
-		}
-	}
-	f.agents.on("climb-evaluator", score("100"))
-	f.agents.on("climb-attempt", score("50"))
+	f.agents.on("climb-evaluator", climbScore("100"))
+	f.agents.on("climb-attempt", attempt)
 	f.post("/handin", flow.HandIn{Key: "discard", Projects: []string{f.project}, Brief: "Lower latency.", Kind: "hill-climb"}, http.StatusAccepted)
 	f.answer(f.card("ratify"), "ratify", "")
 	approval := f.card("climb-approval")
 	ws, _ := subject(f.board(), "workstream", "")
+	f.answer(approval, "approve", "")
+	return ws
+}
+
+func retryDiscard(t *testing.T, rebase bool) {
+	stop := stopAtMove(t)
+	f := newFactory(t, nil)
+	f.checks.fail = 1
+	spec := strings.Replace(climbSpec, `"stop":{"max_attempts":4}`, `"guardrails":{"checks":true},"stop":{"max_attempts":2}`, 1)
+	ws := f.startClimb(spec, climbScore("50"))
 	data, err := flow.Workstream(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
 	work := filepath.Join(f.root, "workspaces", f.project, ws.ID)
-	f.answer(approval, "approve", "")
 	attempt, best, _ := stop(f)
 	if git(t, "-C", work, "rev-parse", "HEAD") != attempt || git(t, "-C", work, "show", ":score.txt") != "100" {
 		t.Fatal("discard did not stop with the best index and the attempt HEAD")
@@ -122,7 +129,7 @@ func retryDiscard(t *testing.T, rebase bool) {
 		if got, err := os.ReadFile(filepath.Join(req.View, "score.txt")); err != nil || string(got) != "100" {
 			t.Errorf("builder received %q: %v", got, err)
 		}
-		return score("80")(t, req)
+		return climbScore("80")(t, req)
 	})
 	f.start(journeyConfig(nil))
 	f.card("deliver")
@@ -131,7 +138,7 @@ func retryDiscard(t *testing.T, rebase bool) {
 	if err := climb.Decode(&result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Attempts) != 2 || result.Attempts[0].Commit != attempt || result.Attempts[0].Kept || result.Attempts[0].Reason != "it improved the metric but the project's checks failed: go:test" || result.Best != 80 {
+	if len(result.Attempts) != 2 || result.Attempts[0].Commit != attempt || result.Attempts[0].Kept || result.Attempts[0].Reason != discardReason || result.Best != 80 {
 		t.Fatalf("climb after retry: %+v", result)
 	}
 	f.checks.mu.Lock()
@@ -313,26 +320,41 @@ func TestUpgradeResumesInterruptedMovesWithoutDiscardingEdits(t *testing.T) {
 }
 
 func TestUpgradeRecoversInterruptedClimbDiscards(t *testing.T) {
-	for _, stop := range []string{"missing logs", "unknown entry", "before move", "completed", "mixed index", "conflicting reflog", "wrong HEAD destination", "wrong branch destination", "missing outcome"} {
+	for _, stop := range []string{"missing logs", "unknown entry", "before move", "completed", "mixed index", "conflicting reflog", "wrong HEAD destination", "wrong branch destination"} {
 		t.Run(stop, func(t *testing.T) { resumeClimbDiscard(t, stop) })
 	}
 }
 
-func resumeClimbDiscard(t *testing.T, stop string) {
-	f := checkoutProject(t)
+func editReadme(t *testing.T, work string) {
+	t.Helper()
+	putFile(t, filepath.Join(work, "README"), "staged")
+	git(t, "-C", work, "add", "README")
+	putFile(t, filepath.Join(work, "README"), "pending")
+}
+
+func (f *checkoutFactory) climbAttempt(changed bool) (string, string) {
+	t := f.t
 	score := filepath.Join(f.work, "score.txt")
 	putFile(t, score, "100")
 	git(t, "-C", f.work, "add", "score.txt")
 	git(t, "-C", f.work, "commit", "-qm", "best")
 	best := git(t, "-C", f.work, "rev-parse", "HEAD")
-	putFile(t, score, "50")
-	putFile(t, filepath.Join(f.work, "rejected"), "failed checks")
-	git(t, "-C", f.work, "add", "rejected")
-	git(t, "-C", f.work, "commit", "-qam", "attempt")
+	if changed {
+		putFile(t, score, "50")
+		putFile(t, filepath.Join(f.work, "rejected"), "failed checks")
+		git(t, "-C", f.work, "add", "rejected")
+		git(t, "-C", f.work, "commit", "-qam", "attempt")
+	}
 	attempt := git(t, "-C", f.work, "rev-parse", "HEAD")
-	putFile(t, filepath.Join(f.work, "README"), "staged")
-	git(t, "-C", f.work, "add", "README")
-	putFile(t, filepath.Join(f.work, "README"), "pending")
+	editReadme(t, f.work)
+	return best, attempt
+}
+
+const discardReason = "it improved the metric but the project's checks failed: go:test"
+
+func resumeClimbDiscard(t *testing.T, stop string) {
+	f := checkoutProject(t)
+	best, attempt := f.climbAttempt(true)
 	if stop != "before move" {
 		git(t, "-C", f.work, "update-ref", "-m", "unknown", "HEAD", best, attempt)
 	}
@@ -363,27 +385,13 @@ func resumeClimbDiscard(t *testing.T, stop string) {
 		putFile(t, conflictingLog, attempt+" "+other+"\tunknown\n")
 	}
 
-	const reason = "it improved the metric but the project's checks failed: go:test"
-	if stop == "missing outcome" {
-		f.seedDiscard(best, attempt, "")
-	} else {
-		f.seedDiscard(best, attempt, reason)
-	}
+	f.seedMeasurement(best, attempt, true, 2)
 	checkout, files := snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
-	if conflictingLog != "" || stop == "mixed index" || stop == "missing outcome" {
-		d := f.unitRepairDecision("move")
-		if !strings.Contains(d.Question, f.project) || !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "workspace w_widgets") || !strings.Contains(d.Detail, "o_measure") {
-			t.Fatalf("repair decision: %+v", d)
-		}
-		if !maps.Equal(checkout, snapshotCheckout(t, f.checkout)) || !maps.Equal(files, snapshotCheckout(t, f.work)) {
-			t.Fatal("failed upgrade changed checkout or worktree")
-		}
-		switch stop {
-		case "missing outcome":
-			return
-		case "mixed index":
+	if conflictingLog != "" || stop == "mixed index" {
+		d := f.measurementRepair(checkout, files)
+		if stop == "mixed index" {
 			git(t, "-C", f.work, "restore", "--source="+attempt, "--staged", "--worktree", "score.txt")
-		default:
+		} else {
 			putFile(t, conflictingLog, attempt+" "+best+"\tunknown\n")
 		}
 		checkout, files = snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
@@ -427,31 +435,207 @@ func resumeClimbDiscard(t *testing.T, stop string) {
 	if err := climb.Decode(&result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Attempts) != 2 || result.Attempts[0].Kept || result.Attempts[0].Commit != attempt || result.Attempts[0].Reason != reason || result.Best != 80 {
+	if len(result.Attempts) != 2 || result.Attempts[0].Kept || result.Attempts[0].Commit != attempt || result.Attempts[0].Reason != discardReason || result.Best != 80 {
 		t.Fatalf("climb after upgrade: %+v", result)
 	}
 }
 
-func (f *checkoutFactory) seedDiscard(best, attempt, reason string) {
+func (f *checkoutFactory) seedMeasurement(best, discard string, running bool, limit int) {
 	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
 		ws.Kind, ws.Head = "hill-climb", best
 		ws.Seal.Pins = map[string]int{"climb-spec.json": 1}
-		if _, err := tx.PutDocument("w_widgets", "climb-spec.json", strings.Replace(climbSpec, `"max_attempts":4`, `"max_attempts":2`, 1), "architect", 0); err != nil {
+		if _, err := tx.PutDocument("w_widgets", "climb-spec.json", strings.Replace(climbSpec, `"max_attempts":4`, fmt.Sprintf(`"max_attempts":%d`, limit), 1), "architect", 0); err != nil {
 			return err
 		}
 		data := hillclimb.Data{BestAt: best, Baseline: 100, Best: 100, Units: map[string]string{"latency": "ms"}, Pending: "Batch uploads."}
 		if _, err := tx.Create(store.Subject{ID: "c_widgets", Name: "climb", Kind: "climb", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "climbing"}, data); err != nil {
 			return err
 		}
-		input := json.RawMessage(`{"discard":{"commit":"` + attempt + `","reason":"` + reason + `","kept":false}}`)
-		if reason == "" {
-			input = json.RawMessage(`{}`)
-		}
-		op, err := tx.StartOperation(store.Operation{ID: "o_measure", Subject: "c_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "climb-measure", Input: input})
-		if err != nil {
+		op, err := tx.StartOperation(store.Operation{ID: "o_measure", Subject: "c_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "climb-measure", Input: json.RawMessage(`{}`)})
+		if err != nil || !running {
 			return err
 		}
-		op.State, op.Attempts = store.OperationRunning, 1
-		return tx.SaveOperation(op, store.OperationPending)
+		return claimMeasurement(tx, op, discard)
 	})
+}
+
+func claimMeasurement(tx *store.Tx, op store.Operation, discard string) error {
+	op.State, op.Attempts = store.OperationRunning, 1
+	if discard != "" {
+		op.Input = json.RawMessage(`{"discard":{"commit":"` + discard + `","reason":"` + discardReason + `","kept":false}}`)
+	}
+	return tx.SaveOperation(op, store.OperationPending)
+}
+
+func (f *checkoutFactory) measurementRepair(checkout, files map[string][32]byte) store.Decision {
+	t := f.t
+	t.Helper()
+	d := f.unitRepairDecision("move")
+	if !strings.Contains(d.Question, f.project) || !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "workspace w_widgets") || !strings.Contains(d.Detail, "o_measure") {
+		t.Fatalf("repair decision: %+v", d)
+	}
+	if !maps.Equal(checkout, snapshotCheckout(t, f.checkout)) || !maps.Equal(files, snapshotCheckout(t, f.work)) {
+		t.Fatal("failed upgrade changed checkout or worktree")
+	}
+	return d
+}
+
+func TestUpgradeResumesClimbMeasurements(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                   string
+		unchanged, running, discarded, movedBranch, movedFiles bool
+	}{
+		{name: "queued"},
+		{name: "unchanged attempt", unchanged: true},
+		{name: "measuring", running: true},
+		{name: "discard saved", running: true, discarded: true},
+		{name: "branch moved", running: true, discarded: true, movedBranch: true},
+		{name: "completed", running: true, discarded: true, movedBranch: true, movedFiles: true},
+		{name: "branch moved without outcome", running: true, movedBranch: true},
+		{name: "completed without outcome", running: true, movedBranch: true, movedFiles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := checkoutProject(t)
+			best, attempt := f.climbAttempt(!tc.unchanged)
+			if tc.movedBranch {
+				git(t, "-C", f.work, "update-ref", "HEAD", best, attempt)
+			}
+			if tc.movedFiles {
+				git(t, "-C", f.work, "read-tree", "-u", "-m", attempt, best)
+			}
+			discard := ""
+			if tc.discarded {
+				discard = attempt
+			}
+			f.seedMeasurement(best, discard, tc.running, 1)
+			if tc.movedBranch && !tc.discarded {
+				checkout, files := snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
+				f.measurementRepair(checkout, files)
+				f.eventually("measurement returned to the queue", func(b server.Board) bool {
+					return len(b.Operations) == 1 && b.Operations[0].State == store.OperationPending && b.Operations[0].Attempts == 0
+				})
+				f.stop()
+				d := f.measurementRepair(checkout, files)
+				if tc.movedFiles {
+					git(t, "-C", f.work, "read-tree", "-u", "-m", best, attempt)
+				}
+				git(t, "-C", f.work, "update-ref", "HEAD", attempt, best)
+				f.answer(d, "retry", "")
+			} else {
+				f.start(journeyConfig(nil))
+			}
+			f.removeCheckout()
+			git(t, "-C", f.repo, "gc", "--prune=now")
+			git(t, "-C", f.repo, "cat-file", "-e", attempt+"^{commit}")
+			f.resumeMeasurement(f.work, oldBranch, best, attempt, tc.discarded)
+		})
+	}
+}
+
+func (f *factory) resumeMeasurement(work, branch, best, attempt string, discarded bool) {
+	t := f.t
+	t.Helper()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	climb, _ := subject(f.board(), "climb", "")
+	var data hillclimb.Data
+	if err := climb.Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+	f.stop()
+	head, score, reason, runs := attempt, "50", "it scored 50 against a best of 100", 1
+	if discarded {
+		head, score, reason, runs = best, "100", discardReason, 0
+	} else if attempt == best {
+		score, reason, runs = "100", "the attempt changed nothing", 0
+	}
+	if len(data.Attempts) != 1 || data.Attempts[0].Commit != attempt || data.Attempts[0].Kept != (head != best) || data.Attempts[0].Reason != reason || data.BestAt != head {
+		t.Fatalf("climb after restart: %+v", data)
+	}
+	if got := len(f.evaluator.runs); got != runs {
+		t.Errorf("evaluator ran %d times, want %d", got, runs)
+	}
+	if got := git(t, "-C", work, "symbolic-ref", "HEAD"); got != "refs/heads/"+branch {
+		t.Errorf("HEAD points to %s, want %s", got, branch)
+	}
+	if got := git(t, "-C", work, "rev-parse", "HEAD", branch); got != head+"\n"+head {
+		t.Errorf("HEAD and branch at %s, want %s", got, head)
+	}
+	if got := git(t, "-C", work, "status", "--porcelain"); got != "MM README" {
+		t.Errorf("worktree changes: %s", got)
+	}
+	if got := git(t, "-C", work, "show", ":README"); got != "staged" {
+		t.Errorf("staged README: %q", got)
+	}
+	if got := git(t, "-C", work, "show", ":score.txt"); got != score {
+		t.Errorf("score in index: %q, want %q", got, score)
+	}
+	for name, want := range map[string]string{"score.txt": score, "README": "pending"} {
+		if got, err := os.ReadFile(filepath.Join(work, name)); err != nil || string(got) != want {
+			t.Errorf("%s after restart: %q %v, want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestRestartResumesClimbMeasurements(t *testing.T) {
+	for _, stop := range []string{"queued", "measuring", "discard saved", "move recorded", "files moved", "index installed", "completed"} {
+		t.Run(stop, func(t *testing.T) {
+			f := newFactory(t, nil)
+			spec := strings.Replace(climbSpec, `"max_attempts":4`, `"max_attempts":1`, 1)
+			ws := f.startClimb(spec, func(t *testing.T, req turns.Request) (string, error) {
+				f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+				return climbScore("50")(t, req)
+			})
+			b := f.eventually("paused before measuring", func(b server.Board) bool {
+				return b.Paused && len(b.Operations) == 1 && b.Operations[0].Action == "climb-measure" && b.Operations[0].State == store.OperationPending
+			})
+			data, err := flow.Workstream(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(f.root, "workspaces", f.project, ws.ID)
+			best, attempt := data.Head, git(t, "-C", work, "rev-parse", "HEAD")
+			if attempt == best {
+				t.Fatal("attempt did not advance the branch")
+			}
+			editReadme(t, work)
+			op := b.Operations[0]
+			discard := ""
+			if stop != "queued" {
+				if stop != "measuring" {
+					discard = attempt
+				}
+				if err := f.server.Store.Update(t.Context(), func(tx *store.Tx) error {
+					return claimMeasurement(tx, op, discard)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch stop {
+			case "move recorded", "files moved", "index installed":
+				admin := git(t, "-C", work, "rev-parse", "--absolute-git-dir")
+				move, err := json.Marshal(workspace.MoveRecord{Operation: op.ID, Branch: data.Branch, From: attempt, To: best, Once: true, FilesUpdated: stop == "index installed"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				putFile(t, filepath.Join(admin, workspace.MoveFile), string(move))
+				if stop == "files moved" {
+					git(t, "-C", work, "read-tree", "-u", "-m", "--index-output="+filepath.Join(admin, workspace.MoveIndex), attempt, best)
+				}
+				if stop == "index installed" {
+					git(t, "-C", work, "read-tree", "-u", "-m", attempt, best)
+				}
+			case "completed":
+				provider := f.gitHost.Project(f.root, f.project, "acme/widgets", "")
+				w := workspace.Worktree{Path: work, Branch: data.Branch}
+				if _, err := provider.MoveOnce(workspace.WithOperation(t.Context(), op.ID), w, attempt, best); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.stop()
+			f.evaluator = &scoreFile{}
+			f.resumeMeasurement(work, data.Branch, best, attempt, discard != "")
+		})
+	}
 }
