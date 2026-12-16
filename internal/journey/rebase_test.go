@@ -76,8 +76,13 @@ exec "` + real + `" "$@"
 	}
 }
 
-func stoppedPick(t *testing.T, upgrade, recorded bool) (*checkoutFactory, string, string) {
+func stoppedPick(t *testing.T, upgrade, recorded bool, extra ...string) (*checkoutFactory, string, string) {
 	f := checkoutProject(t)
+	for _, name := range extra {
+		putFile(t, filepath.Join(f.work, name), "feature")
+		git(t, "-C", f.work, "add", name)
+		f.upstreamCommit(name, "upstream")
+	}
 	putFile(t, filepath.Join(f.work, "README"), "feature\n")
 	git(t, "-C", f.work, "commit", "-qam", "feature")
 	from := git(t, "-C", f.work, "rev-parse", "HEAD")
@@ -198,6 +203,64 @@ func TestUpgradeKeepsTheStoppedPathsBeforeTheRebaseCanRetry(t *testing.T) {
 	f.removeCheckout()
 	git(t, "-C", f.work, "add", "README")
 	f.refuseMarkedPick()
+}
+
+func TestUpgradeRetainsStoppedPathsWhenAResolutionIsStagedBeforeRelinking(t *testing.T) {
+	for _, resolution := range []string{"complete", "partial", "conflicting record"} {
+		t.Run(resolution, func(t *testing.T) {
+			f, _, _ := stoppedPick(t, true, false, "second")
+			restore := stopUpgradeAtGit(t, "test \"$PWD\" = '"+f.repo+"'")
+			f.start(journeyConfig(nil))
+			f.eventually("prepared replay before relinking", func(b server.Board) bool {
+				_, err := os.Stat(filepath.Join(f.repo, "worktrees", filepath.Base(f.work), "osmia-replay.json"))
+				return err == nil
+			})
+			f.stop()
+			restore()
+			file := filepath.Join(f.work, "README")
+			putFile(t, file, "staged resolution")
+			git(t, "-C", f.work, "add", "README")
+			putFile(t, file, "pending resolution")
+			if resolution != "partial" {
+				putFile(t, filepath.Join(f.work, "second"), "resolved")
+				git(t, "-C", f.work, "add", "second")
+			}
+			index := git(t, "-C", f.work, "ls-files", "--stage")
+			if resolution == "conflicting record" {
+				path := git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				putFile(t, path, strings.Replace(string(data), "{", `{"conflicts":["other"],`, 1))
+				f.start(journeyConfig(nil))
+				d := f.waitForRepair()
+				if !strings.Contains(d.Detail, "conflict paths") {
+					t.Fatal(d.Detail)
+				}
+				putFile(t, path, string(data))
+				f.answer(d, "retry", "")
+			} else {
+				f.start(journeyConfig(nil))
+			}
+			f.removeCheckout()
+			f.start(journeyConfig(nil))
+			g := f.gitHost.Project(f.root, f.project, "acme/widgets", "")
+			rec, err := g.PendingReplay(t.Context(), workspace.Worktree{Path: f.work, Branch: oldBranch})
+			if err != nil || rec == nil || !slices.Equal(rec.Conflicts, []string{"README", "second"}) {
+				t.Fatalf("stopped pick: %+v %v", rec, err)
+			}
+			if got := git(t, "-C", f.work, "ls-files", "--stage"); got != index {
+				t.Fatalf("resolution index: %s, want %s", got, index)
+			}
+			if got := git(t, "-C", f.work, "show", ":README"); got != "staged resolution" {
+				t.Fatal(got)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "pending resolution" {
+				t.Fatalf("working file: %q %v", got, err)
+			}
+		})
+	}
 }
 
 func (f *checkoutFactory) refuseMarkedPick() {

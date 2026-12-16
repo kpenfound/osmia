@@ -35,7 +35,7 @@ func (m *manifest) write(dir, name string, data []byte) error {
 }
 
 func (m *manifest) signing(ctx context.Context, common, dst string) error {
-	refs, err := (repository{ctx, common}).refs(coregit.RefPrefix)
+	refs, err := (repository{ctx: ctx, dir: common}).refs(coregit.RefPrefix)
 	if err != nil {
 		return err
 	}
@@ -97,8 +97,11 @@ func (m *manifest) signing(ctx context.Context, common, dst string) error {
 }
 
 type link struct {
-	Head     string
-	Original string
+	Outgoing  *source
+	Head      string
+	Original  string
+	Pick      string
+	Conflicts []string
 }
 
 var errUnverifiedBranch = errors.New("cannot verify ownership of branch")
@@ -119,8 +122,47 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	if t.branch == "" {
 		return errors.New("no recorded branch for this workspace")
 	}
+	wt := src
+	linkPath := filepath.Join(path, ".git")
+	var original string
+	var outgoing *source
+	if !absent {
+		if !info.IsDir() {
+			return fmt.Errorf("expected directory %s", path)
+		}
+		data, err := os.ReadFile(linkPath)
+		if err != nil {
+			return err
+		}
+		original = string(data)
+		wt.dir = path
+		admin, err := wt.git("rev-parse", "--absolute-git-dir")
+		if err != nil {
+			return err
+		}
+		outgoing, err = readSource(admin)
+		if err != nil {
+			return err
+		}
+		if t.prior.Head != "" && original == managedLink(target, name) {
+			outgoing.Admin = filepath.Join(g.Repository+".previous", "worktrees", name)
+			original = t.prior.Original
+			if !samePath(admin, filepath.Join(target, "worktrees", name)) {
+				return errors.New("workspace is not linked to the prepared repository")
+			}
+		} else if t.admin == "" || !samePath(admin, t.admin) {
+			return errors.New("missing checkout worktree administration directory or backlink")
+		}
+		wt.dir = admin
+		if t.recoverFrom != nil {
+			if outgoing.Index != t.prior.Outgoing.Index {
+				return errors.New("managed index changed while recovering the outgoing index")
+			}
+			wt.dir = t.recoverFrom.Admin
+		}
+	}
 	ref := "refs/heads/" + t.branch
-	oid, err := src.git("rev-parse", "--verify", "--quiet", ref)
+	oid, err := wt.git("rev-parse", "--verify", "--quiet", ref)
 	var exit *exec.ExitError
 	if absent && errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil
@@ -135,37 +177,17 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	if absent {
 		return nil
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("expected directory %s", path)
-	}
-	if t.admin == "" {
-		return errors.New("missing checkout worktree administration directory or backlink")
-	}
-	linkPath := filepath.Join(path, ".git")
-	old, err := os.ReadFile(linkPath)
-	if err != nil {
-		return err
-	}
-	if t.prior.Head != "" && string(old) == managedLink(target, name) {
-		old = []byte(t.prior.Original)
-	} else {
-		admin, err := (repository{src.ctx, path}).git("rev-parse", "--absolute-git-dir")
-		if err != nil || !samePath(admin, t.admin) {
-			return errors.New("workspace is not linked to the checkout")
-		}
-	}
-	wt := repository{src.ctx, t.admin}
 	head, err := wt.git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
 	}
 	if t.prior.Head != "" && t.prior.Head != head {
-		return fmt.Errorf("restore the original HEAD at %s", t.prior.Head)
+		return fmt.Errorf("HEAD moved to %s, restore HEAD at %s", head, t.prior.Head)
 	}
 	if err := m.object(head, "commit"); err != nil {
 		return err
 	}
-	m.Trees[name] = link{head, string(old)}
+	m.Trees[name] = link{Head: head, Original: original, Outgoing: outgoing}
 	prefix := filepath.Join("worktrees", name)
 	if err := m.write(g.Repository, filepath.Join(prefix, "gitdir"), []byte(linkPath+"\n")); err != nil {
 		return err
@@ -176,7 +198,35 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	if err := m.copyState(wt, path, head, g.Repository, prefix, t); err != nil {
 		return err
 	}
-	index, err := wt.git("ls-files", "--stage", "--resolve-undo", "-z")
+	input := outgoing
+	if t.recoverFrom != nil {
+		input = t.recoverFrom
+	}
+	if input.Index != m.Files[filepath.Join(prefix, "index")] {
+		return errIndexChanged
+	}
+	blobs := &manifest{Objects: map[string]string{}}
+	for _, file := range []string{"index", workspace.MoveIndex} {
+		if m.Files[filepath.Join(prefix, file)] == "" {
+			continue
+		}
+		if err := blobs.indexObjects(wt, file); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	if err := blobs.checkObjects(wt, nil); err != nil {
+		return err
+	}
+	for id := range blobs.Objects {
+		if err := m.object(id, "blob"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *manifest) indexObjects(wt repository, file string) error {
+	index, err := wt.runEnv("", []string{"GIT_INDEX_FILE=" + filepath.Join(wt.dir, file)}, "ls-files", "--stage", "--resolve-undo", "-z")
 	if err != nil {
 		return err
 	}
@@ -262,6 +312,17 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 					return fmt.Errorf("unmerged path %q disagrees with core-replay.json", path)
 				}
 			}
+			if t.prior.Pick == r.pick {
+				if rec.Pick != "" && rec.Pick != r.pick {
+					return errors.New("osmia-replay.json disagrees with the prepared pick")
+				}
+				for _, paths := range [][]string{core.Conflicts, rec.Conflicts} {
+					if len(paths) != 0 && !slices.Equal(slices.Sorted(slices.Values(paths)), t.prior.Conflicts) {
+						return errors.New("conflict paths disagree with the prepared pick")
+					}
+				}
+				core.Conflicts = t.prior.Conflicts
+			}
 			return r.osmia.RecordConflicts(r.pick, core.Conflicts, unmerged)
 		}
 		if head != core.Tip {
@@ -341,6 +402,10 @@ func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tr
 		return err
 	}
 	if replay.pick != "" {
+		name := filepath.Base(prefix)
+		l := m.Trees[name]
+		l.Pick, l.Conflicts = replay.pick, replay.osmia.Conflicts
+		m.Trees[name] = l
 		data, err := json.MarshalIndent(replay.osmia, "", "  ")
 		if err != nil {
 			return err
@@ -422,19 +487,66 @@ func managedLink(target, name string) string {
 	return "gitdir: " + filepath.Join(target, "worktrees", name) + "\n"
 }
 
-func (m *manifest) link(ctx context.Context, target, dir string, work needs) error {
+var errIndexChanged = errors.New("workspace index changed during upgrade")
+
+func (l link) checkHead(wt repository) error {
+	head, err := wt.git("rev-parse", "--verify", "HEAD")
+	if err != nil || head != l.Head {
+		return fmt.Errorf("expected HEAD at %s, got %s (%v)", l.Head, head, err)
+	}
+	return nil
+}
+
+func (l link) check(wt repository, want *source) error {
+	if err := l.checkHead(wt); err != nil {
+		return err
+	}
+	admin, err := wt.git("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	got, err := readSource(admin)
+	if err != nil {
+		return err
+	}
+	return want.compare(got)
+}
+
+func (m *manifest) checkSources(ctx context.Context, dir string, work needs, installed bool) error {
 	for name, l := range m.Trees {
-		if err := ctx.Err(); err != nil {
-			return err
+		want := l.Outgoing
+		wt := repository{ctx: ctx, dir: filepath.Join(dir, name)}
+		if installed {
+			data, err := os.ReadFile(filepath.Join(wt.dir, ".git"))
+			if err != nil {
+				return err
+			}
+			if string(data) != l.Original {
+				want = m.preparedSource(name)
+			} else if want == nil {
+				return errors.New("missing original workspace metadata")
+			}
 		}
-		if err := l.install(ctx, target, dir, name); err != nil {
+		if err := l.check(wt, want); err != nil {
 			return &workError{work.trees[name].owner, fmt.Errorf("workspace %s: %w", name, err)}
 		}
 	}
 	return nil
 }
 
-func (l link) install(ctx context.Context, target, dir, name string) error {
+func (m *manifest) link(ctx context.Context, target, dir string, work needs) error {
+	for name, l := range m.Trees {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := l.install(ctx, target, dir, name, m.preparedSource(name)); err != nil {
+			return &workError{work.trees[name].owner, fmt.Errorf("workspace %s: %w", name, err)}
+		}
+	}
+	return nil
+}
+
+func (l link) install(ctx context.Context, target, dir, name string, prepared *source) error {
 	path := filepath.Join(dir, name)
 	file := filepath.Join(path, ".git")
 	data, err := os.ReadFile(file)
@@ -442,10 +554,14 @@ func (l link) install(ctx context.Context, target, dir, name string) error {
 		return err
 	}
 	admin := filepath.Join(target, "worktrees", name)
+	wt := repository{ctx: ctx, dir: path}
 	want := []byte(managedLink(target, name))
 	if !bytes.Equal(data, want) {
-		if string(data) != l.Original {
+		if string(data) != l.Original || l.Outgoing == nil || l.Outgoing.Index != prepared.Index {
 			return fmt.Errorf("workspace link changed at %s", file)
+		}
+		if err := l.check(wt, l.Outgoing); err != nil {
+			return err
 		}
 		tmp := filepath.Join(admin, "osmia-link")
 		if err := os.WriteFile(tmp, want, 0600); err != nil {
@@ -455,14 +571,21 @@ func (l link) install(ctx context.Context, target, dir, name string) error {
 			return err
 		}
 	}
-	wt := repository{ctx, path}
 	common, err := wt.git("rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || !samePath(common, target) {
 		return fmt.Errorf("verify link for %s: %s (%v)", name, common, err)
 	}
-	head, err := wt.git("rev-parse", "--verify", "HEAD")
-	if err != nil || head != l.Head {
-		return fmt.Errorf("verify HEAD for %s: expected %s, got %s (%v)", name, l.Head, head, err)
+	if l.Outgoing != nil {
+		outgoing, err := l.checkOutgoing(ctx, target, dir, name, prepared)
+		if err != nil {
+			return err
+		}
+		if outgoing != nil {
+			return errIndexChanged
+		}
+	}
+	if err := l.check(wt, prepared); err != nil {
+		return err
 	}
 	_, err = wt.git("ls-files", "--stage", "-z")
 	return err

@@ -367,6 +367,24 @@ func TestUpgradeReusesTheSignedPushAndOpenPullRequest(t *testing.T) {
 	}
 }
 
+func (f *checkoutFactory) waitForRepair() store.Decision {
+	t := f.t
+	t.Helper()
+	d := f.card("storage-repair")
+	f.eventually("project points to its repair decision", func(b server.Board) bool {
+		p, _ := subject(b, "project", "widgets")
+		storage := projectData(t, p).Storage
+		if storage.State == "upgrading" {
+			return false
+		}
+		if storage.State != "needs_repair" || storage.Decision != d.ID || storage.Repair == "" || strings.Contains(string(p.Data), f.checkout) {
+			t.Fatalf("repair status: %s", p.Data)
+		}
+		return true
+	})
+	return d
+}
+
 func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) {
 	f := checkoutProject(t)
 	putFile(t, filepath.Join(f.work, "README"), "unpublished")
@@ -380,14 +398,9 @@ func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) 
 		t.Fatal(err)
 	}
 	f.start(journeyConfig(nil))
-	d := f.card("storage-repair")
+	d := f.waitForRepair()
 	if !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "no such file") || !strings.Contains(d.Question, "widgets") {
 		t.Fatalf("repair: %+v", d)
-	}
-	p, _ := subject(f.board(), "project", "widgets")
-	storage := projectData(t, p).Storage
-	if storage.State != "needs_repair" || storage.Decision != d.ID || storage.Repair == "" || strings.Contains(string(p.Data), f.checkout) {
-		t.Fatalf("repair status: %s", p.Data)
 	}
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
 	other := f.gadgets()
@@ -482,17 +495,7 @@ func interruptUpgrade(t *testing.T) (*checkoutFactory, string) {
 		}
 		return f.publish(tx, ws)
 	})
-	bin := t.TempDir()
-	real, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := "#!/bin/sh\nif test -f .git && grep -q '" + f.repo + "/worktrees/' .git; then exec sleep 60; fi\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := os.Getenv("PATH")
-	t.Setenv("PATH", bin+":"+path)
+	restore := stopUpgradeAtGit(t, "test -f .git && grep -q '"+f.repo+"/worktrees/' .git")
 	f.start(journeyConfig(nil))
 	f.eventually("one workspace linked and the other still held", func(b server.Board) bool {
 		for _, d := range b.Decisions {
@@ -514,26 +517,287 @@ func interruptUpgrade(t *testing.T) (*checkoutFactory, string) {
 		return links == 1 && projectData(t, p).Storage.State == "upgrading"
 	})
 	f.stop()
-	t.Setenv("PATH", path)
+	restore()
 	return f, unit
 }
 
+func stopUpgradeAtGit(t *testing.T, condition string) func() {
+	t.Helper()
+	return interceptUpgradeGit(t, condition, "exec sleep 60")
+}
+
+func interceptUpgradeGit(t *testing.T, condition, action string) func() {
+	t.Helper()
+	bin := t.TempDir()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif " + condition + "; then " + action + "; fi\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+":"+path)
+	return func() { t.Setenv("PATH", path) }
+}
+
+func (f *checkoutFactory) linkedWorkspaces(unit string) (string, string) {
+	t := f.t
+	t.Helper()
+	if git(t, "-C", unit, "rev-parse", "--path-format=absolute", "--git-common-dir") == f.repo {
+		return unit, f.work
+	}
+	return f.work, unit
+}
+
+func TestUpgradeKeepsBothIndexesAfterPartialRelink(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	managed, checkout := f.linkedWorkspaces(unit)
+	edits := []struct{ dir, staged, pending string }{{managed, "A", "B"}, {checkout, "C", "D"}}
+	for _, edit := range edits {
+		path := filepath.Join(edit.dir, "edit")
+		putFile(t, path, edit.staged)
+		git(t, "-C", edit.dir, "add", "edit")
+		putFile(t, path, edit.pending)
+	}
+	before := snapshotCheckout(t, f.checkout)
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	if !maps.Equal(before, snapshotCheckout(t, f.checkout)) {
+		t.Fatal("the owner's checkout changed")
+	}
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	for _, edit := range edits {
+		if got := git(t, "-C", edit.dir, "show", ":edit"); got != edit.staged {
+			t.Errorf("%s staged %q, want %q", edit.dir, got, edit.staged)
+		}
+		if got, err := os.ReadFile(filepath.Join(edit.dir, "edit")); err != nil || string(got) != edit.pending {
+			t.Errorf("%s pending %q, want %q (%v)", edit.dir, got, edit.pending, err)
+		}
+	}
+}
+
+func TestUpgradeReadsTheRemainingCheckoutIndexBeforeRelinking(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	managed, checkout := f.linkedWorkspaces(unit)
+	blob := gitWithInput(t, "staged", "-C", managed, "hash-object", "-w", "--stdin")
+	git(t, "-C", checkout, "update-index", "--add", "--cacheinfo", "100644", blob, "edit")
+	putFile(t, filepath.Join(checkout, "edit"), "pending")
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", checkout, "show", ":edit"); got != "staged" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradePicksUpACheckoutIndexPublishedAsTheLinkSwitches(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	_, checkout := f.linkedWorkspaces(unit)
+	index := git(t, "-C", checkout, "rev-parse", "--git-path", "index")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(checkout, "edit")
+	putFile(t, file, "late")
+	git(t, "-C", checkout, "add", "edit")
+	putFile(t, file, "pending")
+	if err := os.Rename(index, index+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, index, string(before))
+	condition := "test \"$PWD\" = '" + checkout + "' && grep -q '" + f.repo + "/worktrees/' .git && test -f '" + index + ".lock'"
+	restore := interceptUpgradeGit(t, condition, "mv '"+index+".lock' '"+index+"'")
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	restore()
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", checkout, "show", ":edit"); got != "late" {
+		t.Fatal(got)
+	}
+}
+
+func TestUpgradeRecoversAnIndexPublishedDuringHandoff(t *testing.T) {
+	for _, source := range []string{"managed", "checkout", "both indexes changed"} {
+		t.Run(source, func(t *testing.T) {
+			f, unit := interruptUpgrade(t)
+			managed, checkout := f.linkedWorkspaces(unit)
+			dir := checkout
+			condition := "test \"$PWD\" = '" + checkout + "' && grep -q '" + f.repo + "/worktrees/' .git"
+			if source != "checkout" {
+				dir = managed
+				putFile(t, filepath.Join(dir, "trigger"), "prepare another copy")
+				git(t, "-C", dir, "add", "trigger")
+				condition = "test -d '" + f.repo + "'.*.previous"
+			}
+			admin := git(t, "-C", dir, "rev-parse", "--absolute-git-dir")
+			file := filepath.Join(dir, "edit")
+			putFile(t, file, "late staged version")
+			marker := filepath.Join(t.TempDir(), "switched")
+			restore := stopUpgradeAtGit(t, condition+" && touch '"+marker+"'")
+			f.start(journeyConfig(nil))
+			f.eventually("handoff before cleanup", func(b server.Board) bool {
+				_, err := os.Stat(marker)
+				return err == nil
+			})
+			f.stop()
+			restore()
+			if source != "checkout" {
+				previous, err := filepath.Glob(f.repo + ".*.previous")
+				if err != nil || len(previous) != 1 {
+					t.Fatalf("outgoing repository: %v %v", previous, err)
+				}
+				admin = filepath.Join(previous[0], "worktrees", filepath.Base(dir))
+			}
+			git(t, "-C", dir, "--git-dir="+admin, "--work-tree="+dir, "add", "edit")
+			putFile(t, file, "pending version")
+			if source == "both indexes changed" {
+				index := git(t, "-C", dir, "rev-parse", "--git-path", "index")
+				saved, err := os.ReadFile(index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				git(t, "-C", dir, "add", "edit")
+				f.start(journeyConfig(nil))
+				d := f.waitForRepair()
+				if !strings.Contains(d.Detail, filepath.Base(dir)) || !strings.Contains(d.Detail, "indexes") {
+					t.Fatal(d.Detail)
+				}
+				if got := git(t, "-C", dir, "--git-dir="+admin, "show", ":edit"); got != "late staged version" {
+					t.Fatal(got)
+				}
+				if got := git(t, "-C", dir, "show", ":edit"); got != "pending version" {
+					t.Fatal(got)
+				}
+				putFile(t, index, string(saved))
+				f.answer(d, "retry", "")
+			} else {
+				f.start(journeyConfig(nil))
+			}
+			f.removeCheckout()
+			f.start(journeyConfig(nil))
+			if got := git(t, "-C", dir, "show", ":edit"); got != "late staged version" {
+				t.Fatal(got)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "pending version" {
+				t.Fatalf("working file: %q %v", got, err)
+			}
+		})
+	}
+}
+
+func TestUpgradeRecoversAStagedBlobFromThePreviousRepository(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	managed, _ := f.linkedWorkspaces(unit)
+	putFile(t, filepath.Join(managed, "edit"), "staged before retry")
+	git(t, "-C", managed, "add", "edit")
+	putFile(t, filepath.Join(managed, "edit"), "pending")
+	restore := stopUpgradeAtGit(t, "test -d '"+f.repo+"'.*.previous")
+	f.start(journeyConfig(nil))
+	f.eventually("replacement installed with the previous repository retained", func(b server.Board) bool {
+		for _, d := range b.Decisions {
+			if d.Kind == "storage-repair" {
+				t.Fatal(d.Detail)
+			}
+		}
+		previous, err := filepath.Glob(f.repo + ".*.previous")
+		_, stat := os.Stat(f.repo)
+		return err == nil && len(previous) == 1 && stat == nil
+	})
+	f.stop()
+	restore()
+	removePreparedPack(t, f.repo)
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", managed, "show", ":edit"); got != "staged before retry" {
+		t.Fatal(got)
+	}
+	if copies, err := filepath.Glob(f.repo + ".*"); err != nil || len(copies) != 0 {
+		t.Fatalf("upgrade left copies %v (%v)", copies, err)
+	}
+}
+
+func removePreparedPack(t *testing.T, repo string) {
+	t.Helper()
+	packs, err := filepath.Glob(filepath.Join(repo, "objects", "pack", "*.pack"))
+	if err != nil || len(packs) != 1 {
+		t.Fatalf("find prepared pack: %v %v", packs, err)
+	}
+	if err := os.Remove(packs[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeHoldsAMissingStagedBlobAfterPartialRelink(t *testing.T) {
+	f, unit := interruptUpgrade(t)
+	managed, checkout := f.linkedWorkspaces(unit)
+	putFile(t, filepath.Join(managed, "edit"), "only staged here")
+	git(t, "-C", managed, "add", "edit")
+	oid := git(t, "-C", managed, "rev-parse", ":edit")
+	putFile(t, filepath.Join(managed, "edit"), "pending")
+	object := filepath.Join(f.repo, "objects", oid[:2], oid[2:])
+	backup := filepath.Join(t.TempDir(), "blob")
+	if err := os.Rename(object, backup); err != nil {
+		t.Fatal(err)
+	}
+	prepared, original := snapshotCheckout(t, f.repo), snapshotCheckout(t, f.checkout)
+	f.start(journeyConfig(nil))
+	d := f.waitForRepair()
+	if !strings.Contains(d.Question, f.project) || !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, filepath.Base(managed)) || !strings.Contains(d.Detail, oid) {
+		t.Fatal(d.Detail)
+	}
+	if !maps.Equal(prepared, snapshotCheckout(t, f.repo)) || !maps.Equal(original, snapshotCheckout(t, f.checkout)) {
+		t.Fatal("repository changed while held for repair")
+	}
+	for dir, common := range map[string]string{managed: f.repo, checkout: filepath.Join(f.checkout, ".git")} {
+		if got := git(t, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); got != common {
+			t.Fatalf("%s points to %s, want %s", dir, got, common)
+		}
+	}
+	if err := os.Rename(backup, object); err != nil {
+		t.Fatal(err)
+	}
+	f.answer(d, "retry", "")
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	if got := git(t, "-C", managed, "show", ":edit"); got != "only staged here" {
+		t.Fatal(got)
+	}
+}
+
 func TestUpgradeResumesAfterRelinkingAWorktree(t *testing.T) {
-	for _, damage := range []string{"intact", "missing pack", "damaged index"} {
+	for _, damage := range []string{"intact", "missing pack", "damaged spare index", "damaged live index"} {
 		t.Run(damage, func(t *testing.T) {
 			f, unit := interruptUpgrade(t)
 			putFile(t, filepath.Join(unit, "resume.txt"), "pending")
 			switch damage {
+			case "intact":
+				f.start(journeyConfig(nil))
 			case "missing pack":
-				packs, err := filepath.Glob(filepath.Join(f.repo, "objects", "pack", "*.pack"))
-				if err != nil || len(packs) == 0 {
-					t.Fatalf("find prepared pack: %v %v", packs, err)
-				}
-				if err := os.Remove(packs[0]); err != nil {
+				removePreparedPack(t, f.repo)
+				f.start(journeyConfig(nil))
+			case "damaged live index":
+				managed, _ := f.linkedWorkspaces(unit)
+				index := git(t, "-C", managed, "rev-parse", "--git-path", "index")
+				data, err := os.ReadFile(index)
+				if err != nil {
 					t.Fatal(err)
 				}
-			case "damaged index":
-				putFile(t, filepath.Join(f.repo, "worktrees", "u_resume", "index"), "damaged")
+				putFile(t, index, "damaged")
+				f.start(journeyConfig(nil))
+				d := f.card("storage-repair")
+				if !strings.Contains(d.Detail, filepath.Base(managed)) || !strings.Contains(d.Detail, "index") {
+					t.Fatal(d.Detail)
+				}
+				putFile(t, index, string(data))
+				f.answer(d, "retry", "")
+			case "damaged spare index":
+				_, checkout := f.linkedWorkspaces(unit)
+				putFile(t, filepath.Join(f.repo, "worktrees", filepath.Base(checkout), "index"), "damaged")
 				if err := os.Rename(f.checkout, f.checkout+".moved"); err != nil {
 					t.Fatal(err)
 				}
@@ -543,9 +807,6 @@ func TestUpgradeResumesAfterRelinkingAWorktree(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.answer(d, "retry", "")
-			}
-			if damage != "damaged index" {
-				f.start(journeyConfig(nil))
 			}
 			f.removeCheckout()
 			f.start(journeyConfig(nil))

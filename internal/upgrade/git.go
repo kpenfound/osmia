@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kpenfound/osmia/internal/flow"
@@ -17,8 +18,9 @@ import (
 )
 
 type repository struct {
-	ctx context.Context
-	dir string
+	ctx        context.Context
+	dir        string
+	alternates string
 }
 
 func (r repository) git(args ...string) (string, error) { return r.run("", args...) }
@@ -35,6 +37,9 @@ func (r repository) runEnv(input string, env []string, args ...string) (string, 
 		if value, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
+	}
+	if r.alternates != "" {
+		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+r.alternates)
 	}
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = strings.NewReader(input)
@@ -93,11 +98,21 @@ func (rec *record) prepare(ctx context.Context, target string, g *workspace.Git,
 	if rec.Checkout == "" {
 		return nil, errors.New("missing checkout path")
 	}
-	src, dst := repository{ctx, rec.Checkout}, repository{ctx, g.Repository}
+	src, dst := repository{ctx: ctx, dir: rec.Checkout}, repository{ctx: ctx, dir: g.Repository}
 	common, err := src.git("rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return nil, fmt.Errorf("read checkout Git directory: %w", err)
 	}
+	var objects []string
+	for _, dir := range append(copies(target, rec.Retained...), target, common) {
+		path := filepath.Join(dir, "objects")
+		if _, err := os.Stat(path); err == nil {
+			objects = append(objects, strconv.Quote(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	src.alternates = strings.Join(objects, string(os.PathListSeparator))
 	m := &manifest{
 		Refs: map[string]string{}, Files: map[string]string{}, Trees: map[string]link{},
 		Settings: map[string]string{}, Objects: map[string]string{},
@@ -127,7 +142,7 @@ func (rec *record) prepare(ctx context.Context, target string, g *workspace.Git,
 		}
 	}
 	if rec.Prepared != nil {
-		if err := rec.Prepared.checkRestored(m, n); err != nil {
+		if err := rec.Prepared.checkRecords(m, n); err != nil {
 			return nil, err
 		}
 	}
@@ -164,15 +179,15 @@ func (rec *record) prepare(ctx context.Context, target string, g *workspace.Git,
 	return m, nil
 }
 
-func (m *manifest) checkRestored(restored *manifest, work needs) error {
+func (m *manifest) checkRecords(restored *manifest, work needs) error {
 	for path, digest := range m.Files {
 		if restored.Files[path] == digest {
 			continue
 		}
 		if rel, ok := strings.CutPrefix(path, "worktrees/"); ok {
-			name, _, _ := strings.Cut(rel, "/")
-			if t, live := work.trees[name]; live {
-				return &workError{t.owner, fmt.Errorf("restore the original Git metadata at %s", path)}
+			name, file, _ := strings.Cut(rel, "/")
+			if t, live := work.trees[name]; live && !strings.HasPrefix(file, "sharedindex.") && (restored.Files[path] == "" || slices.Contains(records, file)) {
+				return &workError{t.owner, fmt.Errorf("workspace %s: missing or conflicting %s", name, file)}
 			}
 			continue
 		}
@@ -284,7 +299,7 @@ func (m *manifest) checkObjects(r repository, owners map[string]string) error {
 }
 
 func (m *manifest) verify(ctx context.Context, dir string) error {
-	dst := repository{ctx, dir}
+	dst := repository{ctx: ctx, dir: dir}
 	if err := m.checkObjects(dst, nil); err != nil {
 		return err
 	}
@@ -314,6 +329,9 @@ func (m *manifest) verify(ctx context.Context, dir string) error {
 			return err
 		}
 		if hash(data) != digest {
+			if strings.HasPrefix(name, "worktrees/") && filepath.Base(name) == "index" {
+				return errIndexChanged
+			}
 			return fmt.Errorf("copied Git metadata differs at %s", name)
 		}
 	}

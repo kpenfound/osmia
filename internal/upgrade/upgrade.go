@@ -20,8 +20,10 @@ import (
 type record struct {
 	Checkout    string
 	Stage       string
+	Retained    []string
 	Interrupted map[string]bool
 	Prepared    *manifest
+	Installing  bool
 }
 
 func key(id string) string { return "storage-upgrade:" + id }
@@ -172,6 +174,9 @@ func attempt(ctx context.Context, f *flow.Factory, id string) (bool, error) {
 		return false, err
 	}
 	failure := rec.transfer(ctx, f, id, p)
+	for errors.Is(failure, errIndexChanged) && ctx.Err() == nil {
+		failure = rec.transfer(ctx, f, id, p)
+	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -209,15 +214,60 @@ func attempt(ctx context.Context, f *flow.Factory, id string) (bool, error) {
 	return failure == nil && err == nil, err
 }
 
+func copies(target string, stages ...string) []string {
+	var paths []string
+	for _, id := range stages {
+		stage := target + "." + id
+		paths = append(paths, stage, stage+".previous")
+	}
+	return paths
+}
+
+func (rec *record) reserveStage(target string, save func() error) error {
+	for _, path := range copies(target, rec.Stage) {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		rec.Retained = append(rec.Retained, rec.Stage)
+		rec.Stage = core.NewID("upgrade")
+		return save()
+	}
+	return nil
+}
+
+func (rec *record) install(target string, save func() error) error {
+	stage := target + "." + rec.Stage
+	if _, err := os.Lstat(stage); err == nil {
+		if err := os.Rename(target, stage+".previous"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Rename(stage, target); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	rec.Installing = false
+	return save()
+}
+
 func (rec *record) transfer(ctx context.Context, f *flow.Factory, id string, p flow.ProjectData) error {
 	git := f.GitHost.Project(f.Root, id, p.Upstream, p.Fork)
 	target := git.Repository
-	stage := target + "." + rec.Stage
 	work, err := discover(ctx, f, id)
 	if err != nil {
 		return err
 	}
-	previous := stage + ".previous"
+	save := func() error {
+		return f.Store.Update(ctx, func(tx *store.Tx) error { return rec.save(tx, id) })
+	}
+	if rec.Installing {
+		if err := rec.install(target, save); err != nil {
+			return err
+		}
+	}
 	_, err = os.Lstat(target)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -226,18 +276,19 @@ func (rec *record) transfer(ctx context.Context, f *flow.Factory, id string, p f
 	if rec.Prepared == nil && exists {
 		return fmt.Errorf("destination already exists: %s", target)
 	}
-	if rec.Prepared != nil && !exists {
-		if err := os.Rename(stage, target); err == nil {
-			exists = true
-		} else if !errors.Is(err, os.ErrNotExist) {
+	rebuild := !exists
+	if rec.Prepared != nil {
+		err := rec.Prepared.reconcile(ctx, target, git.Directory, work)
+		if err != nil && !errors.Is(err, errIndexChanged) {
 			return err
 		}
+		rebuild = rebuild || err != nil || !rec.Prepared.current(ctx, target, git.Directory, work)
 	}
-	if !exists || !rec.Prepared.current(work) || rec.Prepared.verify(ctx, target) != nil {
-		if err := os.RemoveAll(stage); err != nil {
+	if rebuild {
+		if err := rec.reserveStage(target, save); err != nil {
 			return err
 		}
-		git.Repository = stage
+		git.Repository = target + "." + rec.Stage
 		if err := git.Setup(ctx); err != nil {
 			return err
 		}
@@ -245,35 +296,51 @@ func (rec *record) transfer(ctx context.Context, f *flow.Factory, id string, p f
 		if err != nil {
 			return err
 		}
-		if err := m.verify(ctx, stage); err != nil {
+		if err := m.verify(ctx, git.Repository); err != nil {
 			return err
 		}
-		rec.Prepared = m
-		if err := f.Store.Update(ctx, func(tx *store.Tx) error { return rec.save(tx, id) }); err != nil {
+		if err := m.checkSources(ctx, git.Directory, work, false); err != nil {
 			return err
 		}
-		if exists {
-			if err := os.RemoveAll(previous); err != nil {
-				return err
-			}
-			if err := os.Rename(target, previous); err != nil {
-				return err
-			}
+		rec.Prepared, rec.Installing = m, true
+		if err := save(); err != nil {
+			return err
 		}
-		if err := os.Rename(stage, target); err != nil {
+		if err := rec.install(target, save); err != nil {
 			return err
 		}
 		if err := m.verify(ctx, target); err != nil {
+			return err
+		}
+		if err := m.reconcile(ctx, target, git.Directory, work); err != nil {
 			return err
 		}
 	}
 	if err := rec.Prepared.link(ctx, target, git.Directory, work); err != nil {
 		return err
 	}
-	return os.RemoveAll(previous)
+	if err := rec.Prepared.verify(ctx, target); err != nil {
+		return err
+	}
+	if err := rec.Prepared.reconcile(ctx, target, git.Directory, work); err != nil {
+		return err
+	}
+	for name, l := range rec.Prepared.Trees {
+		l.Outgoing = nil
+		rec.Prepared.Trees[name] = l
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	for _, path := range copies(target, append(rec.Retained, rec.Stage)...) {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (m *manifest) current(work needs) bool {
+func (m *manifest) current(ctx context.Context, target, dir string, work needs) bool {
 	for name := range m.Trees {
 		if _, live := work.trees[name]; !live {
 			return false
@@ -299,5 +366,5 @@ func (m *manifest) current(work needs) bool {
 			return false
 		}
 	}
-	return true
+	return m.verify(ctx, target) == nil && m.checkSources(ctx, dir, work, true) == nil
 }

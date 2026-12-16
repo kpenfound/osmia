@@ -20,11 +20,14 @@ type workError struct {
 	cause      error
 }
 
+func (e *workError) Unwrap() error { return e.cause }
+
 func (e *workError) Error() string { return fmt.Sprintf("workstream %s: %v", e.workstream, e.cause) }
 
 type tree struct {
 	owner, branch string
 	admin         string
+	recoverFrom   *source
 	head          string
 	publishing    bool
 	move          *flow.GitMove
