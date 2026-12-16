@@ -311,6 +311,13 @@ Osmia creates a bare repository for each project at
 `<root>/workspaces/<project ID>/`. It manages the remotes and passes the
 token to Git per command. Git fails without prompting if access is denied.
 
+Managed fetches, remote branch lookups and pushes use HTTPS and ignore
+system and global Git configuration, including URL rewrites, proxy settings
+and custom CA paths. The service host must be able to reach GitHub with
+its default network and certificate settings. Osmia removes `insteadOf`
+and `pushInsteadOf` rules from the managed repository's own Git config
+when it reconciles remotes. It leaves the service user's files alone.
+
 Configure `user.name`, `user.email` and `user.signingKey` in the service
 user's Git configuration. Set `gpg.format` to match the key (for example,
 `ssh` for an SSH key). The signing program must be able to use the key
