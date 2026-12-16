@@ -1,6 +1,7 @@
 package checkselect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,17 +15,27 @@ import (
 const ListingQuery = `query OsmiaChecks($root: String!) {
   currentWorkspace {
     checks: artifacts {
+      modules { name description }
       definitions: dimensionDefinitions { identifier name kind }
       selection: filterUri(uri: $root) {
-        items { path dimensionKeys(all: true) { dimension key } }
+        items { path moduleName description dimensionKeys(all: true) { dimension key } }
       }
     }
   }
 }`
 
+// Descriptions holds the module and check text reported for each listed link.
+type Descriptions map[string]description
+
+type description struct {
+	Module            string `json:"module,omitempty"`
+	ModuleDescription string `json:"-"`
+	Check             string `json:"check,omitempty"`
+}
+
 // List reads top-level CLI links or expanded check metadata. Expanded links
 // retain their full path and every collection key, in parent-to-child order.
-func List(ctx context.Context, all bool, roots []string, run func(context.Context, io.Writer, io.Writer, ...string) (int, error)) ([]string, error) {
+func (d Descriptions) List(ctx context.Context, all bool, roots []string, run func(context.Context, io.Writer, io.Writer, ...string) (int, error)) ([]string, error) {
 	args := []string{"list", "checks", "--format=link"}
 	if all {
 		file, err := os.CreateTemp("", "osmia-check-list-*.graphql")
@@ -60,9 +71,9 @@ func List(ctx context.Context, all bool, roots []string, run func(context.Contex
 		return nil, fmt.Errorf("dagger check listing exceeds %d bytes", listingLimit)
 	}
 	if !all {
-		return Links(stdout.String()), nil
+		return distinct(Links(stdout.String())), nil
 	}
-	return MetadataLinks([]byte(stdout.String()))
+	return d.MetadataLinks([]byte(stdout.String()))
 }
 
 const listingLimit = 16 << 20
@@ -81,15 +92,17 @@ func (w *limitedListing) Write(p []byte) (int, error) {
 
 // MetadataLinks builds lossless selectors from Dagger's check metadata.
 // Static dimensions are carried by the full check path, never cut as levels.
-func MetadataLinks(data []byte) ([]string, error) {
+func (d Descriptions) MetadataLinks(data []byte) ([]string, error) {
 	var response struct {
 		CurrentWorkspace *struct {
 			Checks *struct {
+				Modules     []struct{ Name, Description string }
 				Definitions []struct{ Identifier, Name, Kind string }
 				Selection   *struct {
 					Items []struct {
-						Path          []string
-						DimensionKeys []struct{ Dimension, Key string }
+						Path                    []string
+						ModuleName, Description string
+						DimensionKeys           []struct{ Dimension, Key string }
 					}
 				}
 			}
@@ -102,6 +115,10 @@ func MetadataLinks(data []byte) ([]string, error) {
 		return nil, fmt.Errorf("dagger check metadata lacks items")
 	}
 	checks := response.CurrentWorkspace.Checks
+	modules := map[string]string{}
+	for _, module := range checks.Modules {
+		modules[module.Name] = module.Description
+	}
 	names, counts := map[string]string{}, map[string]int{}
 	for _, d := range checks.Definitions {
 		counts[d.Name]++
@@ -143,6 +160,13 @@ func MetadataLinks(data []byte) ([]string, error) {
 		if len(pairs) > 0 {
 			link += "?" + strings.Join(pairs, "&")
 		}
+		text := d[link]
+		text.Module = cmp.Or(item.ModuleName, text.Module)
+		text.ModuleDescription = cmp.Or(modules[text.Module], text.ModuleDescription)
+		text.Check = cmp.Or(item.Description, text.Check)
+		if text.ModuleDescription != "" || text.Check != "" {
+			d[link] = text
+		}
 		links = append(links, link)
 	}
 	return distinct(links), nil
@@ -150,4 +174,38 @@ func MetadataLinks(data []byte) ([]string, error) {
 
 func escapeCoordinate(value string) string {
 	return strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(value))
+}
+
+func (d Descriptions) covered(candidates []string) map[string][]string {
+	members := make(map[string][]string)
+	selectors := make([]*address, len(candidates))
+	for i, link := range candidates {
+		selectors[i] = parseAddress(link)
+	}
+	for listed := range d {
+		item := parseAddress(listed)
+		for i, selector := range selectors {
+			link := candidates[i]
+			if listed == link || !selector.opaque && selector.covers(item) {
+				members[link] = append(members[link], listed)
+			}
+		}
+	}
+	return members
+}
+
+func (d Descriptions) attach(instructions map[string]any, links []string) {
+	modules := map[string]string{}
+	checks := map[string]description{}
+	for _, link := range links {
+		if text, ok := d[link]; ok {
+			checks[link] = text
+			if text.ModuleDescription != "" {
+				modules[text.Module] = text.ModuleDescription
+			}
+		}
+	}
+	if len(checks) > 0 {
+		instructions["descriptions"] = map[string]any{"modules": modules, "checks": checks}
+	}
 }

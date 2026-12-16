@@ -392,7 +392,7 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
+	dagger := checks.Dagger{Judge: judge, LongContext: cfg.Jev.CheckLongContext, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
 		GitHost:  workspace.Host{Token: github.Token},
 		Issues:   issues.GitHub{Token: github.Token},

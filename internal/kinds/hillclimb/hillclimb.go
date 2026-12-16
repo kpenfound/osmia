@@ -205,6 +205,7 @@ func ParseRun(output string, spec Spec, units map[string]string) (Run, error) {
 
 // Attempt is one recorded attempt.
 type Attempt struct {
+	Checks     *flow.CheckResult  `json:"checks,omitempty"`
 	Number     int                `json:"number"`
 	Hypothesis string             `json:"hypothesis"`
 	Scores     map[string]float64 `json:"scores,omitempty"`
@@ -437,7 +438,6 @@ func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) 
 	return true, "", nil
 }
 
-// Summary lists the baseline, the best score and every attempt.
 // Direct is nil: a Hill Climb is always planned, because its evaluator needs
 // the owner's approval.
 func (k *Kind) Direct(string, string) map[string]string { return nil }
@@ -450,9 +450,26 @@ func (k *Kind) Reviewed(*store.Reader, store.Subject) (flow.DirectReview, error)
 // Grown is empty: a climb's documents are not counted.
 func (k *Kind) Grown(map[string]string, map[string]string) string { return "" }
 
-// Notes is empty: a Hill Climb has no reviews that leave notes.
-func (k *Kind) Notes(*store.Reader, store.Subject) (string, error) { return "", nil }
+// Notes gives the final reviewer the checks run for each experiment.
+func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, string, error) {
+	s, found, err := k.climb(r, ws.ID)
+	if err != nil || !found {
+		return "", "", err
+	}
+	data, err := climbData(s)
+	if err != nil {
+		return "", "", err
+	}
+	var b strings.Builder
+	for _, a := range data.Attempts {
+		if c := a.Checks; c != nil {
+			fmt.Fprintf(&b, "- Attempt %d checks %s. %s %s\n", a.Number, c.State, c.Selection, c.SelectionDetails)
+		}
+	}
+	return "Checks on experiments", b.String(), nil
+}
 
+// Summary lists the baseline, the best score and every attempt.
 func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 	s, found, err := k.climb(r, ws.ID)
 	if err != nil || !found {
@@ -586,15 +603,17 @@ type measureInput struct {
 }
 
 type measureResult struct {
-	BestAt    string             `json:"best_at,omitempty"`
-	Calibrate bool               `json:"calibrate,omitempty"`
-	Values    []float64          `json:"values,omitempty"`
-	Scores    map[string]float64 `json:"scores,omitempty"`
-	Units     map[string]string  `json:"units,omitempty"`
-	Commit    string             `json:"commit"`
-	Kept      bool               `json:"kept"`
-	Reason    string             `json:"reason"`
-	Score     float64            `json:"score"`
+	Checks        *flow.CheckResult  `json:"checks,omitempty"`
+	ChecksStarted time.Time          `json:"checks_started,omitzero"`
+	BestAt        string             `json:"best_at,omitempty"`
+	Calibrate     bool               `json:"calibrate,omitempty"`
+	Values        []float64          `json:"values,omitempty"`
+	Scores        map[string]float64 `json:"scores,omitempty"`
+	Units         map[string]string  `json:"units,omitempty"`
+	Commit        string             `json:"commit"`
+	Kept          bool               `json:"kept"`
+	Reason        string             `json:"reason"`
+	Score         float64            `json:"score"`
 	// Broken says why calibration could not measure: a failed run or a run
 	// the evaluator reported as not valid.
 	Broken string `json:"broken,omitempty"`
@@ -755,10 +774,12 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 		return discard(fmt.Sprintf("it scored %.4g against a best of %.4g, short of the %.4g it needs", out.Score, c.data.Best, c.spec.Metric.MinImprovement))
 	}
 	if c.spec.Guardrails.Checks {
-		result, _, err := checks.Run(ctx, c.project, dir, diff)
+		out.ChecksStarted = k.f.Now()
+		result, _, err := checks.Run(ctx, dir, flow.CheckInput{Diff: diff})
 		if err != nil {
 			return nil, err
 		}
+		out.Checks = &result
 		if result.State != "passed" {
 			return discard("it improved the metric but the project's checks failed: " + strings.Join(result.Failed, ", "))
 		}
@@ -833,7 +854,12 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if data.Started.IsZero() {
 		data.Started = s.Updated
 	}
-	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Commit: result.Commit, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
+	attempt := Attempt{Checks: result.Checks, Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Commit: result.Commit, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
+	if result.Checks != nil {
+		if err := result.Checks.Record(tx, s, attempt.Number, result.ChecksStarted); err != nil {
+			return err
+		}
+	}
 	if result.Kept {
 		data.Best, result.BestAt = result.Score, result.Commit
 	}

@@ -43,7 +43,7 @@ func TestBreadthScopedRealDaggerShapes(t *testing.T) {
 	t.Parallel()
 	membership := realShapeMembership()
 	p, expanded := scopedFixture(t, membership)
-	r := BreadthRequest(nil, p)
+	r := BreadthRequest(nil, p, nil)
 	if len(r.Questions) != 4 || len(p.Uncovered) != 0 {
 		t.Fatalf("questions %+v, uncovered %q", r.Questions, p.Uncovered)
 	}
@@ -92,7 +92,7 @@ func TestBreadthScopedAmbiguousAndUnmatchedReachRanking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(p.Uncovered, []string{ambiguous, unmatched}) || len(BreadthRequest(nil, p).Questions) != 3 {
+	if !slices.Equal(p.Uncovered, []string{ambiguous, unmatched}) || len(BreadthRequest(nil, p, nil).Questions) != 3 {
 		t.Fatalf("attribution %+v", p)
 	}
 	breadth, ok := ApplyBreadth(breadthAnswers(p, map[string]float64{standalone: .9}), p, .5)
@@ -100,7 +100,7 @@ func TestBreadthScopedAmbiguousAndUnmatchedReachRanking(t *testing.T) {
 		t.Fatalf("breadth %+v, usable %t", breadth, ok)
 	}
 	ranking := Finest(Depth(breadth)).Links
-	if !slices.Equal(ranking, distinct(expanded)) || len(Request(nil, ranking).Questions) != len(expanded) {
+	if !slices.Equal(ranking, distinct(expanded)) || len(Request(nil, ranking, nil).Questions) != len(expanded) {
 		t.Fatalf("ranking %q, expanded %q", ranking, expanded)
 	}
 }
@@ -137,7 +137,7 @@ func TestDepthScopedGoHierarchyAndPackageCoverage(t *testing.T) {
 		t.Fatal("breadth failed")
 	}
 	depth := Depth(breadth)
-	request := DepthRequest(nil, depth)
+	request := DepthRequest(nil, depth, nil)
 	if len(depth.Collections) != 1 || len(request.Questions) != 1 {
 		t.Fatalf("depth %+v, questions %+v", depth, request.Questions)
 	}

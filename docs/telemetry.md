@@ -30,13 +30,19 @@ time; every other span is instantaneous.
 | `osmia.reference-opened` | A builder or an architect ended its turn with `open_project`, and the project became one the work reads. | none | `reference`, `reference_project`, `commit`, `turn`, `type`, `role` |
 | `osmia.operation` | An operation succeeded. | from its start | `operation`, `action`, `attempt`, `outcome` |
 | `osmia.operation-retry`, `osmia.operation-failed` | An attempt failed, or the retry budget is spent. | from its start | as `osmia.operation` |
-| `osmia.check` | A unit's check run completed. | from the run's start | `unit`, `state`, `selected`, `selection`, `failed`, `flaky`, `reported`, `attempt` |
+| `osmia.check` | A unit or Hill Climb guardrail completed its checks. | from the run's start | `unit` or `climb`, `state`, `selected`, `selection`, `selection_details`, `failed`, `flaky`, `reported`, `attempt` |
 | `osmia.decision-open` | A decision opened. | none | `decision`, `decision_kind`, `answerer` |
 | `osmia.decision-passed` | A decision moved to its next answerer. | the time the answerer held it | `decision`, `decision_kind`, `by`, `answerer`, `why` |
 | `osmia.jev` | Jev looked at one decision. | the call to Jev, when one was made | `decision`, `decision_kind`, `outcome`, `pick`, `confidence`, `threshold`, `offered` |
 | `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `recommended`, `recommended_by`, `question`, `text` |
 | `osmia.research` | A session searched the web or read a page. | none | `turn`, `tool`, `about`, `found`, `ok`, `error` |
 | `osmia.decision-void` | A decision was voided by a move of its subject. | none | `decision`, `decision_kind`, `answerer` |
+
+On `osmia.check`, only a subset of checks sets `selected` to true.
+`selection` names the links reached on either attempt and separately lists
+any selected links that never ran. `selection_details` explains fallbacks and
+context dropped to fit. The event retains the full text. The span omits empty
+strings and strings longer than 512 bytes.
 
 Group `osmia.initiative` spans by `osmia.project`, `osmia.initiative` and
 `osmia.activation`. The initiative is the subject and the activation is its

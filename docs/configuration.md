@@ -77,6 +77,7 @@ api_key_env = ""           # the variable holding the key; empty is the provider
                            # Jev is off while that variable is unset
 threshold = 0.9            # confidence a pick needs to decide
 owner_threshold = 0.9      # the same for the owner's own decisions
+check_long_context = false # enable only if the provider supports long context for selection
 check_threshold = 0.5      # probability a check needs to be selected for a change
 check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 runs all
 
@@ -244,14 +245,66 @@ whose every option is yours. Sending the unit back yourself gives it its
 
 ## Check selection
 
-Selection belongs to the `dagger` check runner. With Jev on, the service
-selects the checks a unit's change can affect in three steps: which top-level collections of checks it can affect at all, how
-finely each kept collection's checks need telling apart, and a ranking of the
-checks that remain. Every check runs instead when Jev is off, when the
-project's checks cannot be listed, when the change or the remaining checks do
-not fit one request, when the ranking falls back, and when nothing is
-selected and `check_fallback_picks` is 0. A failed breadth or depth step
-keeps what the step before it left.
+With Jev on, the `dagger` runner asks which top-level checks to keep
+(breadth), how finely to divide each collection (depth) and which remaining
+links to run (ranking). The project's `ci` setting decides the policy for a
+feature unit at all three stages.
+
+- With any value other than `none`, ask for the smallest useful set that
+  directly exercises the change. Weigh the charter's advice on cost and
+  runner compatibility. Prefer focused checks over expensive or incompatible
+  ones that overlap incidentally. Keep directly relevant checks even when
+  expensive, including engine checks for an engine change. This gives faster
+  feedback, but an integration regression may surface only after publication,
+  when the pull request runs CI.
+- With `none` (the default), ask for every check the change can affect.
+  Osmia observes no CI for that project, even if GitHub Actions or Dagger
+  Cloud runs on its pull requests. A Hill Climb's `checks` guardrail always
+  asks for every affected check.
+
+Osmia computes the diff locally. Jev receives only each changed path and its
+added and removed line counts from that diff. The patch stays out of selection.
+Each question describes a listed link or collection, with its filters and
+the module and check descriptions Dagger reports. A link can stand for several
+listed items. Missing descriptions leave the link to judge. A feature unit
+also supplies the project's current charter if present and the workstream's
+ratified spec at its sealed revision. A Hill Climb supplies neither. These
+materials inform the judgment and cannot change the policy.
+
+Osmia limits a stage to 1,024 questions. It can group listed items under
+their existing parent filters to fit the ranking. It estimates an upper bound
+of one token per UTF-8 byte of JSON for the state and each question, including
+its ID, instructions, criteria and enclosing braces. This deliberately
+overcounts text where one token represents several bytes. An ordinary request
+allows 64,000 tokens total and 32,000 for the state with any one question.
+When only the total would overflow, Osmia splits the questions across
+requests with identical state and combines their answers.
+
+Set `check_long_context = true` under `[jev]` only when the configured provider
+supports it. Questions that exceed the ordinary limit with their state can
+then use 262,000 tokens for both limits. Only those selection requests and
+their retries send `TypeSafe-Danger-Zone-Long-Context: true`. Every body must
+fit 32 MiB. If a stage still cannot fit, Osmia removes descriptions, then the
+spec, then the charter, stopping as soon as it fits. Paths, counts, links and
+guidance stay.
+
+A failed batch fails its stage. Failed breadth keeps the full listing. Failed
+depth keeps the finest links left by breadth. Jev off, a failed initial
+listing, an oversized ranking, a refused request at ranking or an unusable
+ranking answer means every check runs. When no check reaches
+`check_threshold`, `check_fallback_picks` chooses that many of the likeliest
+checks, or all checks at zero.
+
+The result's `selection_details` records omissions and fallback reasons. The
+check event and reviewer see them too. Only a subset sets the event's
+`selected` flag and gets a `selection` note, including on a flake. A subset
+says nothing about whether other checks pass or CI runs them.
+
+When selected links require separate Dagger commands, each attempt stops at
+the first failing command. Osmia retries once from the start. Passing that
+retry counts as a flaky pass. The note names the links reached on either
+attempt, including those in a failing command, and counts each listed check
+once. It separately lists any selected links that neither attempt reached.
 
 ## Keeping workgroups active
 

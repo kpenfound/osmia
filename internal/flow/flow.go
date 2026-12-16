@@ -100,9 +100,23 @@ type CheckResult struct {
 	Output string `json:"output,omitempty"`
 	// Selection says which checks ran and why, when fewer than all did.
 	Selection string `json:"selection,omitempty"`
+	// SelectionDetails explains fallbacks and context omitted to fit.
+	SelectionDetails string `json:"selection_details,omitempty"`
 	// Reported is true when an agent session ran the checks and reported
 	// the result. The service read no exit status of its own.
 	Reported bool `json:"reported,omitempty"`
+}
+
+// Record appends the check event for the subject that ran the checks.
+func (c CheckResult) Record(tx *store.Tx, s store.Subject, attempt int, started time.Time) error {
+	body, err := json.Marshal(map[string]any{s.Kind: s.Name, "state": c.State, "selected": c.Selection != "", "selection": c.Selection,
+		"selection_details": c.SelectionDetails, "failed": len(c.Failed), "flaky": len(c.Flaky), "reported": c.Reported,
+		"attempt": attempt, "started": started})
+	if err != nil {
+		return err
+	}
+	return tx.Append(store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check", Actor: "service",
+		Summary: fmt.Sprintf("checks %s for %s %s", c.State, s.Kind, s.Name), Body: body})
 }
 
 // Objection is one objection a committee member raised in debate. Brief
@@ -253,9 +267,8 @@ type Kind interface {
 	// Summary lists what landed, for the final review and the pull
 	// request.
 	Summary(r *store.Reader, workstream store.Subject) (string, error)
-	// Notes lists what reviewers of the build recorded without sending
-	// work back, for the final review; empty when there is none.
-	Notes(r *store.Reader, workstream store.Subject) (string, error)
+	// Notes supplies the title and body of any build notes for final review.
+	Notes(r *store.Reader, workstream store.Subject) (title, body string, err error)
 	// PlanPath is the path of the document a revision may change without
 	// changing what the owner approved; empty when the kind has none.
 	PlanPath() string
@@ -267,11 +280,23 @@ type Kind interface {
 	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
-// Checks runs a project's checks on an exported commit. Diff is the change
-// the commit makes, which a runner may use to select the checks the change
-// can affect.
+// CheckInput describes the change from the base to the exported commit.
+// Unit is nil for an experiment's checks guardrail.
+type CheckInput struct {
+	Diff string
+	Unit *UnitChecks
+}
+
+// UnitChecks supplies the current charter, sealed spec and whether the
+// service observes the project's CI.
+type UnitChecks struct {
+	Charter, Spec string
+	CI            bool
+}
+
+// Checks runs a project's checks on an exported commit.
 type Checks interface {
-	Run(ctx context.Context, project ProjectData, dir, diff string) (CheckResult, string, error)
+	Run(ctx context.Context, dir string, input CheckInput) (CheckResult, string, error)
 }
 
 // Statuses reads the check statuses a repository host holds for a commit.

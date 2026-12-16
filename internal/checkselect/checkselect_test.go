@@ -1,6 +1,7 @@
 package checkselect
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -43,23 +44,30 @@ func TestCandidatesCollapseTheLargestCollections(t *testing.T) {
 	}
 }
 
-func TestStateKeepsWithinItsBound(t *testing.T) {
+func TestStageBudgetsIncludeStateAndQuestionText(t *testing.T) {
 	t.Parallel()
-	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"
-	state, ok := State(diff)
-	if !ok || state["diff"] != diff || !strings.Contains(state["changed_files"].(string), "a.go (+1 -1)") {
-		t.Fatalf("state %+v", state)
+	request := func(size int) systemone.Request {
+		return Request(map[string]any{"process": strings.Repeat("a", size)}, []string{"dag+check://test"}, nil)
 	}
-	large := diff + "+" + strings.Repeat("x", MaxState) + "\n"
-	if state, ok := State(large); !ok || !strings.HasPrefix(state["diff"].(string), "omitted") {
-		t.Fatalf("a large diff was kept: %t", ok)
-	}
-	var many strings.Builder
-	for i := range MaxState / 10 {
-		fmt.Fprintf(&many, "diff --git a/f%05d.go b/f%05d.go\n--- a/f%05d.go\n+++ b/f%05d.go\n@@ -1 +1 @@\n-a\n+b\n", i, i, i, i)
-	}
-	if _, ok := State(many.String()); ok {
-		t.Fatal("changed files beyond the bound were judged")
+	base := request(0)
+	state, _ := json.Marshal(base.State)
+	questions, _ := json.Marshal(base.Questions)
+	overhead := len(state) + len(questions)
+	for _, tc := range []struct {
+		size                int
+		enabled, fits, long bool
+	}{
+		{32_000, false, true, false},
+		{32_001, false, false, false},
+		{32_000, true, true, false},
+		{32_001, true, true, true},
+		{262_000, true, true, true},
+		{262_001, true, false, false},
+	} {
+		batches, _, err := Batches(request(tc.size-overhead), "model", tc.enabled)
+		if (err == nil) != tc.fits || tc.fits && (len(batches) != 1 || batches[0].Long != tc.long) {
+			t.Fatalf("size %+v: got %d batches, %v", tc, len(batches), err)
+		}
 	}
 }
 
@@ -74,7 +82,7 @@ func TestLinksReadsAListing(t *testing.T) {
 func TestSelectedAppliesTheThreshold(t *testing.T) {
 	t.Parallel()
 	candidates := []string{"dag+check://a", "dag+check://b", "dag+check://c", "dag+check://d"}
-	request := Request(map[string]any{"changed_files": "- a.go (+1 -0)\n"}, candidates)
+	request := Request(map[string]any{"changed_files": "- a.go (+1 -0)\n"}, candidates, nil)
 	if err := request.Validate(); err != nil || len(request.Questions) != len(candidates) {
 		t.Fatalf("request %+v: %v", request, err)
 	}

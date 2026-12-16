@@ -120,6 +120,8 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 
 | Capability | Stand-in |
 | --- | --- |
+| Counting a Jev request's tokens before sending it | [checkselect](../internal/checkselect) budgets one token per JSON byte of state and questions, batches the questions and checks the encoded body size. |
+| Opting a single Jev request into long context | [decide](../internal/decide) supplies a System One HTTP transport through the shared judge's provider hook. It adds the opt-in header only for selection requests marked in their request context, including retries. |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
 | The token usage of a session that agentcore ends without a result, such as one stopped by its context: the counts it reported before that end are lost | None. [sessions](../internal/sessions) counts the session as one whose usage is unknown, and telemetry exports it under `osmia.tokens_unreported`. |
 | Running a plain command, not an agent, under a sandbox: agentcore's confiners and its Docker Sandbox runner start agents only | None. A Hill Climb evaluator runs on the service's machine outside every sandbox, and an agent's check run is taken on its report because the service cannot run the project's tests in the session's sandbox and read their exit status itself. |

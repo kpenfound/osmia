@@ -208,6 +208,8 @@ type Jev struct {
 	APIKeyEnv      string  `toml:"api_key_env" json:"api_key_env,omitempty"`
 	Threshold      float64 `toml:"threshold" json:"threshold"`
 	OwnerThreshold float64 `toml:"owner_threshold" json:"owner_threshold"`
+	// CheckLongContext enables the provider's long context for oversized selection requests.
+	CheckLongContext bool `toml:"check_long_context" json:"check_long_context,omitempty"`
 	// CheckThreshold is the probability a check needs to be selected for a
 	// change, and CheckFallbackPicks how many of the likeliest checks run
 	// when none reaches it; zero then runs every check.

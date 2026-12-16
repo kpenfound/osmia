@@ -559,16 +559,16 @@ func (k *Kind) Grown(before, after map[string]string) string {
 }
 
 // Notes lists what the unit reviewers recorded without sending a unit back.
-func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, error) {
+func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, string, error) {
 	units, err := k.units(r, ws.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var b strings.Builder
 	for _, u := range units {
 		data, err := unit(u)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if u.State != string(Merged) {
 			continue
@@ -580,7 +580,7 @@ func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, error) {
 			fmt.Fprintf(&b, "- %s: left open when the unit had used its reviews: %s Asked: %s\n", data.Title, finding.What, finding.Action)
 		}
 	}
-	return b.String(), nil
+	return "Notes from the unit reviews", b.String(), nil
 }
 
 func (k *Kind) dependenciesMerged(r *store.Reader, s store.Subject) (bool, string, error) {
@@ -971,7 +971,9 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 		return nil, err
 	}
 	started := k.f.Now()
-	result, output, err := runner.Run(ctx, c.project, dir, diff)
+	result, output, err := runner.Run(ctx, dir, flow.CheckInput{Diff: diff, Unit: &flow.UnitChecks{
+		Charter: c.charter, Spec: c.spec, CI: c.project.CI != flow.NoCI,
+	}})
 	if err != nil {
 		return nil, err
 	}
@@ -1010,10 +1012,7 @@ func (k *Kind) recordChecks(tx *store.Tx, id string, run checkRun, attempt int, 
 		return err
 	}
 	data.Checks, data.CheckedCandidate = &run.Result, run.Candidate
-	body, _ := json.Marshal(map[string]any{"unit": s.Name, "state": run.Result.State, "selected": run.Result.Selection != "", "selection": run.Result.Selection,
-		"failed": len(run.Result.Failed), "flaky": len(run.Result.Flaky), "reported": run.Result.Reported, "attempt": attempt, "started": started})
-	if err := tx.Append(store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check", Actor: "service",
-		Summary: fmt.Sprintf("checks %s for unit %s", run.Result.State, s.Name), Body: body}); err != nil {
+	if err := run.Result.Record(tx, s, attempt, started); err != nil {
 		return err
 	}
 	if run.Result.State == "passed" {
@@ -1168,6 +1167,9 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		fmt.Fprintf(&b, "## Check result\n\n%s: %s.", ran, c.data.Checks.State)
 		if c.data.Checks.Selection != "" {
 			fmt.Fprintf(&b, " %s A selection is not a finding.", c.data.Checks.Selection)
+		}
+		if c.data.Checks.SelectionDetails != "" {
+			fmt.Fprintf(&b, " %s", c.data.Checks.SelectionDetails)
 		}
 		if len(c.data.Checks.Flaky) != 0 {
 			fmt.Fprintf(&b, " These failed once and passed their rerun: %s.", strings.Join(c.data.Checks.Flaky, ", "))

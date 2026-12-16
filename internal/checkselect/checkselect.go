@@ -1,16 +1,15 @@
-// Package checkselect builds the Jev judgments that select which of a
-// project's Dagger checks a change can affect, and reads their answers. It asks
-// nothing itself: callers send the requests and run the checks.
+// Package checkselect builds the Jev judgments that select Dagger checks
+// for a change and reads their answers. Callers send the requests and run the checks.
 package checkselect
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/gitdiff"
 )
 
@@ -19,16 +18,12 @@ import (
 // each judgment's identity includes the acceptance values it applied.
 const (
 	Task    = "check-selection"
-	Version = 4
+	Version = 5
 )
 
 // MaxQuestions keeps requests within the Jev timeout and per-judgment cost;
 // it is not an API limit. Larger lists are narrowed by Candidates.
 const MaxQuestions = 1024
-
-// MaxState bounds the judgment's state in bytes, keeping it and a question
-// within Jev's context. The diff is included only when it fits.
-const MaxState = 72 * 1024
 
 // Links reads the check links from the output of
 // dagger list checks [--all] --format=link.
@@ -45,35 +40,39 @@ func Links(output string) []string {
 const linkGuide = "Each question names a Dagger check by its link: dag+check://<path>?<filters> or dag+check://?check=<name>&<filters>. " +
 	"The path or check name says what the check is, such as a module's tests or a check that generated files are up to date. " +
 	"Filters narrow a collection to some of its items; for Go, go-package names a package directory and go-test a test function. " +
-	"A link covers every item its filters leave; a link without item filters names a standalone check with nothing narrower listed. " +
+	"A link covers every item its filters leave. A top-level check may stand alone or include a collection of items. " +
 	"A change can alter a check's result when the check builds or exercises a changed file, or code that depends on one through imports, build configuration or generated files. " +
 	"A collection's filters nest in the order they appear in its links. Each level's items contain the items of the levels after it. For Go, `go-module` (when listed) contains `go-package`, which names a package directory, which contains `go-test`, a test function."
 
-// State is shared by all three stages: the link guide, process, changed files
-// with their line counts, and diff when it fits within MaxState. It reports
-// false when the state without the diff does not fit.
-func State(diff string) (map[string]any, bool) {
-	state := map[string]any{"checks": linkGuide, "process": process, "changed_files": gitdiff.ChangedFiles(diff)}
-	size := func() int { data, _ := json.Marshal(state); return len(data) }
-	if size() > MaxState {
-		return nil, false
+// State supplies the same change summary and policy at every stage.
+func State(input flow.CheckInput) map[string]any {
+	state := map[string]any{"checks": linkGuide, "process": process, "changed_files": gitdiff.ChangedFiles(input.Diff)}
+	unit := input.Unit
+	if unit == nil {
+		state["policy"] = guardrail
+		return state
 	}
-	state["diff"] = diff
-	if size() > MaxState {
-		state["diff"] = "omitted: the diff is too large; judge from the changed files"
-		if size() > MaxState {
-			return nil, false
-		}
+	state["policy"] = unobserved
+	if unit.CI {
+		state["policy"] = focused
 	}
-	return state, true
+	if unit.Charter != "" {
+		state["charter"] = unit.Charter
+	}
+	if unit.Spec != "" {
+		state["spec"] = unit.Spec
+	}
+	return state
 }
 
-// Request asks, of state, whether the change can alter each candidate's
-// result. Candidate i is asked as Question(i).
-func Request(state map[string]any, candidates []string) systemone.Request {
+// Request asks whether to run each candidate under the policy in state.
+func Request(state map[string]any, candidates []string, descriptions Descriptions) systemone.Request {
 	request := systemone.Request{State: state, Questions: map[string]systemone.Question{}}
+	members := descriptions.covered(candidates)
 	for i, link := range candidates {
-		q := systemone.Noul(map[string]any{"stage": fmt.Sprintf(rankingStage, link), "link": link})
+		instructions := map[string]any{"stage": fmt.Sprintf(rankingStage, link), "link": link}
+		descriptions.attach(instructions, members[link])
+		q := systemone.Noul(instructions)
 		q.Yes, q.No = rankingYes, rankingNo
 		request.Questions[Question(i)] = q
 	}
