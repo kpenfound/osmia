@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kpenfound/agentcore/vcs"
@@ -219,7 +220,7 @@ type replayState struct {
 }
 
 func (r *replayState) verify(wt repository, head, branchTip string, t tree) error {
-	unmerged, err := wt.git("ls-files", "--unmerged", "-z")
+	unmerged, err := workspace.UnmergedPaths(wt.git)
 	if err != nil {
 		return err
 	}
@@ -235,7 +236,7 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 	if r.pick != "" && core.Tip == "" {
 		return fmt.Errorf("missing %s for CHERRY_PICK_HEAD", coregit.StateFile)
 	}
-	if r.pick == "" && (unmerged != "" || len(core.Conflicts) > 0 && head == core.Tip) {
+	if r.pick == "" && (len(unmerged) != 0 || len(core.Conflicts) > 0 && head == core.Tip) {
 		return errors.New("missing CHERRY_PICK_HEAD for unresolved replay")
 	}
 	if core.Tip != "" {
@@ -252,8 +253,16 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 		if originals != strings.Join(core.Commits, "\n") {
 			return errors.New("core-replay.json does not list the commits to replay")
 		}
-		if r.pick != "" && (r.pick != core.Commits[len(core.Replayed)] || head != core.Tip) {
-			return errors.New("CHERRY_PICK_HEAD or HEAD disagrees with core-replay.json")
+		if r.pick != "" {
+			if r.pick != core.Commits[len(core.Replayed)] || head != core.Tip {
+				return errors.New("CHERRY_PICK_HEAD or HEAD disagrees with core-replay.json")
+			}
+			for _, path := range unmerged {
+				if len(core.Conflicts) != 0 && !slices.Contains(core.Conflicts, path) {
+					return fmt.Errorf("unmerged path %q disagrees with core-replay.json", path)
+				}
+			}
+			return r.osmia.RecordConflicts(r.pick, core.Conflicts, unmerged)
 		}
 		if head != core.Tip {
 			parent, err := wt.git("rev-parse", "--verify", "HEAD^")
@@ -348,6 +357,15 @@ func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tr
 	}
 	if err := replay.verify(wt, head, m.Refs["refs/heads/"+t.branch], t); err != nil {
 		return err
+	}
+	if replay.pick != "" {
+		data, err := json.MarshalIndent(replay.osmia, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := m.write(dst, filepath.Join(prefix, "osmia-replay.json"), data); err != nil {
+			return err
+		}
 	}
 	if err := m.copyMove(wt, work, head, dst, prefix, t, replay); err != nil {
 		return fmt.Errorf("%s: %w", workspace.MoveFile, err)

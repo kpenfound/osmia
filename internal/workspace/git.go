@@ -542,10 +542,12 @@ func (g *Git) replayer() gitvcs.Replayer { return gitvcs.Replayer{} }
 
 // ReplayRecord identifies a persistent replay across worktree interruptions.
 type ReplayRecord struct {
-	Branch string `json:"branch"`
-	Head   string `json:"head"`
-	Base   string `json:"base,omitempty"`
-	Onto   string `json:"onto"`
+	Branch    string   `json:"branch"`
+	Head      string   `json:"head"`
+	Base      string   `json:"base,omitempty"`
+	Onto      string   `json:"onto"`
+	Pick      string   `json:"pick,omitempty"`
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 // CheckDetached verifies that the branch is still at its original head or
@@ -733,13 +735,20 @@ func (g *Git) settleReplay(ctx context.Context, w Worktree, rec ReplayRecord, r 
 }
 
 func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord) (string, []string, error) {
-	status, err := g.replayer().ReplayStatus(ctx, w)
+	next, err := g.nextPick(ctx, w, &rec)
 	if err != nil {
 		return "", nil, err
 	}
-	if status.InProgress {
+	if next != "" {
 		if err := g.reattach(ctx, w, rec, true); err != nil {
 			return "", nil, err
+		}
+		marked, err := g.MarkedFiles(w, rec.Conflicts)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(marked) > 0 {
+			return "", marked, fmt.Errorf("%w: conflict markers in %s", vcs.ErrUnresolved, strings.Join(marked, ", "))
 		}
 		r, cErr := g.replayer().Continue(ctx, w)
 		if cErr != nil && !errors.Is(cErr, vcs.ErrUnresolved) {
@@ -875,12 +884,9 @@ func (g *Git) ReplayInFrom(ctx context.Context, w Worktree, base, onto string, _
 	return g.advanceReplay(ctx, w, *rec)
 }
 
-// ContinueReplay stages every file of the worktree, as Snapshot does,
-// refuses a conflicted path that still holds a conflict marker, and goes on
-// with the replay ReplayIn or ReplayInFrom stopped, as it stopped: to the
-// next commit that conflicts, whose paths it returns, or to the end, whose
-// commit it returns. A worktree a core replay left detached, however the
-// service last stopped, is reattached first.
+// ContinueReplay reattaches a detached worktree and checks the conflicted
+// files for markers before staging. It returns the next conflict's paths
+// or the final commit when the replay finishes.
 func (g *Git) ContinueReplay(ctx context.Context, w Worktree, at time.Time) (string, []string, error) {
 	rec, err := g.loadReplayRecord(ctx, w)
 	if err != nil {
@@ -923,7 +929,7 @@ func (g *Git) AbortReplay(ctx context.Context, w Worktree) error {
 }
 
 // Replaying returns the commit the replay in the worktree stopped at, with
-// the paths its index holds unmerged, and whether a replay is in progress
+// the recorded and unmerged paths, and whether a replay is in progress
 // there. A replay in progress that stopped at no commit returns "". A
 // worktree a core replay left detached is reattached: to the stop it is
 // still mid-way through, or all the way to the candidate when core already
@@ -935,11 +941,11 @@ func (g *Git) Replaying(ctx context.Context, w Worktree) (string, []string, bool
 	if err != nil || rec == nil {
 		return "", nil, false, err
 	}
-	status, err := g.replayer().ReplayStatus(ctx, w)
+	next, err := g.nextPick(ctx, w, rec)
 	if err != nil {
 		return "", nil, false, err
 	}
-	if !status.InProgress {
+	if next == "" {
 		done, head, err := g.replayFinishedButNotSettled(ctx, w, *rec)
 		if err != nil {
 			return "", nil, false, err
@@ -955,14 +961,7 @@ func (g *Git) Replaying(ctx context.Context, w Worktree) (string, []string, bool
 	if err := g.reattach(ctx, w, *rec, true); err != nil {
 		return "", nil, false, err
 	}
-	stop := ""
-	for _, c := range status.Commits {
-		if c.Replayed == "" {
-			stop = c.Original
-			break
-		}
-	}
-	return stop, status.Conflicts, true, nil
+	return next, rec.Conflicts, true, nil
 }
 
 // MarkedFiles returns the paths, of those given, whose file in the worktree
