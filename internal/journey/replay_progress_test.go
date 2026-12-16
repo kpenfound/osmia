@@ -301,6 +301,42 @@ func TestRebaseRefusesAnUnrelatedChildWithoutChangingTheWorktree(t *testing.T) {
 	}
 }
 
+func TestRestartedResolutionIncludesIntegratorEditsInReviewAndDelivery(t *testing.T) {
+	for _, storage := range []string{"upgrade", "managed"} {
+		t.Run(storage, func(t *testing.T) {
+			f, want := replayAt(t, storage == "upgrade", "resolution committed")
+			if storage == "upgrade" {
+				f.start(journeyConfig(nil))
+				f.removeCheckout()
+			}
+			f.agents.on("resolve-conflict", func(t *testing.T, r turns.Request) (string, error) {
+				if data, err := os.ReadFile(filepath.Join(r.View, "second")); err != nil || string(data) != "second\n" {
+					t.Errorf("integrator saw an incomplete replay: %q %v", data, err)
+				}
+				putFile(t, filepath.Join(r.View, "README"), "updated resolution\n")
+				call(t, r, "done", map[string]string{"notes": "README: updated the resolution for the second change."})
+				return "Resolved", nil
+			})
+			f.agents.on("review-conflict", func(t *testing.T, r turns.Request) (string, error) {
+				if data, err := os.ReadFile(filepath.Join(r.View, "README")); err != nil || string(data) != "updated resolution\n" {
+					t.Errorf("reviewed README: %q %v", data, err)
+				}
+				call(t, r, "verdict", map[string]string{"decision": "satisfactory", "summary": "Both changes stand."})
+				return "Reviewed", nil
+			})
+			f.start(journeyConfig(nil))
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			f.card("deliver")
+			if got := git(t, "-C", f.upstream, "show", oldBranch+":README"); got != "updated resolution" {
+				t.Errorf("published README: %q", got)
+			}
+			if parent := git(t, "-C", f.upstream, "rev-parse", oldBranch+"^"); parent != want.Candidate {
+				t.Errorf("resolution based on %s, want completed replay %s", parent, want.Candidate)
+			}
+		})
+	}
+}
+
 func TestRestartedResolutionRefusesAnUnrelatedChildBeforeApplyingEdits(t *testing.T) {
 	f, _ := replayAt(t, false, "resolution committed")
 	git(t, "-C", f.work, "commit", "--amend", "-qm", "unrelated")

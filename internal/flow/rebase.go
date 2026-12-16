@@ -221,7 +221,7 @@ func (f *Factory) registerRebase() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		_, _, replaying, err := rc.git.Replaying(ctx, rc.feature)
+		_, conflicts, err := rc.git.ResumeUntilConflict(ctx, rc.feature)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -230,11 +230,15 @@ func (f *Factory) registerRebase() {
 			return turns.Prepared{}, err
 		}
 		var b strings.Builder
-		section(&b, "Conflicted files", strings.Join(rc.data.Conflicts, "\n"))
+		section(&b, "Conflicted files", strings.Join(conflicts, "\n"))
 		if len(rc.data.Findings) != 0 {
 			section(&b, "The reviewer's findings on your earlier resolution", renderFindings(rc.data.Findings))
 		}
-		section(&b, "What this turn is for", firstNonEmpty(turn.Note, "Resolve the conflicts of the rebase onto upstream."))
+		task := firstNonEmpty(turn.Note, "Resolve the conflicts of the rebase onto upstream.")
+		if len(conflicts) == 0 && len(rc.data.Findings) == 0 {
+			task = "The replay finished before this turn resumed. Check the saved resolution and complete any remaining edits."
+		}
+		section(&b, "What this turn is for", task)
 		done := turns.Tool{
 			Name:        "done",
 			Description: "End your work on the conflicts. notes says, one line per file you changed, how you resolved its conflict or why a file that did not conflict had to change.",
@@ -257,7 +261,7 @@ func (f *Factory) registerRebase() {
 			var result string
 			var left []string
 			var err error
-			if replaying {
+			if len(conflicts) != 0 {
 				if result, left, err = rc.git.ContinueReplay(ctx, rc.feature, f.Now()); err != nil {
 					return fmt.Errorf("the conflicts are not resolved: %w", err)
 				}
@@ -288,7 +292,7 @@ func (f *Factory) registerRebase() {
 			return err
 		}
 		if len(data.Conflicts) != 0 {
-			_, err = f.Core.Transition(tx, s.ID, machine.Conflicted, service, "The next commit of the rebase conflicts too: "+strings.Join(data.Conflicts, ", ")+".")
+			_, err = f.Core.Transition(tx, s.ID, machine.Conflicted, service, "The next commit of the rebase conflicts too.")
 			return err
 		}
 		_, err = f.Core.Transition(tx, s.ID, machine.ReviewingRebase, service, "")
