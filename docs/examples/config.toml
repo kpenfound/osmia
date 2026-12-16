@@ -40,9 +40,8 @@ provider = "confined"
 provider = "agent"
 # api_key_env = "EXA_API_KEY"
 
-# What checks a unit and which CI a pull request waits for are chosen per
-# project, not here:
-#   osmia project add <name> <owner/repo> <clone> --checks agent --ci none
+# Register a GitHub repository, then choose its checks and CI.
+#   osmia project add <name> <owner/repo>
 #   osmia project set <name> --checks dagger --ci dagger-cloud
 
 # Give a builder's sbx sandbox the engine a project's Dagger checks run on.

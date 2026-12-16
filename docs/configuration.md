@@ -337,11 +337,14 @@ the service runs without is `off`.
 
 ## Projects
 
-`osmia project add <name> <owner/repo> <clone>` registers a project, with
-`--fork owner/repo` when you deliver through a fork and `--base` for a base
-branch other than `main`. The API's `POST /v1/projects` also takes
-`delivery` (`"jev"` lets a workstream land on the base branch of a project
-without a fork).
+`osmia project add <name> <owner/repo>` registers a GitHub repository.
+Add `--fork owner/repo` when you deliver through a fork and `--base` for a
+base branch other than `main`. The Projects view also defaults to `main`.
+
+`POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
+`owner/repository` names for `upstream` and the optional `fork`. Set
+`delivery` to `"jev"` to let a workstream land on the base branch of a
+project without a fork.
 
 Each project chooses its checks and CI:
 
@@ -356,7 +359,7 @@ Set them when you register a project, or change them afterwards. A change
 applies to the next check run and the next push:
 
 ```sh
-osmia project add widgets acme/widgets ~/src/widgets --checks dagger --ci dagger-cloud
+osmia project add widgets acme/widgets --checks dagger --ci dagger-cloud
 osmia project set widgets --checks agent --ci none
 ```
 
@@ -383,7 +386,7 @@ clears the mapping. Omitting the field keeps it. A project without a mapping
 cannot read any spans.
 
 `osmia project list` and the Projects view show every project's identifier,
-repository, clone, base branch, checks, CI and telemetry services.
+upstream, fork, base branch, checks, CI and telemetry services.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again

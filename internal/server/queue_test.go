@@ -137,7 +137,7 @@ func TestAMoveNamesAnEndOfTheQueueByLeavingItsNeighbourOut(t *testing.T) {
 func register(t *testing.T, url, name string) string {
 	t.Helper()
 	var project store.Subject
-	body := `{"name":"` + name + `","upstream":"https://example.com/` + name + `.git","clone":"/nowhere/` + name + `","base_branch":"main"}`
+	body := `{"name":"` + name + `","upstream":"acme/` + name + `","base_branch":"main"}`
 	if err := json.Unmarshal(post(t, url+server.Prefix+"/projects", body, http.StatusCreated), &project); err != nil {
 		t.Fatal(err)
 	}

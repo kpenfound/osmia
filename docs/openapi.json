@@ -1152,9 +1152,6 @@
           "ci": {
             "type": "string"
           },
-          "clone": {
-            "type": "string"
-          },
           "delivery": {
             "type": "string"
           },
@@ -1180,7 +1177,6 @@
         "required": [
           "name",
           "upstream",
-          "clone",
           "base_branch"
         ],
         "type": "object"

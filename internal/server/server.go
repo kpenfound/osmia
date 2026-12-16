@@ -85,14 +85,15 @@ type Server struct {
 	Config    *config.Config
 	Traces    traces.Reader
 
-	now      func() time.Time
-	http     *http.Client
-	log      *slog.Logger
-	board    atomic.Pointer[Board]
-	dirty    chan struct{}
-	paused   atomic.Bool
-	events   *hub
-	describe func() ([]byte, error)
+	now       func() time.Time
+	http      *http.Client
+	log       *slog.Logger
+	board     atomic.Pointer[Board]
+	rebuildMu sync.Mutex
+	dirty     chan struct{}
+	paused    atomic.Bool
+	events    *hub
+	describe  func() ([]byte, error)
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -258,6 +259,8 @@ type Board struct {
 }
 
 func (s *Server) rebuild(ctx context.Context) error {
+	s.rebuildMu.Lock()
+	defer s.rebuildMu.Unlock()
 	b := &Board{AsOf: s.now().UTC()}
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
 		paused, err := r.Setting(flow.PausedSetting)
@@ -283,6 +286,18 @@ func (s *Server) rebuild(ctx context.Context) error {
 	}
 	if b.Subjects == nil {
 		b.Subjects = []store.Subject{}
+	}
+	for i, subject := range b.Subjects {
+		if subject.Kind != string(machine.Project) {
+			continue
+		}
+		var data flow.ProjectData
+		if err := subject.Decode(&data); err != nil {
+			return err
+		}
+		if b.Subjects[i].Data, err = json.Marshal(data); err != nil {
+			return err
+		}
 	}
 	if b.Queue, err = flow.QueueOrder(b.Subjects); err != nil {
 		return err

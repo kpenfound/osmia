@@ -2251,15 +2251,14 @@ function projectsView() {
   const name = field("project-name", "Name", "widgets…");
   const upstream = field("project-upstream", "Upstream repository", "owner/repo…");
   const fork = field("project-fork", "Fork, when you deliver through one", "you/repo…");
-  const clone = field("project-clone", "Clone on the service's machine", "/home/you/src/repo…");
   const base = field("project-base", "Base branch", "main…");
   const add = el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
   add.addEventListener("click", async () => {
     add.disabled = true;
     error.textContent = "";
     try {
-      await call("POST", "/projects", { name: name.value.trim(), upstream: upstream.value.trim(), fork: fork.value.trim(), clone: clone.value.trim(), base_branch: base.value.trim() || "main" });
-      for (const input of [name, upstream, fork, clone, base]) input.value = "";
+      await call("POST", "/projects", { name: name.value.trim(), upstream: upstream.value.trim(), fork: fork.value.trim(), base_branch: base.value.trim() || "main" });
+      for (const input of [name, upstream, fork, base]) input.value = "";
     } catch (e) {
       error.textContent = e.message;
     }
@@ -2271,7 +2270,7 @@ function projectsView() {
       if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
       return projects.map((p) =>
         el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" },
-          pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Clone", p.data.clone, true), pair("Base branch", p.data.base_branch, true),
+          pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
           pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"),
           pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks),
           pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci),
@@ -2281,7 +2280,7 @@ function projectsView() {
     },
     () => JSON.stringify(subjects("project"))
   );
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, clone, base, error, add), factoryPanel()), update: list.update };
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, base, error, add), factoryPanel()), update: list.update };
 }
 
 function queueCounts() {

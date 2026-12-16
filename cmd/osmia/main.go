@@ -42,7 +42,7 @@ import (
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]
+  osmia project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...]
                                             [--checks agent|dagger] [--ci none|dagger-cloud]
   osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud]
                               [--telemetry-services name,name | --telemetry-services ""]
@@ -204,7 +204,7 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.Clone, data.BaseBranch, data.Checks, data.CI)
+				line := fmt.Sprintf("%s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.Checks, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
@@ -224,15 +224,14 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "Project %s: checks %s, ci %s, telemetry services %s.\n", changed.Name, data.Checks, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone> | osmia project set <project> | osmia project list"))
+		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
 		}
-		clone, err := filepath.Abs(positional[3])
-		if err != nil {
-			return err
+		if len(positional) > 3 {
+			return server.ErrProjectCheckout
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)

@@ -29,7 +29,6 @@ type ProjectData struct {
 	// project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
 	Fork       string `json:"fork,omitempty"`
-	Clone      string `json:"clone"`
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
@@ -456,6 +455,28 @@ func choices[T any](first string, rest map[string]T) string {
 	return strings.Join(append([]string{first}, names...), " or ")
 }
 
+// SaveSettings preserves private fields in the stored record and returns
+// the project with only its public data.
+func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Subject, error) {
+	var record map[string]json.RawMessage
+	if err := project.Decode(&record); err != nil {
+		return store.Subject{}, err
+	}
+	public, err := json.Marshal(p)
+	if err != nil {
+		return store.Subject{}, err
+	}
+	if err := json.Unmarshal(public, &record); err != nil {
+		return store.Subject{}, err
+	}
+	updated, err := tx.SetData(project, record)
+	if err != nil {
+		return store.Subject{}, err
+	}
+	updated.Data = public
+	return updated, nil
+}
+
 // Adopt gives every project that names no check provider the given one, and
 // every project that names no CI the given one.
 func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
@@ -478,7 +499,7 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 			if p.CI == "" {
 				p.CI = ci
 			}
-			if _, err := tx.SetData(s, p); err != nil {
+			if _, err := p.SaveSettings(tx, s); err != nil {
 				return err
 			}
 		}

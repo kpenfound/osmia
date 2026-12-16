@@ -80,7 +80,7 @@ var Routes = []Route{
 	}, (*Server).follow},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/projects", Summary: "Register a project", ID: "registerProject",
-		Request:   jsonBody[ProjectRequest]("The project to register.", "name", "upstream", "clone", "base_branch"),
+		Request:   jsonBody[ProjectRequest]("The project to register.", "name", "upstream", "base_branch"),
 		Responses: responses{http.StatusCreated: jsonReply[store.Subject]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
@@ -647,13 +647,35 @@ type ProjectRequest struct {
 	flow.ProjectData
 }
 
+// ErrProjectCheckout reports a checkout supplied at registration.
+var ErrProjectCheckout = &badInput{"project registration no longer takes a checkout"}
+
+var repositoryName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_.-]{1,100}$`)
+
+func validRepository(name string) bool {
+	return repositoryName.MatchString(name) && !strings.HasSuffix(name, "/.") && !strings.HasSuffix(name, "/..")
+}
+
 func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
-	var in ProjectRequest
-	if err := decodeBody(r, &in); err != nil {
+	var in struct {
+		ProjectRequest
+		Checkout json.RawMessage `json:"clone"`
+	}
+	err := decodeBody(r, &in)
+	if in.Checkout != nil {
+		return ErrProjectCheckout
+	}
+	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Name) == "" || in.Upstream == "" || in.Clone == "" || in.BaseBranch == "" {
-		return &badInput{"a project needs name, upstream, clone and base_branch"}
+	if strings.TrimSpace(in.Name) == "" || in.Upstream == "" || in.BaseBranch == "" {
+		return &badInput{"a project needs name, upstream and base_branch"}
+	}
+	if !validRepository(in.Upstream) {
+		return &badInput{"upstream must be an owner/repository name"}
+	}
+	if in.Fork != "" && !validRepository(in.Fork) {
+		return &badInput{"fork must be an owner/repository name"}
 	}
 	if in.ID != "" && !projectID.MatchString(in.ID) {
 		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
@@ -723,7 +745,7 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		if data, err = s.Flow.Settle(data); err != nil {
 			return err
 		}
-		project, err = tx.SetData(registered, data)
+		project, err = data.SaveSettings(tx, registered)
 		return err
 	})
 	if err != nil {

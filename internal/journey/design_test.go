@@ -114,7 +114,7 @@ func TestTheDesignersBriefTitleIsTrimmedAndHoldsNoLineFeed(t *testing.T) {
 func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	f := newFactory(t, nil)
 	f.gadgets()
-	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)
+	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", BaseBranch: "main"}}, http.StatusCreated)
 	readme := func(req turns.Request, project string) string {
 		data, err := os.ReadFile(filepath.Join(req.View, project, "README"))
 		if err != nil {

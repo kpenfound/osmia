@@ -61,9 +61,11 @@ out of the session instead ([Sandbox](#sandbox)).
 export GITHUB_TOKEN=...
 ```
 
-It needs to push branches and open pull requests on the repositories you
-register, or on your forks of them. Without it the service runs and builds,
-and pushes nothing.
+Grant the token read access to each upstream and fork, including private
+repositories. It needs to push branches to the fork when you use one or to
+the upstream otherwise, open and update pull requests on the upstream and
+read check statuses. Without a token, the service can fetch public
+repositories and pushes nothing.
 
 **A Git identity that signs.** Delivery signs every commit as you, and refuses
 to run without all three of these in the Git configuration of the user the
@@ -121,15 +123,20 @@ To run the service in the background, see
 ## 7. Register a project and hand in work
 
 ```sh
-osmia project add widgets acme/widgets ~/src/widgets
+osmia project add widgets acme/widgets
 ```
 
-The three arguments are a name, the GitHub repository, and a clone of it on
-this machine. Add `--fork you/widgets` to deliver through a fork. The project
-starts with `agent` checks and no CI; `--checks` and `--ci` choose others, and
-`osmia project set` changes them later ([Checks and CI](#checks-and-ci)). The factory
-uses the clone's Git repository for its branches and works in worktrees of its
-own under its root, `~/.local/share/osmia`, so your working tree is left alone.
+Give the project a name and the GitHub repository as `owner/repository`.
+Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
+branch other than `main`. You can also register the project in the Projects
+view. The project starts with `agent` checks and no CI. Use `--checks` and
+`--ci` to choose others, or change them later with `osmia project set`
+([Checks and CI](#checks-and-ci)).
+
+On first use, Osmia creates a bare Git repository at
+`<root>/repositories/<project ID>.git` and configures the remotes. It keeps
+worktrees under `<root>/workspaces/<project ID>/`. The default root is
+`~/.local/share/osmia`.
 
 Write what you want in a file and hand it in, or start a design session on the
 page and talk it through first:

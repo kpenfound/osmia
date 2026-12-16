@@ -53,7 +53,7 @@ func TestAPrivateProjectDeliversSignedCommitsToItsFork(t *testing.T) {
 	f.sign = nil
 	f.gitHost = workspace.Host{BaseURL: remote.URL, Token: token}
 	f.start(journeyConfig(nil))
-	project := flow.ProjectData{Upstream: "acme/widgets", Fork: "owner/widgets", BaseBranch: "release", Clone: f.clone, Checks: provider, CI: provider, Delivery: "jev"}
+	project := flow.ProjectData{Upstream: "acme/widgets", Fork: "owner/widgets", BaseBranch: "release", Checks: provider, CI: provider, Delivery: "jev"}
 	f.project = f.post("/projects", server.ProjectRequest{Name: "private", ProjectData: project}, http.StatusCreated)["id"].(string)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	f.handIn("private")

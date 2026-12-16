@@ -21,7 +21,7 @@ service.
 osmia doctor                 # check what this machine has
 osmia serve                  # run the service
 # In another terminal:
-osmia project add widgets acme/widgets ~/src/widgets
+osmia project add widgets acme/widgets
 osmia handin widgets --brief brief.md    # or --issue <url>
 osmia status
 osmia inbox

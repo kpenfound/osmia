@@ -12,28 +12,35 @@ import (
 	"testing"
 
 	"github.com/kpenfound/agentcore/agent/agenttest"
+	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
-func TestProjectTelemetryMapping(t *testing.T) {
+func projectService(t *testing.T) (string, func(...string) string) {
+	t.Helper()
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	service, err := server.New(t.Context(), server.Options{Root: root})
+	service, err := server.New(t.Context(), server.Options{
+		Root:     root,
+		Checks:   map[string]flow.Checks{checks.Provider: checks.Dagger{}},
+		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
+	t.Cleanup(func() { service.Close() })
 	socket, err := net.Listen("unix", filepath.Join(root, service.Config.Listen.Socket))
 	if err != nil {
 		t.Fatal(err)
 	}
 	api := &http.Server{Handler: service.Handler()}
 	go api.Serve(socket)
-	defer api.Close()
-	project := func(args ...string) string {
+	t.Cleanup(func() { api.Close() })
+	return root, func(args ...string) string {
 		t.Helper()
 		var out bytes.Buffer
 		if err := run(append([]string{"project", "--root", root}, args...), &out); err != nil {
@@ -41,7 +48,31 @@ func TestProjectTelemetryMapping(t *testing.T) {
 		}
 		return out.String()
 	}
-	project("add", "widgets", "acme/widgets", root, "--id", "p_widgets")
+}
+
+func TestProjectRegistration(t *testing.T) {
+	root, project := projectService(t)
+	var out bytes.Buffer
+	err := run([]string{"project", "--root", root, "add", "widgets", "acme/widgets", root}, &out)
+	if err == nil || !strings.Contains(err.Error(), "no longer takes a checkout") {
+		t.Fatalf("registration with a checkout: %v", err)
+	}
+	if list := project("list"); list != "" {
+		t.Fatalf("refused registration left %s", list)
+	}
+	project("add", "widgets", "acme/widgets")
+	project("add", "gadgets", "acme/gadgets", "--base", "release", "--fork", "owner/gadgets", "--id", "p_gadgets", "--checks", "dagger", "--ci", "dagger-cloud")
+	list := project("list")
+	for _, want := range []string{"widgets  acme/widgets", "base main", "p_gadgets  gadgets  acme/gadgets", "base release", "checks dagger", "ci dagger-cloud", "fork owner/gadgets"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("project list missing %q: %s", want, list)
+		}
+	}
+}
+
+func TestProjectTelemetryMapping(t *testing.T) {
+	root, project := projectService(t)
+	project("add", "widgets", "acme/widgets", "--id", "p_widgets")
 	project("set", "widgets", "--telemetry-services", "checkout,jobs")
 	project("set", "widgets", "--checks", "agent")
 	owner := client{root: root}
