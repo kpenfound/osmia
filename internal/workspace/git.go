@@ -546,25 +546,9 @@ type ReplayRecord struct {
 	Head      string   `json:"head"`
 	Base      string   `json:"base,omitempty"`
 	Onto      string   `json:"onto"`
+	Attach    string   `json:"attach,omitempty"`
 	Pick      string   `json:"pick,omitempty"`
 	Conflicts []string `json:"conflicts,omitempty"`
-}
-
-// CheckDetached verifies that the branch is still at its original head or
-// has already moved to the recorded stop. An empty coreTip means agentcore
-// has no active replay.
-func (r ReplayRecord) CheckDetached(head, branchTip, coreTip string) error {
-	if branchTip == r.Head {
-		return nil
-	}
-	position := coreTip
-	if position == "" {
-		position = r.Onto
-	}
-	if branchTip != head || head != position {
-		return fmt.Errorf("branch %s at %s does not match the original head %s or the detached replay position %s", r.Branch, branchTip, r.Head, position)
-	}
-	return nil
 }
 
 const replayRecordFile = "osmia-replay.json"
@@ -600,15 +584,7 @@ func (g *Git) saveReplayRecord(ctx context.Context, w Worktree, rec ReplayRecord
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return saveWorktreeRecord(path, rec)
 }
 
 func (g *Git) clearReplayRecord(ctx context.Context, w Worktree) error {
@@ -657,31 +633,37 @@ func (g *Git) reattach(ctx context.Context, w Worktree, rec ReplayRecord, inProg
 	if err != nil || attached {
 		return err
 	}
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD")
+	git := func(args ...string) (string, error) { return g.runIn(ctx, w.Path, nil, args...) }
+	head, err := git("rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return err
 	}
 	ref := "refs/heads/" + rec.Branch
-	tip, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", ref)
+	tip, err := git("rev-parse", "--verify", ref)
 	if err != nil {
 		return err
 	}
 	var coreTip string
-	if tip != rec.Head && inProgress {
+	if inProgress {
 		coreTip, err = g.coreReplayTip(ctx, w.Path)
 		if err != nil {
 			return err
 		}
 	}
-	if err := rec.CheckDetached(head, tip, coreTip); err != nil {
+	if err := rec.CheckDetached(head, tip, coreTip, git); err != nil {
 		return err
 	}
-	if tip == rec.Head {
+	if tip != head {
+		if !inProgress {
+			if err := g.saveReplayRecord(ctx, w, rec); err != nil {
+				return err
+			}
+		}
 		if _, err := g.runIn(ctx, w.Path, identity, "update-ref", "-m", "osmia: replay", ref, head, rec.Head); err != nil {
 			return err
 		}
 	}
-	_, err = g.runIn(ctx, w.Path, nil, "symbolic-ref", "HEAD", ref)
+	_, err = git("symbolic-ref", "HEAD", ref)
 	return err
 }
 
@@ -697,31 +679,31 @@ func (g *Git) replayFinishedButNotSettled(ctx context.Context, w Worktree, rec R
 	if err != nil {
 		return false, "", err
 	}
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	git := func(args ...string) (string, error) { return g.runIn(ctx, w.Path, nil, args...) }
+	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return false, "", err
 	}
 	if attached {
-		return head != rec.Head, head, nil
+		if head == rec.Head && rec.Attach == "" {
+			return false, head, nil
+		}
+		return true, head, rec.CheckCandidate(head, git)
 	}
-	if head != rec.Onto {
-		return true, head, nil
-	}
-	tip, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "refs/heads/"+rec.Branch)
-	if err != nil || tip == rec.Head {
-		return false, head, err
-	}
-	base, err := g.replayBase(ctx, rec)
+	tip, err := git("rev-parse", "--verify", "refs/heads/"+rec.Branch)
 	if err != nil {
 		return false, "", err
 	}
-	if base != rec.Head {
-		return false, "", errors.New("missing replay progress for remaining picks")
+	if tip == rec.Head && head == rec.Onto && rec.Attach == "" {
+		return false, head, nil
 	}
-	return true, head, nil
+	return true, head, rec.CheckDetached(head, tip, "", git)
 }
 
 func (g *Git) settleReplay(ctx context.Context, w Worktree, rec ReplayRecord, r vcs.Replay) (string, []string, error) {
+	if !r.InProgress {
+		rec.Attach = r.Candidate
+	}
 	if err := g.reattach(ctx, w, rec, r.InProgress); err != nil {
 		return "", nil, err
 	}

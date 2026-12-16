@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	gitvcs "github.com/kpenfound/agentcore/vcs/git"
 )
 
 // UnmergedPaths returns the paths with unmerged stages in the worktree index.
@@ -47,6 +51,9 @@ func (g *Git) nextPick(ctx context.Context, w Worktree, rec *ReplayRecord) (stri
 	status, err := g.replayer().ReplayStatus(ctx, w)
 	if err != nil {
 		return "", err
+	}
+	if status.InProgress && rec.Attach != "" {
+		return "", errors.New("replay attachment conflicts with an active replay")
 	}
 	var next string
 	for _, c := range status.Commits {
@@ -95,4 +102,76 @@ func (g *Git) PendingReplay(ctx context.Context, w Worktree) (*ReplayRecord, err
 	}
 	_, err = g.nextPick(ctx, w, rec)
 	return rec, err
+}
+
+// CheckDetached verifies the branch before attaching a replay's detached HEAD.
+// A branch already moved from its original head must share the replay's stop.
+func (r ReplayRecord) CheckDetached(head, branchTip, coreTip string, git func(...string) (string, error)) error {
+	if branchTip != r.Head && branchTip != head {
+		return fmt.Errorf("branch %s at %s does not match the original head %s or detached HEAD %s", r.Branch, branchTip, r.Head, head)
+	}
+	if coreTip != "" {
+		if r.Attach != "" || branchTip != r.Head && head != coreTip {
+			return fmt.Errorf("branch %s disagrees with the active replay at %s", r.Branch, coreTip)
+		}
+		return nil
+	}
+	if branchTip == r.Head && head == r.Onto && r.Attach == "" {
+		return nil
+	}
+	return r.CheckCandidate(head, git)
+}
+
+// CheckCandidate verifies a completed replay against its intended attachment
+// or, when none was recorded, the ordered originals of its picks.
+func (r ReplayRecord) CheckCandidate(head string, git func(...string) (string, error)) error {
+	if r.Attach != "" && head != r.Attach {
+		return fmt.Errorf("HEAD at %s does not match replay attachment %s", head, r.Attach)
+	}
+	dir, err := git("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{gitvcs.StateFile, "CHERRY_PICK_HEAD"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return fmt.Errorf("unfinished replay with %s", name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	unmerged, err := git("ls-files", "--unmerged")
+	if err != nil {
+		return err
+	}
+	if unmerged != "" {
+		return errors.New("unfinished replay with unmerged files")
+	}
+	if r.Attach != "" {
+		return nil
+	}
+	if _, err := git("merge-base", "--is-ancestor", r.Onto, head); err != nil {
+		return fmt.Errorf("cannot verify replay onto %s: %w", r.Onto, err)
+	}
+	base := r.Base
+	if base == "" {
+		base, err = git("merge-base", r.Onto, r.Head)
+		if err != nil {
+			return err
+		}
+	}
+	picks := func(from, to string) (string, error) {
+		return git("log", "--reverse", "--topo-order", "--no-show-signature", "--date=raw", "--format=format:author %an <%ae> %ad%n%B%x00", from+".."+to)
+	}
+	want, err := picks(base, r.Head)
+	if err != nil {
+		return err
+	}
+	got, err := picks(r.Onto, head)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("cannot verify replay after %d of %d picks: expected the original authors, dates and messages in order", strings.Count(got, "\x00"), strings.Count(want, "\x00"))
+	}
+	return nil
 }

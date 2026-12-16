@@ -47,13 +47,13 @@ func (m MoveRecord) verify(branch, head string) error {
 	return nil
 }
 
-func (m MoveRecord) save(path string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), MoveFile+"-*")
+func saveWorktreeRecord(path string, record any) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := json.NewEncoder(tmp).Encode(m); err != nil {
+	if err := json.NewEncoder(tmp).Encode(record); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -142,7 +142,7 @@ func (g *Git) move(ctx context.Context, w Worktree, from, to string, once bool) 
 	if _, err := g.runIn(ctx, w.Path, identity, "read-tree", "--dry-run", "-u", "-m", from, to); err != nil {
 		return "", err
 	}
-	if err := m.save(path); err != nil {
+	if err := saveWorktreeRecord(path, m); err != nil {
 		return "", err
 	}
 	return to, g.finishMove(ctx, w, path, m, head, updateFiles)
@@ -215,7 +215,7 @@ func (g *Git) finishMove(ctx context.Context, w Worktree, path string, m MoveRec
 			return fmt.Errorf("workspace %s: %w", w.Path, err)
 		}
 		m.FilesUpdated = true
-		if err := m.save(path); err != nil {
+		if err := saveWorktreeRecord(path, m); err != nil {
 			return err
 		}
 		if err := os.Rename(index, filepath.Join(dir, "index")); err != nil {

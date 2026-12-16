@@ -947,21 +947,21 @@ func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
 	}
 }
 
-func TestUpgradeSettlesAReattachedFeatureReplayWithNoPicks(t *testing.T) {
+func interruptedFeatureReplay(t *testing.T, picks bool) (*checkoutFactory, workspace.ReplayRecord) {
+	t.Helper()
 	f := checkoutProject(t)
+	if picks {
+		for _, name := range []string{"first", "second"} {
+			putFile(t, filepath.Join(f.work, name), name)
+			git(t, "-C", f.work, "add", name)
+			git(t, "-C", f.work, "commit", "-qm", name)
+		}
+	}
+	head := git(t, "-C", f.work, "rev-parse", "HEAD")
 	f.upstreamCommit("new.txt", "upstream\n")
 	git(t, "-C", f.checkout, "fetch", "-q", "origin")
 	onto := git(t, "-C", f.checkout, "rev-parse", "origin/main")
-	record, err := json.Marshal(map[string]string{"branch": oldBranch, "head": f.base, "onto": onto})
-	if err != nil {
-		t.Fatal(err)
-	}
-	putFile(t, git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json"), string(record))
-	git(t, "-C", f.work, "checkout", "--detach", "-q", onto)
-	git(t, "-C", f.work, "update-ref", "refs/heads/"+oldBranch, onto, f.base)
-	git(t, "-C", f.work, "symbolic-ref", "HEAD", "refs/heads/"+oldBranch)
-	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
-		ws.Head = f.base
+	f.seed("building", func(tx *store.Tx, _ *flow.WorkstreamData) error {
 		if _, err := tx.Create(store.Subject{ID: "b_drift", Name: "rebase", Kind: "rebase", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "rebasing"}, flow.RebaseData{}); err != nil {
 			return err
 		}
@@ -972,16 +972,98 @@ func TestUpgradeSettlesAReattachedFeatureReplayWithNoPicks(t *testing.T) {
 		op.State, op.Attempts = store.OperationRunning, 1
 		return tx.SaveOperation(op, store.OperationPending)
 	})
+	git(t, "-C", f.work, "checkout", "--detach", "-q", onto)
+	return f, workspace.ReplayRecord{Branch: oldBranch, Head: head, Onto: onto}
+}
+
+func (f *checkoutFactory) moveReplayBranch(rec workspace.ReplayRecord) string {
+	t := f.t
+	t.Helper()
+	record, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json"), string(record))
+	git(t, "-C", f.work, "update-ref", "refs/heads/"+oldBranch, "HEAD", rec.Head)
+	return string(record)
+}
+
+func TestUpgradeHoldsAnUnverifiedReplayCandidate(t *testing.T) {
+	for _, problem := range []string{"missing pick", "extra commit", "unrelated history", "wrong order", "wrong attachment", "branch differs"} {
+		t.Run(problem, func(t *testing.T) {
+			f, rec := interruptedFeatureReplay(t, true)
+			want := "cannot verify replay"
+			switch problem {
+			case "missing pick":
+				git(t, "-C", f.work, "cherry-pick", rec.Head+"^")
+				want = "1 of 2 picks"
+			case "unrelated history":
+				git(t, "-C", f.work, "checkout", "--detach", "-q", f.base)
+			case "wrong order":
+				git(t, "-C", f.work, "cherry-pick", rec.Head, rec.Head+"^")
+			default:
+				git(t, "-C", f.work, "cherry-pick", rec.Head+"^", rec.Head)
+				if problem == "extra commit" {
+					git(t, "-C", f.work, "commit", "--allow-empty", "-qm", "extra")
+					want = "3 of 2 picks"
+				}
+				if problem == "wrong attachment" {
+					rec.Attach = rec.Onto
+					want = "replay attachment"
+				}
+			}
+			f.moveReplayBranch(rec)
+			if problem == "branch differs" {
+				git(t, "-C", f.work, "update-ref", "refs/heads/"+oldBranch, rec.Onto)
+				want = oldBranch
+			}
+			before, work := snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
+			f.unitRepairDecision(want)
+			if !maps.Equal(before, snapshotCheckout(t, f.checkout)) || !maps.Equal(work, snapshotCheckout(t, f.work)) {
+				t.Fatal("the held upgrade changed the checkout or worktree")
+			}
+		})
+	}
+}
+
+func TestUpgradeSettlesAReattachedFeatureReplayWithNoPicks(t *testing.T) {
+	f, rec := interruptedFeatureReplay(t, false)
+	record := f.moveReplayBranch(rec)
+	git(t, "-C", f.work, "symbolic-ref", "HEAD", "refs/heads/"+oldBranch)
+	f.resumeFeatureReplay(record, rec.Onto)
+}
+
+func TestUpgradeAttachesTheCompletedReplayAfterCheckoutRemoval(t *testing.T) {
+	for _, stop := range []string{"recorded", "without attachment record"} {
+		t.Run(stop, func(t *testing.T) {
+			f, rec := interruptedFeatureReplay(t, true)
+			git(t, "-C", f.work, "cherry-pick", rec.Head+"^", rec.Head)
+			candidate := git(t, "-C", f.work, "rev-parse", "HEAD")
+			if stop == "recorded" {
+				rec.Attach = candidate
+			}
+			record := f.moveReplayBranch(rec)
+			f.resumeFeatureReplay(record, candidate)
+		})
+	}
+}
+
+func (f *checkoutFactory) resumeFeatureReplay(record, candidate string) {
+	t := f.t
+	t.Helper()
 	f.start(journeyConfig(nil))
 	f.removeCheckout()
 	f.start(journeyConfig(nil))
 	path := git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json")
-	if data, err := os.ReadFile(path); err != nil || string(data) != string(record) {
+	if data, err := os.ReadFile(path); err != nil || string(data) != record {
 		t.Fatalf("replay record after upgrade: %s %v", data, err)
 	}
 	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
-		if got := git(t, "-C", f.work, "rev-parse", "HEAD"); got != onto {
-			t.Errorf("feature at %s, want %s", got, onto)
+		if got := git(t, "-C", f.work, "rev-parse", "HEAD"); got != candidate {
+			t.Errorf("feature at %s, want %s", got, candidate)
+		}
+		if got := git(t, "-C", f.work, "symbolic-ref", "HEAD"); got != "refs/heads/"+oldBranch {
+			t.Errorf("feature HEAD: %s", got)
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("replay record after drift: %v", err)
@@ -992,8 +1074,8 @@ func TestUpgradeSettlesAReattachedFeatureReplayWithNoPicks(t *testing.T) {
 	})
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
 	f.card("deliver")
-	if parent := git(t, "-C", f.upstream, "rev-parse", oldBranch+"^"); parent != onto {
-		t.Fatalf("delivered on %s, want %s", parent, onto)
+	if parent := git(t, "-C", f.upstream, "rev-parse", oldBranch+"^"); parent != candidate {
+		t.Fatalf("delivered on %s, want %s", parent, candidate)
 	}
 }
 

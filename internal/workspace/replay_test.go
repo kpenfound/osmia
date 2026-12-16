@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,5 +151,164 @@ func TestReplayWithNoPicksSettlesAfterMovingTheBranch(t *testing.T) {
 		if _, err := os.Stat(git(t, "-C", w.Path, "rev-parse", "--git-path", replayRecordFile)); !os.IsNotExist(err) {
 			t.Fatalf("replay record after settlement: %v", err)
 		}
+	}
+}
+
+func completedReplay(t *testing.T) (fixture, Worktree, ReplayRecord, vcs.Replay) {
+	t.Helper()
+	ctx := t.Context()
+	f, w, base := replayWorkspace(t)
+	base = f.commitFiles(t, w, base, map[string]string{"dependency": "already integrated\n"})
+	head := f.commitFiles(t, w, base, map[string]string{"feature": "first pick\n"})
+	f.advance(t, "next")
+	onto, err := f.provider.Fetch(ctx, "upstream", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ReplayRecord{Branch: w.Branch, Head: head, Base: base, Onto: onto}
+	if err := f.provider.saveReplayRecord(ctx, w, rec); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.provider.replayer().Replay(ctx, w, vcs.ReplayRequest{OldBase: base, Head: head, Onto: onto})
+	if err != nil || r.Candidate == "" {
+		t.Fatalf("clean replay: %+v %v", r, err)
+	}
+	return f, w, rec, r
+}
+
+func TestReplayRecordsTheCandidateBeforeMovingTheBranch(t *testing.T) {
+	ctx := t.Context()
+	f, w, rec, r := completedReplay(t)
+	ref := "refs/heads/" + w.Branch
+	lock := filepath.Join(f.provider.Repository, ref+".lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.provider.settleReplay(ctx, w, rec, r); err == nil {
+		t.Fatal("moved the locked branch")
+	}
+	if got := git(t, "-C", w.Path, "rev-parse", ref); got != rec.Head {
+		t.Fatalf("branch moved to %s", got)
+	}
+	saved, err := f.provider.loadReplayRecord(ctx, w)
+	if err != nil || saved == nil || saved.Attach != r.Candidate {
+		t.Fatalf("intended attachment: %+v %v", saved, err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, active, err := f.project().Replaying(ctx, w); err != nil || active {
+		t.Fatalf("resume before branch move: active %t, %v", active, err)
+	}
+	if got := git(t, "-C", w.Path, "rev-parse", ref); got != r.Candidate {
+		t.Fatalf("branch at %s, want %s", got, r.Candidate)
+	}
+}
+
+func TestReplaySettlesAfterTheBranchMovedToTheCandidate(t *testing.T) {
+	for _, stop := range []string{"recorded", "without attachment record"} {
+		t.Run(stop, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f, w, rec, r := completedReplay(t)
+			ref := "refs/heads/" + w.Branch
+			if stop == "recorded" {
+				lock := git(t, "-C", w.Path, "rev-parse", "--git-path", "HEAD") + ".lock"
+				if err := os.WriteFile(lock, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := f.provider.settleReplay(ctx, w, rec, r); err == nil {
+					t.Fatal("attached HEAD despite lock")
+				}
+				if err := os.Remove(lock); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := f.provider.loadReplayRecord(ctx, w)
+				if err != nil || saved == nil || saved.Attach != r.Candidate {
+					t.Fatalf("intended attachment: %+v %v", saved, err)
+				}
+			} else {
+				git(t, "-C", w.Path, "update-ref", ref, r.Candidate, rec.Head)
+			}
+			if got := git(t, "-C", w.Path, "rev-parse", ref); got != r.Candidate {
+				t.Fatalf("branch at %s, want %s", got, r.Candidate)
+			}
+			if got := git(t, "-C", w.Path, "branch", "--show-current"); got != "" {
+				t.Fatalf("already attached to %s", got)
+			}
+			if err := os.WriteFile(filepath.Join(f.provider.Repository, ref+".lock"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, conflicts, err := f.project().ContinueReplay(ctx, w, time.Now())
+			if err != nil || got != r.Candidate || len(conflicts) != 0 {
+				t.Fatalf("resume at %s: %s %v %v", r.Candidate, got, conflicts, err)
+			}
+			if got := git(t, "-C", w.Path, "symbolic-ref", "HEAD"); got != ref {
+				t.Fatal(got)
+			}
+			if _, err := os.Stat(git(t, "-C", w.Path, "rev-parse", "--git-path", replayRecordFile)); !os.IsNotExist(err) {
+				t.Fatalf("replay record after settlement: %v", err)
+			}
+		})
+	}
+}
+
+func TestReplayRefusesAnUnverifiedCandidateWithoutChangingTheWorktree(t *testing.T) {
+	for _, problem := range []string{"missing pick", "extra pick", "author", "date", "message", "unrelated", "different branch tip", "wrong attachment", "cherry-pick", "unmerged"} {
+		t.Run(problem, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f, w, rec, _ := completedReplay(t)
+			ref := "refs/heads/" + w.Branch
+			path := git(t, "-C", w.Path, "rev-parse", "--git-path", replayRecordFile)
+			switch problem {
+			case "missing pick":
+				git(t, "-C", w.Path, "checkout", "--detach", "-q", rec.Onto)
+			case "extra pick":
+				git(t, "-C", w.Path, "commit", "--allow-empty", "-qm", "extra")
+			case "author":
+				git(t, "-C", w.Path, "commit", "--amend", "--no-edit", "--author=Other <other@example.test>")
+			case "date":
+				git(t, "-C", w.Path, "commit", "--amend", "--no-edit", "--date=2001-02-03T04:05:06+02:00")
+			case "message":
+				git(t, "-C", w.Path, "commit", "--amend", "-qm", "different message")
+			case "unrelated":
+				git(t, "-C", w.Path, "checkout", "--detach", "-q", rec.Head+"^")
+			case "wrong attachment":
+				rec.Attach = rec.Onto
+				if err := f.provider.saveReplayRecord(ctx, w, rec); err != nil {
+					t.Fatal(err)
+				}
+			case "cherry-pick":
+				git(t, "-C", w.Path, "update-ref", "CHERRY_PICK_HEAD", rec.Head)
+			case "unmerged":
+				blob := git(t, "-C", w.Path, "rev-parse", "HEAD:README")
+				entry := strings.NewReader("100644 " + blob + " 2\tconflict\n")
+				if _, err := f.provider.runInput(ctx, w.Path, nil, entry, "update-index", "--index-info"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tip := "HEAD"
+			if problem == "different branch tip" {
+				tip = rec.Onto
+			}
+			git(t, "-C", w.Path, "update-ref", ref, tip, rec.Head)
+			writeFiles(t, w.Path, map[string]string{"README": "pending\n"})
+			refs := git(t, "-C", w.Path, "rev-parse", "HEAD", ref)
+			index := git(t, "-C", w.Path, "ls-files", "--stage")
+			record := readFile(t, path)
+			if _, _, _, err := f.project().Replaying(ctx, w); err == nil {
+				t.Fatal("accepted unverified candidate")
+			}
+			if got := git(t, "-C", w.Path, "branch", "--show-current"); got != "" {
+				t.Fatalf("attached to %s", got)
+			}
+			if got := git(t, "-C", w.Path, "rev-parse", "HEAD", ref); got != refs {
+				t.Fatalf("refs changed from %s to %s", refs, got)
+			}
+			if git(t, "-C", w.Path, "ls-files", "--stage") != index || readFile(t, path) != record || readFile(t, filepath.Join(w.Path, "README")) != "pending\n" {
+				t.Fatal("refused replay changed the index, record or pending edit")
+			}
+		})
 	}
 }

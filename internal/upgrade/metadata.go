@@ -229,7 +229,7 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 		if rec.Head == "" {
 			return errors.New("missing osmia-replay.json for detached HEAD")
 		}
-		if err := rec.CheckDetached(head, branchTip, core.Tip); err != nil {
+		if err := rec.CheckDetached(head, branchTip, core.Tip, wt.git); err != nil {
 			return err
 		}
 	}
@@ -243,7 +243,7 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 		if rec.Head == "" {
 			return errors.New("missing osmia-replay.json for active replay")
 		}
-		if rec.Head != core.Request.Head || rec.Onto != core.Request.Onto || rec.Base != "" && rec.Base != core.Request.OldBase {
+		if rec.Attach != "" || rec.Head != core.Request.Head || rec.Onto != core.Request.Onto || rec.Base != "" && rec.Base != core.Request.OldBase {
 			return errors.New("replay records disagree")
 		}
 		originals, err := wt.git("rev-list", "--reverse", "--topo-order", core.Request.OldBase+".."+core.Request.Head)
@@ -279,31 +279,13 @@ func (r *replayState) verify(wt repository, head, branchTip string, t tree) erro
 		if rec.Head == "" || rec.Onto == "" || head == rec.Onto {
 			return errors.New("missing replay records for unfinished resolution")
 		}
-	} else if rec.Head == "" || branchTip == rec.Head && (!r.detached || head == rec.Onto) {
+	} else if rec.Head == "" || branchTip == rec.Head && rec.Attach == "" {
 		return nil
 	}
-	if _, err := wt.git("merge-base", "--is-ancestor", rec.Onto, head); err != nil {
-		return fmt.Errorf("cannot verify replay onto %s: %w", rec.Onto, err)
+	if r.detached {
+		return nil
 	}
-	base := rec.Base
-	if base == "" {
-		base, err = wt.git("merge-base", rec.Onto, rec.Head)
-		if err != nil {
-			return err
-		}
-	}
-	want, err := wt.git("rev-list", "--count", base+".."+rec.Head)
-	if err != nil {
-		return err
-	}
-	got, err := wt.git("rev-list", "--count", rec.Onto+".."+head)
-	if err != nil {
-		return err
-	}
-	if got != want {
-		return fmt.Errorf("missing %s after %s of %s picks", coregit.StateFile, got, want)
-	}
-	return nil
+	return rec.CheckCandidate(head, wt.git)
 }
 
 func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tree) error {
@@ -399,7 +381,7 @@ func (m *manifest) stateObjects(name string, data []byte, t tree, replay *replay
 		if rec.Branch != t.branch || rec.Head == "" || rec.Onto == "" {
 			return errors.New("incomplete replay record")
 		}
-		ids = []string{rec.Head, rec.Base, rec.Onto}
+		ids = []string{rec.Head, rec.Base, rec.Onto, rec.Attach}
 	case coregit.StateFile:
 		rec := &replay.core
 		if err := json.Unmarshal(data, rec); err != nil {
