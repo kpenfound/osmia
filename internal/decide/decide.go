@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"time"
 
@@ -60,8 +61,30 @@ func NewJudge(cfg config.Jev, provider corejev.Provider) *corejev.Judge {
 	if provider != nil {
 		judge.Provider = func(corejev.Settings, string) corejev.Provider { return provider }
 		judge.Getenv = func(string) string { return "provided" }
+	} else if cfg.CheckLongContext {
+		judge.Provider = func(settings corejev.Settings, key string) corejev.Provider {
+			return systemone.Client{BaseURL: settings.URL, Model: settings.Model, APIKey: key,
+				HTTPClient: &http.Client{Transport: jevTransport{}}}
+		}
 	}
 	return judge
+}
+
+type longContextKey struct{}
+
+// LongContext opts a check-selection request and its retries into long context.
+func LongContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, longContextKey{}, true)
+}
+
+type jevTransport struct{}
+
+func (jevTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Context().Value(longContextKey{}) == true {
+		r = r.Clone(r.Context())
+		r.Header.Set("TypeSafe-Danger-Zone-Long-Context", "true")
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // New returns a decider that asks through judge. A nil judge turns the

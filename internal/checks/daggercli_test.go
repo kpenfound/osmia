@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/checkselect"
 	"github.com/kpenfound/osmia/internal/flow"
 )
 
@@ -91,7 +92,7 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("a workspace whose checks pass is passed", func(t *testing.T) {
-		result, output, err := d.Run(ctx, flow.ProjectData{}, passing, "")
+		result, output, err := d.Run(ctx, passing, flow.CheckInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +101,7 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("a failing test fails the run and its name is in the output", func(t *testing.T) {
-		result, output, err := d.Run(ctx, flow.ProjectData{}, failing, "")
+		result, output, err := d.Run(ctx, failing, flow.CheckInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +110,7 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("the collections and every test are listed as links", func(t *testing.T) {
-		roots, err := d.list(ctx, failing, false)
+		roots, err := d.list(ctx, failing, checkselect.Descriptions{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,14 +118,14 @@ func TestRealDaggerCLI(t *testing.T) {
 		if !slices.Equal(roots, want) {
 			t.Fatalf("top-level checks %q, want %q", roots, want)
 		}
-		links, err := d.list(ctx, failing, true)
+		links, err := d.list(ctx, failing, checkselect.Descriptions{}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Contains(links, testOne) || !slices.Contains(links, testBreak) || !slices.Contains(links, "dag+check://standalone") {
 			t.Fatalf("expanded checks %q", links)
 		}
-		scoped, err := d.list(ctx, failing, true, want[2])
+		scoped, err := d.list(ctx, failing, checkselect.Descriptions{}, true, want[2])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,14 +134,14 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("a selection runs its checks and no others", func(t *testing.T) {
-		run, err := d.runs(ctx, failing, []string{testOne})
+		run, err := d.runs(ctx, failing, checkselect.InvocationGroups([]string{testOne}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !run.passed || !strings.Contains(run.output, "TestOne") || strings.Contains(run.output, "TestBroken") {
 			t.Fatalf("passed %v\n%s", run.passed, run.output)
 		}
-		run, err = d.runs(ctx, failing, []string{testOne, testBreak})
+		run, err = d.runs(ctx, failing, checkselect.InvocationGroups([]string{testOne, testBreak}))
 		if err != nil {
 			t.Fatal(err)
 		}

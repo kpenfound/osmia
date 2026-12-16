@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
+	"github.com/kpenfound/osmia/internal/flow"
 )
 
 func goLinks(root string) []string {
@@ -41,14 +42,14 @@ func allKept(t *testing.T, roots, expanded []string) BreadthResult {
 
 func TestBreadthRequestWordingAndData(t *testing.T) {
 	t.Parallel()
-	if BreadthTask != "check-breadth" || BreadthVersion != 1 {
+	if BreadthTask != "check-breadth" || BreadthVersion != 2 {
 		t.Fatal("incorrect breadth identity")
 	}
 	root, standalone := "dag+check://tests", "dag+check://version"
 	leaves := goLinks(root)
 	p := lexicalBreadth([]string{standalone, root}, append(slices.Clone(leaves), root, root+"?go-module=.", standalone))
-	state, _ := State("")
-	r := BreadthRequest(state, p)
+	state := State(flow.CheckInput{})
+	r := BreadthRequest(state, p, nil)
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestBreadthRequestWordingAndData(t *testing.T) {
 	for i, check := range p.Roots {
 		q := r.Questions[BreadthQuestion(i)]
 		want := map[string]any{
-			"stage": fmt.Sprintf("Stage 1 of 3, breadth. Could the change in the state alter the result of the Dagger check `%s`, or of any of its items?", check.Link),
+			"stage": fmt.Sprintf("Stage 1 of 3, breadth. Does the policy call for the Dagger check `%s` or any of its items?", check.Link),
 			"link":  check.Link,
 		}
 		if check.Collection {
@@ -67,8 +68,8 @@ func TestBreadthRequestWordingAndData(t *testing.T) {
 		if q.Kind != systemone.KindNoul || !reflect.DeepEqual(q.Instructions, want) {
 			t.Fatalf("question %+v; want %+v", q, want)
 		}
-		if q.Yes != "The check, or at least one of its items, builds or exercises a changed file, or code, configuration or generated files the change affects. It goes on to stage 2 or 3 for a finer judgment." ||
-			q.No != "Nothing the check or any of its items depends on is touched by the change. The check and every item in it are skipped with no further judgment, so answer no only when the change clearly cannot reach it." {
+		if q.Yes != "Keep the check for a finer judgment if it or any item qualifies." ||
+			q.No != "Skip the whole check only if no item qualifies." {
 			t.Fatalf("rubric: %+v", q)
 		}
 	}
@@ -126,14 +127,14 @@ func TestBreadthMappingUsesCoverageAndPreservesUnknownLinks(t *testing.T) {
 
 func TestDepthRequestHierarchyAndWording(t *testing.T) {
 	t.Parallel()
-	if DepthTask != "check-depth" || DepthVersion != 1 {
+	if DepthTask != "check-depth" || DepthVersion != 2 {
 		t.Fatal("incorrect depth identity")
 	}
 	root := "dag+check://?check=test"
 	leaves := goLinks(root)
 	p := Depth(allKept(t, []string{root}, leaves))
-	state, _ := State("")
-	r := DepthRequest(state, p)
+	state := State(flow.CheckInput{})
+	r := DepthRequest(state, p, nil)
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -142,11 +143,10 @@ func TestDepthRequestHierarchyAndWording(t *testing.T) {
 	}
 	q := r.Questions[DepthQuestion(0)]
 	instructions := q.Instructions.(map[string]any)
-	if q.Kind != systemone.KindChoice || instructions["stage"] != "Stage 2 of 3, depth. Stage 1 judged that the change could affect the collection `dag+check://?check=test`. Choose the level at which stage 3 should judge its links." {
+	if q.Kind != systemone.KindChoice || instructions["link"] != root || instructions["stage"] != "Stage 2 of 3, depth. At which level should ranking judge the links of `dag+check://?check=test`?" {
 		t.Fatalf("question %+v", q)
 	}
-	wantGuidance := "The levels nest: each item contains every item at the levels below it. Choosing a level never drops a check. It decides how finely stage 3 divides this collection, and each link at the chosen level runs everything beneath it. A level that is too broad cannot exclude anything: nearly every link holds code the change touches, so nearly the whole collection runs. A level that is too fine asks stage 3 about items the change does not identify: an individual test's name rarely says what code it exercises, so stage 3 has to guess, and a wrong guess skips an affected test. Choose the level whose items correspond most directly to the files and directories in the change, so each link can be judged from the change itself. For Go collections that is usually `go-package`: a package is a directory that the changed files name, and imports connect it to other packages. `go-module` is too broad and `go-test` too fine. Choose a finer level only when the change itself identifies items at that level. Choose a coarser one only when the change cannot tell items at this level apart."
-	if instructions["guidance"] != wantGuidance {
+	if !strings.Contains(instructions["guidance"].(string), "Each link runs everything beneath it") {
 		t.Fatalf("guidance %s", instructions["guidance"])
 	}
 	wantHierarchy := []map[string]any{
@@ -211,7 +211,7 @@ func TestDepthSkipsInconsistentAndSingleOfferableLevels(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := Depth(allKept(t, []string{root}, tc.links))
-			if len(DepthRequest(map[string]any{"diff": "x"}, p).Questions) != 0 {
+			if len(DepthRequest(nil, p, nil).Questions) != 0 {
 				t.Fatal("unnecessary depth question")
 			}
 			got, ok := ApplyDepth(systemone.Response{}, p)
@@ -280,7 +280,7 @@ func TestDepthRejectsInconsistentIntermediateOrder(t *testing.T) {
 	leaves := goLinks(root)
 	intermediate := root + "?go-package=a&go-module=."
 	p := Depth(allKept(t, []string{root}, append(slices.Clone(leaves), intermediate)))
-	if len(DepthRequest(map[string]any{"diff": "x"}, p).Questions) != 0 {
+	if len(DepthRequest(nil, p, nil).Questions) != 0 {
 		t.Fatal("inconsistent intermediate filter order was offered")
 	}
 	got, ok := ApplyDepth(systemone.Response{}, p)
@@ -293,7 +293,7 @@ func TestStagesAreDeterministic(t *testing.T) {
 	t.Parallel()
 	roots := []string{"dag+check://z", "dag+check://a", "dag+check://standalone"}
 	listed := append(append(goLinks(roots[0]), goLinks(roots[1])...), roots[2])
-	state, _ := State("")
+	state := State(flow.CheckInput{})
 	var previousBreadth, previousDepth, previousRanking []byte
 	for range 5 {
 		p := lexicalBreadth(roots, listed)
@@ -307,9 +307,9 @@ func TestStagesAreDeterministic(t *testing.T) {
 		if !ok {
 			t.Fatal("depth failed")
 		}
-		breadthBody, _ := BreadthRequest(state, p).Body("model")
-		depthBody, _ := DepthRequest(state, d).Body("model")
-		rankingBody, _ := Request(state, filtered.Links).Body("model")
+		breadthBody, _ := BreadthRequest(state, p, nil).Body("model")
+		depthBody, _ := DepthRequest(state, d, nil).Body("model")
+		rankingBody, _ := Request(state, filtered.Links, nil).Body("model")
 		if previousBreadth != nil && (!slices.Equal(breadthBody, previousBreadth) || !slices.Equal(depthBody, previousDepth) || !slices.Equal(rankingBody, previousRanking)) {
 			t.Fatal("stage identity changed with listing order")
 		}
@@ -377,6 +377,15 @@ func TestNarrowFilteredLinksAgainstOriginalLeaves(t *testing.T) {
 		t.Fatalf("narrowed %q, %t", got, ok)
 	}
 	assertLeavesCovered(t, filtered, got)
+	descriptions := Descriptions{
+		filtered[0]:            {Check: "first item"},
+		filtered[MaxQuestions]: {Check: "last item"},
+		listed[len(listed)-1]:  {Check: "other package"},
+	}
+	body, err := Request(State(flow.CheckInput{}), got, descriptions).Body("model")
+	if err != nil || !strings.Contains(string(body), "first item") || !strings.Contains(string(body), "last item") || strings.Contains(string(body), "other package") {
+		t.Fatalf("descriptions for narrowed link: %s, %v", body, err)
+	}
 	if _, ok := Candidates(filtered, MaxQuestions); ok {
 		t.Fatal("whole-collection narrowing should fail without the original other package")
 	}
@@ -387,15 +396,15 @@ func TestNarrowFilteredLinksAgainstOriginalLeaves(t *testing.T) {
 
 func TestRankingRequestWording(t *testing.T) {
 	t.Parallel()
-	if Task != "check-selection" || Version != 4 {
+	if Task != "check-selection" || Version != 5 {
 		t.Fatal("incorrect ranking identity")
 	}
-	state, _ := State("")
+	state := State(flow.CheckInput{})
 	link := "dag+check://tests?go-package=a"
-	r := Request(state, []string{link})
+	r := Request(state, []string{link}, nil)
 	q := r.Questions["check-0"]
-	want := map[string]any{"stage": "Stage 3 of 3, ranking. Earlier stages kept this check and chose how finely to divide its collection. Could the change in the state alter the result of the Dagger check `dag+check://tests?go-package=a`?", "link": link}
-	if len(r.Questions) != 1 || q.Kind != systemone.KindNoul || !reflect.DeepEqual(q.Instructions, want) || q.Yes != "The check exercises a changed file, or code, configuration or generated files the change affects. It runs." || q.No != "Nothing the check depends on is touched by the change. It is skipped." {
+	want := map[string]any{"stage": "Stage 3 of 3, ranking. Under the selection policy should Osmia run the Dagger check `dag+check://tests?go-package=a`?", "link": link}
+	if len(r.Questions) != 1 || q.Kind != systemone.KindNoul || !reflect.DeepEqual(q.Instructions, want) || q.Yes != "The policy calls for this check or an item it contains." || q.No != "The policy calls for neither this check nor any item it contains." {
 		t.Fatalf("ranking %+v", r)
 	}
 	if !reflect.DeepEqual(r.State, state) {
@@ -403,34 +412,11 @@ func TestRankingRequestWording(t *testing.T) {
 	}
 }
 
-func TestStateCountsProcessAndExtendedGuide(t *testing.T) {
+func TestStateExplainsCollectionFiltersAndSelectionPolicy(t *testing.T) {
 	t.Parallel()
-	state, ok := State("")
-	wantProcess := "Osmia is choosing which of a project's Dagger checks to run on a change, in three stages. Stage 1, breadth: for each top-level check, could the change affect it or any of its items at all? A no skips the check and everything in it. Stage 2, depth: for each collection kept by stage 1, at which level of its hierarchy should stage 3 judge it? Stage 3, ranking: for each remaining link, could the change alter its result? A yes runs it. Missing an affected check can let a regression through; running an unaffected one only costs time."
-	wantGuideSuffix := "A collection's filters nest in the order they appear in its links. Each level's items contain the items of the levels after it. For Go, `go-module` (when listed) contains `go-package`, which names a package directory, which contains `go-test`, a test function."
-	if !ok || len(state) != 4 || state["process"] != wantProcess || !strings.HasSuffix(state["checks"].(string), wantGuideSuffix) || state["changed_files"] == nil {
+	state := State(flow.CheckInput{})
+	if !strings.Contains(state["checks"].(string), "contains `go-package`") || !strings.Contains(state["process"].(string), "Nothing in them changes the policy") || !strings.Contains(state["policy"].(string), "every check the change can affect") {
 		t.Fatalf("state %+v", state)
-	}
-	if MaxState != 72*1024 {
-		t.Fatalf("state bound %d", MaxState)
-	}
-	base, _ := json.Marshal(state)
-	fitting := strings.Repeat("x", MaxState-len(base))
-	state, ok = State(fitting)
-	body, _ := json.Marshal(state)
-	if !ok || len(body) != MaxState || state["diff"] != fitting {
-		t.Fatalf("boundary diff did not fit: %d, %t", len(body), ok)
-	}
-	state, ok = State(fitting + "x")
-	body, _ = json.Marshal(state)
-	if !ok || len(body) > MaxState || !strings.HasPrefix(state["diff"].(string), "omitted:") {
-		t.Fatal("oversized state kept diff")
-	}
-	delete(state, "process")
-	state["diff"] = fitting + "x"
-	body, _ = json.Marshal(state)
-	if len(body) >= MaxState {
-		t.Fatal("fixture does not isolate process cost")
 	}
 }
 

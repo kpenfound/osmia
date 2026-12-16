@@ -9,7 +9,7 @@ import (
 
 const (
 	BreadthTask    = "check-breadth"
-	BreadthVersion = 1
+	BreadthVersion = 2
 )
 
 // Root is a Dagger-listed top-level check and the non-broad expanded links it
@@ -62,8 +62,8 @@ func BreadthScoped(topLevel, expanded []string, scoped map[string][]string) (Bre
 // BreadthQuestion is the question ID for Roots[i].
 func BreadthQuestion(i int) string { return fmt.Sprintf("breadth-%d", i) }
 
-// BreadthRequest builds check-breadth v1. An empty plan needs no judgment.
-func BreadthRequest(state map[string]any, plan BreadthPlan) systemone.Request {
+// BreadthRequest builds check-breadth. An empty plan needs no judgment.
+func BreadthRequest(state map[string]any, plan BreadthPlan, descriptions Descriptions) systemone.Request {
 	r := systemone.Request{State: state, Questions: map[string]systemone.Question{}}
 	for i, root := range plan.Roots {
 		instructions := map[string]any{"stage": fmt.Sprintf(breadthStage, root.Link), "link": root.Link}
@@ -71,6 +71,7 @@ func BreadthRequest(state map[string]any, plan BreadthPlan) systemone.Request {
 			instructions["items"] = len(root.Links)
 			instructions["examples"] = slices.Clone(root.Links[:min(3, len(root.Links))])
 		}
+		descriptions.attach(instructions, root.Links)
 		q := systemone.Noul(instructions)
 		q.Yes, q.No = breadthYes, breadthNo
 		r.Questions[BreadthQuestion(i)] = q

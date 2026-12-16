@@ -478,8 +478,8 @@ func (f *Factory) registerDelivery() {
 				return err
 			}
 			section(&b, "What landed", summary)
-			notes, err := kind.Notes(r, ws)
-			section(&b, "Notes from the unit reviews", notes)
+			title, notes, err := kind.Notes(r, ws)
+			section(&b, title, notes)
 			return err
 		})
 		if err != nil {

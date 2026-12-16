@@ -25,7 +25,7 @@ const metadataFixture = `{"currentWorkspace":{"checks":{
 
 func TestMetadataRetainsParentsAndCheckIdentity(t *testing.T) {
 	t.Parallel()
-	links, err := MetadataLinks([]byte(metadataFixture))
+	links, err := (Descriptions{}).MetadataLinks([]byte(metadataFixture))
 	const root = "dag+check://go/modules/packages/tests/test"
 	want := []string{root + "?go-module=.&go-package=internal/a&go-test=TestUnique", root + "?go-module=.&go-package=internal/b&go-test=TestOther", "dag+check://release/version"}
 	if err != nil || !slices.Equal(links, want) {
@@ -45,11 +45,11 @@ func TestMetadataRetainsParentsAndCheckIdentity(t *testing.T) {
 func TestMetadataRejectsIncompleteListings(t *testing.T) {
 	t.Parallel()
 	for _, data := range []string{"", "{}", `{"currentWorkspace":{"checks":{"selection":{"items":null}}}}`, `{"currentWorkspace":{"checks":{"selection":{"items":[{"path":["test"]}]}}}}`, strings.Replace(metadataFixture, `"GoTests","name":"go-test","kind":"COLLECTION"`, `"Unknown","name":"go-test","kind":"COLLECTION"`, 1), strings.Replace(metadataFixture, `["release","version"]`, `[]`, 1)} {
-		if links, err := MetadataLinks([]byte(data)); err == nil || links != nil {
+		if links, err := (Descriptions{}).MetadataLinks([]byte(data)); err == nil || links != nil {
 			t.Fatalf("partial metadata accepted: %q, %v", links, err)
 		}
 	}
-	if links, err := MetadataLinks([]byte(`{"currentWorkspace":{"checks":{"selection":{"items":[]}}}}`)); err != nil || len(links) != 0 {
+	if links, err := (Descriptions{}).MetadataLinks([]byte(`{"currentWorkspace":{"checks":{"selection":{"items":[]}}}}`)); err != nil || len(links) != 0 {
 		t.Fatalf("empty listing: %q, %v", links, err)
 	}
 }
@@ -58,7 +58,7 @@ func TestMetadataKeepsEmptyKeysAndAmbiguousDimensionNames(t *testing.T) {
 	t.Parallel()
 	data := strings.ReplaceAll(metadataFixture, `"name":"go-test"`, `"name":"go-package"`)
 	data = strings.ReplaceAll(data, `"key":"internal/a"`, `"key":""`)
-	links, err := MetadataLinks([]byte(data))
+	links, err := (Descriptions{}).MetadataLinks([]byte(data))
 	if err != nil || !strings.Contains(links[0], "GoPackages=&GoTests=TestUnique") {
 		t.Fatalf("links %q, error %v", links, err)
 	}
@@ -76,7 +76,7 @@ func TestMetadataKeepsEmptyKeysAndAmbiguousDimensionNames(t *testing.T) {
 func TestMetadataEscapesKeysWithoutFormEncoding(t *testing.T) {
 	t.Parallel()
 	data := strings.Replace(metadataFixture, "TestUnique", "space + &amp=#?!", 1)
-	links, err := MetadataLinks([]byte(data))
+	links, err := (Descriptions{}).MetadataLinks([]byte(data))
 	if err != nil || !strings.Contains(links[0], "go-test=space%20%2B%20%26amp%3D%23%3F%21") {
 		t.Fatalf("links %q, error %v", links, err)
 	}

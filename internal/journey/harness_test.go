@@ -197,7 +197,7 @@ type checks struct {
 	flakySelections []string
 }
 
-func (c *checks) Run(_ context.Context, _ flow.ProjectData, dir, _ string) (flow.CheckResult, string, error) {
+func (c *checks) Run(_ context.Context, dir string, _ flow.CheckInput) (flow.CheckResult, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.runs++

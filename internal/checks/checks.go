@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/kpenfound/agentcore/jev/systemone"
 	"github.com/kpenfound/osmia/internal/checkreport"
 	"github.com/kpenfound/osmia/internal/checkselect"
+	"github.com/kpenfound/osmia/internal/decide"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
 )
@@ -35,11 +37,12 @@ const (
 // pass.
 type Dagger struct {
 	Bin string
-	// Judge, when set, selects the checks a change can affect. Threshold
+	// Judge, when set, selects checks for a change. Threshold
 	// is the probability a check needs to be selected, and FallbackPicks
 	// how many of the likeliest checks run when none reaches it; zero then
 	// runs every check.
 	Judge         *corejev.Judge
+	LongContext   bool
 	Threshold     float64
 	FallbackPicks int
 }
@@ -94,149 +97,231 @@ func workspace(ctx context.Context, dir string) error {
 	return nil
 }
 
-func (d Dagger) list(ctx context.Context, dir string, all bool, roots ...string) ([]string, error) {
+func (d Dagger) list(ctx context.Context, dir string, descriptions checkselect.Descriptions, all bool, roots ...string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return checkselect.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+	return descriptions.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
 		return d.command(ctx, dir, stdout, stderr, args...)
 	})
 }
 
-// prefilter narrows the listed checks in two stages before they are ranked.
-// Breadth asks which top-level collections of checks the change can affect at
-// all. Depth asks, for each collection kept, how finely its checks need to be
-// told apart. A stage that cannot be asked, or whose answer cannot be used,
-// leaves the links as the stage before it left them.
-func (d Dagger) prefilter(ctx context.Context, dir string, links []string, state map[string]any, threshold float64) []string {
-	roots, err := d.list(ctx, dir, false)
+type selection struct {
+	runner       Dagger
+	state        map[string]any
+	descriptions checkselect.Descriptions
+	details      []string
+}
+
+func (s *selection) ask(ctx context.Context, stage string, request systemone.Request) (systemone.Response, error) {
+	batches, dropped, err := checkselect.Batches(request, s.runner.Judge.Config().Model, s.runner.LongContext)
+	if len(dropped) > 0 {
+		s.details = append(s.details, fmt.Sprintf("To fit %s, omitted %s.", stage, strings.Join(dropped, ", ")))
+	}
 	if err != nil {
-		return links
+		return systemone.Response{}, err
+	}
+	result := systemone.Response{Answers: map[string]systemone.Answer{}}
+	for _, batch := range batches {
+		call := ctx
+		if batch.Long {
+			call = decide.LongContext(ctx)
+		}
+		decision := s.runner.Judge.Evaluate(call, batch.Request)
+		if decision.Outcome != corejev.Accepted || decision.Response == nil {
+			return systemone.Response{}, fmt.Errorf("request to Jev %s", decision.Reason)
+		}
+		maps.Copy(result.Answers, decision.Response.Answers)
+	}
+	return result, nil
+}
+
+func (s *selection) breadth(ctx context.Context, dir string, links []string) (checkselect.BreadthResult, error) {
+	roots, err := s.runner.list(ctx, dir, s.descriptions, false)
+	if err != nil || len(roots) == 0 {
+		return checkselect.BreadthResult{}, errors.New("top-level listing failed or empty")
+	}
+	if len(roots) > checkselect.MaxQuestions {
+		return checkselect.BreadthResult{}, fmt.Errorf("more than %d questions", checkselect.MaxQuestions)
 	}
 	members := map[string][]string{}
 	for _, root := range roots {
-		if _, seen := members[root]; seen {
-			continue
-		}
-		if members[root], err = d.list(ctx, dir, true, root); err != nil {
-			return links
+		if members[root], err = s.runner.list(ctx, dir, s.descriptions, true, root); err != nil {
+			return checkselect.BreadthResult{}, errors.New("scoped listing failed")
 		}
 	}
 	plan, err := checkselect.BreadthScoped(roots, links, members)
-	if err != nil || len(plan.Roots) == 0 {
-		return links
+	if err != nil {
+		return checkselect.BreadthResult{}, err
 	}
-	breadth := d.Judge.Evaluate(ctx, checkselect.BreadthRequest(state, plan))
-	if breadth.Outcome != corejev.Accepted || breadth.Response == nil {
-		return links
+	response, err := s.ask(ctx, "breadth", checkselect.BreadthRequest(s.state, plan, s.descriptions))
+	if err != nil {
+		return checkselect.BreadthResult{}, err
 	}
-	kept, ok := checkselect.ApplyBreadth(*breadth.Response, plan, threshold)
+	kept, ok := checkselect.ApplyBreadth(response, plan, s.runner.Threshold)
 	if !ok {
-		return links
+		return checkselect.BreadthResult{}, errors.New("unusable answer")
 	}
-	depthPlan := checkselect.Depth(kept)
-	request := checkselect.DepthRequest(state, depthPlan)
-	result := checkselect.Finest(depthPlan)
-	if len(request.Questions) == 0 {
-		result, _ = checkselect.ApplyDepth(systemone.Response{}, depthPlan)
-		return result.Links
-	}
-	depth := d.Judge.Evaluate(ctx, request)
-	if depth.Outcome == corejev.Accepted && depth.Response != nil {
-		if applied, ok := checkselect.ApplyDepth(*depth.Response, depthPlan); ok {
-			result = applied
-		}
-	}
-	return result.Links
+	return kept, nil
 }
 
-// selectChecks asks Jev which of the project's checks the diff can affect:
-// breadth, then depth, then a ranking of what is left. It returns the links
-// to run and a sentence that says what was selected. No links means every
-// check: without Jev, when the ranking falls back, when the project's checks
-// cannot be listed, when the change or the candidates do not fit a request,
-// and when nothing was selected and no fallback picks are configured.
-func (d Dagger) selectChecks(ctx context.Context, dir, diff string) ([]string, string) {
-	if d.Judge == nil || diff == "" {
-		return nil, ""
+func (s *selection) prefilter(ctx context.Context, dir string, links []string) []string {
+	kept, err := s.breadth(ctx, dir, links)
+	if err != nil {
+		s.details = append(s.details, fmt.Sprintf("Breadth kept the full listing (%s).", err))
+		return links
 	}
-	links, err := d.list(ctx, dir, true)
-	state, ok := checkselect.State(diff)
-	if err != nil || !ok || len(links) < 2 {
-		return nil, ""
+	plan := checkselect.Depth(kept)
+	response, err := s.ask(ctx, "depth", checkselect.DepthRequest(s.state, plan, s.descriptions))
+	if err == nil {
+		if applied, ok := checkselect.ApplyDepth(response, plan); ok {
+			return applied.Links
+		}
+		err = errors.New("unusable answer")
 	}
-	threshold := d.Threshold
-	if threshold <= 0 {
-		threshold = 0.5
+	s.details = append(s.details, fmt.Sprintf("Depth kept the finest links from breadth (%s).", err))
+	return checkselect.Finest(plan).Links
+}
+
+type checkPlan struct {
+	groups         []checkselect.Invocation
+	listed         []string
+	covered, total int
+	details        string
+}
+
+func (d Dagger) selectChecks(ctx context.Context, dir string, input flow.CheckInput) checkPlan {
+	s := selection{descriptions: checkselect.Descriptions{}}
+	all := func(reason string) checkPlan {
+		s.details = append(s.details, "The service ran every check because "+reason+".")
+		return checkPlan{groups: []checkselect.Invocation{{}}, details: strings.Join(s.details, " ")}
 	}
-	filtered := d.prefilter(ctx, dir, links, state, threshold)
+	if d.Judge == nil {
+		return all("Jev is off")
+	}
+	if input.Diff == "" {
+		return all("the diff is empty")
+	}
+	links, err := d.list(ctx, dir, s.descriptions, true)
+	if err != nil {
+		return all("the Dagger listing failed")
+	}
+	if len(links) < 2 {
+		return all("Dagger listed fewer than two checks")
+	}
+	if d.Threshold <= 0 {
+		d.Threshold = 0.5
+	}
+	s.runner, s.state = d, checkselect.State(input)
+	filtered := s.prefilter(ctx, dir, links)
 	candidates, ok := checkselect.Narrow(filtered, links, checkselect.MaxQuestions)
-	if !ok || len(candidates) == 0 {
-		return nil, ""
+	if !ok {
+		return all(fmt.Sprintf("ranking needs more than %d questions", checkselect.MaxQuestions))
 	}
-	decision := d.Judge.Evaluate(ctx, checkselect.Request(state, candidates))
-	if decision.Outcome != corejev.Accepted || decision.Response == nil {
-		return nil, ""
+	if len(candidates) == 0 {
+		return all("there were no candidates to rank")
 	}
-	selected := checkselect.Selected(*decision.Response, candidates, threshold)
+	response, err := s.ask(ctx, "ranking", checkselect.Request(s.state, candidates, s.descriptions))
+	if err != nil {
+		return all("ranking failed (" + err.Error() + ")")
+	}
+	if reason := checkselect.RankingAcceptance(response, candidates, d.Threshold, d.FallbackPicks); reason != "" {
+		return all(reason)
+	}
+	selected := checkselect.Selected(response, candidates, d.Threshold)
 	if len(selected) == 0 {
-		selected = checkselect.FallbackPicks(*decision.Response, candidates, d.FallbackPicks)
-	}
-	if len(selected) == 0 {
-		return nil, ""
+		selected = checkselect.FallbackPicks(response, candidates, d.FallbackPicks)
+		s.details = append(s.details, "No check reached the threshold. The service used the highest ranked checks.")
 	}
 	covered, total := checkselect.Covered(selected, links), checkselect.Leaves(links)
 	if covered >= total {
-		return nil, ""
+		return all("the selection included every check")
 	}
-	return selected, fmt.Sprintf("The service ran the %d of %d checks this change can affect.", covered, total)
+	return checkPlan{
+		groups: checkselect.InvocationGroups(selected), listed: links,
+		covered: covered, total: total, details: strings.Join(s.details, " "),
+	}
+}
+
+func (p checkPlan) result(reached int) flow.CheckResult {
+	result := flow.CheckResult{SelectionDetails: p.details}
+	if len(p.listed) == 0 {
+		return result
+	}
+	var ran, skipped []string
+	for i, group := range p.groups {
+		if i < reached {
+			ran = append(ran, group.Links...)
+		} else {
+			skipped = append(skipped, group.Links...)
+		}
+	}
+	covered, scope := p.covered, "the checks"
+	var remainder string
+	if len(skipped) > 0 {
+		covered = checkselect.Covered(ran, p.listed)
+		scope = "some of the checks"
+		remainder = fmt.Sprintf(" The service did not reach these selected links (%s).", strings.Join(skipped, ", "))
+	}
+	result.Selection = fmt.Sprintf("The service ran %s selected for this change (%d of %d listed checks, %s).%s", scope, covered, p.total, strings.Join(ran, ", "), remainder)
+	return result
 }
 
 type attempt struct {
+	reached          int
 	passed           bool
 	output           string
 	failedInvocation string
 }
 
-func (d Dagger) runs(ctx context.Context, dir string, links []string) (attempt, error) {
+func (d Dagger) runs(ctx context.Context, dir string, groups []checkselect.Invocation) (attempt, error) {
 	var all strings.Builder
-	for _, addresses := range checkselect.Invocations(links) {
+	for i, group := range groups {
+		args := []string{"check", "--progress=report"}
+		if group.Address != "" {
+			args = append(args, group.Address)
+		}
 		start := all.Len()
-		exit, err := d.command(ctx, dir, &all, &all, append([]string{"check", "--progress=report"}, addresses...)...)
+		exit, err := d.command(ctx, dir, &all, &all, args...)
 		if err != nil || exit != 0 {
-			return attempt{output: all.String(), failedInvocation: all.String()[start:]}, err
+			return attempt{reached: i + 1, output: all.String(), failedInvocation: all.String()[start:]}, err
 		}
 	}
 	text := all.String()
 	if len(text) > maxOutput {
 		text = text[len(text)-maxOutput:]
 	}
-	return attempt{passed: true, output: text}, nil
+	return attempt{reached: len(groups), passed: true, output: text}, nil
 }
 
 // Run runs the project's checks on the exported commit in dir: the checks
 // Jev selects for the diff when a Judge is set, and every check otherwise. A
 // failing run is run once more; one that passes its rerun is recorded as a
 // flake and counts as a pass.
-func (d Dagger) Run(ctx context.Context, _ flow.ProjectData, dir, diff string) (flow.CheckResult, string, error) {
+func (d Dagger) Run(ctx context.Context, dir string, input flow.CheckInput) (flow.CheckResult, string, error) {
 	if err := workspace(ctx, dir); err != nil {
 		return flow.CheckResult{}, "", err
 	}
-	links, selection := d.selectChecks(ctx, dir, diff)
-	first, err := d.runs(ctx, dir, links)
+	plan := d.selectChecks(ctx, dir, input)
+	first, err := d.runs(ctx, dir, plan.groups)
 	if err != nil {
 		return flow.CheckResult{}, first.output, err
 	}
 	if first.passed {
-		return flow.CheckResult{State: "passed", Selection: selection}, first.output, nil
+		result := plan.result(first.reached)
+		result.State = "passed"
+		return result, first.output, nil
 	}
-	second, err := d.runs(ctx, dir, links)
+	second, err := d.runs(ctx, dir, plan.groups)
 	if err != nil {
 		return flow.CheckResult{}, first.output, err
 	}
+	result := plan.result(max(first.reached, second.reached))
 	if second.passed {
-		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: selection}, checkreport.Flake(first.failedInvocation), nil
+		result.State, result.Flaky = "passed", []string{"dagger check"}
+		return result, checkreport.Flake(first.failedInvocation), nil
 	}
-	return flow.CheckResult{State: "failed", Failed: []string{"dagger check"}, Selection: selection}, first.output, nil
+	result.State, result.Failed = "failed", []string{"dagger check"}
+	return result, first.output, nil
 }
 
 // The status contexts Dagger Cloud posts on a commit: one when it loaded the

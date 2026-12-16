@@ -86,7 +86,7 @@ func TestFlakyChecksPassReviewAndStayWithTheProjectAfterDeletion(t *testing.T) {
 	f := newFactory(t, nil)
 	other := f.gadgets()
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
-	const selection = "The service ran the 2 of 3 checks this change can affect."
+	const selection = "The service ran the checks selected for this change (2 of 3 listed checks, dag+check://lint, dag+check://uploads)."
 	f.server.Flow.Checks[provider] = flakyDagger(t)
 	_, workstream := f.handIn("uploads")
 	before := time.Now()

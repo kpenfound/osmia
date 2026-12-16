@@ -228,9 +228,25 @@ osmia project set widgets --checks dagger --ci dagger-cloud
 | Setting | Provider | What it means for you |
 | --- | --- | --- |
 | `--checks` | `agent` | Nothing to set up. The check result is what an agent reported, and is marked so. |
-| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it runs only the checks a change can affect. |
+| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it focuses unit checks on the change when Osmia observes CI and asks for every affected check otherwise. |
 | `--ci` | `none` | The final review does not wait. |
 | | `dagger-cloud` | The service reads the statuses Dagger Cloud posts on the pushed commit and gives the result to the final reviewer. When none arrives within `poll.checks_grace` you get a card that asks whether to keep waiting or continue without check results. |
+
+For faster unit feedback, set `ci` to the CI Osmia can read. With any setting
+other than `none`, Jev selects the smallest useful set of directly relevant
+checks. A regression may then take until pull-request CI to show up. Leave
+`ci = "none"` when Osmia cannot read your CI. The Hill Climb `checks`
+guardrail always asks for every check the change can affect.
+
+Jev gets changed paths and line counts without patch text, plus Dagger's links,
+hierarchy and descriptions. Feature units also supply the current charter if
+present and the sealed spec. Osmia batches questions to fit token limits.
+Enable `jev.check_long_context` only for a provider that supports larger
+requests. If needed, Osmia drops descriptions, then the spec, then the charter.
+A failed breadth or depth step keeps the preceding candidates. With Jev off,
+a failed listing or no usable ranking, every check runs. The result, event and
+reviewer show omissions and reasons separately from any subset selected.
+[Check selection](configuration.md#check-selection) explains the limits.
 
 [Projects](configuration.md#projects) covers the settings and the API, and
 [Checks](design.md#74-checks) says how an agent's report is trusted and what
@@ -253,7 +269,7 @@ Each part is off until you configure it. `GET /v1/health` lists them under
 
 | Part | What it gives you | Without it | Turn it on |
 | --- | --- | --- | --- |
-| Jev | Answers decisions that have set options, and selects the Dagger checks a small change needs | The manager or you answer every decision, and every unit runs every check | `[jev]` and its API key |
+| Jev | Answers decisions that have set options, and selects Dagger checks for a change | The manager or you answer every decision, and every unit runs every check | `[jev]` and its API key |
 | Memory | Planning roles read your earlier decisions; your answers and approved documents are kept | No memory between pieces of work beyond each project's charter | `[hearsay]`, a running [Hearsay](https://github.com/kpenfound/hearsay) |
 | Telemetry | The history as OpenTelemetry spans: turns, checks, decisions, cost | No export. The page and the API still show everything | `telemetry.endpoint`, any OTLP/HTTP collector |
 | Dictation | Speak a message on the page | Type it | `[transcribe]`, an OpenAI-compatible transcription service |

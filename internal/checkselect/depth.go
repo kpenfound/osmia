@@ -9,7 +9,7 @@ import (
 
 const (
 	DepthTask    = "check-depth"
-	DepthVersion = 1
+	DepthVersion = 2
 )
 
 // Level describes one level in a collection's hierarchy. Offered is true or
@@ -151,9 +151,9 @@ func offered(c CollectionDepth) []Level {
 // DepthQuestion is the question ID for Collections[i], when it needs a Choice.
 func DepthQuestion(i int) string { return fmt.Sprintf("depth-%d", i) }
 
-// DepthRequest builds check-depth v1. When Questions is empty, callers apply
+// DepthRequest builds check-depth. When Questions is empty, callers apply
 // an empty response without sending a judgment.
-func DepthRequest(state map[string]any, plan DepthPlan) systemone.Request {
+func DepthRequest(state map[string]any, plan DepthPlan, descriptions Descriptions) systemone.Request {
 	r := systemone.Request{State: state, Questions: map[string]systemone.Question{}}
 	for _, c := range plan.Collections {
 		if c.Question == "" {
@@ -167,9 +167,11 @@ func DepthRequest(state map[string]any, plan DepthPlan) systemone.Request {
 			}
 			options = append(options, systemone.Option{Name: l.Level, Description: description})
 		}
-		r.Questions[c.Question] = systemone.Choice(map[string]any{
-			"stage": fmt.Sprintf(depthStage, c.Root), "hierarchy": c.Hierarchy, "guidance": depthGuidance,
-		}, options...)
+		instructions := map[string]any{
+			"stage": fmt.Sprintf(depthStage, c.Root), "link": c.Root, "hierarchy": c.Hierarchy, "guidance": depthGuidance,
+		}
+		descriptions.attach(instructions, c.Finest)
+		r.Questions[c.Question] = systemone.Choice(instructions, options...)
 	}
 	return r
 }
