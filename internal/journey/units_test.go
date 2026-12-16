@@ -156,7 +156,7 @@ func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *tes
 		if err != nil || !strings.Contains(string(since), "+build 2 of the resume file") || strings.Contains(string(since), "README") {
 			t.Errorf("the follow-up reviewer's view does not hold what changed since the last review: %v\n%s", err, since)
 		}
-		if !strings.Contains(req.Prompt, "This is a follow-up review") || !strings.Contains(req.Prompt, "1. The file does not name the upload.") {
+		if !strings.Contains(req.Prompt, "Unit review 2") || !strings.Contains(req.Prompt, "This is a follow-up review") || !strings.Contains(req.Prompt, "1. The file does not name the upload.") {
 			t.Errorf("the follow-up reviewer was not given its earlier finding by number:\n%s", req.Prompt)
 		}
 		refusal = call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.",
@@ -174,6 +174,12 @@ func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *tes
 	f.answer(f.card("ratify"), "ratify", "")
 	f.card("deliver")
 
+	retry := f.agents.turnsOf("implement")[1]
+	for _, want := range []string{"Wrote resume.txt.", "Read the file.", "The file does not name the upload.", "Name the upload."} {
+		if !strings.Contains(retry.Prompt, want) {
+			t.Errorf("builder lacks %q on retry:\n%s", want, retry.Prompt)
+		}
+	}
 	if reviews.Load() != 2 {
 		t.Fatalf("the unit was reviewed %d times, want a full review and one follow-up", reviews.Load())
 	}

@@ -76,6 +76,9 @@ type Type struct {
 	// outcomes instead of opening a work-stuck decision. A recorded outcome
 	// on these turns is final even if the session disconnects.
 	Failure func(tx *store.Tx, turn store.Turn, final bool) error
+	// Recap renders the part of a completed turn's report that other roles
+	// need when correcting the work. An empty string leaves the turn out.
+	Recap   func(store.Turn) (string, error)
 	Prepare func(ctx context.Context, turn store.Turn) (Prepared, error)
 }
 

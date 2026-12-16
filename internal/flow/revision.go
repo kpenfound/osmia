@@ -247,7 +247,15 @@ func (f *Factory) registerRevision() {
 			section(&b, "Current "+path, current[path])
 		}
 		var progress string
-		if err := f.Store.View(ctx, func(r *store.Reader) (err error) { progress, err = kind.Summary(r, ws); return }); err != nil {
+		if err := f.Store.View(ctx, func(r *store.Reader) (err error) {
+			progress, err = kind.Summary(r, ws)
+			if err != nil {
+				return err
+			}
+			history, err := f.correctionHistory(r, ws)
+			section(&b, "Earlier work on this branch", history)
+			return err
+		}); err != nil {
 			release()
 			return turns.Prepared{}, err
 		}

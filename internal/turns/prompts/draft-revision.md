@@ -10,12 +10,12 @@ When the revision already has a proposed draft, the task also gives that draft's
 
 ## What you produce
 
-Change only what the reason needs. Keep the ids of units that have started or merged, because their work exists; add new units for new work. A change to the spec or the charter changes what the owner approved, so make one only when the reason calls for it and say so plainly.
+Change only what the reason needs. Earlier attempts and reviews are context, not new assignments. A finding identifies a failure, not a required remedy. You may replace the approach within ratified intent. Keep the ids of units that have started or merged, because their work exists; add new units for new work. A change to the spec or the charter changes what the owner approved, so make one only when the reason calls for it and say so plainly.
 
 Call `submit_draft` once with:
 
 - the full text of every document the task lists, changed or not;
-- a `reply` that says in a few sentences what you changed and why. When the task gives committee objections, the `reply` also answers each one by its number: what you changed for it, or why you made no change. Whoever decides the revision reads your reply as your account of it;
+- a `reply` that says in a few sentences what you changed and why. When the task gives committee objections, the `reply` also answers each one by its number: what you changed for it, or why you made no change. Whoever decides the revision reads your reply as your account of it. When applied, this account accompanies the work given to builders and reviewers;
 - a `title`: one short line that says what the revision changes. The revision is named by it from then on;
 - when you change the spec, `changes`: every change to the spec, one line each, with the `basis` it rests on. The basis is `brief` for a change an item of the brief asks for, `owner` for one that rests on something the owner said, and `neither` for any other. Give the item or the words in `cites` when you can. A change that rests on neither is shown to the committee, the manager and the owner as a departure from the brief, so label each change by what it rests on, not by what the reason says. A draft that changes the spec without this list is refused; a draft that changes only the plan or only the charter needs none.
 

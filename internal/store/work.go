@@ -212,6 +212,11 @@ func (r *Reader) turns(where string, args ...any) ([]Turn, error) {
 	return out, rows.Err()
 }
 
+// CompletedTurns lists a workstream's completed turns in queue order.
+func (r *Reader) CompletedTurns(workstream string) ([]Turn, error) {
+	return r.turns(`workstream = ? AND state = ?`, workstream, TurnDone)
+}
+
 // ActiveTurns lists every queued or running turn.
 func (r *Reader) ActiveTurns() ([]Turn, error) {
 	return r.turns(`state IN ('queued', 'running')`)
