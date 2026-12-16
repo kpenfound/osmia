@@ -27,6 +27,7 @@ type tree struct {
 	admin         string
 	head          string
 	publishing    bool
+	move          *flow.GitMove
 	prior         link
 	required      bool
 	started       bool
@@ -152,6 +153,15 @@ func (n *needs) stream(f *flow.Factory, r *store.Reader, s store.Subject, d flow
 	for _, w := range build.Workspaces {
 		n.keep(s.ID, w.Commits...)
 		n.trees[w.Name] = tree{owner: s.ID, branch: w.Branch, required: w.Required, started: w.Started, commits: w.Commits}
+	}
+	for _, move := range build.Moves {
+		t := n.trees[move.Workspace]
+		if t.owner != s.ID || t.move != nil {
+			return fmt.Errorf("workspace %s: cannot identify a unique move for operation %s", move.Workspace, move.Operation)
+		}
+		t.move, t.required = &move, true
+		n.trees[move.Workspace] = t
+		n.keep(s.ID, move.From, move.To)
 	}
 	return nil
 }

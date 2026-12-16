@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,6 +120,9 @@ func (rec *record) prepare(ctx context.Context, target string, g *workspace.Git,
 			t.prior = rec.Prepared.Trees[name]
 		}
 		if err := m.worktree(src, target, g, name, t); err != nil {
+			if move := t.move; move != nil {
+				err = fmt.Errorf("interrupted move for operation %s from %s to %s: %w", move.Operation, cmp.Or(move.From, "unknown"), cmp.Or(move.To, "unknown"), err)
+			}
 			return nil, &workError{t.owner, fmt.Errorf("workspace %s: %w", name, err)}
 		}
 	}

@@ -876,7 +876,7 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 
 func (k *Kind) settings() config.HillClimb { return k.f.Config.Kinds.HillClimb }
 
-// GitState lists the commits the climb recorded on the workstream's branch.
+// GitState lists the climb's commits and any discard awaiting reconciliation.
 func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitState, error) {
 	var state flow.GitState
 	s, ok, err := k.climb(r, workstream)
@@ -890,6 +890,29 @@ func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitSta
 	state.Commits = append(state.Commits, data.BestAt)
 	for _, attempt := range data.Attempts {
 		state.Commits = append(state.Commits, attempt.Commit)
+	}
+	ops, err := r.ActiveOperationsIn(workstream)
+	if err != nil {
+		return state, err
+	}
+	for _, op := range ops {
+		if op.Subject != s.ID || op.Action != "climb-measure" {
+			continue
+		}
+		var in measureInput
+		if err := json.Unmarshal(op.Input, &in); err != nil {
+			return state, fmt.Errorf("workspace %s: cannot verify move for operation %s: %w", workstream, op.ID, err)
+		}
+		if in.Calibrate && in.Discard == nil {
+			continue
+		}
+		move := flow.GitMove{Workspace: workstream, Operation: op.ID, To: data.BestAt}
+		if d := in.Discard; d != nil {
+			move.From = d.Commit
+			move.OutcomeRecorded = !in.Calibrate && !d.Calibrate && !d.Kept && strings.TrimSpace(d.Reason) != "" &&
+				(d.BestAt == "" || d.BestAt == data.BestAt)
+		}
+		state.Moves = append(state.Moves, move)
 	}
 	return state, nil
 }

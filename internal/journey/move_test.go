@@ -311,3 +311,147 @@ func TestUpgradeResumesInterruptedMovesWithoutDiscardingEdits(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeRecoversInterruptedClimbDiscards(t *testing.T) {
+	for _, stop := range []string{"missing logs", "unknown entry", "before move", "completed", "mixed index", "conflicting reflog", "wrong HEAD destination", "wrong branch destination", "missing outcome"} {
+		t.Run(stop, func(t *testing.T) { resumeClimbDiscard(t, stop) })
+	}
+}
+
+func resumeClimbDiscard(t *testing.T, stop string) {
+	f := checkoutProject(t)
+	score := filepath.Join(f.work, "score.txt")
+	putFile(t, score, "100")
+	git(t, "-C", f.work, "add", "score.txt")
+	git(t, "-C", f.work, "commit", "-qm", "best")
+	best := git(t, "-C", f.work, "rev-parse", "HEAD")
+	putFile(t, score, "50")
+	putFile(t, filepath.Join(f.work, "rejected"), "failed checks")
+	git(t, "-C", f.work, "add", "rejected")
+	git(t, "-C", f.work, "commit", "-qam", "attempt")
+	attempt := git(t, "-C", f.work, "rev-parse", "HEAD")
+	putFile(t, filepath.Join(f.work, "README"), "staged")
+	git(t, "-C", f.work, "add", "README")
+	putFile(t, filepath.Join(f.work, "README"), "pending")
+	if stop != "before move" {
+		git(t, "-C", f.work, "update-ref", "-m", "unknown", "HEAD", best, attempt)
+	}
+	headLog := git(t, "-C", f.work, "rev-parse", "--git-path", "logs/HEAD")
+	branchLog := filepath.Join(f.checkout, ".git", "logs", "refs", "heads", oldBranch)
+	var conflictingLog string
+	switch stop {
+	case "missing logs":
+		for _, path := range []string{headLog, branchLog} {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	case "completed":
+		git(t, "-C", f.work, "read-tree", "-u", "-m", attempt, best)
+	case "mixed index":
+		git(t, "-C", f.work, "restore", "--source=HEAD", "--staged", "--worktree", "score.txt")
+	case "conflicting reflog":
+		conflictingLog = headLog
+		other := git(t, "-C", f.work, "commit-tree", attempt+"^{tree}", "-m", "different attempt")
+		putFile(t, conflictingLog, other+" "+best+"\tosmia: rebase\n")
+	case "wrong HEAD destination", "wrong branch destination":
+		conflictingLog = headLog
+		if stop == "wrong branch destination" {
+			conflictingLog = branchLog
+		}
+		other := git(t, "-C", f.work, "commit-tree", best+"^{tree}", "-m", "different destination")
+		putFile(t, conflictingLog, attempt+" "+other+"\tunknown\n")
+	}
+
+	const reason = "it improved the metric but the project's checks failed: go:test"
+	if stop == "missing outcome" {
+		f.seedDiscard(best, attempt, "")
+	} else {
+		f.seedDiscard(best, attempt, reason)
+	}
+	checkout, files := snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
+	if conflictingLog != "" || stop == "mixed index" || stop == "missing outcome" {
+		d := f.unitRepairDecision("move")
+		if !strings.Contains(d.Question, f.project) || !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "workspace w_widgets") || !strings.Contains(d.Detail, "o_measure") {
+			t.Fatalf("repair decision: %+v", d)
+		}
+		if !maps.Equal(checkout, snapshotCheckout(t, f.checkout)) || !maps.Equal(files, snapshotCheckout(t, f.work)) {
+			t.Fatal("failed upgrade changed checkout or worktree")
+		}
+		switch stop {
+		case "missing outcome":
+			return
+		case "mixed index":
+			git(t, "-C", f.work, "restore", "--source="+attempt, "--staged", "--worktree", "score.txt")
+		default:
+			putFile(t, conflictingLog, attempt+" "+best+"\tunknown\n")
+		}
+		checkout, files = snapshotCheckout(t, f.checkout), snapshotCheckout(t, f.work)
+		f.answer(d, "retry", "")
+	} else {
+		f.start(journeyConfig(nil))
+	}
+	f.waitForUpgrade()
+	delete(files, filepath.Join(f.work, ".git"))
+	after := snapshotCheckout(t, f.work)
+	delete(after, filepath.Join(f.work, ".git"))
+	if !maps.Equal(checkout, snapshotCheckout(t, f.checkout)) || !maps.Equal(files, after) {
+		t.Fatal("upgrade changed checkout or worktree files")
+	}
+	f.removeCheckout()
+	git(t, "-C", f.repo, "gc", "--prune=now")
+	git(t, "-C", f.repo, "cat-file", "-e", attempt+"^{commit}")
+	f.agents.on("climb-attempt", func(t *testing.T, req turns.Request) (string, error) {
+		for _, ref := range []string{"HEAD", oldBranch} {
+			if got := git(t, "-C", f.work, "rev-parse", ref); got != best {
+				t.Errorf("%s is %s, want %s", ref, got, best)
+			}
+		}
+		if got := git(t, "-C", f.work, "status", "--porcelain"); got != "MM README" || git(t, "-C", f.work, "show", ":README") != "staged" {
+			t.Errorf("builder inherited changes: %s", got)
+		}
+		for name, want := range map[string]string{"score.txt": "100", "README": "pending"} {
+			if got, err := os.ReadFile(filepath.Join(req.View, name)); err != nil || string(got) != want {
+				t.Errorf("builder received %s: %q %v", name, got, err)
+			}
+		}
+		putFile(t, filepath.Join(req.View, "score.txt"), "80")
+		call(t, req, "done", map[string]string{"summary": "Lowered latency."})
+		return "Done", nil
+	})
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	climb, _ := subject(f.board(), "climb", "")
+	var result hillclimb.Data
+	if err := climb.Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Attempts) != 2 || result.Attempts[0].Kept || result.Attempts[0].Commit != attempt || result.Attempts[0].Reason != reason || result.Best != 80 {
+		t.Fatalf("climb after upgrade: %+v", result)
+	}
+}
+
+func (f *checkoutFactory) seedDiscard(best, attempt, reason string) {
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Kind, ws.Head = "hill-climb", best
+		ws.Seal.Pins = map[string]int{"climb-spec.json": 1}
+		if _, err := tx.PutDocument("w_widgets", "climb-spec.json", strings.Replace(climbSpec, `"max_attempts":4`, `"max_attempts":2`, 1), "architect", 0); err != nil {
+			return err
+		}
+		data := hillclimb.Data{BestAt: best, Baseline: 100, Best: 100, Units: map[string]string{"latency": "ms"}, Pending: "Batch uploads."}
+		if _, err := tx.Create(store.Subject{ID: "c_widgets", Name: "climb", Kind: "climb", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "climbing"}, data); err != nil {
+			return err
+		}
+		input := json.RawMessage(`{"discard":{"commit":"` + attempt + `","reason":"` + reason + `","kept":false}}`)
+		if reason == "" {
+			input = json.RawMessage(`{}`)
+		}
+		op, err := tx.StartOperation(store.Operation{ID: "o_measure", Subject: "c_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "climb-measure", Input: input})
+		if err != nil {
+			return err
+		}
+		op.State, op.Attempts = store.OperationRunning, 1
+		return tx.SaveOperation(op, store.OperationPending)
+	})
+}

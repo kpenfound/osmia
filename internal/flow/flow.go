@@ -205,10 +205,19 @@ type GitWorkspace struct {
 	Commits      []string
 }
 
-// GitState lists the commits and workspaces a build has recorded.
+// GitMove describes a branch move an active operation may have started.
+// OutcomeRecorded means a retry can return the original decision.
+type GitMove struct {
+	Workspace, Operation string
+	From, To             string
+	OutcomeRecorded      bool
+}
+
+// GitState lists the commits, workspaces and pending moves of a build.
 type GitState struct {
 	Commits    []string
 	Workspaces []GitWorkspace
+	Moves      []GitMove
 }
 
 // Kind is the code that runs a workstream while it is building.
