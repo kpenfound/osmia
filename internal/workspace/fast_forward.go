@@ -45,10 +45,9 @@ type FastForwardResult struct {
 // result classifies the push: pushed; base moved, when the remote rejects it
 // as not a fast-forward; refused, when the remote explicitly rejects it; and
 // unknown for everything else, which comes back with an error. Only an explicit
-// verdict of the remote is classified as moved or refused. SSH runs in batch mode
-// as it does for Fetch.
+// verdict of the remote is classified as moved or refused.
 func (g *Git) FastForward(ctx context.Context, remote, commit, branch string) (FastForwardResult, error) {
-	if err := networkUnlocked(ctx, g.Clone); err != nil {
+	if err := networkUnlocked(ctx, g.Repository); err != nil {
 		return FastForwardResult{Outcome: FastForwardUnknown, Output: err.Error()}, err
 	}
 	start := time.Now()
@@ -58,7 +57,7 @@ func (g *Git) FastForward(ctx context.Context, remote, commit, branch string) (F
 }
 
 func (g *Git) fastForward(ctx context.Context, remote, commit, branch string) (FastForwardResult, error) {
-	env, err := g.sshEnvironment(ctx)
+	env, err := g.networkEnvironment(ctx)
 	if err != nil {
 		return FastForwardResult{Outcome: FastForwardUnknown, Output: err.Error()}, err
 	}
@@ -81,7 +80,7 @@ func (g *Git) fastForward(ctx context.Context, remote, commit, branch string) (F
 // ClassifyPushOutput classifies what a failed push printed. A remote that
 // rejected the update explicitly (a hook or branch protection declined it, or
 // the host denied permission) is refused. A push the remote rejected as not a
-// fast-forward, or because the clone must fetch first, is base moved. Anything
+// fast-forward, or because the repository must fetch first, is base moved. Anything
 // else, including a transport failure that holds no verdict of the remote, is
 // unknown.
 func ClassifyPushOutput(output string) FastForwardOutcome {

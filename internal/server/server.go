@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/traces"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 // Options is what a service is built from. Sessions, Pulls, Checks and
@@ -38,6 +40,7 @@ import (
 // the repository host, the check runners and the CI services.
 type Options struct {
 	Root     string
+	GitHost  workspace.Host
 	Config   *config.Config
 	Sessions turns.Sessions
 	Pulls    pulls.Client
@@ -107,7 +110,11 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if o.OpenAPI == nil {
 		o.OpenAPI = sync.OnceValues(func() ([]byte, error) { return BuildOpenAPI(Routes) })
 	}
-	st, err := store.Open(ctx, o.Root, o.Now)
+	root, err := filepath.Abs(o.Root)
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(ctx, root, o.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +135,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement, Research: web}
-	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
+	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
 	if err := c.Ready(); err != nil {

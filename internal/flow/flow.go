@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -269,12 +268,13 @@ func (l *Later) Error() string { return l.Why }
 
 // Factory holds what the spine needs.
 type Factory struct {
-	Root   string
-	Store  *store.Store
-	Core   *core.Core
-	Config *config.Config
-	Turns  *turns.Runner
-	Pulls  pulls.Client
+	Root    string
+	GitHost workspace.Host
+	Store   *store.Store
+	Core    *core.Core
+	Config  *config.Config
+	Turns   *turns.Runner
+	Pulls   pulls.Client
 	// Checks are the check runners the service has and Statuses the CI
 	// services it reads, each by the name a project chooses it with.
 	Checks   map[string]Checks
@@ -488,7 +488,7 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 
 // Git returns the workspace provider of a project.
 func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
-	return &workspace.Git{Clone: p.Clone, Directory: filepath.Join(f.Root, "workspaces", projectID)}
+	return f.GitHost.Project(f.Root, projectID, p.Upstream, p.Fork)
 }
 
 // KindOf returns the kind of a workstream.

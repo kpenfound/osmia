@@ -15,8 +15,8 @@ import (
 )
 
 // Tree returns the files of a commit as a read-only file system over the
-// clone's Git objects. No worktree is checked out and no ref or file of the
-// clone changes. It reads as a checkout of the commit would: a symbolic link
+// repository's Git objects. No worktree is checked out and no ref or file of the
+// repository changes. It reads as a checkout of the commit would: a symbolic link
 // is followed while it stays inside the tree and fails otherwise, as it does
 // under os.Root, and a submodule is an empty directory. The returned file
 // system reads with ctx and is safe for concurrent use.
@@ -81,7 +81,7 @@ func (t *gitTree) list(oid string) (map[string]treeEntry, error) {
 	if ok {
 		return entries, nil
 	}
-	out, err := t.git.runInRaw(t.ctx, t.git.Clone, nil, "ls-tree", "-z", oid)
+	out, err := t.git.runInRaw(t.ctx, t.git.Repository, nil, "ls-tree", "-z", oid)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (t *gitTree) list(oid string) (map[string]treeEntry, error) {
 }
 
 func (t *gitTree) blob(oid string) ([]byte, error) {
-	out, err := t.git.runInRaw(t.ctx, t.git.Clone, nil, "cat-file", "blob", oid)
+	out, err := t.git.runInRaw(t.ctx, t.git.Repository, nil, "cat-file", "blob", oid)
 	return []byte(out), err
 }
 

@@ -1,0 +1,137 @@
+package workspace
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Host supplies the GitHub credential and the remote URL prefix.
+// An empty BaseURL uses GitHub over HTTPS.
+type Host struct {
+	BaseURL string
+	Token   string
+}
+
+// Project returns the provider for one project's bare repository. The first
+// Git command sets up the repository and its remotes.
+func (h Host) Project(root, id, upstream, fork string) *Git {
+	h.BaseURL = strings.TrimRight(h.BaseURL, "/")
+	if h.BaseURL == "" {
+		h.BaseURL = "https://github.com"
+	}
+	return &Git{
+		Repository: filepath.Join(root, "repositories", id+".git"),
+		Directory:  filepath.Join(root, "workspaces", id),
+		host:       h,
+		upstream:   upstream,
+		fork:       fork,
+	}
+}
+
+// Setup initializes the bare repository if needed and reconciles remote URLs
+// without fetching or changing any refs or worktrees.
+func (g *Git) Setup(ctx context.Context) error {
+	head := filepath.Join(g.Repository, "HEAD")
+	if _, err := os.Stat(head); err == nil {
+		if changes, err := g.remoteChanges(ctx); err == nil && len(changes) == 0 {
+			g.ready.Store(true)
+			return nil
+		}
+	}
+	ctx, unlock, err := lockClone(ctx, g.Repository)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Stat(head); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(g.Repository, 0700); err != nil {
+			return err
+		}
+		if _, err := g.execute(ctx, g.Repository, nil, nil, "init", "--quiet", "--bare"); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+
+	changes, err := g.remoteChanges(ctx)
+	if err != nil {
+		return err
+	}
+	for _, args := range changes {
+		if _, err := g.execute(ctx, g.Repository, nil, nil, append([]string{"config", "--local"}, args...)...); err != nil {
+			return err
+		}
+	}
+	g.ready.Store(true)
+	return nil
+}
+
+func (g *Git) remoteChanges(ctx context.Context) ([][]string, error) {
+	out, err := g.execute(ctx, g.Repository, nil, nil, "config", "--local", "--get-regexp", `^remote\.(upstream|fork)\.(url|pushurl)$`)
+	if err != nil && !exitCode(err, 1) {
+		return nil, err
+	}
+	values := map[string][]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if key, value, ok := strings.Cut(line, " "); ok {
+			values[key] = append(values[key], value)
+		}
+	}
+	var changes [][]string
+	for name, repo := range map[string]string{"upstream": g.upstream, "fork": g.fork} {
+		prefix := "remote." + name
+		if repo == "" {
+			if len(values[prefix+".url"])+len(values[prefix+".pushurl"]) > 0 {
+				changes = append(changes, []string{"--remove-section", prefix})
+			}
+			continue
+		}
+		url := g.host.BaseURL + "/" + repo + ".git"
+		if current := values[prefix+".url"]; len(current) != 1 || current[0] != url {
+			changes = append(changes, []string{"--replace-all", prefix + ".url", url})
+		}
+		if len(values[prefix+".pushurl"]) > 0 {
+			changes = append(changes, []string{"--unset-all", prefix + ".pushurl"})
+		}
+	}
+	return changes, nil
+}
+
+func (h Host) basicAuth() string {
+	if h.Token == "" {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + h.Token))
+}
+
+func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
+	var env []string
+	if strings.HasPrefix(g.host.BaseURL, "https://") {
+		env = []string{"GIT_ALLOW_PROTOCOL=https"}
+	} else {
+		var err error
+		env, err = g.sshEnvironment(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=")
+	if g.host.Token == "" {
+		return append(env, "GIT_CONFIG_COUNT=1"), nil
+	}
+	return append(env, "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_1=http."+g.host.BaseURL+"/.extraHeader",
+		"GIT_CONFIG_VALUE_1=Authorization: Basic "+g.host.basicAuth()), nil
+}
+
+// Keep protects a recorded commit from garbage collection after a branch
+// moves or is deleted.
+func (g *Git) Keep(ctx context.Context, commit string) error {
+	_, err := g.run(ctx, "update-ref", "--no-deref", "refs/osmia/keep/"+commit, commit)
+	return err
+}

@@ -300,11 +300,21 @@ The turn types are `initiative`, `design`,
 
 | Variable | Use |
 | --- | --- |
-| `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
+| `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
 | The variable `telemetry_read.password_env` names | Password for `telemetry_read.user`. Keep it out of `sandbox.env`. |
+
+Osmia creates a bare repository for each project at
+`<root>/repositories/<project ID>.git` and keeps its worktrees under
+`<root>/workspaces/<project ID>/`. It manages the remotes and passes the
+token to Git per command. Git fails without prompting if access is denied.
+
+Configure `user.name`, `user.email` and `user.signingKey` in the service
+user's Git configuration. Set `gpg.format` to match the key (for example,
+`ssh` for an SSH key). The signing program must be able to use the key
+without a prompt. Delivery signs each commit with these settings.
 
 ## What is on
 

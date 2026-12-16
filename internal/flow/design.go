@@ -219,11 +219,6 @@ func (f *Factory) registerDesign() {
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		for name, data := range sources {
-			if summaries[name] == "" {
-				summaries[name] = f.readmeGist(ctx, byName[name], data)
-			}
-		}
 		wanted := map[string]ProjectData{}
 		for name, id := range byName {
 			if id == session.Project || slices.Contains(held.Projects, id) || slices.Contains(held.Opened, id) {
@@ -247,6 +242,11 @@ func (f *Factory) registerDesign() {
 			if why, failed := unread[name]; failed {
 				release()
 				return turns.Prepared{}, fmt.Errorf("read %s: %s", name, why)
+			}
+		}
+		for name, data := range sources {
+			if summaries[name] == "" {
+				summaries[name] = f.readmeGist(ctx, byName[name], data)
 			}
 		}
 		var (
@@ -407,7 +407,7 @@ func (f *Factory) registerDesign() {
 }
 
 // readmeGist says what a project is from the README at its base branch as
-// the clone last fetched it. It fetches nothing, and a project with no
+// Osmia last fetched it. It fetches nothing, and a project with no
 // README there has no gist.
 func (f *Factory) readmeGist(ctx context.Context, id string, p ProjectData) string {
 	git := f.Git(id, p)

@@ -313,7 +313,9 @@ Sessions run on clients. The service's own machine is the built-in local client.
 
 ### 7.3 Workspaces
 
-The service keeps Git worktrees under the Osmia root: one for the feature branch and one per unit in flight. A view is a copy of a workspace without the files the repository ignores. The service captures a builder's changes from the returned view and commits them itself.
+On first use, Osmia creates a bare Git repository at `<root>/repositories/<project ID>.git`. It sets the `upstream` and optional `fork` remotes from the project's GitHub names. It keeps linked worktrees under `<root>/workspaces/<project ID>/`, one for the feature branch and one per unit in flight. A builder gets a view of the files. The service captures changes from the returned view and commits them itself.
+
+Design, `open_project`, initiatives and planning read the commit captured by a fetch of the configured upstream base branch. README summaries use the last fetched base without fetching. Osmia keeps recorded commits reachable in the repository so a rewritten upstream branch cannot invalidate a sealed base, a reference pin or a workstream's history.
 
 ### 7.4 Checks
 
@@ -439,8 +441,10 @@ The board holds only current state, so its size follows the amount of live work 
 ## 12. Security
 
 - The service owns version control and delivery. It makes every commit, rebase and push itself, from what a session leaves in its view, and a view holds no version control metadata.
+- Git reaches GitHub over HTTPS. Osmia passes `GITHUB_TOKEN` to individual Git network commands. It needs read access to the upstream and any fork, including private repositories, and push access to the fork when configured or to the upstream otherwise. Credentials stay out of remote URLs, repositories and views. Git never prompts for them.
+- Delivery signs each commit using the Git identity and signing key configured for the service user. Git needs `user.name`, `user.email`, `user.signingKey` and the appropriate `gpg.format`. The signing program must work without prompting.
 - A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service puts no delivery credential there.
-- What a session can reach beyond that is its sandbox's (section 7.1). Under `sbx` an agent holds no version control tool, no credential and no network path of its own. Under `confined` it holds no version control tool and reaches no file outside what it is given, and it does reach the network and its own login. Under `none` none of these hold: the session can read the owner's keys and push from the owner's clone.
+- What a session can reach beyond that is its sandbox's (section 7.1). Under `sbx` an agent holds no version control tool, no credential and no network path of its own. Under `confined` it holds no version control tool and reaches no file outside what it is given, and it does reach the network and its own login. Under `none` the session is unrestricted and can read the service user's keys and push from Osmia's repository.
 - Read-only roles cannot write to their view or run commands. The advocate has no general web access: the service reads only the selected inputs for its project. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
 - A Hill Climb evaluator runs outside every sandbox (section 9).
 - Every tool call is authorised by the service against the turn's grant.

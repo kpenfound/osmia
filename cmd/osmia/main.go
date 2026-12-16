@@ -29,12 +29,14 @@ import (
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/redact"
 	"github.com/kpenfound/osmia/internal/research"
 	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/tailnet"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 const usage = `osmia runs a personal software factory.
@@ -363,6 +365,12 @@ func serviceNames(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+func serviceGitHub() (pulls.GitHub, error) {
+	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	redact.Register(github.Token)
+	return github, os.Unsetenv("GITHUB_TOKEN")
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -372,7 +380,10 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	github, err := serviceGitHub()
+	if err != nil {
+		return err
+	}
 	judge := decide.NewJudge(cfg.Jev, nil)
 	sandboxes, err := newSessions(ctx, root, cfg, log)
 	if err != nil {
@@ -380,6 +391,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+		GitHost:  workspace.Host{Token: github.Token},
 		Issues:   issues.GitHub{Token: github.Token},
 		Checks:   map[string]flow.Checks{checks.Provider: dagger},
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{Reader: github}}})

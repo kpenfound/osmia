@@ -1,8 +1,6 @@
-// Package workspace creates and inspects the service's workspaces on a
-// project's clone behind the Provider interface, which also satisfies core's
-// workspace provider interface. Git implements it with worktrees and Jujutsu
-// with Jujutsu workspaces on the clone's Git store; the service alone runs
-// them, and no agent holds them.
+// Package workspace manages each project's Git repository and its linked
+// worktrees under the Osmia root. The service runs Git and gives agents
+// plain views of the files they need.
 package workspace
 
 import (
@@ -18,24 +16,25 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kpenfound/agentcore/vcs"
 	gitvcs "github.com/kpenfound/agentcore/vcs/git"
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/redact"
 )
 
-// Git is the worktree provider of one clone. Every workspace is a worktree of
-// Clone under Directory, named by the request, on the branch the request
-// names.
+// Git provides worktrees under Directory backed by the Git directory Repository.
 type Git struct {
-	Clone     string
-	Directory string
+	Repository     string
+	Directory      string
+	host           Host
+	upstream, fork string
+	ready          atomic.Bool
 }
 
-// Worktree is one workspace. Git's is a linked worktree whose repository
-// metadata is the clone's; Jujutsu's is a Jujutsu workspace whose metadata is
-// its repository's and the clone's.
+// Worktree is a linked worktree of the project's repository.
 type Worktree struct {
 	Path   string
 	Branch string
@@ -45,9 +44,7 @@ type Worktree struct {
 func (w Worktree) Directory() string { return w.Path }
 func (w Worktree) VCS() *vcs.Access  { return &vcs.Access{Mounts: w.mounts} }
 
-// Remote returns the name of the clone's remote whose URL names the given
-// owner/repository, however the URL spells it: HTTPS, SSH, with or without a
-// .git suffix, or a local path. The first configured one wins.
+// Remote returns upstream or fork for the given owner/repository.
 func (g *Git) Remote(ctx context.Context, repository string) (string, error) {
 	start := time.Now()
 	remote, err := g.remote(ctx, repository)
@@ -56,7 +53,7 @@ func (g *Git) Remote(ctx context.Context, repository string) (string, error) {
 }
 
 func (g *Git) remote(ctx context.Context, repository string) (string, error) {
-	out, err := g.run(ctx, "config", "--get-regexp", `^remote\..*\.url$`)
+	out, err := g.run(ctx, "config", "--local", "--get-regexp", `^remote\.(upstream|fork)\.url$`)
 	if err != nil && !exitCode(err, 1) {
 		return "", err
 	}
@@ -67,7 +64,7 @@ func (g *Git) remote(ctx context.Context, repository string) (string, error) {
 		}
 		return strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url"), nil
 	}
-	return "", fmt.Errorf("the clone has no remote whose URL names %s", repository)
+	return "", fmt.Errorf("the repository has no remote whose URL names %s", repository)
 }
 
 func names(url, repository string) bool {
@@ -75,13 +72,11 @@ func names(url, repository string) bool {
 	return strings.HasSuffix(strings.ToLower(url), strings.ToLower("/"+repository)) || strings.HasSuffix(strings.ToLower(url), strings.ToLower(":"+repository))
 }
 
-// Fetch fetches one branch of a remote into the clone's remote-tracking ref
-// and returns the commit captured by that fetch, independently of concurrent
-// updates to the remote-tracking ref. SSH runs in batch mode unless the
-// owner configured an SSH command of their own, so a passphrase or an unknown
-// host key fails the fetch instead of waiting for a terminal.
+// Fetch updates the remote-tracking ref and returns the commit this fetch
+// captured, independently of concurrent fetches. Network commands use the
+// host credential for this command only and never prompt for one.
 func (g *Git) Fetch(ctx context.Context, remote, branch string) (string, error) {
-	if err := networkUnlocked(ctx, g.Clone); err != nil {
+	if err := networkUnlocked(ctx, g.Repository); err != nil {
 		return "", err
 	}
 	start := time.Now()
@@ -91,7 +86,7 @@ func (g *Git) Fetch(ctx context.Context, remote, branch string) (string, error) 
 }
 
 func (g *Git) fetch(ctx context.Context, remote, branch string) (commit string, result error) {
-	env, err := g.sshEnvironment(ctx)
+	env, err := g.networkEnvironment(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -107,7 +102,7 @@ func (g *Git) fetch(ctx context.Context, remote, branch string) (commit string, 
 		}
 	}()
 	for attempt := 0; ; attempt++ {
-		_, err := g.runEnv(ctx, env, "fetch", "--quiet", "--no-tags", remote, "+refs/heads/"+branch+":"+ref, "+refs/heads/"+branch+":"+captured)
+		_, err := g.runEnv(ctx, env, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", remote, "+refs/heads/"+branch+":"+ref, "+refs/heads/"+branch+":"+captured)
 		if err == nil {
 			break
 		}
@@ -136,9 +131,9 @@ func fetchRefCollision(err error) bool {
 }
 
 // RemoteBranch asks a remote which commit one of its branches points at, and
-// whether the branch exists. Nothing is fetched and no ref of the clone moves.
+// whether the branch exists. Nothing is fetched and no ref of the repository moves.
 func (g *Git) RemoteBranch(ctx context.Context, remote, branch string) (string, bool, error) {
-	if err := networkUnlocked(ctx, g.Clone); err != nil {
+	if err := networkUnlocked(ctx, g.Repository); err != nil {
 		return "", false, err
 	}
 	start := time.Now()
@@ -152,7 +147,7 @@ func (g *Git) RemoteBranch(ctx context.Context, remote, branch string) (string, 
 }
 
 func (g *Git) remoteBranch(ctx context.Context, remote, branch string) (string, bool, error) {
-	env, err := g.sshEnvironment(ctx)
+	env, err := g.networkEnvironment(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -171,9 +166,9 @@ func (g *Git) remoteBranch(ctx context.Context, remote, branch string) (string, 
 
 // Push points a remote's branch at commit, only while the remote branch is at
 // expected, or absent when expected is empty; otherwise the remote refuses
-// and nothing moves. SSH runs in batch mode as it does for Fetch.
+// and nothing moves.
 func (g *Git) Push(ctx context.Context, remote, commit, branch, expected string) error {
-	if err := networkUnlocked(ctx, g.Clone); err != nil {
+	if err := networkUnlocked(ctx, g.Repository); err != nil {
 		return err
 	}
 	start := time.Now()
@@ -187,7 +182,7 @@ func (g *Git) Push(ctx context.Context, remote, commit, branch, expected string)
 }
 
 func (g *Git) push(ctx context.Context, remote, commit, branch, expected string) error {
-	env, err := g.sshEnvironment(ctx)
+	env, err := g.networkEnvironment(ctx)
 	if err != nil {
 		return err
 	}
@@ -203,7 +198,7 @@ func nonEmpty(s string) []string {
 	return []string{s}
 }
 
-// Branch returns the commit a local branch of the clone points at, and whether
+// Branch returns the commit a local branch of the repository points at, and whether
 // the branch exists.
 func (g *Git) Branch(ctx context.Context, name string) (string, bool, error) {
 	out, err := g.run(ctx, "for-each-ref", "--format=%(objectname)", "refs/heads/"+name)
@@ -222,9 +217,9 @@ func (g *Git) Ancestor(ctx context.Context, commit, tip string) (bool, error) {
 	return err == nil, err
 }
 
-// Known reports whether commit's object already exists in the clone, such
-// as a remote branch tip the clone has fetched before through one of its
-// own branches. Ancestor fails outright for a commit the clone has never
+// Known reports whether commit's object already exists in the repository, such
+// as a remote branch tip the repository has fetched before through one of its
+// own branches. Ancestor fails outright for a commit the repository has never
 // fetched; Known answers false.
 func (g *Git) Known(ctx context.Context, commit string) (bool, error) {
 	_, err := g.run(ctx, "rev-parse", "--verify", "--quiet", commit+"^{commit}")
@@ -244,7 +239,7 @@ func (g *Git) MergeBase(ctx context.Context, a, b string) (string, error) {
 // is. Squash and rebase merges count, since only content is compared, and
 // nothing is committed and no ref moves.
 func (g *Git) Integrated(ctx context.Context, head, onto string) (bool, error) {
-	out, err := g.runInRaw(ctx, g.Clone, nil, "merge-tree", "--write-tree", "--no-messages", onto, head)
+	out, err := g.runInRaw(ctx, g.Repository, nil, "merge-tree", "--write-tree", "--no-messages", onto, head)
 	if exitCode(err, 1) {
 		return false, nil
 	}
@@ -281,7 +276,7 @@ func (g *Git) Diff(ctx context.Context, base, candidate string) (string, error) 
 	if !ancestor {
 		return "", fmt.Errorf("recorded candidate %s does not descend from base %s", candidate, base)
 	}
-	return g.runInRaw(ctx, g.Clone, nil, "diff", "--no-ext-diff", "--binary", "--no-renames", base, candidate, "--")
+	return g.runInRaw(ctx, g.Repository, nil, "diff", "--no-ext-diff", "--binary", "--no-renames", base, candidate, "--")
 }
 
 // ChangedPaths lists the paths changed between the same recorded commits used
@@ -290,7 +285,7 @@ func (g *Git) ChangedPaths(ctx context.Context, base, candidate string) ([]strin
 	if _, err := g.Diff(ctx, base, candidate); err != nil {
 		return nil, err
 	}
-	out, err := g.runInRaw(ctx, g.Clone, nil, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, candidate, "--")
+	out, err := g.runInRaw(ctx, g.Repository, nil, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, candidate, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -340,6 +335,9 @@ func (g *Git) Snapshot(ctx context.Context, w Worktree, base string) (string, er
 	}
 	commit, err := g.runIn(ctx, w.Path, identity, "commit-tree", "--no-gpg-sign", "-p", head, "-m", "Snapshot of "+w.Branch, tree)
 	if err != nil {
+		return "", err
+	}
+	if err := g.Keep(ctx, commit); err != nil {
 		return "", err
 	}
 	if _, err := g.runIn(ctx, w.Path, identity, "update-ref", "-m", "osmia: snapshot", "HEAD", commit, head); err != nil {
@@ -398,7 +396,7 @@ func (g *Git) RebaseFrom(ctx context.Context, base, onto, head, message string, 
 		}
 	}
 	args := []string{"merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", mergeOnto, head}
-	out, err := g.runInRaw(ctx, g.Clone, nil, args...)
+	out, err := g.runInRaw(ctx, g.Repository, nil, args...)
 	if err != nil && !exitCode(err, 1) {
 		return "", nil, err
 	}
@@ -424,25 +422,23 @@ func (g *Git) RebaseFrom(ctx context.Context, base, onto, head, message string, 
 	return commit, conflicts, nil
 }
 
-// Move points the worktree's branch at commit to, from commit from, and makes
-// its index and files those of to. A worktree already at to has its index
-// and files made those of to again, which completes a move interrupted
-// between the two; one at any other commit is refused. Files the repository
-// ignores stay unless to tracks them.
+// Move updates the index and files before moving the branch, preserving
+// pending edits. A branch already at the target marks a completed move.
 func (g *Git) Move(ctx context.Context, w Worktree, from, to string) error {
 	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
 	}
-	if head != to {
-		if head != from {
-			return fmt.Errorf("workspace %s is at %s, not %s", w.Path, head, from)
-		}
-		if _, err := g.runIn(ctx, w.Path, identity, "update-ref", "-m", "osmia: rebase", "HEAD", to, from); err != nil {
-			return err
-		}
+	if head == to {
+		return nil
 	}
-	_, err = g.runIn(ctx, w.Path, identity, "reset", "--hard", "--quiet", to)
+	if head != from {
+		return fmt.Errorf("workspace %s is at %s, not %s", w.Path, head, from)
+	}
+	if _, err := g.runIn(ctx, w.Path, identity, "read-tree", "-u", "-m", from, to); err != nil {
+		return err
+	}
+	_, err = g.runIn(ctx, w.Path, identity, "update-ref", "-m", "osmia: rebase", "HEAD", to, from)
 	return err
 }
 
@@ -474,7 +470,7 @@ func (g *Git) Carry(_ context.Context, commit, _ string) (string, error) { retur
 // Recover can restore it should the attempt be cut short; Settle drops the
 // record once the attempt is over. Branches are not part of that state: a
 // branch the attempt moved stays where it is, for the retry to reconcile.
-// Git keeps no state of its own beside the clone's and records nothing.
+// Git keeps no state of its own beside the repository's and records nothing.
 func (g *Git) Checkpoint(context.Context, string, time.Time) error { return nil }
 
 // Settle drops what Checkpoint recorded for the operation. Git recorded
@@ -496,7 +492,7 @@ func (g *Git) StoredConflicts(context.Context, string) ([]string, error) { retur
 // followed by a space or the line's end. A path commit does not hold as a
 // file has none.
 func (g *Git) Markers(ctx context.Context, commit string, paths []string) ([]string, error) {
-	out, err := g.runInRaw(ctx, g.Clone, nil, "ls-tree", "-r", "-z", commit+"^{tree}")
+	out, err := g.runInRaw(ctx, g.Repository, nil, "ls-tree", "-r", "-z", commit+"^{tree}")
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +509,7 @@ func (g *Git) Markers(ctx context.Context, commit string, paths []string) ([]str
 		if !ok {
 			continue
 		}
-		content, err := g.runInRaw(ctx, g.Clone, nil, "cat-file", "blob", blob)
+		content, err := g.runInRaw(ctx, g.Repository, nil, "cat-file", "blob", blob)
 		if err != nil {
 			return nil, err
 		}
@@ -548,6 +544,9 @@ func (g *Git) Advance(ctx context.Context, w Worktree, from, to string) error {
 	}
 	if head != from {
 		return fmt.Errorf("workspace %s is at %s, not %s", w.Path, head, from)
+	}
+	if err := g.Keep(ctx, to); err != nil {
+		return err
 	}
 	_, err = g.runIn(ctx, w.Path, identity, "merge", "--ff-only", "--quiet", to)
 	return err
@@ -655,6 +654,9 @@ func (g *Git) settleReplay(ctx context.Context, w Worktree, rec replayRecord, r 
 	if r.InProgress || len(r.Conflicts) > 0 {
 		return "", r.Conflicts, nil
 	}
+	if err := g.Keep(ctx, r.Candidate); err != nil {
+		return "", nil, err
+	}
 	return r.Candidate, nil, g.clearReplayRecord(ctx, w)
 }
 
@@ -728,7 +730,7 @@ func (g *Git) ReplayFrom(ctx context.Context, base, head, onto string, _ time.Ti
 		return "", nil, err
 	}
 	if err := func() error {
-		locked, unlock, err := lockClone(ctx, g.Clone)
+		locked, unlock, err := lockClone(ctx, g.Repository)
 		if err != nil {
 			return err
 		}
@@ -936,7 +938,7 @@ func markedFiles(dir string, paths []string) ([]string, error) {
 }
 
 func (g *Git) dropReplay(ctx context.Context, dir string) error {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return err
 	}
@@ -1011,7 +1013,7 @@ type Commit struct {
 
 // Commit reads the tree, parents and message of a commit.
 func (g *Git) Commit(ctx context.Context, revision string) (Commit, error) {
-	out, err := g.runInRaw(ctx, g.Clone, nil, "show", "-s", "--format=%T%n%P%n%B", revision+"^{commit}", "--")
+	out, err := g.runInRaw(ctx, g.Repository, nil, "show", "-s", "--format=%T%n%P%n%B", revision+"^{commit}", "--")
 	if err != nil {
 		return Commit{}, err
 	}
@@ -1059,7 +1061,7 @@ func (g *Git) own(entry listed, name string) bool {
 	return entry.path == path || entry.path == resolved
 }
 
-// Workspace returns the worktree named name when the clone has one. One
+// Workspace returns the worktree named name when the repository has one. One
 // whose directory is gone, or whose addition was stopped before it reached
 // its branch, is forgotten first, so it can be made again. A
 // worktree a replay in progress holds detached is on the branch the replay
@@ -1074,8 +1076,8 @@ func (g *Git) Workspace(ctx context.Context, name string) (Worktree, bool, error
 			continue
 		}
 		if entry.prunable {
-			if !holdsClone(ctx, cloneKey(g.Clone)) {
-				local, unlock, err := lockClone(ctx, g.Clone)
+			if !holdsClone(ctx, cloneKey(g.Repository)) {
+				local, unlock, err := lockClone(ctx, g.Repository)
 				if err != nil {
 					return Worktree{}, false, err
 				}
@@ -1090,8 +1092,8 @@ func (g *Git) Workspace(ctx context.Context, name string) (Worktree, bool, error
 				return Worktree{}, false, err
 			}
 			if branch == "" && unfinishedWorktree(entry.path) {
-				if !holdsClone(ctx, cloneKey(g.Clone)) {
-					local, unlock, err := lockClone(ctx, g.Clone)
+				if !holdsClone(ctx, cloneKey(g.Repository)) {
+					local, unlock, err := lockClone(ctx, g.Repository)
 					if err != nil {
 						return Worktree{}, false, err
 					}
@@ -1101,7 +1103,7 @@ func (g *Git) Workspace(ctx context.Context, name string) (Worktree, bool, error
 				return Worktree{}, false, g.discard(ctx, entry)
 			}
 		}
-		return Worktree{Path: g.path(name), Branch: branch, mounts: []string{filepath.Join(g.Clone, ".git")}}, true, nil
+		return Worktree{Path: g.path(name), Branch: branch, mounts: []string{g.Repository}}, true, nil
 	}
 	return Worktree{}, false, nil
 }
@@ -1115,7 +1117,7 @@ func (g *Git) detachedBranch(ctx context.Context, dir string) (string, error) {
 }
 
 func (g *Git) forget(ctx context.Context, entry listed) error {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return err
 	}
@@ -1149,7 +1151,7 @@ func unfinishedWorktree(dir string) bool {
 }
 
 func (g *Git) discard(ctx context.Context, entry listed) error {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return err
 	}
@@ -1162,14 +1164,14 @@ func (g *Git) discard(ctx context.Context, entry listed) error {
 }
 
 // Acquire returns the worktree named by the request on its branch, creating
-// what is missing: the branch from the request's ref when the clone has no
-// such branch, and the worktree on the branch when the clone has no such
+// what is missing: the branch from the request's ref when the repository has no
+// such branch, and the worktree on the branch when the repository has no such
 // worktree. A worktree already there is returned as it is when it is on the
 // branch, so a repeated request creates nothing twice. The request needs a
-// branch; a directory in the way that is no worktree of the clone is left
+// branch; a directory in the way that is no worktree of the repository is left
 // alone and reported.
 func (g *Git) Acquire(ctx context.Context, req vcs.Request) (vcs.Workspace, error) {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,7 +1191,7 @@ func (g *Git) Acquire(ctx context.Context, req vcs.Request) (vcs.Workspace, erro
 	}
 	path := g.path(req.Name)
 	if _, err := os.Lstat(path); err == nil {
-		return nil, fmt.Errorf("%s exists and is no workspace of the clone; move it away", path)
+		return nil, fmt.Errorf("%s exists and is no workspace of the repository; move it away", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -1212,12 +1214,12 @@ func (g *Git) Acquire(ctx context.Context, req vcs.Request) (vcs.Workspace, erro
 	if _, err := g.run(ctx, args...); err != nil {
 		return nil, err
 	}
-	return Worktree{Path: path, Branch: req.Branch, mounts: []string{filepath.Join(g.Clone, ".git")}}, nil
+	return Worktree{Path: path, Branch: req.Branch, mounts: []string{g.Repository}}, nil
 }
 
 // Release removes the worktree, whatever it holds; the branch stays.
 func (g *Git) Release(ctx context.Context, w vcs.Workspace) error {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return err
 	}
@@ -1232,7 +1234,7 @@ func (g *Git) Release(ctx context.Context, w vcs.Workspace) error {
 // Prune forgets the provider's own worktrees, those under Directory, whose
 // directories are gone. The owner's other worktrees are left alone.
 func (g *Git) Prune(ctx context.Context) error {
-	ctx, unlock, err := lockClone(ctx, g.Clone)
+	ctx, unlock, err := lockClone(ctx, g.Repository)
 	if err != nil {
 		return err
 	}
@@ -1279,7 +1281,7 @@ func (g *Git) run(ctx context.Context, args ...string) (string, error) {
 }
 
 func (g *Git) runEnv(ctx context.Context, extra []string, args ...string) (string, error) {
-	return g.runIn(ctx, g.Clone, extra, args...)
+	return g.runIn(ctx, g.Repository, extra, args...)
 }
 
 func (g *Git) runIn(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
@@ -1292,10 +1294,19 @@ func (g *Git) runInRaw(ctx context.Context, dir string, extra []string, args ...
 }
 
 func (g *Git) runInput(ctx context.Context, dir string, extra []string, input io.Reader, args ...string) (string, error) {
+	if g.upstream != "" && !g.ready.Load() {
+		if err := g.Setup(ctx); err != nil {
+			return "", err
+		}
+	}
+	return g.execute(ctx, dir, extra, input, args...)
+}
+
+func (g *Git) execute(ctx context.Context, dir string, extra []string, input io.Reader, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Stdin = input
 	cmd.Env = []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
-	for _, name := range []string{"PATH", "HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH", "XDG_CONFIG_HOME", "TMPDIR"} {
+	for _, name := range []string{"PATH", "HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "TMPDIR"} {
 		if value, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
@@ -1304,7 +1315,7 @@ func (g *Git) runInput(ctx context.Context, dir string, extra []string, input io
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	var lock *cloneLock
-	if hold := holdFor(ctx, cloneKey(g.Clone)); hold != nil {
+	if hold := holdFor(ctx, cloneKey(g.Repository)); hold != nil {
 		lock = hold.lock
 	}
 	if err := runCommand(ctx, lock, cmd, "git "+args[0]); err != nil {
@@ -1314,7 +1325,7 @@ func (g *Git) runInput(ctx context.Context, dir string, extra []string, input io
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], ctxErr)
 		}
-		return stdout.String(), &Error{Args: args, Err: err, Stderr: strings.TrimSpace(stderr.String())}
+		return stdout.String(), &Error{Args: args, Err: err, Stderr: redact.Secrets(strings.TrimSpace(stderr.String()), g.host.Token, g.host.basicAuth())}
 	}
 	return stdout.String(), nil
 }

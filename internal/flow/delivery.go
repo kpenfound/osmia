@@ -126,6 +126,9 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 			return nil, err
 		}
 	}
+	if err := git.Keep(ctx, rebased); err != nil {
+		return nil, err
+	}
 	messages, err := git.DeliveryMessages(ctx, onto, rebased)
 	if err != nil {
 		return nil, err

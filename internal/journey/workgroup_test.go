@@ -23,8 +23,8 @@ import (
 // returns its id.
 func (f *factory) gadgets() string {
 	f.t.Helper()
-	home := filepath.Dir(f.clone)
-	upstream, clone, scratch := filepath.Join(home, "remotes", "acme", "gadgets.git"), filepath.Join(home, "gadgets"), filepath.Join(home, "gadgets-scratch")
+	home := filepath.Dir(f.root)
+	upstream, scratch := filepath.Join(f.remotes, "acme", "gadgets.git"), filepath.Join(home, "gadgets-scratch")
 	git(f.t, "init", "--quiet", "-b", "main", scratch)
 	if err := os.WriteFile(filepath.Join(scratch, "README"), []byte("gadgets\n"), 0600); err != nil {
 		f.t.Fatal(err)
@@ -32,8 +32,7 @@ func (f *factory) gadgets() string {
 	git(f.t, "-C", scratch, "add", "README")
 	git(f.t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(f.t, "clone", "--quiet", "--bare", scratch, upstream)
-	git(f.t, "clone", "--quiet", "--origin", "upstream", upstream, clone)
-	return f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
+	return f.post("/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
 }
 
 // sibling registers a second project and hands a brief to both, the first

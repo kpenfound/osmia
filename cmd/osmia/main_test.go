@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/agentcore/agent/agenttest"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/turns"
 )
 
 func TestProjectTelemetryMapping(t *testing.T) {
@@ -166,5 +170,43 @@ func TestTheMinimumOfActiveWorkgroupsIsACapacitySettingThatDefaultsToNoneAndIsNe
 	}
 	if err := run([]string{"serve", "--root", root}, &out); err == nil || !strings.Contains(err.Error(), refused) {
 		t.Errorf("serving with a negative minimum answered %v", err)
+	}
+}
+
+func TestTheServiceKeepsItsGitHubTokenOutOfBuilderSessions(t *testing.T) {
+	const token = "private-git-token"
+	t.Setenv("GITHUB_TOKEN", token)
+	github, err := serviceGitHub()
+	if err != nil || github.Token != token {
+		t.Fatalf("the service could not take its token: %v", err)
+	}
+	for _, provider := range []string{config.SandboxNone, config.SandboxSbx} {
+		t.Run(provider, func(t *testing.T) {
+			session := agenttest.Session(t, "claude", agenttest.Turn{ResultText: "Built."})
+			bin := filepath.Dir(agenttest.Sbx(t, "PWD"))
+			t.Setenv("PATH", strings.Join([]string{bin, session.Dir, os.Getenv("PATH")}, string(os.PathListSeparator)))
+			cfg := config.Default()
+			cfg.Sandbox.Provider = provider
+			runner, err := newSessions(t.Context(), t.TempDir(), cfg, slog.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = runner.Run(t.Context(), turns.Request{
+				Turn: store.Turn{ID: "turn-1", Attempt: 1}, Type: turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true},
+				Prompt: "Build.", View: t.TempDir(), Profile: config.Profile{Agent: "claude"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := session.Record(t)
+			if record.Starts != 1 || len(record.Sessions[0].Environment) == 0 {
+				t.Fatal("missing session environment")
+			}
+			for name, value := range record.Sessions[0].Environment {
+				if strings.Contains(value, token) {
+					t.Errorf("%s exposed the GitHub token", name)
+				}
+			}
+		})
 	}
 }

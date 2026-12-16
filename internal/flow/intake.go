@@ -688,7 +688,7 @@ func (f *Factory) registerIntake() {
 		}
 		pinned := map[string]string{}
 		for _, ref := range references {
-			if pinned[ref.id], err = f.upstreamBase(ctx, f.Git(ref.id, ref.project), ref.project); err != nil {
+			if pinned[ref.id], err = f.pinReference(ctx, ref); err != nil {
 				return nil, fmt.Errorf("read the reference project %s: %w", ref.name, err)
 			}
 		}
@@ -715,7 +715,7 @@ func (f *Factory) registerIntake() {
 		if err != nil {
 			return nil, err
 		}
-		return sealResult{Base: head, Branch: branch, References: pinned}, nil
+		return sealResult{Base: head, Branch: branch, References: pinned}, git.Keep(ctx, head)
 	}, func(tx *store.Tx, op store.Operation) error {
 		var result sealResult
 		if err := json.Unmarshal(op.Result, &result); err != nil {

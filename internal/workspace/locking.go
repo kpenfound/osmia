@@ -287,7 +287,7 @@ func Quiesced(ctx context.Context, providers []Provider, read func(context.Conte
 		var clone string
 		switch v := p.(type) {
 		case *Git:
-			clone = cloneKey(v.Clone)
+			clone = cloneKey(v.Repository)
 		default:
 			continue
 		}
@@ -318,7 +318,7 @@ func Quiesced(ctx context.Context, providers []Provider, read func(context.Conte
 func quarantine(p Provider, err error) error {
 	var clone string
 	if g, ok := p.(*Git); ok {
-		clone = cloneKey(g.Clone)
+		clone = cloneKey(g.Repository)
 	}
 	var already *RecoveryError
 	if errors.As(err, &already) {

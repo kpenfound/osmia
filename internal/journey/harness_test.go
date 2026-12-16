@@ -285,6 +285,9 @@ type factory struct {
 	t         *testing.T
 	root      string
 	upstream  string
+	remotes   string
+	gitHost   workspace.Host
+	sign      flow.Signer
 	clone     string
 	url       string
 	server    *server.Server
@@ -349,8 +352,12 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
-	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
+	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), remotes: filepath.Join(home, "remotes"), clone: filepath.Join(home, "unused"),
 		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+	f.gitHost.BaseURL = f.remotes
+	f.sign = func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
+		return head, nil
+	}
 	f.now = func() time.Time { return time.Now().Add(time.Duration(f.ahead.Load())) }
 	scratch := filepath.Join(home, "scratch")
 	f.scratch = scratch
@@ -365,7 +372,6 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(t, "clone", "--quiet", "--bare", scratch, f.upstream)
 	git(t, "-C", scratch, "remote", "add", "origin", f.upstream)
-	git(t, "clone", "--quiet", "--origin", "upstream", f.upstream, f.clone)
 
 	f.start(journeyConfig(tune))
 	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
@@ -385,11 +391,9 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
-		Sign: func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
-			return head, nil
-		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
+	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
+		Sign: f.sign,
+		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
 	}

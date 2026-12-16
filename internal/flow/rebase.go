@@ -172,6 +172,9 @@ func (f *Factory) registerRebase() {
 		if err != nil {
 			return nil, err
 		}
+		if err := rc.git.Keep(ctx, onto); err != nil {
+			return nil, err
+		}
 		from, _, err := rc.git.Branch(ctx, rc.wsData.Branch)
 		if err != nil {
 			return nil, err
