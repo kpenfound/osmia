@@ -147,7 +147,9 @@ with work in progress. Check the **Storage** line in **Projects** or run
   Work that needs it waits. Other projects can run.
 - **Needs repair** points to a decision in **Needs you** or `osmia inbox`.
   Restore the checkout at the path shown there and any missing workspace,
-  index or replay records. If the decision says Osmia cannot verify who
+  index or replay records. If tracked changes prevent a replay from
+  starting, save the staged and unstaged versions separately, then restore
+  the listed paths to `HEAD` in the named workspace. If Osmia cannot verify who
   owns a branch and it is yours, rename or remove it in the checkout.
   You can abandon the named workstream if you no longer need it. Choose
   **Retry upgrade**, run `osmia answer <decision> retry`, or restart the

@@ -198,7 +198,7 @@ A builder works alone, so the plan's boundaries decide whether the result is one
 planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
 ```
 
-- **implementing.** A builder works in a writable copy of the unit's workspace and ends with `done`.
+- **implementing.** Osmia replays the unit's commits onto the feature head before giving the builder a writable copy of the workspace. If a replay stops at a conflict, the builder gets the conflicting paths and any resolution already in the files. The candidate's base is the feature commit the unit replayed onto. The builder ends with `done`.
 - **checking.** The project's checks run on the exact candidate commit (section 7.4). Failures send the unit back to implementing with the output.
 - **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, which says whether the service or an agent ran the checks, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
 - **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight.

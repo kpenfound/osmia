@@ -668,6 +668,9 @@ func (g *Git) replayFinishedButNotSettled(ctx context.Context, w Worktree, rec R
 }
 
 func (g *Git) settleReplay(ctx context.Context, w Worktree, rec ReplayRecord, r vcs.Replay) (string, []string, error) {
+	if r.InProgress && len(r.Conflicts) == 0 {
+		return "", nil, fmt.Errorf("workspace %s: replay stopped without conflict paths", w.Path)
+	}
 	if !r.InProgress {
 		rec.Attach = r.Candidate
 	}
@@ -683,7 +686,7 @@ func (g *Git) settleReplay(ctx context.Context, w Worktree, rec ReplayRecord, r 
 	return r.Candidate, nil, g.clearReplayRecord(ctx, w)
 }
 
-func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord) (string, []string, error) {
+func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord, resolve bool) (string, []string, error) {
 	next, err := g.nextPick(ctx, w, &rec)
 	if err != nil {
 		return "", nil, err
@@ -691,6 +694,9 @@ func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord) (
 	if next != "" {
 		if err := g.reattach(ctx, w, rec, true); err != nil {
 			return "", nil, err
+		}
+		if !resolve && len(rec.Conflicts) != 0 {
+			return "", rec.Conflicts, nil
 		}
 		marked, err := g.MarkedFiles(w, rec.Conflicts)
 		if err != nil {
@@ -714,9 +720,22 @@ func (g *Git) advanceReplay(ctx context.Context, w Worktree, rec ReplayRecord) (
 	} else if done {
 		return g.settleReplay(ctx, w, rec, vcs.Replay{Candidate: head})
 	}
-	boundary, err := rec.boundary(func(args ...string) (string, error) { return g.runIn(ctx, w.Path, nil, args...) })
+	return g.startReplay(ctx, w, rec, false)
+}
+
+func (g *Git) startReplay(ctx context.Context, w Worktree, rec ReplayRecord, fresh bool) (string, []string, error) {
+	git := func(args ...string) (string, error) { return g.runIn(ctx, w.Path, nil, args...) }
+	boundary, err := rec.boundary(git)
 	if err != nil {
 		return "", nil, err
+	}
+	if err := CheckReplayStart(w.Path, git); err != nil {
+		return "", nil, err
+	}
+	if fresh {
+		if err := g.saveReplayRecord(ctx, w, rec); err != nil {
+			return "", nil, err
+		}
 	}
 	r, err := g.replayer().Replay(ctx, w, vcs.ReplayRequest{OldBase: boundary, Head: rec.Head, Onto: rec.Onto})
 	if err != nil {
@@ -825,12 +844,21 @@ func (g *Git) ReplayInFrom(ctx context.Context, w Worktree, base, onto string, _
 			return head, nil, err
 		}
 		fresh := ReplayRecord{Branch: w.Branch, Head: head, Base: base, Onto: onto}
-		if err := g.saveReplayRecord(ctx, w, fresh); err != nil {
-			return "", nil, err
-		}
-		rec = &fresh
+		return g.startReplay(ctx, w, fresh, true)
 	}
-	return g.advanceReplay(ctx, w, *rec)
+	return g.advanceReplay(ctx, w, *rec, true)
+}
+
+// ResumeUntilConflict advances a recorded replay up to its next conflict, leaving
+// an existing conflict intact. It returns the replay's target, or an empty
+// target when there is no replay to resume.
+func (g *Git) ResumeUntilConflict(ctx context.Context, w Worktree) (string, []string, error) {
+	rec, err := g.loadReplayRecord(ctx, w)
+	if err != nil || rec == nil {
+		return "", nil, err
+	}
+	_, conflicts, err := g.advanceReplay(ctx, w, *rec, false)
+	return rec.Onto, conflicts, err
 }
 
 // ContinueReplay reattaches a detached worktree and checks the conflicted
@@ -844,7 +872,7 @@ func (g *Git) ContinueReplay(ctx context.Context, w Worktree, at time.Time) (str
 	if rec == nil {
 		return "", nil, vcs.ErrNoReplay
 	}
-	return g.advanceReplay(ctx, w, *rec)
+	return g.advanceReplay(ctx, w, *rec, true)
 }
 
 // AbortReplay drops the replay in progress in the worktree, whatever state

@@ -14,6 +14,19 @@ import (
 	gitvcs "github.com/kpenfound/agentcore/vcs/git"
 )
 
+// CheckReplayStart checks that agentcore can detach the worktree without
+// carrying tracked changes into a replay. The index is read without refreshing it.
+func CheckReplayStart(work string, git func(...string) (string, error)) error {
+	changes, err := git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return fmt.Errorf("check tracked changes in %s: %w", work, err)
+	}
+	if changes != "" {
+		return fmt.Errorf("workspace %s has changes to tracked files before replay:\n%s\nSave the staged and unstaged changes separately, then restore these paths to HEAD before retrying", work, changes)
+	}
+	return nil
+}
+
 // UnmergedPaths returns the paths with unmerged stages in the worktree index.
 func UnmergedPaths(git func(...string) (string, error)) ([]string, error) {
 	index, err := git("ls-files", "--unmerged", "-z")

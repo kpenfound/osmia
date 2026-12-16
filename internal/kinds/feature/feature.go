@@ -755,6 +755,21 @@ func (c unitContext) task(b *strings.Builder) {
 	b.WriteString("\n")
 }
 
+func (k *Kind) replayUnit(ctx context.Context, c unitContext, w workspace.Worktree, head string) (string, []string, error) {
+	base, conflicts, err := c.git.ResumeUntilConflict(ctx, w)
+	for err == nil && len(conflicts) == 0 {
+		if base != "" {
+			head, err = c.featureHead(ctx)
+			if err != nil || head == base {
+				break
+			}
+		}
+		base = head
+		_, conflicts, err = c.git.ReplayIn(ctx, w, base, k.f.Now())
+	}
+	return base, conflicts, err
+}
+
 func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 	c, err := k.context(ctx, turn.Subject)
 	if err != nil {
@@ -769,10 +784,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 		return turns.Prepared{}, fmt.Errorf("open the unit workspace: %w", err)
 	}
 	w := acquired.(workspace.Worktree)
-	_, conflicts, replaying, err := c.git.Replaying(ctx, w)
-	if err == nil && !replaying {
-		_, conflicts, err = c.git.ReplayIn(ctx, w, head, k.f.Now())
-	}
+	base, conflicts, err := k.replayUnit(ctx, c, w, head)
 	if err != nil {
 		return turns.Prepared{}, fmt.Errorf("bring the unit workspace onto the feature branch: %w", err)
 	}
@@ -817,9 +829,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 		if err := capture(); err != nil {
 			return err
 		}
-		if _, _, replaying, err := c.git.Replaying(ctx, w); err != nil {
-			return err
-		} else if replaying {
+		if len(conflicts) != 0 {
 			_, left, err := c.git.ContinueReplay(ctx, w, k.f.Now())
 			if err != nil {
 				return fmt.Errorf("the conflicts are not resolved: %w", err)
@@ -828,7 +838,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 				return fmt.Errorf("these files still conflict with the feature branch: %s", strings.Join(left, ", "))
 			}
 		}
-		candidate, err := c.git.Snapshot(ctx, w, head)
+		candidate, err := c.git.Snapshot(ctx, w, base)
 		if err != nil {
 			return fmt.Errorf("record the unit's changes: %w", err)
 		}
@@ -841,7 +851,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 			if err != nil {
 				return err
 			}
-			data.Base, data.Candidate = head, candidate
+			data.Base, data.Candidate = base, candidate
 			_, err = tx.SetData(current, data)
 			return err
 		})

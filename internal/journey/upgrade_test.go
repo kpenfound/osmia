@@ -1348,7 +1348,13 @@ func TestUpgradeResumesAUnitAfterItsBranchMovedToTheConflictStop(t *testing.T) {
 	putFile(t, filepath.Join(unit, "README"), "final resolution\n")
 	f.start(journeyConfig(nil))
 	f.removeCheckout()
+	putFile(t, filepath.Join(f.work, "later"), "feature advanced\n")
+	git(t, "-C", f.work, "add", "later")
+	git(t, "-C", f.work, "commit", "-qm", "advance during conflict")
 	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		if !strings.Contains(r.Prompt, "Conflicts to resolve first") || !strings.Contains(r.Prompt, "README") {
+			t.Errorf("builder did not receive the README conflict: %s", r.Prompt)
+		}
 		if got := git(t, "-C", unit, "symbolic-ref", "HEAD"); got != "refs/heads/"+oldBranch+"--resume" {
 			t.Errorf("unit HEAD: %s", got)
 		}
@@ -1364,6 +1370,11 @@ func TestUpgradeResumesAUnitAfterItsBranchMovedToTheConflictStop(t *testing.T) {
 	f.start(journeyConfig(nil))
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
 	f.card("deliver")
+	s, _ := subject(f.board(), "unit", "resume")
+	var data feature.UnitData
+	if err := s.Decode(&data); err != nil || data.Base != onto || git(t, "-C", unit, "rev-parse", data.Candidate+"~2") != onto {
+		t.Fatalf("resolved unit expected on %s: %s %v", onto, s.Data, err)
+	}
 	if history := git(t, "-C", unit, "log", "--format=%s", onto+"..HEAD"); history != "later\nunit" {
 		t.Errorf("replayed unit commits: %s", history)
 	}
@@ -1372,7 +1383,7 @@ func TestUpgradeResumesAUnitAfterItsBranchMovedToTheConflictStop(t *testing.T) {
 			t.Errorf("%s after continuing: %v", name, err)
 		}
 	}
-	for file, want := range map[string]string{"README": "final resolution", "resume.txt": "second pick"} {
+	for file, want := range map[string]string{"README": "final resolution", "resume.txt": "second pick", "later": "feature advanced"} {
 		if got := git(t, "-C", f.upstream, "show", oldBranch+":"+file); got != want {
 			t.Errorf("%s: %s", file, got)
 		}

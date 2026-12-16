@@ -61,22 +61,48 @@ func replayAt(t *testing.T, upgrade bool, stop string) (*checkoutFactory, vcs.Re
 		t.Fatalf("uninterrupted replay: %+v %v", want, err)
 	}
 
-	record := workspace.ReplayRecord{Branch: oldBranch, Head: req.Head, Onto: req.Onto}
-	ref := "refs/heads/" + oldBranch
+	f.interruptReplay(w, want, stop)
+	if first != "README" {
+		return f, want
+	}
+	f.agents.on("resolve-conflict", func(t *testing.T, r turns.Request) (string, error) {
+		path := filepath.Join(r.View, "README")
+		if stop != "resolution committed" {
+			putFile(t, path, "resolved\n")
+		} else if data, err := os.ReadFile(path); err != nil || string(data) != "resolved\n" {
+			t.Errorf("committed resolution: %q %v", data, err)
+		}
+		call(t, r, "done", map[string]string{"notes": "README: resolved the conflict."})
+		return "Resolved", nil
+	})
+	f.agents.on("review-conflict", func(t *testing.T, r turns.Request) (string, error) {
+		call(t, r, "verdict", map[string]string{"decision": "satisfactory", "summary": "Both changes stand."})
+		return "Reviewed", nil
+	})
+	return f, want
+}
+
+func (f *checkoutFactory) interruptReplay(w workspace.Worktree, want vcs.Replay, stop string) {
+	t := f.t
+	t.Helper()
+	run := func(args ...string) string { return git(t, append([]string{"-C", w.Path}, args...)...) }
+	req := want.Request
+	record := workspace.ReplayRecord{Branch: w.Branch, Head: req.Head, Onto: req.Onto}
+	ref := "refs/heads/" + w.Branch
 	switch stop {
 	case "record saved":
-		run("checkout", "-q", oldBranch)
+		run("checkout", "-q", w.Branch)
 	case "detached":
 		run("checkout", "--detach", "-q", req.Onto)
 	case "candidate":
 	case "conflict", "paths saved":
-		run("checkout", "-q", oldBranch)
-		stopped, err := replayer.Replay(t.Context(), w, req)
+		run("checkout", "-q", w.Branch)
+		stopped, err := (gitvcs.Replayer{}).Replay(t.Context(), w, req)
 		if err != nil || !stopped.InProgress {
 			t.Fatalf("stop at conflict: %+v %v", stopped, err)
 		}
 		if stop == "conflict" {
-			f.writeReplay(gitvcs.StateFile, initialProgress(want))
+			writeReplay(t, w.Path, gitvcs.StateFile, initialProgress(want, ref))
 		}
 	case "branch moved", "attached", "attached without picks":
 		record.Attach = want.Candidate
@@ -86,7 +112,7 @@ func replayAt(t *testing.T, upgrade bool, stop string) (*checkoutFactory, vcs.Re
 		}
 	default:
 		a, b := want.Commits[0], want.Commits[1]
-		progress := initialProgress(want)
+		progress := initialProgress(want, ref)
 		run("checkout", "--detach", "-q", req.Onto)
 		switch stop {
 		case "core saved":
@@ -127,27 +153,9 @@ func replayAt(t *testing.T, upgrade bool, stop string) (*checkoutFactory, vcs.Re
 		default:
 			t.Fatal(stop)
 		}
-		f.writeReplay(gitvcs.StateFile, progress)
+		writeReplay(t, w.Path, gitvcs.StateFile, progress)
 	}
-	f.writeReplay("osmia-replay.json", record)
-	if first != "README" {
-		return f, want
-	}
-	f.agents.on("resolve-conflict", func(t *testing.T, r turns.Request) (string, error) {
-		path := filepath.Join(r.View, "README")
-		if stop != "resolution committed" {
-			putFile(t, path, "resolved\n")
-		} else if data, err := os.ReadFile(path); err != nil || string(data) != "resolved\n" {
-			t.Errorf("committed resolution: %q %v", data, err)
-		}
-		call(t, r, "done", map[string]string{"notes": "README: resolved the conflict."})
-		return "Resolved", nil
-	})
-	f.agents.on("review-conflict", func(t *testing.T, r turns.Request) (string, error) {
-		call(t, r, "verdict", map[string]string{"decision": "satisfactory", "summary": "Both changes stand."})
-		return "Reviewed", nil
-	})
-	return f, want
+	writeReplay(t, w.Path, "osmia-replay.json", record)
 }
 
 func (f *checkoutFactory) interruptResolution(req vcs.ReplayRequest) {
@@ -176,20 +184,20 @@ func (f *checkoutFactory) interruptResolution(req vcs.ReplayRequest) {
 	}
 }
 
-func initialProgress(want vcs.Replay) map[string]any {
+func initialProgress(want vcs.Replay, ref string) map[string]any {
 	return map[string]any{
-		"request": want.Request, "restore": "refs/heads/" + oldBranch, "tip": want.Request.Onto,
+		"request": want.Request, "restore": ref, "tip": want.Request.Onto,
 		"commits": []string{want.Commits[0].Original, want.Commits[1].Original},
 	}
 }
 
-func (f *checkoutFactory) writeReplay(name string, value any) {
-	f.t.Helper()
+func writeReplay(t *testing.T, path, name string, value any) {
+	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
-	putFile(f.t, git(f.t, "-C", f.work, "rev-parse", "--git-path", name), string(data))
+	putFile(t, git(t, "-C", path, "rev-parse", "--git-path", name), string(data))
 }
 
 func (f *checkoutFactory) finishRebase(want vcs.Replay) {
@@ -259,7 +267,7 @@ func TestUpgradeHoldsInconsistentReplayProgressUntilRepaired(t *testing.T) {
 				t.Fatal("held upgrade changed the checkout or worktree")
 			}
 			git(t, "-C", f.work, "checkout", "--detach", "-q", want.Request.Onto)
-			f.writeReplay(gitvcs.StateFile, initialProgress(want))
+			writeReplay(t, f.work, gitvcs.StateFile, initialProgress(want, "refs/heads/"+oldBranch))
 			f.answer(d, "retry", "")
 			f.removeCheckout()
 			f.finishRebase(want)

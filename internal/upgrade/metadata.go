@@ -97,11 +97,12 @@ func (m *manifest) signing(ctx context.Context, common, dst string) error {
 }
 
 type link struct {
-	Outgoing  *source
-	Head      string
-	Original  string
-	Pick      string
-	Conflicts []string
+	Outgoing        *source
+	Head            string
+	Original        string
+	Pick            string
+	Conflicts       []string
+	UnstartedReplay bool
 }
 
 var errUnverifiedBranch = errors.New("cannot verify ownership of branch")
@@ -364,14 +365,17 @@ func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tr
 			return fmt.Errorf("missing %s", name)
 		}
 	}
-	if err := replay.verify(wt, head, m.Refs["refs/heads/"+t.branch], t); err != nil {
+	branchTip := m.Refs["refs/heads/"+t.branch]
+	if err := replay.verify(wt, head, branchTip, t); err != nil {
 		return err
 	}
+	name := filepath.Base(prefix)
+	l := m.Trees[name]
+	rec := replay.osmia
+	l.UnstartedReplay = replay.core.Tip == "" && rec.Attach == "" && branchTip == rec.Head && (head == rec.Head || head == rec.Onto)
+	l.Pick, l.Conflicts = replay.pick, rec.Conflicts
+	m.Trees[name] = l
 	if replay.pick != "" {
-		name := filepath.Base(prefix)
-		l := m.Trees[name]
-		l.Pick, l.Conflicts = replay.pick, replay.osmia.Conflicts
-		m.Trees[name] = l
 		data, err := json.MarshalIndent(replay.osmia, "", "  ")
 		if err != nil {
 			return err
@@ -473,7 +477,13 @@ func (l link) check(wt repository, want *source) error {
 	if err != nil {
 		return err
 	}
-	return want.compare(got)
+	if err := want.compare(got); err != nil {
+		return err
+	}
+	if l.UnstartedReplay {
+		return workspace.CheckReplayStart(wt.dir, wt.git)
+	}
+	return nil
 }
 
 func (m *manifest) checkSources(ctx context.Context, dir string, work needs, installed bool) error {
