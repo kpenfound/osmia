@@ -31,8 +31,9 @@ repository is real. Agents are scripts that call their turn's tools the way a
 model would, and the repository host, the check runner, the CI and Jev are
 in-memory stand-ins. The harness registers its check runner and its CI under
 the name `scripted` and its project chooses both, so a journey about `agent`
-checks or no CI changes the project's settings first. Signing is passed through, so a journey does not verify the
-signature of a pushed commit.
+checks or no CI changes the project's settings first. Most journeys pass
+commits through unsigned. The private repository journey uses a local Git
+HTTP server and verifies each pushed commit with a temporary SSH signing key.
 
 A journey protects one contract and is named for it. Add one when a behaviour
 of the spine changes; add a focused test only for logic with many cases that

@@ -69,12 +69,12 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 			return "", err
 		}
 		moved.Do(func() {
-			scratch := filepath.Join(filepath.Dir(f.clone), "gadgets-scratch")
+			scratch := filepath.Join(filepath.Dir(f.root), "gadgets-scratch")
 			if err := os.WriteFile(filepath.Join(scratch, "README"), []byte("gadgets, changed upstream\n"), 0600); err != nil {
 				t.Error(err)
 			}
 			git(t, "-C", scratch, "commit", "--quiet", "-am", "upstream: README")
-			git(t, "-C", scratch, "push", "--quiet", filepath.Join(filepath.Dir(f.clone), "remotes", "acme", "gadgets.git"), "main")
+			git(t, "-C", scratch, "push", "--quiet", filepath.Join(f.remotes, "acme", "gadgets.git"), "main")
 		})
 		call(t, req, "done", map[string]string{"summary": "Wrote " + name + ".txt."})
 		return "Done.", nil
@@ -89,7 +89,7 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 	f.eventually("the designer's brief", func(server.Board) bool {
 		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "Drafted against the gadgets API")
 	})
-	sealedAt := git(t, "-C", filepath.Join(filepath.Dir(f.clone), "remotes", "acme", "gadgets.git"), "rev-parse", "main")
+	sealedAt := git(t, "-C", filepath.Join(f.remotes, "acme", "gadgets.git"), "rev-parse", "main")
 	f.post("/design/"+session+"/start", map[string]any{"revision": 1, "plan": true}, http.StatusAccepted)
 	f.answer(f.card("ratify"), "ratify", "")
 	f.card("deliver")
@@ -151,7 +151,7 @@ func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
 	})
 	_, workstream := f.handIn("uploads-open-project")
 	f.answer(f.card("ratify"), "ratify", "")
-	sealedAt := git(t, "-C", filepath.Join(filepath.Dir(f.clone), "remotes", "acme", "gadgets.git"), "rev-parse", "main")
+	sealedAt := git(t, "-C", filepath.Join(f.remotes, "acme", "gadgets.git"), "rev-parse", "main")
 	f.card("deliver")
 
 	mu.Lock()

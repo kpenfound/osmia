@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -26,11 +25,11 @@ import (
 
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
+	Storage ProjectStorage `json:"storage,omitzero" openapi:"readonly"`
 	// Upstream and Fork are owner/repository names. Fork is empty for a
 	// project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
 	Fork       string `json:"fork,omitempty"`
-	Clone      string `json:"clone"`
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
@@ -194,8 +193,38 @@ type DirectReview struct {
 	Open    []Finding
 }
 
+// GitWorkspace identifies a build workspace. Required workspaces must be
+// present. For an optional workspace, a linked worktree or an exact branch
+// tip in this subject's Commits establishes ownership. A shared ancestor
+// does not. Started means acquisition was attempted, so an unverified
+// branch needs repair instead of being ignored.
+type GitWorkspace struct {
+	Name, Branch string
+	Required     bool
+	Started      bool
+	Commits      []string
+}
+
+// GitMove describes a branch move an active operation may have started.
+// Untouched means the operation still appears to be awaiting its first run.
+// OutcomeRecorded means a retry can return the original decision.
+type GitMove struct {
+	Workspace, Operation string
+	From, To             string
+	Untouched            bool
+	OutcomeRecorded      bool
+}
+
+// GitState lists the commits, workspaces and pending moves of a build.
+type GitState struct {
+	Commits    []string
+	Workspaces []GitWorkspace
+	Moves      []GitMove
+}
+
 // Kind is the code that runs a workstream while it is building.
 type Kind interface {
+	GitState(r *store.Reader, workstream, branch string) (GitState, error)
 	Name() string
 	// Documents lists the documents the architect drafts and the owner
 	// ratifies for this kind.
@@ -269,12 +298,13 @@ func (l *Later) Error() string { return l.Why }
 
 // Factory holds what the spine needs.
 type Factory struct {
-	Root   string
-	Store  *store.Store
-	Core   *core.Core
-	Config *config.Config
-	Turns  *turns.Runner
-	Pulls  pulls.Client
+	Root    string
+	GitHost workspace.Host
+	Store   *store.Store
+	Core    *core.Core
+	Config  *config.Config
+	Turns   *turns.Runner
+	Pulls   pulls.Client
 	// Checks are the check runners the service has and Statuses the CI
 	// services it reads, each by the name a project chooses it with.
 	Checks   map[string]Checks
@@ -456,6 +486,28 @@ func choices[T any](first string, rest map[string]T) string {
 	return strings.Join(append([]string{first}, names...), " or ")
 }
 
+// SaveSettings preserves private fields in the stored record and returns
+// the project with only its public data.
+func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Subject, error) {
+	var record map[string]json.RawMessage
+	if err := project.Decode(&record); err != nil {
+		return store.Subject{}, err
+	}
+	public, err := json.Marshal(p)
+	if err != nil {
+		return store.Subject{}, err
+	}
+	if err := json.Unmarshal(public, &record); err != nil {
+		return store.Subject{}, err
+	}
+	updated, err := tx.SetData(project, record)
+	if err != nil {
+		return store.Subject{}, err
+	}
+	updated.Data = public
+	return updated, nil
+}
+
 // Adopt gives every project that names no check provider the given one, and
 // every project that names no CI the given one.
 func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
@@ -478,7 +530,7 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 			if p.CI == "" {
 				p.CI = ci
 			}
-			if _, err := tx.SetData(s, p); err != nil {
+			if _, err := p.SaveSettings(tx, s); err != nil {
 				return err
 			}
 		}
@@ -488,7 +540,9 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 
 // Git returns the workspace provider of a project.
 func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
-	return &workspace.Git{Clone: p.Clone, Directory: filepath.Join(f.Root, "workspaces", projectID)}
+	git := f.GitHost.Project(f.Root, projectID, p.Upstream, p.Fork)
+	git.Unavailable = p.Storage.Held()
+	return git
 }
 
 // KindOf returns the kind of a workstream.

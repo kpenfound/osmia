@@ -14,6 +14,7 @@ import (
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 type publishResult struct {
@@ -102,13 +103,24 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 		return nil, &Later{After: f.Config.Poll.PullRequest.D(), Why: "no GitHub token is set, so nothing is pushed"}
 	}
 	git := f.Git(projectID, project)
+	ctx = workspace.WithOperation(ctx, op.ID)
+	w, found, err := git.Workspace(ctx, ws.ID)
+	if err != nil {
+		return nil, fmt.Errorf("find the feature workspace: %w", err)
+	}
+	if !found || w.Branch != data.Branch {
+		return nil, fmt.Errorf("missing feature workspace %s on branch %s", ws.ID, data.Branch)
+	}
+	head, found, err := git.Branch(ctx, data.Branch)
+	if err != nil {
+		return nil, fmt.Errorf("read the feature branch %s: %w", data.Branch, err)
+	}
+	if !found {
+		return nil, fmt.Errorf("missing feature branch %s", data.Branch)
+	}
 	onto, err := f.upstreamBase(ctx, git, project)
 	if err != nil {
 		return nil, err
-	}
-	head, found, err := git.Branch(ctx, data.Branch)
-	if err != nil || !found {
-		return nil, fmt.Errorf("read the feature branch %s: %w", data.Branch, err)
 	}
 	rebased, conflicts, err := git.Replay(ctx, head, onto, f.Now())
 	if err != nil {
@@ -117,11 +129,10 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 	if len(conflicts) != 0 {
 		return publishResult{Conflicts: conflicts}, nil
 	}
+	if err := git.Keep(ctx, rebased); err != nil {
+		return nil, err
+	}
 	if rebased != head {
-		w, found, err := git.Workspace(ctx, ws.ID)
-		if err != nil || !found {
-			return nil, fmt.Errorf("find the feature workspace: %w", err)
-		}
 		if err := git.Move(ctx, w, head, rebased); err != nil {
 			return nil, err
 		}

@@ -22,7 +22,7 @@ func TestGitConcurrentWorktreeUpkeep(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		go func() {
 			<-start
-			g := &Git{Clone: f.clone, Directory: f.provider.Directory}
+			g := &Git{Repository: filepath.Join(f.clone, ".git"), Directory: f.provider.Directory}
 			for n := range 10 {
 				w, err := g.Acquire(ctx, vcs.Request{Name: name, Branch: name, Ref: "main"})
 				if err != nil {
@@ -233,28 +233,24 @@ func TestFetchCollisionClassification(t *testing.T) {
 func TestGitOtherRefsAndFetchDoNotWaitForWorktreeLock(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	_, unlock, err := lockClone(context.Background(), f.clone)
+	g := f.project()
+	base, err := g.Fetch(t.Context(), "upstream", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", g.Repository, "branch", "feature", base)
+	next := f.advance(t, "next.txt")
+	_, unlock, err := lockClone(t.Context(), g.Repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		if _, _, err := f.provider.Branch(ctx, "main"); err != nil {
-			done <- err
-			return
-		}
-		_, err := f.provider.Fetch(ctx, "upstream", "main")
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("unrelated Git command waited for clone lock")
+	if got, _, err := f.project().Branch(ctx, "feature"); err != nil || got != base {
+		t.Fatalf("read while worktree locked got %s, want %s: %v", got, base, err)
+	}
+	if got, err := f.project().Fetch(ctx, "upstream", "main"); err != nil || got != next {
+		t.Fatalf("fetch while worktree locked got %s, want %s: %v", got, next, err)
 	}
 }

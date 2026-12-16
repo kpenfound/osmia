@@ -114,7 +114,7 @@ func TestTheDesignersBriefTitleIsTrimmedAndHoldsNoLineFeed(t *testing.T) {
 func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	f := newFactory(t, nil)
 	f.gadgets()
-	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)
+	f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", BaseBranch: "main"}}, http.StatusCreated)
 	readme := func(req turns.Request, project string) string {
 		data, err := os.ReadFile(filepath.Join(req.View, project, "README"))
 		if err != nil {
@@ -140,7 +140,7 @@ func TestADesignerOpensAProjectToReadItBeforeNamingItInTheBrief(t *testing.T) {
 	f.post("/design/"+session+"/message", map[string]string{"text": "Which projects does resumable upload touch?"}, http.StatusAccepted)
 
 	first := <-turnsSeen
-	if first.widgets != "widgets" || first.before != "absent" || !strings.Contains(first.prompt, "`gadgets` (`acme/gadgets`: gadgets) is not open") {
+	if first.widgets != "widgets" || first.before != "absent" || !strings.Contains(first.prompt, "`gadgets` (`acme/gadgets`) is not open") {
 		t.Fatalf("at the start the designer sees widgets %q and gadgets %q, and its task says:\n%s", first.widgets, first.before, first.prompt)
 	}
 	if !strings.Contains(first.unopened, "gadgets is not open") {

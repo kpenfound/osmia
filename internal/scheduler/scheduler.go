@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -187,12 +188,57 @@ func (s *Scheduler) sweep(ctx context.Context) {
 
 func watch(action string) bool { return strings.HasPrefix(action, "watch-") }
 
+func storageHolds(r *store.Reader) (map[string]bool, error) {
+	held := map[string]bool{}
+	projects, err := r.ByKind(string(machine.Project))
+	if err != nil {
+		return nil, err
+	}
+	for _, project := range projects {
+		var data flow.ProjectData
+		if err := project.Decode(&data); err != nil {
+			return nil, err
+		}
+		if data.Storage.Held() {
+			held[project.ID] = true
+		}
+	}
+	if len(held) == 0 {
+		return held, nil
+	}
+	waits := func(id string) bool { return held[id] }
+	groups, err := r.ByKind(string(machine.Workgroup))
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range groups {
+		var group flow.WorkgroupData
+		if err := s.Decode(&group); err != nil {
+			return nil, err
+		}
+		held[s.ID] = slices.ContainsFunc(group.References, waits)
+	}
+	designs, err := r.ByKind(string(machine.Design))
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range designs {
+		var design flow.DesignData
+		if err := s.Decode(&design); err != nil {
+			return nil, err
+		}
+		held[s.ID] = slices.ContainsFunc(design.Projects, waits) || slices.ContainsFunc(design.Opened, waits)
+	}
+	return held, nil
+}
+
 func (s *Scheduler) pass(ctx context.Context) error {
 	var (
 		turnsNow   []store.Turn
 		due        []string
 		operations []store.Operation
 		blocked    = map[string]bool{}
+		held       map[string]bool
 	)
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
 		if turnsNow, err = r.ActiveTurns(); err != nil {
@@ -202,6 +248,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 			return err
 		}
 		if operations, err = r.ActiveOperations(); err != nil {
+			return err
+		}
+		if held, err = storageHolds(r); err != nil {
 			return err
 		}
 		for _, turn := range turnsNow {
@@ -280,8 +329,12 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 		turnsNow = append(turnsNow, queued...)
 	}
+
 	limit := s.Limit()
 	for _, turn := range turnsNow {
+		if held[turn.Project] || turn.Type == "design" && held[turn.Subject] || turn.Workstream != "" && held[turn.Workgroup] {
+			continue
+		}
 		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[lane(turn)] || turn.NotBefore.After(s.Now()) {
 			continue
 		}
@@ -302,6 +355,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 	}
 	now := s.Now()
 	for _, op := range operations {
+		if held[op.Project] || op.Action == "seal" && held[op.Workgroup] {
+			continue
+		}
 		if op.State != store.OperationPending || op.Retry.After(now) {
 			continue
 		}

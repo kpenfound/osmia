@@ -55,7 +55,7 @@ func newFixture(t *testing.T) fixture {
 	git(t, "clone", "--quiet", "--origin", "fork", filepath.Join(home, "remotes", "owner", "widgets.git"), f.clone)
 	git(t, "-C", f.clone, "remote", "add", "upstream", f.upstream)
 	git(t, "-C", f.scratch, "remote", "add", "origin", f.upstream)
-	f.provider = &Git{Clone: f.clone, Directory: filepath.Join(home, "branches")}
+	f.provider = &Git{Repository: filepath.Join(f.clone, ".git"), Directory: filepath.Join(home, "branches")}
 	return f
 }
 
@@ -84,6 +84,12 @@ func (f fixture) advance(t *testing.T, name string) string {
 	git(t, "-C", f.scratch, "commit", "--quiet", "-m", name)
 	git(t, "-C", f.scratch, "push", "--quiet", "origin", "main")
 	return git(t, "-C", f.scratch, "rev-parse", "HEAD")
+}
+
+func (f fixture) project() *Git {
+	root := filepath.Dir(f.scratch)
+	host := Host{BaseURL: filepath.Join(root, "remotes")}
+	return host.Project(root, "p_widgets", "acme/widgets", "owner/widgets")
 }
 
 func TestRemoteIsTheOneWhoseURLNamesTheRepository(t *testing.T) {
@@ -140,7 +146,7 @@ func TestFetchReturnsTheUpstreamCommit(t *testing.T) {
 	}
 	var failure *Error
 	if _, err := f.provider.Fetch(ctx, "nowhere", "main"); !errors.As(err, &failure) || failure.Args[0] != "fetch" || failure.Stderr == "" {
-		t.Fatalf("fetching from a remote the clone does not have: %v", err)
+		t.Fatalf("fetching from a remote the repository does not have: %v", err)
 	}
 }
 
@@ -182,7 +188,7 @@ func TestPushMovesTheForkBranchOnlyFromTheExpectedCommit(t *testing.T) {
 		t.Fatalf("the branch is at %q, want %s: %v", commit, base, err)
 	}
 	if _, _, err := f.provider.RemoteBranch(ctx, "nowhere", "osmia/w"); err == nil {
-		t.Fatal("asked a remote the clone does not have")
+		t.Fatal("asked a remote the repository does not have")
 	}
 }
 
@@ -291,7 +297,7 @@ func TestAcquireRecoversWhatAnInterruptionLeft(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stray, "keep"), []byte("mine\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.provider.Acquire(ctx, vcs.Request{Name: "w2", Ref: base, Branch: "osmia/w2"}); err == nil || !strings.Contains(err.Error(), stray+" exists and is no workspace of the clone") {
+	if _, err := f.provider.Acquire(ctx, vcs.Request{Name: "w2", Ref: base, Branch: "osmia/w2"}); err == nil || !strings.Contains(err.Error(), stray+" exists and is no workspace of the repository") {
 		t.Fatalf("a directory in the way: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(stray, "keep")); err != nil {
@@ -619,6 +625,53 @@ func (f fixture) commitFiles(t *testing.T, w Worktree, base string, files map[st
 	return commit
 }
 
+func TestMoveRetriesPreservePendingEdits(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	f.provider = f.project()
+	base, err := f.provider.Fetch(ctx, "upstream", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := f.provider.Acquire(ctx, vcs.Request{Name: "feature", Branch: "attempt", Ref: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := acquired.(Worktree)
+	attempt := f.commitFiles(t, w, base, map[string]string{"README": "attempt\n"})
+	writeFiles(t, w.Path, map[string]string{"README": "pending\n"})
+	if err := f.provider.Move(ctx, w, attempt, base); err == nil {
+		t.Fatal("discard overwrote an overlapping edit")
+	}
+	if head, _, err := f.provider.Branch(ctx, w.Branch); err != nil || head != attempt {
+		t.Errorf("refused discard left branch at %s, want %s: %v", head, attempt, err)
+	}
+	if got := readFile(t, filepath.Join(w.Path, "README")); got != "pending\n" {
+		t.Fatalf("refused discard left README %q", got)
+	}
+	git(t, "-C", w.Path, "restore", "README")
+	if err := f.project().Move(ctx, w, attempt, base); err != nil {
+		t.Fatal(err)
+	}
+	if head, _, err := f.provider.Branch(ctx, w.Branch); err != nil || head != base {
+		t.Fatalf("discard left branch at %s, want %s: %v", head, base, err)
+	}
+	if got := readFile(t, filepath.Join(w.Path, "README")); got != "widgets\n" {
+		t.Fatalf("discard left README %q", got)
+	}
+	git(t, "-C", w.Path, "restore", "--source="+attempt, "--staged", "--worktree", "README")
+	if err := f.project().Move(ctx, w, attempt, base); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, "-C", w.Path, "show", ":README"); got != "attempt" {
+		t.Errorf("retry replaced the staged edit with %q", got)
+	}
+	if got := readFile(t, filepath.Join(w.Path, "README")); got != "attempt\n" {
+		t.Errorf("retry replaced the worktree edit with %q", got)
+	}
+}
+
 func TestRebaseMergesTheUnitsChangeOntoTheNewTip(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -688,11 +741,24 @@ func TestRebaseMergesTheUnitsChangeOntoTheNewTip(t *testing.T) {
 	}
 	check()
 	git(t, "-C", unit.Path, "reset", "--hard", "--quiet", snapshot)
-	git(t, "-C", unit.Path, "update-ref", "HEAD", commit)
-	if err := f.provider.Move(ctx, unit, snapshot, commit); err != nil {
+	git(t, "-C", unit.Path, "read-tree", "-u", "-m", snapshot, commit)
+	restarted := &Git{Repository: f.provider.Repository, Directory: f.provider.Directory}
+	if err := restarted.Move(ctx, unit, snapshot, commit); err != nil {
 		t.Fatal(err)
 	}
 	check()
+	writeFiles(t, unit.Path, map[string]string{"README": "staged"})
+	git(t, "-C", unit.Path, "add", "README")
+	writeFiles(t, unit.Path, map[string]string{"README": "unstaged"})
+	if err := f.provider.Move(ctx, unit, snapshot, commit); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, "-C", unit.Path, "show", ":README"); got != "staged" {
+		t.Errorf("a repeated move replaced the index with %q", got)
+	}
+	if got := readFile(t, filepath.Join(unit.Path, "README")); got != "unstaged" {
+		t.Errorf("a repeated move replaced the pending edit with %q", got)
+	}
 }
 
 func TestRebaseReportsConflictsAndMarkersFindsThem(t *testing.T) {
@@ -981,7 +1047,7 @@ func TestReplayInFromResumesAfterARestartAndRefusesLingeringMarkers(t *testing.T
 		t.Fatalf("replay %q %v: %v", commit, conflicts, err)
 	}
 
-	restarted := &Git{Clone: f.provider.Clone, Directory: f.provider.Directory}
+	restarted := &Git{Repository: f.provider.Repository, Directory: f.provider.Directory}
 	stop, unmerged, replaying, err := restarted.Replaying(ctx, w)
 	if err != nil || !replaying || stop != head || !slices.Equal(unmerged, []string{"README"}) {
 		t.Fatalf("the restarted provider's view of the stop %s %v %t: %v", stop, unmerged, replaying, err)
@@ -1043,14 +1109,14 @@ func TestReplayInFromRecoversAStopBeforeTheFirstReattach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.provider.saveReplayRecord(ctx, w, replayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
+	if err := f.provider.saveReplayRecord(ctx, w, ReplayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := (gitvcs.Replayer{}).Replay(ctx, w, vcs.ReplayRequest{OldBase: boundary, Head: head, Onto: upstream}); err != nil || !result.InProgress {
 		t.Fatalf("the seeded conflict %+v: %v", result, err)
 	}
 
-	restarted := &Git{Clone: f.provider.Clone, Directory: f.provider.Directory}
+	restarted := &Git{Repository: f.provider.Repository, Directory: f.provider.Directory}
 	stopped, found, err := restarted.Workspace(ctx, "drift/w1")
 	if err != nil || !found || stopped.Branch != "osmia-drift/w1/1" {
 		t.Fatalf("the restarted provider's view of the detached worktree %+v %t: %v", stopped, found, err)
@@ -1108,7 +1174,7 @@ func TestReplayInFromRecoversAFinishedReplayNeverReattached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.provider.saveReplayRecord(ctx, w, replayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
+	if err := f.provider.saveReplayRecord(ctx, w, ReplayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := (gitvcs.Replayer{}).Replay(ctx, w, vcs.ReplayRequest{OldBase: boundary, Head: head, Onto: upstream})
@@ -1117,7 +1183,7 @@ func TestReplayInFromRecoversAFinishedReplayNeverReattached(t *testing.T) {
 	}
 	expected := result.Candidate
 
-	restarted := &Git{Clone: f.provider.Clone, Directory: f.provider.Directory}
+	restarted := &Git{Repository: f.provider.Repository, Directory: f.provider.Directory}
 	stopped, found, err := restarted.Workspace(ctx, "drift/w1")
 	if err != nil || !found || stopped.Branch != "osmia-drift/w1/1" {
 		t.Fatalf("the restarted provider's view of the finished worktree %+v %t: %v", stopped, found, err)
@@ -1382,7 +1448,7 @@ func TestFetchCapturesItsOwnCommitWhileAnotherFetchMovesTheRef(t *testing.T) {
 		t.Fatal("fetch did not reach capture boundary")
 	}
 	second := f.advance(t, "second")
-	if got, err := (&Git{Clone: f.clone}).Fetch(ctx, "upstream", "main"); err != nil || got != second {
+	if got, err := (&Git{Repository: filepath.Join(f.clone, ".git")}).Fetch(ctx, "upstream", "main"); err != nil || got != second {
 		t.Fatalf("second fetch %s: %v", got, err)
 	}
 	file, err := os.OpenFile(resume, os.O_WRONLY, 0600)
@@ -1406,5 +1472,168 @@ func TestFetchCapturesItsOwnCommitWhileAnotherFetchMovesTheRef(t *testing.T) {
 	}
 	if refs := git(t, "-C", f.clone, "for-each-ref", "--format=%(refname)", "refs/osmia/fetch/"); refs != "" {
 		t.Fatalf("temporary refs retained: %s", refs)
+	}
+}
+
+func TestInterruptedMoveFinishesBeforeTheNextWorktreeUser(t *testing.T) {
+	t.Parallel()
+	for _, next := range []string{"different target", "acquire", "branch", "symlink", "unrelated", "snapshot", "unexpected head", "completed", "overlap", "staged reversal"} {
+		t.Run(next, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFixture(t)
+			base, w, other := rebaseFixture(t, f)
+			attempt := f.commitFiles(t, w, base, map[string]string{"attempt": "discard me"})
+			target := f.commitFiles(t, other, base, map[string]string{"other": "different"})
+			edit := func(name string) {
+				writeFiles(t, w.Path, map[string]string{name: "staged"})
+				git(t, "-C", w.Path, "add", name)
+				writeFiles(t, w.Path, map[string]string{name: "unstaged"})
+			}
+			edit("README")
+			lock := filepath.Join(f.provider.Repository, "refs", "heads", w.Branch+".lock")
+			if err := os.WriteFile(lock, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.provider.Move(WithOperation(ctx, "discard"), w, attempt, base); err == nil {
+				t.Fatal("moved a locked branch")
+			}
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(w.Path, "attempt")); !os.IsNotExist(err) || git(t, "-C", w.Path, "rev-parse", "HEAD") != attempt {
+				t.Fatal("did not stop between the file and branch updates")
+			}
+			edit("later")
+			g := &Git{Repository: f.provider.Repository, Directory: f.provider.Directory}
+			want := base
+			switch next {
+			case "different target":
+				if err := g.Move(ctx, w, attempt, target); err == nil {
+					t.Fatal("accepted a stale source for a different move")
+				}
+			case "unrelated":
+				g.Directory = t.TempDir()
+				want = attempt
+				if tip, _, err := g.Branch(ctx, w.Branch); err != nil || tip != want {
+					t.Fatalf("unrelated branch read %s: %v", tip, err)
+				}
+			case "branch", "symlink":
+				if next == "symlink" {
+					alias := filepath.Join(t.TempDir(), "linked")
+					if err := os.Symlink(g.Directory, alias); err != nil {
+						t.Fatal(err)
+					}
+					g.Directory = alias
+				}
+				if tip, _, err := g.Branch(ctx, w.Branch); err != nil || tip != base {
+					t.Fatalf("branch read %s: %v", tip, err)
+				}
+			case "acquire":
+				if _, err := g.Acquire(ctx, vcs.Request{Name: "feature-w1", Branch: w.Branch}); err != nil {
+					t.Fatal(err)
+				}
+			case "snapshot":
+				snapshot, err := g.Snapshot(ctx, w, base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if parent := git(t, "-C", w.Path, "rev-parse", snapshot+"^"); parent != base {
+					t.Fatalf("snapshot used %s as parent, want %s", parent, base)
+				}
+				return
+			case "overlap", "staged reversal":
+				want = attempt
+				content := "pending"
+				if next == "staged reversal" {
+					content = "discard me"
+					git(t, "-C", w.Path, "restore", "--source="+attempt, "--staged", "--worktree", "attempt")
+				} else {
+					writeFiles(t, w.Path, map[string]string{"attempt": content})
+				}
+				if err := g.Move(ctx, w, attempt, base); err == nil {
+					t.Fatal("accepted an overlapping edit")
+				}
+				if got := readFile(t, filepath.Join(w.Path, "attempt")); got != content {
+					t.Fatalf("lost overlapping edit: %q", got)
+				}
+			case "unexpected head":
+				want = target
+				git(t, "-C", w.Path, "update-ref", "HEAD", target)
+				if _, _, err := g.Workspace(ctx, "feature-w1"); err == nil || !strings.Contains(err.Error(), w.Path) {
+					t.Fatalf("unexpected HEAD: %v", err)
+				}
+			case "completed":
+				git(t, "-C", w.Path, "update-ref", "HEAD", base)
+				git(t, "-C", w.Path, "restore", "--source="+attempt, "--staged", "--worktree", "attempt")
+				if _, _, err := g.Workspace(ctx, "feature-w1"); err != nil {
+					t.Fatal(err)
+				}
+				if got := git(t, "-C", w.Path, "show", ":attempt"); got != "discard me" {
+					t.Fatalf("lost post-move edit: %q", got)
+				}
+			}
+			if got := git(t, "-C", w.Path, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("HEAD at %s, want %s", got, want)
+			}
+			for _, name := range []string{"README", "later"} {
+				if got := git(t, "-C", w.Path, "show", ":"+name); got != "staged" {
+					t.Errorf("%s index: %q", name, got)
+				}
+				if got := readFile(t, filepath.Join(w.Path, name)); got != "unstaged" {
+					t.Errorf("%s file: %q", name, got)
+				}
+			}
+		})
+	}
+}
+
+func TestMoveInterruptedAtReadTree(t *testing.T) {
+	for _, stop := range []string{"before", "after", "after with restoration"} {
+		t.Run(stop, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFixture(t)
+			best, w, _ := rebaseFixture(t, f)
+			attempt := f.commitFiles(t, w, best, map[string]string{"attempt": "discard me"})
+			bin := t.TempDir()
+			real, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
+case " $* " in
+  *" --dry-run "*) ;;
+  *" read-tree "*)
+    if [ "` + stop + `" != before ]; then "` + real + `" "$@" || exit 1; fi
+    exit 99 ;;
+esac
+exec "` + real + `" "$@"
+`
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := os.Getenv("PATH")
+			t.Setenv("PATH", bin+":"+path)
+			if err := f.provider.Move(ctx, w, attempt, best); !exitCode(err, 99) {
+				t.Fatalf("stop at read-tree: %v", err)
+			}
+			t.Setenv("PATH", path)
+			writeFiles(t, w.Path, map[string]string{"README": "staged"})
+			git(t, "-C", w.Path, "add", "README")
+			writeFiles(t, w.Path, map[string]string{"README": "unstaged"})
+			if stop == "after with restoration" {
+				git(t, "-C", w.Path, "restore", "--source="+attempt, "--staged", "--worktree", "attempt")
+			}
+			head, _, err := f.provider.Branch(ctx, w.Branch)
+			if stop == "after with restoration" {
+				if err == nil || git(t, "-C", w.Path, "rev-parse", "HEAD") != attempt || git(t, "-C", w.Path, "show", ":attempt") != "discard me" || readFile(t, filepath.Join(w.Path, "attempt")) != "discard me" {
+					t.Fatal("accepted or lost the staged restoration")
+				}
+			} else if err != nil || head != best || git(t, "-C", w.Path, "status", "--porcelain", "--", "attempt") != "" {
+				t.Fatalf("discard after restart: %s %v", head, err)
+			}
+			if git(t, "-C", w.Path, "show", ":README") != "staged" || readFile(t, filepath.Join(w.Path, "README")) != "unstaged" {
+				t.Fatal("lost independent edits")
+			}
+		})
 	}
 }

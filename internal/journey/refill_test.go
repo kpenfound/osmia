@@ -178,7 +178,7 @@ func newHeld(t *testing.T) *held {
 	})
 	h := &held{factory: f, outside: w}
 	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
-	gadgets := f.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
+	gadgets := f.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
 	h.blocked = f.propose(flow.Proposal{Title: "Uploads across widgets and gadgets", Brief: "# Uploads across widgets and gadgets\n\nBoth resume a dropped upload.", Projects: []string{f.project, gadgets}})
 	f.post("/queue/"+h.blocked+"/ready", nil, http.StatusOK)
 	h.behind = f.proposeReady("Resumable uploads", true)
@@ -289,7 +289,7 @@ func TestTheQueueBlockedDecisionIsWithdrawnWhenItsDesignStartsLeavesOrCanStart(t
 
 	t.Run("registered again below the minimum", func(t *testing.T) {
 		h := newHeld(t)
-		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: h.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
+		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
 		board := h.eventually("refill started the design", func(b server.Board) bool { return slices.Equal(order(b.Queue), []string{h.behind}) })
 		h.voided("")
 		if s, _ := byID(board, h.blocked); s.State != "started" {
@@ -331,7 +331,7 @@ func TestTheQueueBlockedDecisionIsWithdrawnWhenItsDesignStartsLeavesOrCanStart(t
 	t.Run("registered again at the minimum", func(t *testing.T) {
 		h := newHeld(t)
 		h.post("/queue/"+h.behind+"/start", map[string]int{"revision": 1}, http.StatusAccepted)
-		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: h.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
+		h.post("/projects", server.ProjectRequest{Name: "gadgets", ID: "p_gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)
 		h.voided("the design can start now")
 		h.queueStays("one workgroup is active and one is wanted", []string{h.blocked})
 		if q := h.queue(); q[0].Status != "ready" {

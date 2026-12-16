@@ -828,7 +828,7 @@ func TestARedesignThatCommittedIsReportedWhenTheBoardCannotBeRebuilt(t *testing.
 
 func TestARedesignedSessionsFirstTurnWaitsUntilEveryListedProjectCanBeRead(t *testing.T) {
 	f := newFactory(t, func(c *config.Config) { c.Budget.Retries = 1 })
-	lost := f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
+	lost := f.post("/projects", server.ProjectRequest{Name: "lost", ProjectData: flow.ProjectData{Upstream: "acme/lost", BaseBranch: "main"}}, http.StatusCreated)["id"].(string)
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) { return "Noted.", nil })
 	item := f.propose(flow.Proposal{Title: "Resumable uploads", Brief: "# Resumable uploads", Projects: []string{f.project, lost}})
 	session := f.post("/queue/"+item+"/redesign", nil, http.StatusCreated)["id"].(string)

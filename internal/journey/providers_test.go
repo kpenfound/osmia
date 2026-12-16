@@ -95,7 +95,7 @@ func TestAProjectWithAgentChecksAndNoCIIsBuiltOnAnAgentsReportAndReviewedWithout
 
 func TestAProjectChoosesItsChecksAndItsCIWhenRegisteredAndAfterwards(t *testing.T) {
 	f := newFactory(t, nil)
-	created := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", Clone: f.clone, BaseBranch: "main"}}, http.StatusCreated)
+	created := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main"}}, http.StatusCreated)
 	var gadgets store.Subject
 	if err := json.Unmarshal(created, &gadgets); err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestAProjectThatNamesNoChecksAndNoCIIsGivenTheOnesTheServiceAdopts(t *testi
 		if err != nil {
 			return err
 		}
-		_, err = tx.SetData(s, flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main"})
+		_, err = tx.SetData(s, map[string]string{"upstream": "acme/widgets", "base_branch": "main", "clone": "/private/widgets"})
 		return err
 	})
 	if err != nil {
@@ -140,11 +140,34 @@ func TestAProjectThatNamesNoChecksAndNoCIIsGivenTheOnesTheServiceAdopts(t *testi
 	if err := f.server.Flow.Adopt(context.Background(), provider, provider); err != nil {
 		t.Fatal(err)
 	}
-	f.eventually("the project with the adopted checks and CI", func(b server.Board) bool {
+	board := f.eventually("the project with the adopted checks and CI", func(b server.Board) bool {
 		s, _ := subject(b, "project", "widgets")
 		data := projectData(t, s)
-		return data.Checks == provider && data.CI == provider && data.Clone == f.clone
+		return data.Checks == provider && data.CI == provider && data.Upstream == "acme/widgets"
 	})
+	project, _ := byID(board, f.project)
+	changed := f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)
+	for _, reply := range [][]byte{project.Data, changed} {
+		if strings.Contains(string(reply), `"clone"`) || strings.Contains(string(reply), "/private/widgets") {
+			t.Errorf("project data exposes a checkout: %s", reply)
+		}
+	}
+	if err := f.server.Store.View(t.Context(), func(r *store.Reader) error {
+		stored, err := r.Subject(f.project)
+		if err != nil {
+			return err
+		}
+		var data struct{ Clone, CI string }
+		if err := stored.Decode(&data); err != nil {
+			return err
+		}
+		if data.Clone != "/private/widgets" || data.CI != flow.NoCI {
+			t.Errorf("stored project after changing CI: %s", stored.Data)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAServiceWhoseWebProviderHasNoKeyDoesNotStart(t *testing.T) {

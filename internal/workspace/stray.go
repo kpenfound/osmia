@@ -15,7 +15,7 @@ import (
 // would leave out if dir held its files: those the repository's ignore rules
 // match and the worktree's index does not track. dir is the worktree itself or
 // a directory holding its files, such as a turn's view, and its own ignore
-// files and the clone's exclude file apply. The owner's own excludes file does
+// files and the repository's exclude file apply. The owner's own excludes file does
 // not. Paths are slash-separated and relative to dir, and each stands for
 // everything below it. A directory whose only files are ignored and untracked
 // is one of them. Version control metadata is not looked at, and nothing is

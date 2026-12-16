@@ -300,11 +300,41 @@ The turn types are `initiative`, `design`,
 
 | Variable | Use |
 | --- | --- |
-| `GITHUB_TOKEN` | Opening and updating pull requests and reading their check statuses. Without it nothing is pushed. |
+| `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
 | The variable `telemetry_read.password_env` names | Password for `telemetry_read.user`. Keep it out of `sandbox.env`. |
+
+Osmia creates a bare repository for each project at
+`<root>/repositories/<project ID>.git` and keeps its worktrees under
+`<root>/workspaces/<project ID>/`. It manages the remotes and passes the
+token to Git per command. Git fails without prompting if access is denied.
+
+Configure `user.name`, `user.email` and `user.signingKey` in the service
+user's Git configuration. Set `gpg.format` to match the key (for example,
+`ssh` for an SSH key). The signing program must be able to use the key
+without a prompt. Delivery signs each commit with these settings.
+
+### Automatic storage upgrade
+
+At startup Osmia upgrades projects registered with a checkout in place.
+No configuration change or new registration is needed. It copies the
+project's Git state, including unpublished work, staged edits, interrupted
+replays and signing records. It preserves the checkout's effective Git
+identity and signing settings where they differ from the service user's.
+This includes separate author and committer names and email addresses.
+Delivery uses the Git user name and email for sign-off. Keep the signing
+key and program available to the service.
+
+See **Projects**, `osmia project list` or the project’s `data.storage` on
+`GET /v1/board`. The `state` field has three values.
+
+| State | What to do |
+| --- | --- |
+| `upgrading` | Leave the checkout in place. Osmia holds work that uses the repository until verification finishes. Other projects keep running. |
+| `needs_repair` | Follow `decision` to the inbox for the path and repair. Restore the checkout there, including its Git metadata and any missing workspaces under `<root>/workspaces/<project ID>`. If Osmia cannot verify ownership of a branch and it is yours, rename or remove it in the checkout. You can abandon a named workstream you no longer need. Choose **Retry upgrade** or run `osmia answer <decision> retry`. Startup also retries unfinished upgrades. |
+| `managed` | The project uses Osmia's storage. After an upgrade, `message` says the old checkout is no longer used and may be removed. Personal branches and edits stay in the old checkout. |
 
 ## What is on
 
@@ -327,11 +357,14 @@ the service runs without is `off`.
 
 ## Projects
 
-`osmia project add <name> <owner/repo> <clone>` registers a project, with
-`--fork owner/repo` when you deliver through a fork and `--base` for a base
-branch other than `main`. The API's `POST /v1/projects` also takes
-`delivery` (`"jev"` lets a workstream land on the base branch of a project
-without a fork).
+`osmia project add <name> <owner/repo>` registers a GitHub repository.
+Add `--fork owner/repo` when you deliver through a fork and `--base` for a
+base branch other than `main`. The Projects view also defaults to `main`.
+
+`POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
+`owner/repository` names for `upstream` and the optional `fork`. Set
+`delivery` to `"jev"` to let a workstream land on the base branch of a
+project without a fork.
 
 Each project chooses its checks and CI:
 
@@ -346,7 +379,7 @@ Set them when you register a project, or change them afterwards. A change
 applies to the next check run and the next push:
 
 ```sh
-osmia project add widgets acme/widgets ~/src/widgets --checks dagger --ci dagger-cloud
+osmia project add widgets acme/widgets --checks dagger --ci dagger-cloud
 osmia project set widgets --checks agent --ci none
 ```
 
@@ -373,7 +406,7 @@ clears the mapping. Omitting the field keeps it. A project without a mapping
 cannot read any spans.
 
 `osmia project list` and the Projects view show every project's identifier,
-repository, clone, base branch, checks, CI and telemetry services.
+upstream, fork, base branch, checks, CI and telemetry services.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again

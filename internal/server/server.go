@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,8 @@ import (
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/traces"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/upgrade"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 // Options is what a service is built from. Sessions, Pulls, Checks and
@@ -38,6 +41,7 @@ import (
 // the repository host, the check runners and the CI services.
 type Options struct {
 	Root     string
+	GitHost  workspace.Host
 	Config   *config.Config
 	Sessions turns.Sessions
 	Pulls    pulls.Client
@@ -82,14 +86,16 @@ type Server struct {
 	Config    *config.Config
 	Traces    traces.Reader
 
-	now      func() time.Time
-	http     *http.Client
-	log      *slog.Logger
-	board    atomic.Pointer[Board]
-	dirty    chan struct{}
-	paused   atomic.Bool
-	events   *hub
-	describe func() ([]byte, error)
+	now       func() time.Time
+	http      *http.Client
+	log       *slog.Logger
+	board     atomic.Pointer[Board]
+	rebuildMu sync.Mutex
+	dirty     chan struct{}
+	paused    atomic.Bool
+	events    *hub
+	describe  func() ([]byte, error)
+	upgrade   func(context.Context)
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -107,7 +113,11 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if o.OpenAPI == nil {
 		o.OpenAPI = sync.OnceValues(func() ([]byte, error) { return BuildOpenAPI(Routes) })
 	}
-	st, err := store.Open(ctx, o.Root, o.Now)
+	root, err := filepath.Abs(o.Root)
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(ctx, root, o.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -128,14 +138,20 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement, Research: web}
-	f := flow.New(&flow.Factory{Root: o.Root, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
+	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
+	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := c.Ready(); err != nil {
 		st.Close()
 		return nil, err
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
+	s.upgrade = runUpgrade
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
@@ -226,7 +242,10 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()
+	upgraded := make(chan struct{})
+	go func() { defer close(upgraded); s.upgrade(ctx) }()
 	err := s.Scheduler.Run(ctx)
+	<-upgraded
 	<-done
 	<-deciding
 	<-sending
@@ -251,6 +270,8 @@ type Board struct {
 }
 
 func (s *Server) rebuild(ctx context.Context) error {
+	s.rebuildMu.Lock()
+	defer s.rebuildMu.Unlock()
 	b := &Board{AsOf: s.now().UTC()}
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
 		paused, err := r.Setting(flow.PausedSetting)
@@ -276,6 +297,18 @@ func (s *Server) rebuild(ctx context.Context) error {
 	}
 	if b.Subjects == nil {
 		b.Subjects = []store.Subject{}
+	}
+	for i, subject := range b.Subjects {
+		if subject.Kind != string(machine.Project) {
+			continue
+		}
+		var data flow.ProjectData
+		if err := subject.Decode(&data); err != nil {
+			return err
+		}
+		if b.Subjects[i].Data, err = json.Marshal(data); err != nil {
+			return err
+		}
 	}
 	if b.Queue, err = flow.QueueOrder(b.Subjects); err != nil {
 		return err

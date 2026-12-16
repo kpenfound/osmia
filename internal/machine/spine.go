@@ -123,6 +123,7 @@ const (
 	RunRatify      Entry = "ratify-members"
 	RunRedraft     Entry = "redraft-members"
 	RunDebate      Entry = "debate-members"
+	RetryStorage   Entry = "retry-storage"
 	RunRetry       Entry = "retry-work"
 	RunKeepWaiting Entry = "keep-waiting"
 	RunRerunChecks Entry = "rerun-checks"
@@ -141,6 +142,7 @@ const (
 	Ratify         DecisionKind = "ratify"
 	PlanRevision   DecisionKind = "revision"
 	IntentRevision DecisionKind = "intent-revision"
+	StorageRepair  DecisionKind = "storage-repair"
 	WorkStuck      DecisionKind = "work-stuck"
 	Stalled        DecisionKind = "stalled"
 	FinalOutcome   DecisionKind = "final-outcome"
@@ -255,6 +257,9 @@ func Spine() *Table {
 	owned := []Answerer{AnswerJev, AnswerOwner}
 
 	t.Decide(
+		DecisionSpec{Kind: StorageRepair, Subjects: []Kind{Project}, Chain: toOwner, Options: []Option{
+			{Name: "retry", Label: "Retry upgrade", Needs: Owner, Effect: Effect{Run: RetryStorage}},
+		}},
 		DecisionSpec{Kind: Question, Subjects: []Kind{Workstream, Workgroup, Revision, Rebase}, Chain: managed, Options: []Option{
 			{Name: "answer", Label: "Answer", Text: true, Effect: Effect{Run: RunAnswerAsker}},
 		}},

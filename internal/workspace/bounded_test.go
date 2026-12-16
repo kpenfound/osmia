@@ -20,7 +20,7 @@ func pollUntil(ok func() bool) bool {
 func TestGitWorktreeMutationGivesUpOnAContendedCloneLock(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	_, unlock, err := lockClone(context.Background(), f.clone)
+	_, unlock, err := lockClone(context.Background(), f.provider.Repository)
 	if err != nil {
 		t.Fatal(err)
 	}

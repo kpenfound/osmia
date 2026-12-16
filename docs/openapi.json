@@ -1140,8 +1140,7 @@
         ],
         "type": "object"
       },
-      "ProjectRequestInput": {
-        "additionalProperties": false,
+      "ProjectData": {
         "properties": {
           "base_branch": {
             "type": "string"
@@ -1152,7 +1151,97 @@
           "ci": {
             "type": "string"
           },
-          "clone": {
+          "delivery": {
+            "type": "string"
+          },
+          "fork": {
+            "type": "string"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/ProjectStorage"
+          },
+          "telemetry_services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upstream",
+          "base_branch"
+        ],
+        "type": "object"
+      },
+      "ProjectReply": {
+        "properties": {
+          "created": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ProjectData"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "wait": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wait_for": {
+            "type": "string"
+          },
+          "workgroup": {
+            "type": "string"
+          },
+          "workstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "version",
+          "created",
+          "updated",
+          "data"
+        ],
+        "type": "object"
+      },
+      "ProjectRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "string"
+          },
+          "ci": {
             "type": "string"
           },
           "delivery": {
@@ -1180,7 +1269,6 @@
         "required": [
           "name",
           "upstream",
-          "clone",
           "base_branch"
         ],
         "type": "object"
@@ -1201,6 +1289,27 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "ProjectStorage": {
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repair": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "message"
+        ],
         "type": "object"
       },
       "ProposalRequestInput": {
@@ -2778,7 +2887,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Subject"
+                  "$ref": "#/components/schemas/ProjectReply"
                 }
               }
             },
@@ -2821,7 +2930,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Subject"
+                  "$ref": "#/components/schemas/ProjectReply"
                 }
               }
             },

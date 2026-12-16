@@ -581,10 +581,12 @@ func firstNonEmpty(values ...string) string {
 }
 
 type measureInput struct {
-	Calibrate bool `json:"calibrate,omitempty"`
+	Calibrate bool           `json:"calibrate,omitempty"`
+	Discard   *measureResult `json:"discard,omitempty"`
 }
 
 type measureResult struct {
+	BestAt    string             `json:"best_at,omitempty"`
 	Calibrate bool               `json:"calibrate,omitempty"`
 	Values    []float64          `json:"values,omitempty"`
 	Scores    map[string]float64 `json:"scores,omitempty"`
@@ -634,6 +636,14 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	finishDiscard := func(result measureResult) (any, error) {
+		head, err := c.git.MoveOnce(workspace.WithOperation(ctx, op.ID), c.feature, result.Commit, c.data.BestAt)
+		result.BestAt = head
+		return result, err
+	}
+	if in.Discard != nil {
+		return finishDiscard(*in.Discard)
+	}
 	commit, _, err := c.git.Branch(ctx, c.wsData.Branch)
 	if err != nil {
 		return nil, err
@@ -641,12 +651,20 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	out := measureResult{Calibrate: in.Calibrate, Commit: commit}
 	discard := func(reason string) (any, error) {
 		out.Kept, out.Reason = false, reason
-		if c.data.BestAt != "" && commit != c.data.BestAt {
-			if err := c.git.Move(ctx, c.feature, commit, c.data.BestAt); err != nil {
-				return nil, err
-			}
+		if c.data.BestAt == "" || commit == c.data.BestAt {
+			return out, nil
 		}
-		return out, nil
+		in.Discard = &out
+		op.Input, err = json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		if err := k.f.Store.Update(ctx, func(tx *store.Tx) error {
+			return tx.SaveOperation(op, store.OperationRunning)
+		}); err != nil {
+			return nil, err
+		}
+		return finishDiscard(out)
 	}
 	var diff string
 	if !in.Calibrate {
@@ -815,11 +833,13 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if data.Started.IsZero() {
 		data.Started = s.Updated
 	}
-	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
+	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Commit: result.Commit, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
 	if result.Kept {
-		attempt.Commit = result.Commit
-		data.Best, data.BestAt = result.Score, result.Commit
-		if err := setHead(result.Commit); err != nil {
+		data.Best, result.BestAt = result.Score, result.Commit
+	}
+	if result.BestAt != "" && result.BestAt != data.BestAt {
+		data.BestAt = result.BestAt
+		if err := setHead(data.BestAt); err != nil {
 			return err
 		}
 	}
@@ -855,3 +875,49 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 }
 
 func (k *Kind) settings() config.HillClimb { return k.f.Config.Kinds.HillClimb }
+
+// GitState lists the climb's commits and any discard awaiting reconciliation.
+func (k *Kind) GitState(r *store.Reader, workstream, branch string) (flow.GitState, error) {
+	var state flow.GitState
+	s, ok, err := k.climb(r, workstream)
+	if err != nil || !ok {
+		return state, err
+	}
+	data, err := climbData(s)
+	if err != nil {
+		return state, err
+	}
+	state.Commits = append(state.Commits, data.BestAt)
+	for _, attempt := range data.Attempts {
+		state.Commits = append(state.Commits, attempt.Commit)
+	}
+	ops, err := r.ActiveOperationsIn(workstream)
+	if err != nil {
+		return state, err
+	}
+	for _, op := range ops {
+		if op.Subject != s.ID || op.Action != "climb-measure" {
+			continue
+		}
+		var in measureInput
+		if err := json.Unmarshal(op.Input, &in); err != nil {
+			return state, fmt.Errorf("workspace %s: cannot verify move for operation %s: %w", workstream, op.ID, err)
+		}
+		if in.Calibrate && in.Discard == nil {
+			continue
+		}
+		move := flow.GitMove{Workspace: workstream, Operation: op.ID, To: data.BestAt}
+		if d := in.Discard; d != nil {
+			if in.Calibrate || d.Calibrate || d.Kept || d.Commit == "" || strings.TrimSpace(d.Reason) == "" ||
+				d.BestAt != "" && d.BestAt != data.BestAt {
+				return state, fmt.Errorf("workspace %s: invalid move outcome for operation %s", workstream, op.ID)
+			}
+			move.From = d.Commit
+			move.OutcomeRecorded = true
+		} else {
+			move.Untouched = op.State == store.OperationPending && op.Attempts == 0 && op.Error == "" && op.Retry.IsZero()
+		}
+		state.Moves = append(state.Moves, move)
+	}
+	return state, nil
+}

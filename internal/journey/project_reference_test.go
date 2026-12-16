@@ -21,7 +21,7 @@ func TestProjectReferencesPreferIDsToNames(test *testing.T) {
 	} {
 		test.Run(scenario.name, func(test *testing.T) {
 			factory := newFactory(test, nil)
-			repo := flow.ProjectData{Upstream: "acme/widgets", Clone: factory.clone, BaseBranch: "main"}
+			repo := flow.ProjectData{Upstream: "acme/widgets", BaseBranch: "main"}
 			projects := []server.ProjectRequest{
 				{ID: "p_other", Name: "p_shop", ProjectData: repo},
 				{ID: "p_shop", Name: "shop", ProjectData: repo},

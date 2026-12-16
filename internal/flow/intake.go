@@ -260,7 +260,8 @@ func (f *Factory) Advance(tx *store.Tx, workstream string) error {
 
 var slugUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
 
-func branchName(s store.Subject) string {
+// BranchName is the feature branch a seal operation acquires.
+func BranchName(s store.Subject) string {
 	slug := strings.Trim(slugUnsafe.ReplaceAllString(strings.ToLower(s.Name), "-"), "-")
 	if len(slug) > 40 {
 		slug = strings.Trim(slug[:40], "-")
@@ -268,7 +269,7 @@ func branchName(s store.Subject) string {
 	if slug == "" {
 		slug = "work"
 	}
-	return "osmia/" + slug + "-" + s.ID[len(s.ID)-6:]
+	return "osmia/" + slug + "-" + s.ID[max(0, len(s.ID)-6):]
 }
 
 type draftReport struct {
@@ -688,7 +689,7 @@ func (f *Factory) registerIntake() {
 		}
 		pinned := map[string]string{}
 		for _, ref := range references {
-			if pinned[ref.id], err = f.upstreamBase(ctx, f.Git(ref.id, ref.project), ref.project); err != nil {
+			if pinned[ref.id], err = f.pinReference(ctx, ref); err != nil {
 				return nil, fmt.Errorf("read the reference project %s: %w", ref.name, err)
 			}
 		}
@@ -707,7 +708,7 @@ func (f *Factory) registerIntake() {
 				base = on.Head
 			}
 		}
-		branch := branchName(ws)
+		branch := BranchName(ws)
 		if _, err := git.Acquire(ctx, vcs.Request{Name: ws.ID, Ref: base, Branch: branch}); err != nil {
 			return nil, fmt.Errorf("create the feature branch: %w", err)
 		}
@@ -715,7 +716,7 @@ func (f *Factory) registerIntake() {
 		if err != nil {
 			return nil, err
 		}
-		return sealResult{Base: head, Branch: branch, References: pinned}, nil
+		return sealResult{Base: head, Branch: branch, References: pinned}, git.Keep(ctx, head)
 	}, func(tx *store.Tx, op store.Operation) error {
 		var result sealResult
 		if err := json.Unmarshal(op.Result, &result); err != nil {

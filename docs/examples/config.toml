@@ -40,10 +40,27 @@ provider = "confined"
 provider = "agent"
 # api_key_env = "EXA_API_KEY"
 
-# What checks a unit and which CI a pull request waits for are chosen per
-# project, not here:
-#   osmia project add <name> <owner/repo> <clone> --checks agent --ci none
+# Register a GitHub repository without a checkout, then choose its checks and CI.
+#   osmia project add <name> <owner/repo>
 #   osmia project set <name> --checks dagger --ci dagger-cloud
+#
+# Osmia keeps the bare repository at <root>/repositories/<project ID>.git
+# and worktrees under <root>/workspaces/<project ID>/. The default root
+# is ~/.local/share/osmia.
+#
+# Set GITHUB_TOKEN in the service's environment. Grant it read access to
+# each upstream and fork, including private repositories, and push access
+# to the fork or, without a fork, to upstream. It must also open and update
+# pull requests on upstream and read check statuses.
+# Set user.name, user.email and user.signingkey in the service user's Git
+# configuration. The key must work without a prompt.
+#
+# At startup Osmia automatically upgrades projects registered with a checkout.
+# Check the Storage line in Projects or run `osmia project list`.
+# If it says Needs repair, follow the decision in `osmia inbox` to restore
+# the missing files. Choose Retry upgrade, run `osmia answer <decision> retry`,
+# or restart the service. Once Storage says the old checkout is no longer
+# used, you may move or delete it. Save any personal work first.
 
 # Give a builder's sbx sandbox the engine a project's Dagger checks run on.
 # It needs sandbox.provider = "sbx".

@@ -168,23 +168,31 @@ func (f *Factory) registerRebase() {
 		if err != nil {
 			return nil, err
 		}
-		onto, err := f.upstreamBase(ctx, rc.git, rc.project)
+		pending, err := rc.git.PendingReplay(ctx, rc.feature)
 		if err != nil {
 			return nil, err
 		}
-		from, _, err := rc.git.Branch(ctx, rc.wsData.Branch)
-		if err != nil {
-			return nil, err
+		var out RebaseData
+		if pending != nil {
+			out.From, out.Onto, out.Conflicts = pending.Head, pending.Onto, pending.Conflicts
+			if len(out.Conflicts) != 0 {
+				return out, nil
+			}
+		} else {
+			out.Onto, err = f.upstreamBase(ctx, rc.git, rc.project)
+			if err != nil {
+				return nil, err
+			}
+			if err := rc.git.Keep(ctx, out.Onto); err != nil {
+				return nil, err
+			}
+			out.From, _, err = rc.git.Branch(ctx, rc.wsData.Branch)
+			if err != nil {
+				return nil, err
+			}
 		}
-		commit, conflicts, err := rc.git.ReplayIn(ctx, rc.feature, onto, f.Now())
-		if err != nil {
-			return nil, err
-		}
-		out := RebaseData{Onto: onto, From: from, Conflicts: conflicts}
-		if len(conflicts) == 0 {
-			out.Result = commit
-		}
-		return out, nil
+		out.Result, out.Conflicts, err = rc.git.ReplayIn(ctx, rc.feature, out.Onto, f.Now())
+		return out, err
 	}, func(tx *store.Tx, op store.Operation) error {
 		var result RebaseData
 		if err := json.Unmarshal(op.Result, &result); err != nil {
@@ -210,6 +218,10 @@ func (f *Factory) registerRebase() {
 	})
 	f.Turns.Register(turns.Type{Name: "resolve-conflict", Role: "integrator", Writable: true, Execute: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		rc, err := f.rebaseContext(ctx, turn.Subject)
+		if err != nil {
+			return turns.Prepared{}, err
+		}
+		_, _, replaying, err := rc.git.Replaying(ctx, rc.feature)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -244,9 +256,8 @@ func (f *Factory) registerRebase() {
 			}
 			var result string
 			var left []string
-			if _, _, replaying, err := rc.git.Replaying(ctx, rc.feature); err != nil {
-				return err
-			} else if replaying {
+			var err error
+			if replaying {
 				if result, left, err = rc.git.ContinueReplay(ctx, rc.feature, f.Now()); err != nil {
 					return fmt.Errorf("the conflicts are not resolved: %w", err)
 				}

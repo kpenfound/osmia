@@ -8,17 +8,10 @@ import (
 	"github.com/kpenfound/agentcore/vcs"
 )
 
-// Provider is the version control backend of one set of workspaces on a
-// project's clone: everything the service asks of version control goes
-// through it. A commit is the backend's immutable revision ID, and a branch
-// is a named, movable pointer at one: a Git branch, or a Jujutsu bookmark. A
-// Worktree is one checked-out workspace: its Path is the directory an agent's
-// files come from and its Branch the branch the workspace works on.
-//
-// Every operation that makes a commit moves no branch unless its
-// documentation says so, and is deterministic for its arguments but for a
-// Jujutsu rebase that conflicts; conflicted paths come back sorted. The
-// methods are documented on Git, and where Jujutsu differs, on Jujutsu.
+// Provider manages the worktrees and Git history of one project.
+// A commit is an immutable revision ID and a branch is a movable pointer
+// to a commit. Worktree.Path is the checked-out directory and
+// Worktree.Branch names the branch it works on.
 type Provider interface {
 	vcs.Provider
 

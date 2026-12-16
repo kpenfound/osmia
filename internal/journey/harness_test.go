@@ -285,7 +285,9 @@ type factory struct {
 	t         *testing.T
 	root      string
 	upstream  string
-	clone     string
+	remotes   string
+	gitHost   workspace.Host
+	sign      flow.Signer
 	url       string
 	server    *server.Server
 	agents    *agents
@@ -319,7 +321,13 @@ func (f *factory) upstreamCommit(name, content string) {
 
 func git(t *testing.T, args ...string) string {
 	t.Helper()
+	return gitWithInput(t, "", args...)
+}
+
+func gitWithInput(t *testing.T, input string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("git", args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Owner", "GIT_AUTHOR_EMAIL=owner@example.test", "GIT_COMMITTER_NAME=Owner", "GIT_COMMITTER_EMAIL=owner@example.test", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -340,23 +348,34 @@ func newFactory(t *testing.T, tune func(*config.Config)) *factory {
 	return newFactoryWith(t, nil, tune)
 }
 
-// newFactoryWith starts a service that asks the scripted Jev, when one is
-// given.
-func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *factory {
+func emptyFactory(t *testing.T) *factory {
 	t.Helper()
 	home, err := os.MkdirTemp("", "journey-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
-	f := &factory{t: t, jev: scripted, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), clone: filepath.Join(home, "clone"),
+	f := &factory{t: t, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), remotes: filepath.Join(home, "remotes"),
 		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+	f.gitHost.BaseURL = f.remotes
+	f.sign = func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
+		return head, nil
+	}
 	f.now = func() time.Time { return time.Now().Add(time.Duration(f.ahead.Load())) }
-	scratch := filepath.Join(home, "scratch")
-	f.scratch = scratch
 	if err := os.MkdirAll(filepath.Dir(f.upstream), 0700); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+// newFactoryWith starts a service that asks the scripted Jev, when one is
+// given.
+func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *factory {
+	t.Helper()
+	f := emptyFactory(t)
+	f.jev = scripted
+	scratch := filepath.Join(filepath.Dir(f.root), "scratch")
+	f.scratch = scratch
 	git(t, "init", "--quiet", "-b", "main", scratch)
 	if err := os.WriteFile(filepath.Join(scratch, "README"), []byte("widgets\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -365,10 +384,9 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "-C", scratch, "commit", "--quiet", "-m", "base")
 	git(t, "clone", "--quiet", "--bare", scratch, f.upstream)
 	git(t, "-C", scratch, "remote", "add", "origin", f.upstream)
-	git(t, "clone", "--quiet", "--origin", "upstream", f.upstream, f.clone)
 
 	f.start(journeyConfig(tune))
-	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", Clone: f.clone, BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
+	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
 	return f
 }
 
@@ -385,11 +403,9 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
-		Sign: func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
-			return head, nil
-		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
+	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
+		Sign: f.sign,
+		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
 	}

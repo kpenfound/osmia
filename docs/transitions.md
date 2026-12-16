@@ -160,6 +160,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 
 | Decision | Opened when | Subject | Answerers | Options and effect |
 |---|---|---|---|---|
+| `storage-repair` | A project's storage upgrade cannot copy or verify required Git state. | Project | owner | Retry upgrade. Startup retries automatically. Work that needs the repository stays held until verification succeeds. |
 | `question` | A worker calls `ask`. | The asker's unit or workstream | manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
 | `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
 | `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification, with the manager's summary for the owner as its text: opens `ratify` with the standing objections and what ratifying spends. Redraft: handed. Another round: in-shed. A pass to the owner carries the manager's summary. |

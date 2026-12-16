@@ -147,6 +147,17 @@ func (f *Factory) registerEffects() {
 		if err != nil {
 			return nil, err
 		}
+		base, err := git.Fetch(ctx, remote, project.BaseBranch)
+		if err != nil {
+			return nil, err
+		}
+		landed, err := git.Ancestor(ctx, data.PullRequest.Pushed, base)
+		if err != nil {
+			return nil, err
+		}
+		if landed {
+			return pullRequestResult{Outcome: "merged"}, nil
+		}
 		result, err := git.FastForward(ctx, remote, data.PullRequest.Pushed, project.BaseBranch)
 		if err != nil {
 			return nil, err

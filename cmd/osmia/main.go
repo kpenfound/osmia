@@ -29,18 +29,20 @@ import (
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/redact"
 	"github.com/kpenfound/osmia/internal/research"
 	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/tailnet"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...]
+  osmia project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...]
                                             [--checks agent|dagger] [--ci none|dagger-cloud]
   osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud]
                               [--telemetry-services name,name | --telemetry-services ""]
@@ -202,11 +204,15 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.Clone, data.BaseBranch, data.Checks, data.CI)
+				line := fmt.Sprintf("%s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.Checks, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
 				line += "  telemetry services " + serviceNames(data.TelemetryServices)
+				line += "  " + data.Storage.Message
+				if data.Storage.Decision != "" {
+					line += " " + data.Storage.Repair + " Decision " + data.Storage.Decision
+				}
 				fmt.Fprintln(out, line)
 			}
 			return nil
@@ -222,15 +228,14 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "Project %s: checks %s, ci %s, telemetry services %s.\n", changed.Name, data.Checks, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(4, "project add <name> <owner/repo> <clone> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> <clone> | osmia project set <project> | osmia project list"))
+		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
 		}
-		clone, err := filepath.Abs(positional[3])
-		if err != nil {
-			return err
+		if len(positional) > 3 {
+			return server.ErrProjectCheckout
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, Clone: clone, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
@@ -363,6 +368,12 @@ func serviceNames(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+func serviceGitHub() (pulls.GitHub, error) {
+	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	redact.Register(github.Token)
+	return github, os.Unsetenv("GITHUB_TOKEN")
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -372,7 +383,10 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	github := pulls.GitHub{Token: os.Getenv("GITHUB_TOKEN")}
+	github, err := serviceGitHub()
+	if err != nil {
+		return err
+	}
 	judge := decide.NewJudge(cfg.Jev, nil)
 	sandboxes, err := newSessions(ctx, root, cfg, log)
 	if err != nil {
@@ -380,6 +394,7 @@ func serve(ctx context.Context, root string) error {
 	}
 	dagger := checks.Dagger{Judge: judge, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+		GitHost:  workspace.Host{Token: github.Token},
 		Issues:   issues.GitHub{Token: github.Token},
 		Checks:   map[string]flow.Checks{checks.Provider: dagger},
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{Reader: github}}})

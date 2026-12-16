@@ -118,6 +118,15 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 	return nil
 }
 
+func (f *Factory) pinReference(ctx context.Context, ref reference) (string, error) {
+	git := f.Git(ref.id, ref.project)
+	commit, err := f.upstreamBase(ctx, git, ref.project)
+	if err != nil {
+		return "", err
+	}
+	return commit, git.Keep(ctx, commit)
+}
+
 type openedReport struct {
 	Project string `json:"project"`
 	Name    string `json:"name"`
@@ -143,7 +152,7 @@ func (f *Factory) openProjectTool(turn store.Turn, unopened []reference) turns.T
 				return "", &core.Refused{Reason: fmt.Sprintf("%q is not a project you can open; the ones you can are %s", in.Project, strings.Join(names, ", "))}
 			}
 			p := unopened[at]
-			commit, err := f.upstreamBase(ctx, f.Git(p.id, p.project), p.project)
+			commit, err := f.pinReference(ctx, p)
 			if err != nil {
 				return "", &core.Refused{Reason: fmt.Sprintf("%s could not be read: %v", p.name, err)}
 			}

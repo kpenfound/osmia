@@ -81,7 +81,7 @@ func deliveryIntentHash(operation, base, head string, messages []DeliveryMessage
 
 // SignDelivery makes owner-attributed, signed commits of the reviewed
 // history through core's commit signer (core/vcs/git.Signer), which uses the
-// clone's configured identity, signing key and signing format and never
+// repository's configured identity, signing key and signing format and never
 // returns a commit it could not sign. Osmia checks the messages against the
 // reviewed linear history, removes agent co-author trailers, adds the
 // owner's Signed-off-by trailer, and derives a durable signing ID from the
@@ -153,7 +153,7 @@ func (g *Git) SignDelivery(ctx context.Context, operation, base, head string, me
 		if err != nil {
 			return "", err
 		}
-		signedOff, err := g.runInput(ctx, g.Clone, nil, strings.NewReader(CleanDeliveryMessage(m.Message)+"\n"), "-c", "trailer.ifexists=addIfDifferent", "-c", "trailer.ifmissing=add", "interpret-trailers", "--trailer", trailer)
+		signedOff, err := g.runInput(ctx, g.Repository, nil, strings.NewReader(CleanDeliveryMessage(m.Message)+"\n"), "-c", "trailer.ifexists=addIfDifferent", "-c", "trailer.ifmissing=add", "interpret-trailers", "--trailer", trailer)
 		if err != nil {
 			return "", err
 		}
@@ -165,7 +165,7 @@ func (g *Git) SignDelivery(ctx context.Context, operation, base, head string, me
 		}
 		req.Commits = append(req.Commits, spec)
 	}
-	signing, err := (coregit.Signer{}).Sign(ctx, vcs.Directory(g.Clone), req)
+	signing, err := (coregit.Signer{}).Sign(ctx, vcs.Directory(g.Repository), req)
 	if err != nil {
 		return "", fmt.Errorf("sign delivery commit: %w", err)
 	}
