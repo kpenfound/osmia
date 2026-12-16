@@ -23,6 +23,10 @@ type repository struct {
 func (r repository) git(args ...string) (string, error) { return r.run("", args...) }
 
 func (r repository) run(input string, args ...string) (string, error) {
+	return r.runEnv(input, nil, args...)
+}
+
+func (r repository) runEnv(input string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(r.ctx, "git", append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = r.dir
 	cmd.Env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CEILING_DIRECTORIES=" + filepath.Dir(r.dir)}
@@ -31,6 +35,7 @@ func (r repository) run(input string, args ...string) (string, error) {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.Output()
 	var exit *exec.ExitError

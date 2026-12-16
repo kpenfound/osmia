@@ -581,10 +581,12 @@ func firstNonEmpty(values ...string) string {
 }
 
 type measureInput struct {
-	Calibrate bool `json:"calibrate,omitempty"`
+	Calibrate bool           `json:"calibrate,omitempty"`
+	Discard   *measureResult `json:"discard,omitempty"`
 }
 
 type measureResult struct {
+	BestAt    string             `json:"best_at,omitempty"`
 	Calibrate bool               `json:"calibrate,omitempty"`
 	Values    []float64          `json:"values,omitempty"`
 	Scores    map[string]float64 `json:"scores,omitempty"`
@@ -634,6 +636,14 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	finishDiscard := func(result measureResult) (any, error) {
+		head, err := c.git.MoveOnce(workspace.WithOperation(ctx, op.ID), c.feature, result.Commit, c.data.BestAt)
+		result.BestAt = head
+		return result, err
+	}
+	if in.Discard != nil {
+		return finishDiscard(*in.Discard)
+	}
 	commit, _, err := c.git.Branch(ctx, c.wsData.Branch)
 	if err != nil {
 		return nil, err
@@ -641,12 +651,20 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	out := measureResult{Calibrate: in.Calibrate, Commit: commit}
 	discard := func(reason string) (any, error) {
 		out.Kept, out.Reason = false, reason
-		if c.data.BestAt != "" && commit != c.data.BestAt {
-			if err := c.git.Move(ctx, c.feature, commit, c.data.BestAt); err != nil {
-				return nil, err
-			}
+		if c.data.BestAt == "" || commit == c.data.BestAt {
+			return out, nil
 		}
-		return out, nil
+		in.Discard = &out
+		op.Input, err = json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		if err := k.f.Store.Update(ctx, func(tx *store.Tx) error {
+			return tx.SaveOperation(op, store.OperationRunning)
+		}); err != nil {
+			return nil, err
+		}
+		return finishDiscard(out)
 	}
 	var diff string
 	if !in.Calibrate {
@@ -815,11 +833,13 @@ func (k *Kind) measured(tx *store.Tx, op store.Operation) error {
 	if data.Started.IsZero() {
 		data.Started = s.Updated
 	}
-	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
+	attempt := Attempt{Number: len(data.Attempts) + 1, Hypothesis: data.Pending, Commit: result.Commit, Kept: result.Kept, Reason: result.Reason, Scores: result.Scores}
 	if result.Kept {
-		attempt.Commit = result.Commit
-		data.Best, data.BestAt = result.Score, result.Commit
-		if err := setHead(result.Commit); err != nil {
+		data.Best, result.BestAt = result.Score, result.Commit
+	}
+	if result.BestAt != "" && result.BestAt != data.BestAt {
+		data.BestAt = result.BestAt
+		if err := setHead(data.BestAt); err != nil {
 			return err
 		}
 	}

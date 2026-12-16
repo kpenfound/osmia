@@ -24,6 +24,8 @@ func (e *workError) Error() string { return fmt.Sprintf("workstream %s: %v", e.w
 type tree struct {
 	owner, branch string
 	admin         string
+	head          string
+	publishing    bool
 	prior         link
 	required      bool
 	conflict      *flow.RebaseData
@@ -72,6 +74,12 @@ func discover(ctx context.Context, f *flow.Factory, id string) (needs, error) {
 			return err
 		}
 		for _, op := range ops {
+			if op.Project == id && op.Action == "publish" {
+				if t, ok := n.trees[op.Workstream]; ok {
+					t.publishing = true
+					n.trees[op.Workstream] = t
+				}
+			}
 			if op.Project == id && op.Action == "watch-checks" {
 				var watch struct{ Commit string }
 				if err := json.Unmarshal(op.Input, &watch); err != nil {
@@ -96,7 +104,7 @@ func (n *needs) stream(f *flow.Factory, r *store.Reader, s store.Subject, d flow
 	if d.Review != nil {
 		n.keep(s.ID, d.Review.Commit)
 	}
-	t := tree{owner: s.ID, branch: d.Branch, required: d.Branch != ""}
+	t := tree{owner: s.ID, branch: d.Branch, head: d.Head, required: d.Branch != ""}
 	if d.Branch == "" && s.State == string(machine.Ratified) {
 		t.branch = flow.BranchName(s)
 	}

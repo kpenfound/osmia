@@ -199,14 +199,19 @@ func nonEmpty(s string) []string {
 	return []string{s}
 }
 
-// Branch returns the commit a local branch of the repository points at, and whether
-// the branch exists.
+// Branch returns the local branch tip and whether it exists, finishing any
+// pending move in the branch's worktree first.
 func (g *Git) Branch(ctx context.Context, name string) (string, bool, error) {
-	out, err := g.run(ctx, "for-each-ref", "--format=%(objectname)", "refs/heads/"+name)
+	out, err := g.run(ctx, "for-each-ref", "--format=%(objectname)%00%(worktreepath)", "refs/heads/"+name)
 	if err != nil || out == "" {
 		return "", false, err
 	}
-	return out, true, nil
+	tip, dir, _ := strings.Cut(out, "\x00")
+	if dir == "" || g.Directory == "" || !g.containsWorktree(dir) {
+		return tip, true, nil
+	}
+	tip, err = g.worktreeHead(ctx, Worktree{Path: dir, Branch: name})
+	return tip, err == nil, err
 }
 
 // Ancestor reports whether commit is reachable from tip.
@@ -309,7 +314,7 @@ func (g *Git) Snapshot(ctx context.Context, w Worktree, base string) (string, er
 	if w.Path == "" {
 		return "", errors.New("no workspace to snapshot")
 	}
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := g.worktreeHead(ctx, w)
 	if err != nil {
 		return "", err
 	}
@@ -423,26 +428,6 @@ func (g *Git) RebaseFrom(ctx context.Context, base, onto, head, message string, 
 	return commit, conflicts, nil
 }
 
-// Move updates the index and files before moving the branch, preserving
-// pending edits. A branch already at the target marks a completed move.
-func (g *Git) Move(ctx context.Context, w Worktree, from, to string) error {
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return err
-	}
-	if head == to {
-		return nil
-	}
-	if head != from {
-		return fmt.Errorf("workspace %s is at %s, not %s", w.Path, head, from)
-	}
-	if _, err := g.runIn(ctx, w.Path, identity, "read-tree", "-u", "-m", from, to); err != nil {
-		return err
-	}
-	_, err = g.runIn(ctx, w.Path, identity, "update-ref", "-m", "osmia: rebase", "HEAD", to, from)
-	return err
-}
-
 // Change returns the change ID the workspace was created with, which a
 // backend with change IDs gives every commit Carry makes of its work. Git
 // commits carry no change ID, so Git returns "".
@@ -536,7 +521,7 @@ func conflicted(content string) bool {
 // commit from to commit to, which must descend from it. A worktree already at
 // to is left as it is; one at any other commit is refused.
 func (g *Git) Advance(ctx context.Context, w Worktree, from, to string) error {
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := g.worktreeHead(ctx, w)
 	if err != nil {
 		return err
 	}
@@ -569,6 +554,9 @@ func (g *Git) replayRecordPath(ctx context.Context, dir string) (string, error) 
 }
 
 func (g *Git) loadReplayRecord(ctx context.Context, w Worktree) (*replayRecord, error) {
+	if err := g.reconcileMove(ctx, w); err != nil {
+		return nil, err
+	}
 	path, err := g.replayRecordPath(ctx, w.Path)
 	if err != nil {
 		return nil, err
@@ -1053,6 +1041,18 @@ func (g *Git) list(ctx context.Context) ([]listed, error) {
 	return entries, nil
 }
 
+func (g *Git) containsWorktree(dir string) bool {
+	under := func(root string) bool {
+		rel, err := filepath.Rel(root, dir)
+		return err == nil && rel != "." && filepath.IsLocal(rel)
+	}
+	if under(g.Directory) {
+		return true
+	}
+	root, err := filepath.EvalSymlinks(g.Directory)
+	return err == nil && under(root)
+}
+
 func (g *Git) own(entry listed, name string) bool {
 	path := g.path(name)
 	resolved, err := filepath.EvalSymlinks(path)
@@ -1062,7 +1062,7 @@ func (g *Git) own(entry listed, name string) bool {
 	return entry.path == path || entry.path == resolved
 }
 
-// Workspace returns the worktree named name when the repository has one. One
+// Workspace finishes any pending move and returns the worktree named name. One
 // whose directory is gone, or whose addition was stopped before it reached
 // its branch, is forgotten first, so it can be made again. A
 // worktree a replay in progress holds detached is on the branch the replay
@@ -1104,7 +1104,11 @@ func (g *Git) Workspace(ctx context.Context, name string) (Worktree, bool, error
 				return Worktree{}, false, g.discard(ctx, entry)
 			}
 		}
-		return Worktree{Path: g.path(name), Branch: branch, mounts: []string{g.Repository}}, true, nil
+		w := Worktree{Path: g.path(name), Branch: branch, mounts: []string{g.Repository}}
+		if err := g.reconcileMove(ctx, w); err != nil {
+			return Worktree{}, false, err
+		}
+		return w, true, nil
 	}
 	return Worktree{}, false, nil
 }

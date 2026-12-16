@@ -167,7 +167,7 @@ func (m *manifest) worktree(src repository, target string, g *workspace.Git, nam
 	if err := m.write(g.Repository, filepath.Join(prefix, "commondir"), []byte("../..\n")); err != nil {
 		return err
 	}
-	if err := m.copyState(wt, head, g.Repository, prefix, t); err != nil {
+	if err := m.copyState(wt, path, head, g.Repository, prefix, t); err != nil {
 		return err
 	}
 	index, err := wt.git("ls-files", "--stage", "--resolve-undo", "-z")
@@ -284,7 +284,7 @@ func (r *replayState) verify(wt repository, head string, t tree) error {
 	return nil
 }
 
-func (m *manifest) copyState(wt repository, head, dst, prefix string, t tree) error {
+func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tree) error {
 	admin := wt.dir
 	var replay replayState
 	err := filepath.WalkDir(admin, func(path string, e fs.DirEntry, err error) error {
@@ -304,7 +304,7 @@ func (m *manifest) copyState(wt repository, head, dst, prefix string, t tree) er
 			if e.IsDir() {
 				return nil
 			}
-		case "HEAD", "index", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD", "AUTO_MERGE", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH", "REVERT_HEAD", "SQUASH_MSG", "osmia-replay.json", coregit.StateFile:
+		case "HEAD", "index", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD", "AUTO_MERGE", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH", "REVERT_HEAD", "SQUASH_MSG", "osmia-replay.json", coregit.StateFile, workspace.CompletedMoveFile:
 		default:
 			if e.IsDir() {
 				return fs.SkipDir
@@ -333,7 +333,13 @@ func (m *manifest) copyState(wt repository, head, dst, prefix string, t tree) er
 			return fmt.Errorf("missing %s", name)
 		}
 	}
-	return replay.verify(wt, head, t)
+	if err := replay.verify(wt, head, t); err != nil {
+		return err
+	}
+	if err := m.copyMove(wt, work, head, dst, prefix, t, replay); err != nil {
+		return fmt.Errorf("%s: %w", workspace.MoveFile, err)
+	}
+	return nil
 }
 
 func (m *manifest) stateObjects(name string, data []byte, t tree, replay *replayState) error {

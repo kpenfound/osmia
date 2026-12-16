@@ -19,6 +19,9 @@ func (g *Git) WorktreeDiff(ctx context.Context, w Worktree) (string, error) {
 	if w.Path == "" {
 		return "", errors.New("no workspace to diff")
 	}
+	if err := g.reconcileMove(ctx, w); err != nil {
+		return "", err
+	}
 	index, err := os.CreateTemp("", "osmia-worktree-diff-*.index")
 	if err != nil {
 		return "", err
@@ -46,7 +49,7 @@ func (g *Git) CommitChanges(ctx context.Context, w Worktree, message string, at 
 	if w.Path == "" {
 		return "", false, errors.New("no workspace to commit")
 	}
-	head, err := g.runIn(ctx, w.Path, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := g.worktreeHead(ctx, w)
 	if err != nil {
 		return "", false, err
 	}
