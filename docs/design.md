@@ -54,6 +54,8 @@ Each action checks the item's state in its own transaction, so of two actions on
 
 The service also starts `ready` items by itself, front first, while fewer workgroups are active than a configured minimum. When the first `ready` item cannot start, nothing behind it starts by itself and you get a decision that says why (section 7.5).
 
+The sidebar shows a yellow check and the title “pull request open” when a workgroup has at least one remaining member and all remaining members are delivered. The group no longer counts toward the minimum. A decision waiting on you takes precedence over the check.
+
 ### 1.3 Initiatives
 
 An initiative advocates for one concern in one registered project. On the Initiatives page or through `/v1/initiatives` you can create, list, change and delete initiatives. Give each a one-line name unique in its project, a concern in words, an interval from `1h` to `720h` (30 days) and any selection of the inputs below, including none.
