@@ -2,6 +2,7 @@ package journey
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"os"
@@ -698,17 +699,14 @@ func (f *checkoutFactory) seedBuilder() {
 	})
 }
 
-func (f *checkoutFactory) repairUnit(path, problem string) {
+func (f *checkoutFactory) unitRepairDecision(problem string) store.Decision {
 	t := f.t
-	backup := filepath.Join(t.TempDir(), "saved")
-	if err := os.Rename(path, backup); err != nil {
-		t.Fatal(err)
-	}
+	t.Helper()
 	f.start(journeyConfig(nil))
 	f.eventually("storage decision for interrupted unit", func(b server.Board) bool {
 		p, _ := subject(b, "project", "widgets")
 		if projectData(t, p).Storage.State == "managed" {
-			t.Fatal("checkout released with missing " + problem)
+			t.Fatal("checkout released despite " + problem)
 		}
 		return projectData(t, p).Storage.State == "needs_repair"
 	})
@@ -716,6 +714,16 @@ func (f *checkoutFactory) repairUnit(path, problem string) {
 	if !strings.Contains(d.Detail, problem) || !strings.Contains(d.Detail, "abandon workstream w_widgets") {
 		t.Fatal(d.Detail)
 	}
+	return d
+}
+
+func (f *checkoutFactory) repairUnit(path, problem string) {
+	t := f.t
+	backup := filepath.Join(t.TempDir(), "saved")
+	if err := os.Rename(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	d := f.unitRepairDecision(problem)
 	if err := os.Rename(backup, path); err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +770,8 @@ func TestUpgradeProtectsTheIndexBeforeAUnitHasACandidate(t *testing.T) {
 	}
 }
 
-func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
+func conflictedUnit(t *testing.T) (*checkoutFactory, string) {
+	t.Helper()
 	f := checkoutProject(t)
 	unit := filepath.Join(filepath.Dir(f.work), "u_resume")
 	branch := oldBranch + "--resume"
@@ -781,6 +790,11 @@ func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
 	}
 	putFile(t, filepath.Join(unit, "README"), "resolved\n")
 	f.seedBuilder()
+	return f, unit
+}
+
+func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
+	f, unit := conflictedUnit(t)
 	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
 		call(t, r, "done", map[string]string{"summary": "Kept the resolution."})
 		return "Done", nil
@@ -790,6 +804,127 @@ func TestUpgradeRequiresTheRemainingPicksOfAUnitReplay(t *testing.T) {
 	f.card("deliver")
 	if got := git(t, "-C", f.upstream, "show", oldBranch+":resume.txt"); got != "second pick" {
 		t.Fatal(got)
+	}
+}
+
+func TestUpgradeSettlesAReattachedFeatureReplayWithNoPicks(t *testing.T) {
+	f := checkoutProject(t)
+	f.upstreamCommit("new.txt", "upstream\n")
+	git(t, "-C", f.checkout, "fetch", "-q", "origin")
+	onto := git(t, "-C", f.checkout, "rev-parse", "origin/main")
+	record, err := json.Marshal(map[string]string{"branch": oldBranch, "head": f.base, "onto": onto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json"), string(record))
+	git(t, "-C", f.work, "checkout", "--detach", "-q", onto)
+	git(t, "-C", f.work, "update-ref", "refs/heads/"+oldBranch, onto, f.base)
+	git(t, "-C", f.work, "symbolic-ref", "HEAD", "refs/heads/"+oldBranch)
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Head = f.base
+		if _, err := tx.Create(store.Subject{ID: "b_drift", Name: "rebase", Kind: "rebase", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "rebasing"}, flow.RebaseData{}); err != nil {
+			return err
+		}
+		op, err := tx.StartOperation(store.Operation{ID: "o_drift", Subject: "b_drift", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Action: "rebase"})
+		if err != nil {
+			return err
+		}
+		op.State, op.Attempts = store.OperationRunning, 1
+		return tx.SaveOperation(op, store.OperationPending)
+	})
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.start(journeyConfig(nil))
+	path := git(t, "-C", f.work, "rev-parse", "--git-path", "osmia-replay.json")
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(record) {
+		t.Fatalf("replay record after upgrade: %s %v", data, err)
+	}
+	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		if got := git(t, "-C", f.work, "rev-parse", "HEAD"); got != onto {
+			t.Errorf("feature at %s, want %s", got, onto)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("replay record after drift: %v", err)
+		}
+		putFile(t, filepath.Join(r.View, "resume.txt"), "built")
+		call(t, r, "done", map[string]string{"summary": "Built on the new base."})
+		return "Done", nil
+	})
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if parent := git(t, "-C", f.upstream, "rev-parse", oldBranch+"^"); parent != onto {
+		t.Fatalf("delivered on %s, want %s", parent, onto)
+	}
+}
+
+func TestUpgradeResumesAUnitAfterItsBranchMovedToTheConflictStop(t *testing.T) {
+	f, unit := conflictedUnit(t)
+	onto := git(t, "-C", unit, "rev-parse", "HEAD")
+	git(t, "-C", unit, "update-ref", "--no-deref", "HEAD", onto)
+	git(t, "-C", unit, "add", "README")
+	putFile(t, filepath.Join(unit, "README"), "final resolution\n")
+	f.start(journeyConfig(nil))
+	f.removeCheckout()
+	f.agents.on("implement", func(t *testing.T, r turns.Request) (string, error) {
+		if got := git(t, "-C", unit, "symbolic-ref", "HEAD"); got != "refs/heads/"+oldBranch+"--resume" {
+			t.Errorf("unit HEAD: %s", got)
+		}
+		if got := git(t, "-C", unit, "show", ":README"); got != "resolved" {
+			t.Errorf("staged resolution: %s", got)
+		}
+		if data, err := os.ReadFile(filepath.Join(r.View, "README")); err != nil || string(data) != "final resolution\n" {
+			t.Errorf("pending resolution: %q %v", data, err)
+		}
+		call(t, r, "done", map[string]string{"summary": "Kept the resolution."})
+		return "Done", nil
+	})
+	f.start(journeyConfig(nil))
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if history := git(t, "-C", unit, "log", "--format=%s", onto+"..HEAD"); history != "later\nunit" {
+		t.Errorf("replayed unit commits: %s", history)
+	}
+	for _, name := range []string{"osmia-replay.json", "core-replay.json"} {
+		if _, err := os.Stat(git(t, "-C", unit, "rev-parse", "--git-path", name)); !os.IsNotExist(err) {
+			t.Errorf("%s after continuing: %v", name, err)
+		}
+	}
+	for file, want := range map[string]string{"README": "final resolution", "resume.txt": "second pick"} {
+		if got := git(t, "-C", f.upstream, "show", oldBranch+":"+file); got != want {
+			t.Errorf("%s: %s", file, got)
+		}
+	}
+}
+
+func TestUpgradeHoldsUnverifiableUnitReplays(t *testing.T) {
+	for _, problem := range []string{"unrelated branch", "no picks", "one pick", "missing conflict"} {
+		t.Run(problem, func(t *testing.T) {
+			f, unit := conflictedUnit(t)
+			git(t, "-C", unit, "add", "README")
+			remove := func(name string) {
+				t.Helper()
+				if err := os.Remove(git(t, "-C", unit, "rev-parse", "--git-path", name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch problem {
+			case "unrelated branch":
+				git(t, "-C", unit, "update-ref", "--no-deref", "HEAD", "HEAD")
+				git(t, "-C", unit, "update-ref", "refs/heads/"+oldBranch+"--resume", f.base)
+				f.unitRepairDecision(oldBranch + "--resume")
+			case "no picks":
+				remove("CHERRY_PICK_HEAD")
+				remove("core-replay.json")
+				f.unitRepairDecision("0 of 2 picks")
+			case "one pick":
+				git(t, "-C", unit, "commit", "-qm", "first pick")
+				remove("core-replay.json")
+				f.unitRepairDecision("1 of 2 picks")
+			case "missing conflict":
+				remove("CHERRY_PICK_HEAD")
+				f.unitRepairDecision("CHERRY_PICK_HEAD")
+			}
+		})
 	}
 }
 

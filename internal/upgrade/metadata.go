@@ -205,7 +205,7 @@ func samePath(a, b string) bool {
 type replayState struct {
 	detached bool
 	pick     string
-	osmia    struct{ Head, Base, Onto, Branch string }
+	osmia    workspace.ReplayRecord
 	core     struct {
 		Request                      vcs.ReplayRequest
 		Commits, Replayed, Conflicts []string
@@ -213,12 +213,20 @@ type replayState struct {
 	}
 }
 
-func (r *replayState) verify(wt repository, head string, t tree) error {
+func (r *replayState) verify(wt repository, head, branchTip string, t tree) error {
 	unmerged, err := wt.git("ls-files", "--unmerged", "-z")
 	if err != nil {
 		return err
 	}
 	core, rec := r.core, r.osmia
+	if r.detached {
+		if rec.Head == "" {
+			return errors.New("missing osmia-replay.json for detached HEAD")
+		}
+		if err := rec.CheckDetached(head, branchTip, core.Tip); err != nil {
+			return err
+		}
+	}
 	if r.pick != "" && core.Tip == "" {
 		return fmt.Errorf("missing %s for CHERRY_PICK_HEAD", coregit.StateFile)
 	}
@@ -250,25 +258,25 @@ func (r *replayState) verify(wt repository, head string, t tree) error {
 		}
 		return nil
 	}
-	if rec.Head == "" && r.detached {
-		return errors.New("missing osmia-replay.json for detached HEAD")
-	}
 	if t.conflict != nil {
 		if rec.Head == "" {
 			rec.Head, rec.Onto = t.conflict.From, t.conflict.Onto
 		}
-	} else if rec.Head == "" || !r.detached && head == rec.Head || r.detached && head == rec.Onto {
+		if rec.Head == "" || rec.Onto == "" || head == rec.Onto {
+			return errors.New("missing replay records for unfinished resolution")
+		}
+	} else if rec.Head == "" || branchTip == rec.Head && (!r.detached || head == rec.Onto) {
 		return nil
-	}
-	if rec.Head == "" || rec.Onto == "" || head == rec.Onto {
-		return errors.New("missing replay records for unfinished resolution")
 	}
 	if _, err := wt.git("merge-base", "--is-ancestor", rec.Onto, head); err != nil {
 		return fmt.Errorf("cannot verify replay onto %s: %w", rec.Onto, err)
 	}
 	base := rec.Base
 	if base == "" {
-		base = rec.Onto
+		base, err = wt.git("merge-base", rec.Onto, rec.Head)
+		if err != nil {
+			return err
+		}
 	}
 	want, err := wt.git("rev-list", "--count", base+".."+rec.Head)
 	if err != nil {
@@ -333,7 +341,7 @@ func (m *manifest) copyState(wt repository, work, head, dst, prefix string, t tr
 			return fmt.Errorf("missing %s", name)
 		}
 	}
-	if err := replay.verify(wt, head, t); err != nil {
+	if err := replay.verify(wt, head, m.Refs["refs/heads/"+t.branch], t); err != nil {
 		return err
 	}
 	if err := m.copyMove(wt, work, head, dst, prefix, t, replay); err != nil {

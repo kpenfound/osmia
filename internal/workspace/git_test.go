@@ -1109,7 +1109,7 @@ func TestReplayInFromRecoversAStopBeforeTheFirstReattach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.provider.saveReplayRecord(ctx, w, replayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
+	if err := f.provider.saveReplayRecord(ctx, w, ReplayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := (gitvcs.Replayer{}).Replay(ctx, w, vcs.ReplayRequest{OldBase: boundary, Head: head, Onto: upstream}); err != nil || !result.InProgress {
@@ -1174,7 +1174,7 @@ func TestReplayInFromRecoversAFinishedReplayNeverReattached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.provider.saveReplayRecord(ctx, w, replayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
+	if err := f.provider.saveReplayRecord(ctx, w, ReplayRecord{Branch: w.Branch, Head: head, Onto: upstream}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := (gitvcs.Replayer{}).Replay(ctx, w, vcs.ReplayRequest{OldBase: boundary, Head: head, Onto: upstream})
