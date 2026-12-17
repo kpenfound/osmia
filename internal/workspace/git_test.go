@@ -919,8 +919,11 @@ func TestExportWritesTheCommitsTrackedFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(files, []string{"README", "cmd/run.sh", "main.go"}) {
+	if !slices.Equal(files, []string{"README", "cmd/run.sh", "link", "main.go"}) {
 		t.Fatalf("exported %v", files)
+	}
+	if target, err := os.Readlink(filepath.Join(dir, "link")); err != nil || target != "README" {
+		t.Fatalf("link points to %q, %v", target, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "main.go")); err != nil || string(data) != "package main\n" {
 		t.Fatalf("main.go holds %q, %v", data, err)

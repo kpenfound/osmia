@@ -994,16 +994,14 @@ func (g *Git) dropReplay(ctx context.Context, dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// Export writes the tracked regular files of a commit's tree, with their
-// executable bits, into the directory dir, which must not hold them yet.
-// Symbolic links and submodules are left out.
+// Export writes the commit's tracked files and in-tree symbolic links to dir,
+// preserving executable bits and link targets. Submodules are not populated.
 func (g *Git) Export(ctx context.Context, commit, dir string) error {
 	return g.ExportValidated(ctx, commit, dir, nil)
 }
 
-// ExportValidated checks the staged commit tree, including its symbolic links,
-// before removing non-regular files as Export does. A failed check aborts the
-// export; the caller owns cleanup of dir.
+// ExportValidated runs validate on the exported tree when supplied.
+// The caller owns cleanup of dir, including on failure.
 func (g *Git) ExportValidated(ctx context.Context, commit, dir string, validate func(string) error) error {
 	index, err := os.CreateTemp("", "osmia-export-*.index")
 	if err != nil {
@@ -1021,24 +1019,17 @@ func (g *Git) ExportValidated(ctx context.Context, commit, dir string, validate 
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	checkout := []string{"checkout-index", "--all", "--force"}
-	if validate != nil {
-		checkout = append([]string{"-c", "core.symlinks=true"}, checkout...)
-	}
+	checkout := []string{"-c", "core.symlinks=true", "checkout-index", "--all", "--force"}
 	if _, err := g.runEnv(ctx, append(env, "GIT_WORK_TREE="+dir), checkout...); err != nil {
 		return err
 	}
-	if validate != nil {
-		if err := validate(dir); err != nil {
-			return err
-		}
+	if err := CheckViewLinks(dir); err != nil {
+		return err
 	}
-	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Type().IsRegular() {
-			return err
-		}
-		return os.Remove(path)
-	})
+	if validate != nil {
+		return validate(dir)
+	}
+	return nil
 }
 
 // Commit is what a commit records.

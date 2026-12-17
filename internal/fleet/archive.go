@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 const maxFile = 256 << 20
 
-// Pack writes the regular files and directories of dir to w as a gzipped
-// tar. Version control metadata at any depth is left out.
+// Pack writes directories, regular files and symbolic links to a gzipped
+// tar without following links or including version control metadata.
 func Pack(dir string, w io.Writer) error {
 	zip := gzip.NewWriter(w)
 	archive := tar.NewWriter(zip)
@@ -40,6 +42,12 @@ func Pack(dir string, w io.Writer) error {
 		switch {
 		case d.IsDir():
 			return archive.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel) + "/", Typeflag: tar.TypeDir, Mode: 0700})
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return archive.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Typeflag: tar.TypeSymlink, Linkname: link})
 		case info.Mode().IsRegular():
 			if err := archive.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size()}); err != nil {
 				return err
@@ -57,9 +65,8 @@ func Pack(dir string, w io.Writer) error {
 	return errors.Join(err, archive.Close(), zip.Close())
 }
 
-// Unpack replaces the contents of dir with the archive r holds. An entry
-// that would land outside dir, or that is not a regular file or a directory,
-// is refused. Version control metadata already in dir is kept.
+// Unpack replaces the contents of dir, preserving version control metadata.
+// It installs links after all file writes and refuses links outside the view.
 func Unpack(r io.Reader, dir string) error {
 	zip, err := gzip.NewReader(r)
 	if err != nil {
@@ -80,25 +87,36 @@ func Unpack(r io.Reader, dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	var links []*tar.Header
 	archive := tar.NewReader(zip)
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
 		}
-		name := filepath.FromSlash(header.Name)
-		if !filepath.IsLocal(name) || strings.HasPrefix(name, ".git"+string(filepath.Separator)) || name == ".git" {
+		name := strings.TrimSuffix(header.Name, "/")
+		if !fs.ValidPath(name) || name == "." || !filepath.IsLocal(filepath.FromSlash(name)) {
 			return fmt.Errorf("the archive holds %q, which may not be unpacked", header.Name)
 		}
-		target := filepath.Join(dir, name)
+		for part := range strings.SplitSeq(name, "/") {
+			if strings.EqualFold(part, ".git") {
+				return fmt.Errorf("the archive holds version control metadata at %q", header.Name)
+			}
+		}
+		target := filepath.Join(dir, filepath.FromSlash(name))
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0700); err != nil {
 				return err
 			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				return err
+			}
+			links = append(links, header)
 		case tar.TypeReg:
 			if header.Size > maxFile {
 				return fmt.Errorf("%s is larger than a view may hold", header.Name)
@@ -118,7 +136,16 @@ func Unpack(r io.Reader, dir string) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("the archive holds %q, which is not a file or a directory", header.Name)
+			return fmt.Errorf("the archive holds %q, which is not a regular file, directory or symbolic link", header.Name)
 		}
 	}
+	for _, link := range links {
+		if err := os.Symlink(link.Linkname, filepath.Join(dir, filepath.FromSlash(link.Name))); err != nil {
+			return err
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	return workspace.CheckViewLinks(dir)
 }

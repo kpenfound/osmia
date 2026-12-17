@@ -113,6 +113,9 @@ func writeFiles(dir string, files map[string]string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return err
 		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			return err
 		}
@@ -165,15 +168,22 @@ func mirror(from, to string) error {
 		if err != nil {
 			return err
 		}
+		if d.IsDir() {
+			if existing, err := os.Lstat(target); err == nil && existing.IsDir() {
+				return nil
+			}
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
 		switch {
 		case d.IsDir():
-			return os.MkdirAll(target, 0700)
+			return os.Mkdir(target, 0700)
 		case info.Mode()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(path)
 			if err != nil {
 				return err
 			}
-			os.Remove(target)
 			return os.Symlink(link, target)
 		case info.Mode().IsRegular():
 			return copyFile(path, target, info.Mode().Perm())
@@ -223,11 +233,7 @@ func copyFile(from, to string, mode fs.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(to), 0700); err != nil {
-		return err
-	}
-	os.Remove(to)
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
