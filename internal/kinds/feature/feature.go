@@ -971,7 +971,7 @@ func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
 		return nil, err
 	}
 	started := k.f.Now()
-	result, output, err := runner.Run(ctx, dir, flow.CheckInput{Diff: diff, Unit: &flow.UnitChecks{
+	result, output, err := runner.Run(ctx, dir, flow.CheckInput{Diff: diff, Notice: k.f.CheckNotice(ctx, c.unit), Unit: &flow.UnitChecks{
 		Charter: c.charter, Spec: c.spec, CI: c.project.CI != flow.NoCI,
 	}})
 	if err != nil {

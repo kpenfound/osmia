@@ -388,11 +388,20 @@ func serve(ctx context.Context, root string) error {
 		return err
 	}
 	judge := decide.NewJudge(cfg.Jev, nil)
+	dagger := checks.Dagger{Judge: judge, LongContext: cfg.Jev.CheckLongContext, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
+	if cfg.Dagger.CloudFallback {
+		dagger.CloudToken = os.Getenv("DAGGER_CLOUD_TOKEN")
+		if dagger.CloudToken == "" || judge == nil {
+			return errors.New("dagger.cloud_fallback needs DAGGER_CLOUD_TOKEN and a configured Jev API key")
+		}
+		if err := os.Unsetenv("DAGGER_CLOUD_TOKEN"); err != nil {
+			return err
+		}
+	}
 	sandboxes, err := newSessions(ctx, root, cfg, log)
 	if err != nil {
 		return err
 	}
-	dagger := checks.Dagger{Judge: judge, LongContext: cfg.Jev.CheckLongContext, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
 		GitHost:  workspace.Host{Token: github.Token},
 		Issues:   issues.GitHub{Token: github.Token},

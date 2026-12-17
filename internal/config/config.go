@@ -188,6 +188,8 @@ type Sandbox struct {
 // Dagger configures the engine Dagger checks run on, which is the one the
 // Dagger CLI on the service's PATH manages.
 type Dagger struct {
+	// CloudFallback permits a Cloud retry on a local infrastructure failure.
+	CloudFallback bool `toml:"cloud_fallback" json:"cloud_fallback,omitempty"`
 	// Builders gives a builder's sandbox that same engine, so it can run the
 	// project's checks while it builds. The sandbox reaches the engine's
 	// container alone, through a port the service forwards for the session.

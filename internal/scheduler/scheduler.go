@@ -512,7 +512,8 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 		}
 		current.Error = runErr.Error()
 		summary := fmt.Sprintf("%s failed (attempt %d): %s", current.Action, current.Attempts, current.Error)
-		if current.Attempts <= s.Config.Budget.Retries {
+		var blocked *flow.CheckBlocked
+		if !errors.As(runErr, &blocked) && current.Attempts <= s.Config.Budget.Retries {
 			current.State, current.Retry = store.OperationPending, tx.Now().Add(time.Duration(current.Attempts)*5*time.Second)
 			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
 				return err
