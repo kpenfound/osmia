@@ -721,8 +721,11 @@ func (f *Factory) registerDelivery() {
 			return nil
 		}
 		members, err := tx.Reader().Members(s.Workgroup)
-		if err != nil || len(members) != 0 {
+		if err != nil {
 			return err
+		}
+		if len(members) != 0 {
+			return f.refreshGroupSpend(tx, s.Workgroup)
 		}
 		sessions, err := tx.Reader().ByKind(string(machine.Design))
 		if err != nil {

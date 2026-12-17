@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -32,31 +33,27 @@ func (f *Factory) registerEffects() {
 		if err != nil {
 			return err
 		}
-		usd, hours := data.BudgetUSD, data.BudgetHours
+		var edit budgetEdit
 		words := strings.Fields(in.Note)
 		for _, word := range words {
 			number, isHours := strings.CutSuffix(strings.ToLower(word), "h")
 			value, err := strconv.ParseFloat(strings.TrimPrefix(number, "$"), 64)
-			if err != nil || value <= 0 {
+			if err != nil || value <= 0 || math.IsNaN(value) || math.IsInf(value, 1) {
 				return &core.Refused{Reason: "give the new budget as dollars, such as 40, or hours, such as 6h, or both, such as 40 6h"}
 			}
 			if isHours {
-				hours = value
+				edit.hours = &value
 			} else {
-				usd = value
+				edit.usd = &value
 			}
 		}
 		if len(words) == 0 {
 			return &core.Refused{Reason: "give the new budget as dollars, such as 40, or hours, such as 6h, or both, such as 40 6h"}
 		}
-		switch {
-		case usd > 0 && usd <= data.CostUSD:
-			return &core.Refused{Reason: fmt.Sprintf("the workstream has already cost %.2f USD; give a budget above that", data.CostUSD)}
-		case hours > 0 && hours <= data.RanHours:
-			return &core.Refused{Reason: fmt.Sprintf("the workstream's sessions and operations have already run for %.1f hours; give a budget above that, such as %.0fh", data.RanHours, data.RanHours+2)}
+		if _, err := f.applyBudget(tx, in.Subject, data, edit); err != nil {
+			return err
 		}
-		_, _, err = f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.BudgetUSD, d.BudgetHours = usd, hours })
-		return err
+		return f.refreshGroupSpend(tx, in.Subject.Workgroup)
 	})
 	c.On(machine.RunRevise, func(tx *store.Tx, in core.Entered) error {
 		if strings.TrimSpace(in.Note) == "" {

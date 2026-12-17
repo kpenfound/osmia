@@ -40,7 +40,16 @@ func (f *Factory) registerStuck() {
 		case operation != nil && (turn == nil || operation.Ended.After(turn.Ended)):
 			_, err = tx.StartOperation(store.Operation{ID: core.NewID("o"), Subject: operation.Subject, Project: operation.Project, Workgroup: operation.Workgroup, Workstream: operation.Workstream, Action: operation.Action, Input: operation.Input})
 		case turn != nil:
-			_, err = f.Queue(tx, in.Subject, turn.Type, turn.Role, turn.Thread, firstNonEmpty(in.Note, turn.Note), turn.Cause)
+			note := firstNonEmpty(in.Note, turn.Note)
+			if turn.Type == "manage" && turn.Cause == "owner" {
+				note = turn.Note
+			}
+			retry, err := f.Queue(tx, in.Subject, turn.Type, turn.Role, turn.Thread, note, turn.Cause)
+			if err != nil || turn.BudgetChange == "" {
+				return err
+			}
+			retry.BudgetChange = turn.BudgetChange
+			return tx.SaveTurn(retry, store.TurnQueued)
 		default:
 			return &core.Refused{Reason: "nothing of this subject failed, so there is nothing to retry; move it instead"}
 		}
