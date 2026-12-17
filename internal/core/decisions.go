@@ -130,6 +130,11 @@ func (c *Core) waiting(tx *store.Tx, d store.Decision) error {
 	return c.Waiting(tx, d)
 }
 
+// JevMay reports whether Jev may choose this option as offered on the decision.
+func JevMay(spec machine.DecisionSpec, o store.Option) bool {
+	return spec.May(machine.AnswerJev, machine.Option{Name: o.Name, Needs: machine.Authority(o.Needs), Text: o.Text, Optional: o.Optional})
+}
+
 func option(d store.Decision, name string) (store.Option, bool) {
 	for _, o := range d.Options {
 		if o.Name == name {
@@ -175,8 +180,8 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 	if !authority.Covers(need) {
 		return refuse("option %q of the %s decision is the %s's to pick", name, d.Kind, need)
 	}
-	if by == machine.AnswerJev && chosen.Text {
-		return refuse("option %q needs written words, which Jev never supplies", name)
+	if by == machine.AnswerJev && (!JevMay(spec, chosen) || text != "") {
+		return refuse("Jev cannot give this answer to the %s decision", d.Kind)
 	}
 	answer := &store.Answer{Option: name, Text: text, By: string(by), Confidence: confidence}
 	d.State, d.Answer, d.Closed = store.DecisionAnswered, answer, tx.Now()
@@ -313,6 +318,15 @@ func (c *Core) Blocked(r *store.Reader, s store.Subject) (string, error) {
 	return "", nil
 }
 
+func (c *Core) inProgress(s store.Subject) bool {
+	kind := machine.Kind(s.Kind)
+	return !c.Table.IsTerminal(kind, machine.State(s.State)) && !c.Table.IsOwnerDriven(kind)
+}
+
+func (c *Core) liveChild(s store.Subject) bool {
+	return s.Workstream != "" && s.Workstream != s.ID && c.inProgress(s)
+}
+
 // Sweep finds what the stuck policy acts on. It opens a stalled decision for
 // every non-terminal subject that has no work, no open decision, no live
 // dependency and no running wait. It voids a stalled decision whose subject
@@ -343,8 +357,13 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 	for _, u := range turns {
 		work[u.Subject]++
 	}
+	watchingPull := map[string]bool{}
 	for _, o := range operations {
-		work[o.Subject]++
+		if o.Action == machine.WatchPullRequest {
+			watchingPull[o.Subject] = true
+		} else {
+			work[o.Subject]++
+		}
 	}
 	for _, d := range decisions {
 		if d.Kind == string(machine.Stalled) {
@@ -354,21 +373,21 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		waiting[d.Subject]++
 	}
 	kinds := c.Table.Kinds()
-	tracked := func(s store.Subject) bool {
-		kind := machine.Kind(s.Kind)
-		return slices.Contains(kinds, kind) && !c.Table.IsTerminal(kind, machine.State(s.State)) && !c.Table.IsOwnerDriven(kind)
-	}
+	subjects = slices.DeleteFunc(subjects, func(s store.Subject) bool { return !slices.Contains(kinds, machine.Kind(s.Kind)) })
 	for _, s := range subjects {
-		if tracked(s) && s.Workstream != "" && s.Workstream != s.ID {
+		if c.liveChild(s) {
 			children[s.Workstream]++
 		}
 	}
 	for _, s := range subjects {
-		if !tracked(s) {
+		if !c.inProgress(s) {
 			continue
 		}
 		live := machine.Liveness{Work: work[s.ID], Decisions: waiting[s.ID], Until: s.Wait}
 		if s.Kind == string(machine.Workstream) {
+			if s.State == string(machine.Delivered) && watchingPull[s.ID] {
+				live.Work++
+			}
 			live.Decisions += waiting[s.Workgroup]
 			live.Dependency = children[s.ID] > 0
 		}
@@ -385,11 +404,7 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		}
 		if !live.Stalled(now) {
 			for _, d := range recovery[s.ID] {
-				d.State, d.Closed = store.DecisionVoid, tx.Now()
-				if err := tx.SaveDecision(d); err != nil {
-					return stalled, passed, err
-				}
-				if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("stalled decision void: the %s is moving again", s.Kind), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
+				if err := withdraw(tx, s, d, fmt.Sprintf("the %s is moving again", s.Kind)); err != nil {
 					return stalled, passed, err
 				}
 				void[d.ID] = true

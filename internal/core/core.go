@@ -188,6 +188,19 @@ func (c *Core) Create(tx *store.Tx, s store.Subject, data any, actor Actor, note
 	if err := tx.Append(event(created, "transition", actor, fmt.Sprintf("%s created %s", created.Kind, to), transitionBody{created.Kind, created.Name, "", string(to), note})); err != nil {
 		return store.Subject{}, err
 	}
+	if c.liveChild(created) {
+		open, err := tx.Reader().OpenDecisionsOn(created.Workstream)
+		if err != nil {
+			return created, err
+		}
+		for _, d := range open {
+			if d.Kind == string(machine.Stalled) {
+				if err := c.Withdraw(tx, d.ID, "the workstream now has a live "+created.Kind); err != nil {
+					return created, err
+				}
+			}
+		}
+	}
 	return created, c.enter(tx, move, Entered{Subject: created, From: machine.None, Actor: actor, Note: note})
 }
 

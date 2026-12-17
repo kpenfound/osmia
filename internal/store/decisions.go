@@ -200,6 +200,11 @@ func (r *Reader) decisions(where string, args ...any) ([]Decision, error) {
 	return out, rows.Err()
 }
 
+// AnsweredDecisionsOn lists the answers on a subject in decision order.
+func (r *Reader) AnsweredDecisionsOn(subject string) ([]Decision, error) {
+	return r.decisions(`subject = ? AND state = 'answered'`, subject)
+}
+
 // OpenDecisions lists every open decision.
 func (r *Reader) OpenDecisions() ([]Decision, error) { return r.decisions(`state = 'open'`) }
 

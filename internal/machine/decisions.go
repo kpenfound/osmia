@@ -29,7 +29,7 @@ type Effect struct {
 
 // Option is one answer a decision offers. Needs is the least authority that
 // may pick it; empty means the manager. Text marks an option whose answer
-// carries words the answerer writes, which Jev never picks. Optional lets a
+// carries words the answerer writes. Optional lets a
 // Text option be answered with those words left blank.
 type Option struct {
 	Name     string
@@ -133,8 +133,13 @@ func (s DecisionSpec) May(a Answerer, o Option) bool {
 	if need == "" {
 		need = Manager
 	}
-	if a == AnswerJev && o.Text {
-		return false
+	if a == AnswerJev {
+		if s.Kind == IntentRevision {
+			return o.Name == "approve" || o.Name == "redraft" && o.Optional
+		}
+		if o.Text {
+			return false
+		}
 	}
 	return s.AuthorityOf(a).Covers(need)
 }
