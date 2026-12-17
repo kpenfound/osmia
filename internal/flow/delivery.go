@@ -82,7 +82,37 @@ func headRepository(p ProjectData) string {
 	return p.Upstream
 }
 
-func (f *Factory) pullRequestText(ctx context.Context, ws store.Subject, data WorkstreamData) (title, body string, err error) {
+func (s BuildSummary) withNotice(body string) string {
+	if s.Notice != "" {
+		return body + "\n\n" + s.Notice
+	}
+	return body
+}
+
+func (pr *PullRequest) describe(title, body string, summary BuildSummary) {
+	if summary.Results != "" {
+		body += "\n\n---\n\n" + strings.TrimSpace(summary.Results)
+	}
+	pr.Title = strings.TrimSpace(title)
+	pr.Body = summary.withNotice(body)
+	pr.Described = true
+}
+
+func (f *Factory) withMergeOrder(ctx context.Context, workstream, body string) (string, error) {
+	err := f.Store.View(ctx, func(r *store.Reader) error {
+		first, err := f.mergeFirst(r, workstream)
+		if err != nil {
+			return err
+		}
+		if len(first) != 0 {
+			body = "> Merge this after " + strings.Join(first, " and ") + " has merged.\n\n" + body
+		}
+		return nil
+	})
+	return body, err
+}
+
+func (f *Factory) pullRequestText(ctx context.Context, ws store.Subject, data WorkstreamData, commits int) (title, body string, err error) {
 	if pr := data.PullRequest; pr != nil && pr.Described {
 		return pr.Title, pr.Body, nil
 	}
@@ -96,7 +126,11 @@ func (f *Factory) pullRequestText(ctx context.Context, ws store.Subject, data Wo
 		if err != nil {
 			return err
 		}
-		body = summary
+		body = summary.Results
+		if body == "" {
+			body = fmt.Sprintf("This branch contains %d %s for %q.", commits, plural(commits, "commit", "commits"), title)
+		}
+		body = summary.withNotice(body)
 		return nil
 	})
 	return
@@ -170,7 +204,7 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 			return nil, fmt.Errorf("push %s: %w", data.Branch, err)
 		}
 	}
-	title, body, err := f.pullRequestText(ctx, ws, data)
+	title, body, err := f.pullRequestText(ctx, ws, data, len(messages))
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +224,11 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 				return nil, fmt.Errorf("pull request %d of this branch is already %s", candidate.Number, candidate.State)
 			}
 		}
-		if pr, err = f.Pulls.Create(ctx, project.Upstream, pulls.New{HeadRepository: repository, Head: data.Branch, Base: project.BaseBranch, Title: title, Body: body, Draft: true}); err != nil {
+		draft, err := f.withMergeOrder(ctx, ws.ID, body)
+		if err != nil {
+			return nil, err
+		}
+		if pr, err = f.Pulls.Create(ctx, project.Upstream, pulls.New{HeadRepository: repository, Head: data.Branch, Base: project.BaseBranch, Title: title, Body: draft, Draft: true}); err != nil {
 			return nil, fmt.Errorf("open the draft pull request: %w", err)
 		}
 	}
@@ -251,9 +289,7 @@ func (f *Factory) directReview(tx *store.Tx, ws store.Subject, checks *CheckResu
 		d.Reviews++
 		d.Review = &FinalReview{Number: d.Reviews, Commit: d.PullRequest.Reviewed, Checks: checks, Unchecked: unchecked, Summary: firstNonEmpty(review.Summary, "The work was approved without a review."), Findings: review.Open}
 		if strings.TrimSpace(review.Title) != "" && strings.TrimSpace(review.Body) != "" {
-			d.PullRequest.Title = strings.TrimSpace(review.Title)
-			d.PullRequest.Body = strings.TrimSpace(strings.TrimSpace(review.Body) + "\n\n---\n\n" + landed)
-			d.PullRequest.Described = true
+			d.PullRequest.describe(review.Title, review.Body, landed)
 		}
 	})
 	if err != nil {
@@ -477,7 +513,7 @@ func (f *Factory) registerDelivery() {
 			if err != nil {
 				return err
 			}
-			section(&b, "What landed", summary)
+			section(&b, "What landed", summary.Internal)
 			title, notes, err := kind.Notes(r, ws)
 			section(&b, title, notes)
 			return err
@@ -537,9 +573,7 @@ func (f *Factory) registerDelivery() {
 			d.Review.Summary, d.Review.Findings = report.Summary, report.Findings
 			d.Reviews = d.Review.Number
 			if d.PullRequest != nil {
-				d.PullRequest.Title = strings.TrimSpace(report.Title)
-				d.PullRequest.Body = strings.TrimSpace(strings.TrimSpace(report.Body) + "\n\n---\n\n" + landed)
-				d.PullRequest.Described = true
+				d.PullRequest.describe(report.Title, report.Body, landed)
 			}
 		})
 		if err != nil || data.Review == nil {
@@ -584,13 +618,9 @@ func (f *Factory) registerDelivery() {
 		if pr == nil {
 			return nil, project, errors.New("the workstream has no pull request")
 		}
-		var first []string
-		if err := f.Store.View(ctx, func(r *store.Reader) (err error) { first, err = f.mergeFirst(r, op.Subject); return }); err != nil {
+		body, err := f.withMergeOrder(ctx, op.Subject, pr.Body)
+		if err != nil {
 			return nil, project, err
-		}
-		body := pr.Body
-		if len(first) != 0 {
-			body = "> Merge this after " + strings.Join(first, " and ") + " has merged.\n\n" + body
 		}
 		_, err = f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: body})
 		return pr, project, err

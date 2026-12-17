@@ -52,7 +52,7 @@ func TestAProjectWithAgentChecksAndNoCIIsBuiltOnAnAgentsReportAndReviewedWithout
 	})
 	f.handIn("uploads-agent-checks")
 	f.answer(f.card("ratify"), "ratify", "")
-	f.card("deliver")
+	deliver := f.card("deliver")
 
 	if f.checks.runs != 0 {
 		t.Fatalf("the service's own check runner ran %d times on a project whose checks are an agent's", f.checks.runs)
@@ -76,8 +76,14 @@ func TestAProjectWithAgentChecksAndNoCIIsBuiltOnAnAgentsReportAndReviewedWithout
 	if len(final) != 1 || !strings.Contains(final[0].Prompt, "This project names no CI, so nothing checked the pushed commit.") {
 		t.Fatalf("the final review did not run once, told that no CI checked the push: %+v", final)
 	}
-	if body := f.host.pull(1).Body; !strings.Contains(body, "An agent session ran each unit's tests and reported the result.") {
-		t.Fatalf("the pull request does not say its checks are an agent's report:\n%s", body)
+	body := f.host.pull(1).Body
+	if body != "An interrupted upload resumes from its last acknowledged chunk.\n\nAn agent session ran each unit's tests and reported the result. The service ran no check of its own." {
+		t.Fatalf("pull request with agent checks:\n%s", body)
+	}
+	f.answer(deliver, "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	if ready := f.host.pull(1); ready.Body != body {
+		t.Fatalf("marking ready changed the disclosure:\n%s", ready.Body)
 	}
 	for _, s := range f.board().Subjects {
 		if s.Kind != "unit" {

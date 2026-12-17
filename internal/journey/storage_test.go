@@ -89,8 +89,12 @@ func TestAPrivateProjectDeliversSignedCommitsToItsFork(t *testing.T) {
 	if len(commits) != 2 {
 		t.Fatalf("pushed %v", commits)
 	}
-	for _, commit := range commits {
+	for i, commit := range commits {
 		git(t, "-C", fork, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", commit)
+		want := []string{"Add dedupe", "Add resume"}[i] + "\n\nSigned-off-by: Service <service@example.test>"
+		if message := git(t, "-C", fork, "show", "-s", "--format=%B", commit); message != want {
+			t.Errorf("pushed message %q, want %q", message, want)
+		}
 		if identity := git(t, "-C", fork, "show", "-s", "--format=%an <%ae>", commit); identity != "Service <service@example.test>" {
 			t.Fatalf("signed by %s", identity)
 		}

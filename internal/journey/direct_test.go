@@ -26,16 +26,20 @@ func (f *factory) handInDirect(key string) string {
 }
 
 func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
-	f := newFactory(t, nil)
+	f := newFactory(t, reviewSkills)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
+	const body = "An interrupted upload resumes where it stopped.\n\n## Checks\n\nThe candidate passed its checks before the push.\n"
 	var told string
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
 		told = req.Prompt
+		if !slices.Equal(req.Skills, []string{"review", "unit", "writing", "prose"}) {
+			t.Errorf("direct review skills %v", req.Skills)
+		}
 		refused := call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes."})
 		if !strings.Contains(refused, "the verdict carries the pull request's title and body") {
 			t.Errorf("a verdict without the pull request's text was answered %q", refused)
 		}
-		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume interrupted uploads", "body": "An interrupted upload resumes where it stopped."})
+		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload resumes.", "title": "Resume interrupted uploads", "body": body})
 		return "Approved.", nil
 	})
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
@@ -70,8 +74,11 @@ func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 		t.Fatalf("deliver card %+v", deliver)
 	}
 	pr := f.host.pull(1)
-	if pr.Title != "Resume interrupted uploads" || !strings.HasPrefix(pr.Body, "An interrupted upload resumes where it stopped.") {
+	if pr.Title != "Resume interrupted uploads" || pr.Body != body {
 		t.Fatalf("the pull request carries %q:\n%s", pr.Title, pr.Body)
+	}
+	if message := git(t, "-C", f.upstream, "show", "-s", "--format=%B", pr.Head); message != "Resumable uploads" {
+		t.Fatalf("direct commit message %q", message)
 	}
 	ws, _ := subject(f.board(), "workstream", "")
 	data, err := flow.Workstream(ws)
@@ -80,6 +87,38 @@ func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	if ready := f.host.pull(1); ready.Title != pr.Title || ready.Body != body {
+		t.Fatalf("ready pull request %q:\n%s", ready.Title, ready.Body)
+	}
+}
+
+func TestDirectApprovalWithoutReviewKeepsThePublicDraft(t *testing.T) {
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 0 })
+	f.builders("")
+	f.checks.fail = 1
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "unit-stuck":
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Only the owner can accept the failure.", "recommendation": "Accept it.", "option": "move:approved"}})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "The owner accepted the failure."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.handInDirect("uploads-unreviewed")
+	f.answer(f.card("unit-stuck"), "move:approved", "Accept the failed check.")
+	deliver := f.card("deliver")
+	pr := f.host.pull(1)
+	if pr.Title != "Resumable uploads" || pr.Body != `This branch contains 1 commit for "Resumable uploads".` {
+		t.Fatalf("unreviewed pull request %q:\n%s", pr.Title, pr.Body)
+	}
+	f.answer(deliver, "ready", "")
+	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
+	if body := f.host.pull(1).Body; body != pr.Body {
+		t.Fatalf("ready pull request body %q", body)
+	}
 }
 
 func TestAUnitLandsAfterItsLastReviewWithItsFindingsLeftOpenForTheOwner(t *testing.T) {

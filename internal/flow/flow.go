@@ -206,6 +206,14 @@ type DirectReview struct {
 	Open    []Finding
 }
 
+// BuildSummary keeps the record for reviewers and revision authors separate
+// from public results and check attribution.
+type BuildSummary struct {
+	Internal string
+	Results  string
+	Notice   string
+}
+
 // GitWorkspace identifies a build workspace. Required workspaces must be
 // present. For an optional workspace, a linked worktree or an exact branch
 // tip in this subject's Commits establishes ownership. A shared ancestor
@@ -263,9 +271,8 @@ type Kind interface {
 	Step(tx *store.Tx, workstream store.Subject) (complete bool, err error)
 	// Settled reports whether nothing of the build is in flight.
 	Settled(r *store.Reader, workstream store.Subject) (bool, string, error)
-	// Summary lists what landed, for the final review and the pull
-	// request.
-	Summary(r *store.Reader, workstream store.Subject) (string, error)
+	// Summary describes what landed and what the pull request should show.
+	Summary(r *store.Reader, workstream store.Subject) (BuildSummary, error)
 	// Notes supplies the title and body of any build notes for final review.
 	Notes(r *store.Reader, workstream store.Subject) (title, body string, err error)
 	// PlanPath is the path of the document a revision may change without
