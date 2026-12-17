@@ -134,19 +134,22 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("a selection runs its checks and no others", func(t *testing.T) {
-		run, err := d.runs(ctx, failing, checkselect.InvocationGroups([]string{testOne}))
-		if err != nil {
-			t.Fatal(err)
+		run := func(links ...string) (string, string) {
+			t.Helper()
+			plan := checkPlan{groups: checkselect.InvocationGroups(links)}
+			result, output, err := d.runPlan(ctx, failing, flow.CheckInput{}, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.State, output
 		}
-		if !run.passed || !strings.Contains(run.output, "TestOne") || strings.Contains(run.output, "TestBroken") {
-			t.Fatalf("passed %v\n%s", run.passed, run.output)
+		state, output := run(testOne)
+		if state != "passed" || !strings.Contains(output, "TestOne") || strings.Contains(output, "TestBroken") {
+			t.Fatalf("state %s\n%s", state, output)
 		}
-		run, err = d.runs(ctx, failing, checkselect.InvocationGroups([]string{testOne, testBreak}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if run.passed || !strings.Contains(run.output, "TestBroken") {
-			t.Fatalf("passed %v\n%s", run.passed, run.output)
+		state, output = run(testOne, testBreak)
+		if state != "failed" || !strings.Contains(output, "TestBroken") {
+			t.Fatalf("state %s\n%s", state, output)
 		}
 	})
 }

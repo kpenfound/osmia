@@ -275,7 +275,10 @@ func (d Dagger) Run(ctx context.Context, dir string, input flow.CheckInput) (flo
 	if err := workspace(ctx, dir); err != nil {
 		return flow.CheckResult{}, "", err
 	}
-	plan := d.selectChecks(ctx, dir, input)
+	return d.runPlan(ctx, dir, input, d.selectChecks(ctx, dir, input))
+}
+
+func (d Dagger) runPlan(ctx context.Context, dir string, input flow.CheckInput, plan checkPlan) (flow.CheckResult, string, error) {
 	var all bytes.Buffer
 	var first, flake string
 	var reached, restart int
