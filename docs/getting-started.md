@@ -185,6 +185,12 @@ Every question the factory has for you is a card on the page, and `osmia
 inbox` and `osmia answer` do the same from the command line.
 [Design](design.md) describes every stage.
 
+If the manager recommends an option that takes text, choosing it on the
+page fills **Your words** with the recommendation. Review or edit the draft,
+then choose the option again to send it. The page keeps your edits, even
+if you clear the field. Choosing a different option leaves out the untouched
+recommendation.
+
 ### What to expect while it builds
 
 Each unit is built by one session, checked, and read by a reviewer. With
