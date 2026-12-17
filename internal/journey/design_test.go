@@ -286,7 +286,12 @@ func TestAnImmediateStartWithNoPlanIsPlannedWhenItCannotBeBuiltStraightFromTheBr
 
 			f.post("/design/"+session+"/start", map[string]any{"revision": 1, "plan": false}, http.StatusAccepted)
 			b := f.board()
-			group, _ := subject(b, "workgroup", "")
+			design, _ := byID(b, session)
+			id := designData(t, design).Workgroup
+			group, ok := byID(b, id)
+			if !ok || group.Kind != "workgroup" {
+				t.Fatalf("the started design %s points to %q, which is not a workgroup on the board", session, id)
+			}
 			var started []string
 			for _, m := range members(b, group.ID) {
 				data, err := flow.Workstream(m)

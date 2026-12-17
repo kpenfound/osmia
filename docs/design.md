@@ -452,6 +452,8 @@ One long-running process owns everything. The command line, the web page and `os
 
 The page's composers take dictation when a transcription endpoint is configured. The web page and the command line expose the same owner actions: design, hand-in, the inbox, edits to documents, transitions, pause, priority, capacity and settings. The queue is worked from the web page and the service's API.
 
+In a design session, **Start this work** opens the new workgroup's Overview in the same tab. **Queue this work** opens the queue with that design selected and its brief visible while it waits. If the service refuses either action, the page shows the error in the session and refreshes the board.
+
 ### 11.1 Reads always answer
 
 The page stays usable whatever the factory is doing. A read never waits on a turn, an operation, a writer or another read.
