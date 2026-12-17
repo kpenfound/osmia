@@ -2313,9 +2313,14 @@ function sidebar() {
   count.hidden = !needs;
   count.textContent = needs;
   queueCounts();
+  const members = Map.groupBy(
+    board.subjects.filter((s) => s.kind === "workstream" && s.state !== "gone"),
+    (s) => s.workgroup,
+  );
   const row = (subject, view) => {
     const waiting = ownerDecisions(subject.id).length;
-    const [name, icon, word] = tone(subject);
+    const delivered = view === "workgroup" && members.get(subject.id)?.every((s) => s.state === "delivered");
+    const [name, icon, word] = delivered && !waiting ? tones.delivered : tone(subject);
     const href = link({ view, id: subject.id, tab: view === "workgroup" && waiting ? "conversation" : "" });
     return el("a", { class: "row", href, "aria-current": r.id === subject.id ? "page" : false, "data-tone": name, title: word }, el("ftl-icon", { class: "glyph", name: icon }), el("span", { class: "title", text: subject.name }), waiting ? el("ftl-badge", { class: "count", variant: "accent", solid: true }, String(waiting), el("span", { class: "sr", text: " decisions wait on you" })) : el("span"));
   };
