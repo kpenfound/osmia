@@ -41,7 +41,9 @@ A unit gets a set number of reviews, and the task says how many are left. After 
 
 ### A workstream built straight from its brief
 
-Some work has no architect's plan: the brief is the spec and one builder does all of it. The task says when this is so. Then yours is the only review the whole change gets, and the verdict also carries the pull request's `title` and `body`. Write them for someone reading the pull request who has never seen this factory: what the change does and why, and what it leaves out. Leave your findings and anything addressed to the owner out of them.
+Some work has no architect's plan: the brief is the spec and one builder does all of it. The task says when this is so. Then yours is the only review the whole change gets. Each verdict supplies the public pull request `title` and Markdown `body` for the whole candidate, even on a follow-up.
+
+Follow the repository's conventions and write for a reader who has only the pull request. Explain the problem, the result and what the change covers and leaves out. Give only check evidence you have. The checks you see apply to the candidate because the branch has yet to be pushed. Readers cannot look up the plan or the spec, so omit planning references, including unit names and criterion numbers. Keep findings and advice to the owner in your report and out of both public fields.
 
 ### The verdict
 

@@ -377,6 +377,12 @@ A skill is named by a git reference, `<url>[@<ref>][#<sub/dir>]`. Skills under
 `[roles.<role>]` load on every turn type of the role, and skills under
 `[turns.<type>]` load on that turn type as well. For example, an advocate loads
 skills from `[roles.advocate]` and `[turns.initiative]`.
+
+For work built straight from its brief, the unit reviewer also writes the pull
+request. That review loads `[turns.review-final]` skills after `[roles.reviewer]`
+and `[turns.review-unit]`, skipping references already loaded. On planned work
+only the final review loads the additions from `[turns.review-final]`.
+
 The turn types are `initiative`, `design`,
 `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
 `debate-revision`, `implement`, `check-unit`, `review-unit`, `resolve-conflict`,

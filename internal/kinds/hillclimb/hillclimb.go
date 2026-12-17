@@ -470,14 +470,14 @@ func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, string, error) 
 }
 
 // Summary lists the baseline, the best score and every attempt.
-func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
+func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, error) {
 	s, found, err := k.climb(r, ws.ID)
 	if err != nil || !found {
-		return "", err
+		return flow.BuildSummary{}, err
 	}
 	data, err := climbData(s)
 	if err != nil {
-		return "", err
+		return flow.BuildSummary{}, err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Baseline %.4g, best %.4g after %d attempts.\n\n", data.Baseline, data.Best, len(data.Attempts))
@@ -488,7 +488,7 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
 		}
 		fmt.Fprintf(&b, "- Attempt %d %s: %s (%s)\n", a.Number, verdict, a.Hypothesis, a.Reason)
 	}
-	return b.String(), nil
+	return flow.BuildSummary{Internal: b.String(), Results: b.String()}, nil
 }
 
 type climbContext struct {

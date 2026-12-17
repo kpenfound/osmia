@@ -246,7 +246,7 @@ func (f *Factory) registerRevision() {
 		for _, path := range paths {
 			section(&b, "Current "+path, current[path])
 		}
-		var progress string
+		var progress BuildSummary
 		if err := f.Store.View(ctx, func(r *store.Reader) (err error) {
 			progress, err = kind.Summary(r, ws)
 			if err != nil {
@@ -259,7 +259,7 @@ func (f *Factory) registerRevision() {
 			release()
 			return turns.Prepared{}, err
 		}
-		section(&b, "What has merged", progress)
+		section(&b, "What has merged", progress.Internal)
 		if wsData, err := Workstream(ws); err == nil {
 			section(&b, "The last final review of the branch", renderReview(wsData.Review))
 		}

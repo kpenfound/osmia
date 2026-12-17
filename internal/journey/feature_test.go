@@ -5,16 +5,44 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/turns"
 )
 
+func reviewSkills(c *config.Config) {
+	c.Roles["reviewer"] = config.Role{Profile: "default", Skills: []string{"review"}}
+	c.Turns = map[string]config.Turn{
+		"review-unit":  {Skills: []string{"unit"}},
+		"review-final": {Skills: []string{"writing", "prose"}},
+	}
+}
+
 func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *testing.T) {
-	f := newFactory(t, nil)
+	f := newFactory(t, reviewSkills)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	const body = "An interrupted upload resumes from its last acknowledged chunk.\n\nCloses #123\n\n1. Send a chunk twice.\n2. Check that only **1** copy was stored.\n"
+	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
+		draft := f.host.pull(1)
+		if draft.Title != "Resumable uploads" || draft.Body != `This branch contains 2 commits for "Resumable uploads".` {
+			t.Errorf("first draft %q:\n%s", draft.Title, draft.Body)
+		}
+		if !slices.Equal(req.Skills, []string{"review", "writing", "prose"}) {
+			t.Errorf("final review skills %v", req.Skills)
+		}
+		for _, mapping := range []string{"Add resume (criteria 1)", "Add dedupe (criteria 2)"} {
+			if !strings.Contains(req.Prompt, mapping) {
+				t.Errorf("final review lacks %q:\n%s", mapping, req.Prompt)
+			}
+		}
+		call(t, req, "final_report", map[string]string{"summary": "Uploads resume and duplicates are dropped.", "title": "Resume interrupted uploads", "body": body})
+		return "Reviewed.", nil
+	})
 
 	handed := f.post("/handin", flow.HandIn{Key: "uploads-1", Projects: []string{f.project}, Brief: "# Resumable uploads\n\nUploads should survive a dropped connection."}, http.StatusAccepted)
 	workstream := handed["workstreams"].([]any)[0].(string)
@@ -47,7 +75,7 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	if pr.Number != 1 || !pr.Draft || pr.Base != "main" {
 		t.Fatalf("draft pull request %+v", pr)
 	}
-	if !strings.HasPrefix(pr.Body, "An interrupted upload resumes from its last acknowledged chunk.") || !strings.Contains(pr.Body, "Add resume (criteria 1)") || !strings.Contains(pr.Body, "Add dedupe (criteria 2)") {
+	if pr.Body != body {
 		t.Fatalf("pull request body %q", pr.Body)
 	}
 	if final := f.agents.turnsOf("review-final"); len(final) != 1 || final[0].Turn.Role != "reviewer" {
@@ -68,6 +96,11 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	reviews := f.agents.turnsOf("review-unit")
 	if len(reviews) != 2 {
 		t.Fatalf("%d unit reviews", len(reviews))
+	}
+	for _, review := range reviews {
+		if !slices.Equal(review.Skills, []string{"review", "unit"}) {
+			t.Errorf("unit review skills %v", review.Skills)
+		}
 	}
 	if diff, err := os.ReadFile(filepath.Join(reviews[0].View, "diff.patch")); err == nil {
 		t.Fatalf("a reviewer's view outlived its turn: %s", diff)

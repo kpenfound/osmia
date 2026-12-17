@@ -42,11 +42,15 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		if !strings.Contains(req.Prompt, "Add progress (criteria 1)") {
 			t.Errorf("the second final review does not list the revision's unit:\n%s", req.Prompt)
 		}
+		if pr := f.host.pull(1); pr.Title != "Resume uploads" || pr.Body != "Uploads resume." {
+			t.Errorf("republished pull request %q:\n%s", pr.Title, pr.Body)
+		}
 		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and report progress.", "title": "Resume uploads and report progress", "body": "Uploads resume and report their progress."})
 		return "Clean.", nil
 	})
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.Contains(req.Prompt, "Wrote resume.txt.") || !strings.Contains(req.Prompt, "Fix finding 1 of the final review.") || !strings.Contains(req.Prompt, "## The last final review of the branch") ||
+		if !strings.Contains(req.Prompt, "Add resume (criteria 1)") || !strings.Contains(req.Prompt, "Add dedupe (criteria 2)") ||
+			!strings.Contains(req.Prompt, "Wrote resume.txt.") || !strings.Contains(req.Prompt, "Fix finding 1 of the final review.") || !strings.Contains(req.Prompt, "## The last final review of the branch") ||
 			!strings.Contains(req.Prompt, "1. (blocking) A resumed upload reports no progress. It concerns criterion 1 of the spec.") {
 			t.Errorf("the architect was not given the reason for the revision with the final review it names a finding of:\n%s", req.Prompt)
 		}
@@ -120,6 +124,9 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		}
 	}
 	pr := f.host.pull(1)
+	if pr.Title != "Resume uploads and report progress" || pr.Body != "Uploads resume and report their progress." {
+		t.Fatalf("revised pull request %q:\n%s", pr.Title, pr.Body)
+	}
 	if out := git(t, "-C", f.upstream, "show", pr.Head+":progress.txt"); !strings.Contains(out, "built by") {
 		t.Fatalf("the revision's unit is not on the pushed branch: %q", out)
 	}

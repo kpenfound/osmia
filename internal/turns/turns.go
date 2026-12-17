@@ -53,6 +53,8 @@ type Prepared struct {
 	Tools   []Tool
 	Capture func(ctx context.Context) error
 	Release func()
+	// SkillsFrom names another turn whose configured skills also apply.
+	SkillsFrom string
 }
 
 // Type declares a turn type.
@@ -294,9 +296,15 @@ func (r *Runner) history(ctx context.Context, turn store.Turn) (text string, err
 	return text, nil
 }
 
-func (r *Runner) skills(t Type) []string {
+func (r *Runner) skills(t Type, from string) []string {
 	out := append([]string{}, r.Config.Roles[t.Role].Skills...)
-	return append(out, r.Config.Turns[t.Name].Skills...)
+	out = append(out, r.Config.Turns[t.Name].Skills...)
+	for _, skill := range r.Config.Turns[from].Skills {
+		if !slices.Contains(out, skill) {
+			out = append(out, skill)
+		}
+	}
+	return out
 }
 
 // Claim starts a queued turn in the scheduler's readiness transaction.
@@ -521,7 +529,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		return out, err
 	}
-	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t), View: prepared.View, Profile: profile, Role: role, History: history}
+	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t, prepared.SkillsFrom), View: prepared.View, Profile: profile, Role: role, History: history}
 	used := role.Profile
 	result, err = run(session)
 	var limited *Limited

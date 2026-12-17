@@ -203,7 +203,7 @@ planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
 - **implementing.** Osmia replays the unit's commits onto the feature head before giving the builder a writable copy of the workspace. If a replay stops at a conflict, the builder gets the conflicting paths and any resolution already in the files. The candidate's base is the feature commit the unit replayed onto. The builder ends with `done`.
 - **checking.** The project's checks run on the exact candidate commit (section 7.4). Failures send the unit back to implementing with the output.
 - **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, which says whether the service or an agent ran the checks, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
-- **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight.
+- **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight. Each feature commit takes its subject from the unit title. The mapping from units to numbered criteria stays in the records used for review and revision.
 
 Send-backs count against the unit's budget (section 4.5). A unit that runs out of them is the manager's decision. A unit the manager sends back from that decision gets one more round, and its next send-back is the owner's: every option of that decision is the owner's, and the manager passes it up with a recommendation. A unit the owner sends back has its budget again. The manager judges a stuck unit by the brief: a finding that is true and outside what the brief asked for does not send the unit back. A question from a builder or reviewer opens a decision for the manager and ends the turn.
 
@@ -226,7 +226,11 @@ The manager, revision architect, builders and reviewers can see what earlier att
 
 ### 5.3 Final review and delivery
 
-At assembled, the service opens the draft pull request and waits for the statuses the project's CI posts on the pushed commit. A project that names no CI is not waited on, and the final reviewer is told that nothing checked the push. One reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. It also writes the pull request's title and description, which the service puts on the draft with its list of what landed beneath. The manager's brief stays on your decision card. The manager turns blocking findings that need code into a revision, or leaves them to you.
+At assembled, the service opens the draft pull request and waits for the statuses the project's CI posts on the pushed commit. The initial feature draft names the change and gives the number of commits on the branch. It keeps that description if the owner approves direct work without a reviewer description. A project that names no CI is not waited on, and the final reviewer is told that nothing checked the push.
+
+For planned work, one reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. For direct work the unit review serves as the final review (section 1.1). In both cases the reviewer writes the public title and Markdown description for a repository reader. They explain the problem, result, scope and exclusions of the current change. The list of units and their criteria, review findings and advice to the owner stay internal. The manager turns blocking findings that need code into a revision, or leaves them to you.
+
+Each review replaces the title and description. The service keeps the reviewer's Markdown intact through subsequent pushes and marking ready. It puts any merge prerequisites first (section 5.5) and discloses checks reported by an agent (section 7.4). A Hill Climb includes its scores and attempts.
 
 When the final review is recorded, the manager gets a decision: deliver, revise the plan to add work, or review again. Answering deliver passes it to the owner with the manager's brief, a short account of whether what was built matches what you asked for and what deploying it needs. Delivery approval is that owner decision. It pins the reviewed commit and the pull request text. A changed commit or text needs a fresh approval. Every push is signed with your key on the service host, and agent co-author trailers are removed.
 
@@ -264,6 +268,7 @@ The `advocate` runs the `initiative` turn on the initiative's schedule, independ
 A skill is a directory of instructions in a git repository, named by reference in configuration. Skills carry method: how to plan, how to write code and tests, how to review, how to write prose.
 
 - Configuration binds skills to a turn type, with a role-level default that every turn type of the role inherits.
+- A direct `review-unit` also loads the skills configured for `review-final` because it writes the pull request. The target repository's conventions take precedence over writing defaults.
 - A protocol prompt names no skill and must be sufficient to complete the turn's protocol with no skill loaded.
 - A skill never changes a turn's tools, permissions or outcome format. The protocol prompt overrides a skill on those.
 - The service clones skills into its cache and mounts them read-only.

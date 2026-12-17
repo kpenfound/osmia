@@ -456,33 +456,36 @@ func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) 
 	return true, "", nil
 }
 
-// Summary lists the merged units with the criteria each serves.
-func (k *Kind) Summary(r *store.Reader, ws store.Subject) (string, error) {
+// Summary maps merged units to criteria internally and discloses agent checks publicly.
+func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, error) {
 	units, err := k.units(r, ws.ID)
 	if err != nil {
-		return "", err
+		return flow.BuildSummary{}, err
 	}
 	var b strings.Builder
-	reported := false
+	var summary flow.BuildSummary
 	for _, u := range units {
 		if u.State != string(Merged) {
 			continue
 		}
 		data, err := unit(u)
 		if err != nil {
-			return "", err
+			return flow.BuildSummary{}, err
 		}
 		var criteria []string
 		for _, n := range data.Criteria {
 			criteria = append(criteria, fmt.Sprint(n))
 		}
 		fmt.Fprintf(&b, "- %s (criteria %s)\n", data.Title, strings.Join(criteria, ", "))
-		reported = reported || (data.Checks != nil && data.Checks.Reported)
+		if data.Checks != nil && data.Checks.Reported {
+			summary.Notice = "An agent session ran each unit's tests and reported the result. The service ran no check of its own."
+		}
 	}
-	if reported {
-		b.WriteString("\nAn agent session ran each unit's tests and reported the result. The service ran no check of its own.\n")
+	if summary.Notice != "" {
+		b.WriteString("\n" + summary.Notice + "\n")
 	}
-	return b.String(), nil
+	summary.Internal = b.String()
+	return summary, nil
 }
 
 // Direct returns the spec and plan of a workstream built straight from its
@@ -523,7 +526,7 @@ func (k *Kind) Reviewed(r *store.Reader, ws store.Subject) (flow.DirectReview, e
 		out.Open = append(out.Open, data.Open...)
 		if v := data.Verdict; v != nil {
 			out.Summary = strings.TrimSpace(out.Summary + "\n\n" + v.Summary)
-			if v.Title != "" {
+			if v.Candidate == data.Candidate && v.Title != "" {
 				out.Title, out.Body = v.Title, v.Body
 			}
 		}
@@ -1198,7 +1201,9 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		purpose += fmt.Sprintf(" The unit has %d reviews left, this one included.", left)
 	}
 	direct := c.wsData.Direct
+	prepared := turns.Prepared{View: view, Release: release}
 	if direct {
+		prepared.SkillsFrom = "review-final"
 		purpose += " This workstream is built straight from the owner's brief, so yours is the only review the whole change gets, and you write the pull request's title and description in `title` and `body`."
 	}
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", strings.TrimSpace(purpose+"\n\n"+turn.Note))
@@ -1245,7 +1250,9 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 			return "Recorded. End your turn now.", nil
 		},
 	}
-	return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{verdict, k.f.AskTool(turn)}}, nil
+	prepared.Prompt = b.String()
+	prepared.Tools = []turns.Tool{verdict, k.f.AskTool(turn)}
+	return prepared, nil
 }
 
 func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
@@ -1341,12 +1348,7 @@ func (k *Kind) land(ctx context.Context, op store.Operation) (any, error) {
 		}
 		candidate = replayed
 	}
-	var criteria []string
-	for _, n := range c.data.Criteria {
-		criteria = append(criteria, fmt.Sprint(n))
-	}
-	message := fmt.Sprintf("%s\n\nServes criteria %s of the spec.\n", c.data.Title, strings.Join(criteria, ", "))
-	commit, err := c.git.Squash(ctx, head, candidate, message, k.f.Now())
+	commit, err := c.git.Squash(ctx, head, candidate, c.data.Title, k.f.Now())
 	if err != nil {
 		return nil, err
 	}
