@@ -925,6 +925,7 @@ const stuckKinds = new Set(["work-stuck", "stalled", "budget", "storage-repair"]
 
 const documentKinds = new Set(["shed-outcome", "ratify", "revision", "intent-revision"]);
 const rawOpen = new Map();
+const answerDrafts = new Map();
 const recommenders = { jev: "Jev recommends", owner: "Your words" };
 
 function summarised(d) {
@@ -960,21 +961,37 @@ function decisionCard(d) {
   const subject = byID(d.subject);
   const error = el("p", { class: "field-error", role: "alert" });
   const note = el("ftl-input", { class: "prose-field", name: "answer", label: "Your words", placeholder: "Write your answer or note…", multiline: true, rows: 3, autocomplete: "off" });
-  note.value = drafts[d.id] || "";
-  note.hidden = !note.value;
-  note.addEventListener("input", () => (drafts[d.id] = note.value));
+  let draft = answerDrafts.get(d.id);
+  note.value = draft?.text ?? "";
+  note.hidden = !draft;
+  function saveDraft(prefilledFor) {
+    draft = { text: note.value, prefilledFor };
+    answerDrafts.set(d.id, draft);
+  }
+  note.addEventListener("input", () => saveDraft());
   const choices = el("ftl-choice-list", { class: "choices" });
   for (const o of d.options || []) {
     const destroys = o.move === "gone" || o.name === "abandon";
-    const recommended = o.name === d.recommended;
+    const recommended = Boolean(d.recommended) && o.name === d.recommended;
+    const canPrefill = o.text && recommended && summarised(d) && d.recommendation.trim();
     const choice = el("ftl-choice", { value: o.name, variant: destroys ? "danger" : recommended ? "special" : false, "data-option": o.name }, o.label, recommended && el("ftl-badge", { class: "recommended", variant: "blue", text: "Recommended" }));
     choice.addEventListener("ftl-choose", async () => {
-      if (o.text && note.hidden) {
+      const switching = draft?.prefilledFor && draft.prefilledFor !== o.name;
+      if (o.text && (note.hidden || switching || (!draft && canPrefill))) {
+        if (canPrefill) {
+          note.value = d.recommendation;
+          saveDraft(o.name);
+        } else if (switching) {
+          note.value = "";
+          draft = undefined;
+          answerDrafts.delete(d.id);
+        }
         note.hidden = false;
         note.focus();
         return;
       }
-      if (o.text && !o.optional && !note.value.trim()) {
+      const text = switching ? "" : note.value.trim();
+      if (o.text && !o.optional && !text) {
         error.textContent = "Write the text this option carries, then choose it again.";
         note.focus();
         return;
@@ -982,8 +999,8 @@ function decisionCard(d) {
       if (destroys && !(await confirmDanger("Abandon this work?", abandonConsequence, "Abandon"))) return;
       choice.disabled = true;
       try {
-        await call("POST", `/decisions/${d.id}/answer`, { option: o.name, text: note.value.trim() });
-        delete drafts[d.id];
+        await call("POST", `/decisions/${d.id}/answer`, { option: o.name, text });
+        answerDrafts.delete(d.id);
       } catch (e) {
         error.textContent = e.message;
         choice.disabled = false;
@@ -2497,7 +2514,7 @@ window.addEventListener("hashchange", () => {
   main.focus({ preventScroll: true });
 });
 window.addEventListener("beforeunload", (e) => {
-  if (Object.values(drafts).some((text) => text && text.trim())) e.preventDefault();
+  if (Object.values(drafts).some((text) => text && text.trim()) || [...answerDrafts.values()].some((draft) => draft.text.trim())) e.preventDefault();
 });
 customElements.whenDefined("ftl-dialog").then(() => refresh().then(follow));
 setInterval(refresh, 15000);
