@@ -1491,6 +1491,7 @@ function designView(r) {
   let revision = null;
   let busy = false;
   let recheck = -1;
+  let followStartAfter = null;
   let briefOpen = !!session.data?.from_queue;
   function offer() {
     const open = byID(session.id)?.state === "open";
@@ -1505,7 +1506,7 @@ function designView(r) {
     try {
       const out = await call("POST", `/design/${session.id}/${path}`, { revision, plan: planFirst.checked });
       known.states.set(session.id, to);
-      after?.(out);
+      after(out);
       busy = false;
       render(false);
       refresh();
@@ -1520,7 +1521,12 @@ function designView(r) {
     offer();
     if (!button.disabled) button.focus();
   };
-  start.addEventListener("click", act(start, "start", "started"));
+  start.addEventListener(
+    "click",
+    act(start, "start", "started", () => {
+      followStartAfter = reads.started;
+    }),
+  );
   queue.addEventListener(
     "click",
     act(queue, "queue", "ready", (item) => {
@@ -1553,7 +1559,12 @@ function designView(r) {
   return {
     node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node), el("ftl-panel", { heading: "Conversation" }, talk.node)),
     update: () => {
-      if (!byID(session.id)) return render(true);
+      const current = byID(session.id);
+      if (!current) return render(true);
+      const group = current.data?.workgroup;
+      if (followStartAfter !== null && reads.applied > followStartAfter && group && byID(group)) {
+        return go({ view: "workgroup", id: group });
+      }
       head.update();
       offer();
       readBrief();
