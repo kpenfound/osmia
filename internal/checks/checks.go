@@ -32,11 +32,11 @@ const (
 	CI       = "dagger-cloud"
 )
 
-// Dagger runs `dagger check` in a directory. A failing run is run once
-// more; a run that passes its rerun is recorded as a flake and counts as a
-// pass.
+// Dagger runs `dagger check` in an exported workspace.
 type Dagger struct {
 	Bin string
+	// CloudToken authorizes a Cloud retry for a local infrastructure failure.
+	CloudToken string
 	// Judge, when set, selects checks for a change. Threshold
 	// is the probability a check needs to be selected, and FallbackPicks
 	// how many of the likeliest checks run when none reaches it; zero then
@@ -77,6 +77,9 @@ func (d Dagger) command(ctx context.Context, dir string, stdout, stderr io.Write
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, append(os.Environ(), "NO_COLOR=1"), stdout, stderr
+	if len(args) > 0 && args[0] == "--engine=cloud" {
+		cmd.Env = append(cmd.Env, "DAGGER_CLOUD_TOKEN="+d.CloudToken)
+	}
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && ctx.Err() == nil {
@@ -266,62 +269,70 @@ func (p checkPlan) result(reached int) flow.CheckResult {
 	return result
 }
 
-type attempt struct {
-	reached          int
-	passed           bool
-	output           string
-	failedInvocation string
+// Run verifies the exported commit, retrying a failed local run once. A
+// Cloud retry replaces the local retry for the affected invocation.
+func (d Dagger) Run(ctx context.Context, dir string, input flow.CheckInput) (flow.CheckResult, string, error) {
+	if err := workspace(ctx, dir); err != nil {
+		return flow.CheckResult{}, "", err
+	}
+	return d.runPlan(ctx, dir, input, d.selectChecks(ctx, dir, input))
 }
 
-func (d Dagger) runs(ctx context.Context, dir string, groups []checkselect.Invocation) (attempt, error) {
-	var all strings.Builder
-	for i, group := range groups {
+func (d Dagger) runPlan(ctx context.Context, dir string, input flow.CheckInput, plan checkPlan) (flow.CheckResult, string, error) {
+	var all bytes.Buffer
+	var first, flake string
+	var reached, restart int
+	for i := 0; i < len(plan.groups); i++ {
+		group := plan.groups[i]
 		args := []string{"check", "--progress=report"}
 		if group.Address != "" {
 			args = append(args, group.Address)
 		}
 		start := all.Len()
 		exit, err := d.command(ctx, dir, &all, &all, args...)
-		if err != nil || exit != 0 {
-			return attempt{reached: i + 1, output: all.String(), failedInvocation: all.String()[start:]}, err
+		if err != nil {
+			return flow.CheckResult{}, "", err
 		}
+		if exit == 0 {
+			continue
+		}
+		output := string(all.Bytes()[start:])
+		if i >= reached {
+			if reason := d.localFailure(ctx, input, group.Address, output); reason != "" {
+				passed, report, err := d.retryCloud(ctx, dir, input, args, reason, output)
+				if err != nil {
+					return flow.CheckResult{}, "", err
+				}
+				if !passed {
+					return plan.failed(i + 1), report, nil
+				}
+				all.Truncate(start)
+				all.WriteString(report + "\n")
+				plan.details = strings.TrimSpace(plan.details + " " + report)
+				restart = i + 1
+				continue
+			}
+		}
+		if reached != 0 {
+			return plan.failed(max(reached, i+1)), first, nil
+		}
+		first, flake, reached = all.String(), checkreport.Flake(output), i+1
+		all.Reset()
+		i = restart - 1
 	}
-	text := all.String()
-	if len(text) > maxOutput {
-		text = text[len(text)-maxOutput:]
+	result := plan.result(len(plan.groups))
+	result.State = "passed"
+	if reached != 0 {
+		result.Flaky = []string{"dagger check"}
+		return result, flake, nil
 	}
-	return attempt{reached: len(groups), passed: true, output: text}, nil
+	return result, string(all.Bytes()[max(0, all.Len()-maxOutput):]), nil
 }
 
-// Run runs the project's checks on the exported commit in dir: the checks
-// Jev selects for the diff when a Judge is set, and every check otherwise. A
-// failing run is run once more; one that passes its rerun is recorded as a
-// flake and counts as a pass.
-func (d Dagger) Run(ctx context.Context, dir string, input flow.CheckInput) (flow.CheckResult, string, error) {
-	if err := workspace(ctx, dir); err != nil {
-		return flow.CheckResult{}, "", err
-	}
-	plan := d.selectChecks(ctx, dir, input)
-	first, err := d.runs(ctx, dir, plan.groups)
-	if err != nil {
-		return flow.CheckResult{}, first.output, err
-	}
-	if first.passed {
-		result := plan.result(first.reached)
-		result.State = "passed"
-		return result, first.output, nil
-	}
-	second, err := d.runs(ctx, dir, plan.groups)
-	if err != nil {
-		return flow.CheckResult{}, first.output, err
-	}
-	result := plan.result(max(first.reached, second.reached))
-	if second.passed {
-		result.State, result.Flaky = "passed", []string{"dagger check"}
-		return result, checkreport.Flake(first.failedInvocation), nil
-	}
+func (p checkPlan) failed(reached int) flow.CheckResult {
+	result := p.result(reached)
 	result.State, result.Failed = "failed", []string{"dagger check"}
-	return result, first.output, nil
+	return result
 }
 
 // The status contexts Dagger Cloud posts on a commit: one when it loaded the

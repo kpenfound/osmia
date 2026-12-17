@@ -162,7 +162,7 @@ var Routes = []Route{
 	{openapi.Operation{
 		Method: http.MethodGet, Path: "/workgroups/{id}/conversation", Summary: "Read the owner's conversation with a workgroup's manager", ID: "getWorkgroupConversation",
 		PathParams: []openapi.PathParam{{Name: "id", Description: "The workgroup's identifier."}},
-		Responses:  responses{http.StatusOK: jsonReply[Conversation]("The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent.")},
+		Responses:  responses{http.StatusOK: jsonReply[Conversation]("Manager turns in queue order followed by Osmia check notices in event order. Use at to display messages chronologically.")},
 	}, (*Server).conversation},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/design", Summary: "Open a design session in a project", ID: "openDesign",
@@ -910,6 +910,27 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, name, role strin
 			return err
 		}
 		out = append(out, Message{Turn: turn.ID, From: role, Text: string(body), At: turn.Ended})
+	}
+	if role == "manager" {
+		err := s.Store.View(r.Context(), func(rd *store.Reader) error {
+			var after int64
+			for {
+				events, err := rd.HistoryOf(r.PathValue("id"), "check-notice", after, 500)
+				if err != nil {
+					return err
+				}
+				for _, e := range events {
+					out = append(out, Message{From: "Osmia", Text: e.Summary, At: e.At})
+					after = e.Seq
+				}
+				if len(events) < 500 {
+					return nil
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
 	}
 	reply(w, http.StatusOK, Conversation{Messages: out})
 	return nil

@@ -3329,7 +3329,7 @@
                 }
               }
             },
-            "description": "The conversation, grouped by turn in the order the turns were queued, so the messages are not always in time order. A turn lists the owner's message when the owner wrote one, then the reply when one was stored; either can be absent."
+            "description": "Manager turns in queue order followed by Osmia check notices in event order. Use at to display messages chronologically."
           },
           "default": {
             "$ref": "#/components/responses/Error"

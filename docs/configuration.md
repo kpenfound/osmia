@@ -50,6 +50,7 @@ write = []                 # confined: further paths a session may write, such a
 env = []                   # confined and none: further variables a session is started with
 
 [dagger]
+cloud_fallback = false     # retry likely local infrastructure failures on Dagger Cloud
 builders = false           # give a builder's sbx sandbox the engine Dagger checks run on
 docker_host = ""           # the service's DOCKER_HOST, so the Dagger
                            # CLI finds and manages its engine there
@@ -189,6 +190,24 @@ A project whose checks are `dagger` is checked on the engine the `dagger` CLI on
 a container named `dagger-engine-<release>` on the Docker endpoint in
 `DOCKER_HOST`, which `dagger.docker_host` sets. Upgrading that CLI moves the
 checks to the new release's engine with no configuration change.
+
+Set `dagger.cloud_fallback = true` only if **all** projects checked by the
+service with Dagger may send code to Dagger Cloud and incur charges. The
+service needs `DAGGER_CLOUD_TOKEN` and the configured Jev API key at startup.
+It removes the token from its environment before starting sessions and
+supplies it only to the retrying CLI. Use a CLI that supports `--engine=cloud`.
+Leave engine selectors and Dagger session variables unset. The service treats
+an explicit engine or an existing session as outside its local engine.
+`dagger.docker_host` can still point at another machine.
+
+After a nonzero check exit, Jev sees the check address, engine, up to 16 KiB
+of failure output and, for units, the project charter. Only a high-confidence
+infrastructure diagnosis (at least 0.9 for a host capability, resource or
+engine failure) sends the failed command to Cloud. A command can cover a
+collection or the entire suite. Conversation reports the retry and its result,
+with a trace link when the CLI prints a Dagger Cloud trace URL.
+The workgroup's `check-notice` events hold separate output references for
+each engine. This setting does not change builders, agent checks or PR CI.
 
 With `dagger.builders = true`, which needs `sandbox.provider = "sbx"`, each
 session that implements a unit gets the same engine. The service starts the engine if it is down and forwards one

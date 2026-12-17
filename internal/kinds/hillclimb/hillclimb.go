@@ -775,7 +775,7 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	}
 	if c.spec.Guardrails.Checks {
 		out.ChecksStarted = k.f.Now()
-		result, _, err := checks.Run(ctx, dir, flow.CheckInput{Diff: diff})
+		result, _, err := checks.Run(ctx, dir, flow.CheckInput{Diff: diff, Notice: k.f.CheckNotice(ctx, c.climb)})
 		if err != nil {
 			return nil, err
 		}

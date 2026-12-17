@@ -282,9 +282,35 @@ type Kind interface {
 // CheckInput describes the change from the base to the exported commit.
 // Unit is nil for an experiment's checks guardrail.
 type CheckInput struct {
-	Diff string
-	Unit *UnitChecks
+	Diff   string
+	Unit   *UnitChecks
+	Notice func(message, output string) error
 }
+
+// CheckNotice records a runner's message in the conversation and its evidence in activity.
+func (f *Factory) CheckNotice(ctx context.Context, s store.Subject) func(string, string) error {
+	return func(message, output string) error {
+		event := store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check-notice", Actor: "service", Summary: s.Name + ": " + message}
+		if output != "" {
+			ref, err := f.Store.PutBlob(s.Workstream, []byte(output))
+			if err != nil {
+				return err
+			}
+			event.Blob = ref
+		}
+		return f.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+			if _, err := tx.Reader().Subject(s.ID); err != nil {
+				return err
+			}
+			return tx.Append(event)
+		})
+	}
+}
+
+// CheckBlocked means the runner could not verify the candidate and exhausted its retry.
+type CheckBlocked struct{ Reason string }
+
+func (e *CheckBlocked) Error() string { return e.Reason }
 
 // UnitChecks supplies the current charter, sealed spec and whether the
 // service observes the project's CI.
