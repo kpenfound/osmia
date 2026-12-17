@@ -102,9 +102,7 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 		if data.Direct {
 			status.WriteString(" Built straight from the brief: one unit, with its review as the only review.")
 		}
-		if !data.Started.IsZero() {
-			fmt.Fprintf(&status, " Budget: %s; so far %.1f hours and %.2f USD.", describeBudget(data.BudgetUSD, data.BudgetHours), data.RanHours, data.CostUSD)
-		}
+		fmt.Fprintf(&status, " Budget: %s. %s", f.effectiveBudget(data), budgetUsage(data))
 		status.WriteString("\n\n")
 		subjects, err := r.SubjectsOf(m.ID)
 		if err != nil {
@@ -403,6 +401,11 @@ func (f *Factory) registerManager() {
 			return turns.Prepared{}, err
 		}
 		tools := f.managerTools(group, turn)
+		if turn.BudgetChange != "" {
+			section(&b, "Budget adjustment already applied for this message", turn.BudgetChange)
+		} else if turn.Cause == "owner" && strings.HasPrefix(turn.Note, ownerWrote) {
+			tools = append(tools, f.budgetTool(group, turn))
+		}
 		_ = f.Store.View(ctx, func(r *store.Reader) error {
 			tools = append(tools, f.MemoryTools(group.Project)...)
 			return nil

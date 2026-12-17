@@ -211,13 +211,27 @@ work built straight from its brief.
 
 A workstream's sessions and operations may run for `per_workstream_hours` and
 it may cost `per_workstream_usd`, or `direct_hours` and `direct_usd` when it is
-built straight from its brief. The limits are taken when building starts. The
-hours are run time from then: each session and each operation of the service,
-such as a check run, adds how long it ran, so two sessions that run for an
-hour at once add two hours. Time the workstream waits, for a slot, for an
-answer or for a pull request's checks, adds nothing. Reaching either holds the work and asks
-you to raise the budget, pause or abandon. A raise is dollars, hours or both:
-`40`, `6h`, or `40 6h`.
+built straight from its brief. Zero means unlimited. The dollar limit applies
+during planning too. When building starts, each limit you haven't set or
+removed takes its configured value. Run hours start then. Each session and
+operation, such as a check run, adds how long it ran. Two sessions that run
+for an hour at once add two hours. Waiting for a slot, an answer or a pull
+request's checks adds nothing. Reaching either limit holds the work and asks
+you to raise the budget, pause or abandon. Give the new totals in dollars,
+hours or both, such as `40`, `6h` or `40 6h`.
+
+To change a budget before it runs out, message the workgroup's manager on
+the page or use `osmia say`. For example, this sets two new totals for widgets.
+
+```sh
+osmia say <workgroup> 'Set widgets to $100 and 8 hours'
+```
+
+You can lower either limit to any positive value above usage, remove either
+limit or ask the manager to choose increases based on the work left. You can
+name several projects or all of them. Each keeps its own limits. A change
+leaves omitted limits, usage and running work alone. If a project is already
+on budget hold, answer its decision instead.
 
 The workstream cost and dollar budget include the amounts Claude reports and
 estimates for Codex sessions. When a turn succeeds or exhausts its retries,

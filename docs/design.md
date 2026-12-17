@@ -30,7 +30,7 @@ The whole path is for work that is large: several components, or several project
 
 - **Work is built straight from its brief when the brief is already a spec.** A design session's brief is one: the designer read the code, the owner settled the open questions, and what is wanted is written as numbered behaviours. So work a design session starts for one project goes from the brief to building: the brief is the spec, one unit does all of it, and that unit's review is the only review. It also writes the pull request's text, and the service takes it as the final review. An architect and a committee would go over what the owner has already decided. A brief handed in without a session has had none of that, so an architect drafts a spec and a plan from it and the owner ratifies them: it is the first time anyone turns the request into something that can be checked. Either default can be turned: the designer or the owner asks for a plan when one builder could not hold the work in one session, and a hand-in can ask to be built directly. Work in several projects is always planned. A revision that changes a direct workstream's plan makes it a planned one from then on.
 - **A unit gets a set number of reviews**, two unless configured: one full review and a follow-up. After the last, the unit lands whatever the verdict, and the findings of that review are recorded as open. A final reviewer reads them, or on a direct workstream the delivery decision lists them. A review loop that can always go one more round never ends, and the owner's decision to deliver is the place to weigh what is left.
-- **A workstream has a budget of hours and of money**, taken from the configuration when its building starts: one pair of limits for a planned workstream and a smaller pair for a direct one. The hours are run time: how long its sessions and the service's operations on it, such as a check run, have run, each counted in full when several run at once. Time it waits, for a slot, for an answer or for a pull request's checks, is not counted. The ratify card says what ratifying spends. Reaching either limit holds the work and opens a decision only the owner answers: raise, pause or abandon.
+- **Each workstream has its own dollar and run-hour limits.** Configuration supplies separate defaults for planned and direct work. Cost includes planning. When building starts, the workstream keeps any limits you set or removed and takes the defaults for the rest. Run hours start then. Each session and operation counts in full even when several run at once. Waiting for a slot, an answer or a pull request's checks costs no hours. The shed and ratify cards show the effective limits for the remaining workstreams, listing each project when limits differ. Reaching either limit holds the work and opens a decision only the owner answers. You can raise, pause or abandon there.
 - **Keeping on working needs work to do.** A workstream whose plan is all built cannot be sent back to building: it would leave at once and be published and reviewed again as it stands. The move is refused with that reason. After a final review the answers are to deliver, to revise the plan, which adds the work, or to review again; the last two take words, so Jev gives neither. After a workstream's second final review, what happens next is the owner's decision alone.
 - **A debate cuts and sharpens a draft and does not enlarge it.** The service refuses an architect's reply to the committee that has more numbered criteria, more units or more acceptance items than the draft the committee read. Something the work needs that the brief did not ask for is said in the reply, for the owner to ask for.
 
@@ -270,7 +270,7 @@ A skill is a directory of instructions in a git repository, named by reference i
 
 ### 6.3 Tools
 
-Every role's tools are scoped to its turn. The manager has six:
+Each role's tools are scoped to its turn. The manager has these tools.
 
 | Tool | Purpose |
 |---|---|
@@ -278,12 +278,17 @@ Every role's tools are scoped to its turn. The manager has six:
 | `answer` | Answer an open decision the manager may answer: pick an option, write an answer, or pass it to the owner with options and a recommendation. A pass of a `shed-outcome`, `revision` or `intent-revision` decision carries the manager's summary for the owner as its recommendation, and an answer to `shed-outcome` that recommends ratification carries it as its text; either is refused without one (section 4.4). |
 | `ask` | Open a new decision for the owner. |
 | `revise` | Propose a revision to a plan, a spec or the charter (section 5.2). A charter revision is an owner decision. |
+| `adjust_budgets` | Apply one budget instruction in the current owner message to one or more member workstreams together. |
 | `set_status` | Set the one-line status you see for the work. |
 | `read_code` | Read a workstream's feature branch, or a unit's candidate. |
 
 The manager needs no tool to read factory records. Its read-only view holds the documents of every member of its workgroup (briefs, specs, plans, unit reports, verdicts, check results, final reports) and the project's charter as files, and it reads them with the backend's own file tools.
 
-Everything else the manager does is one of the six. Ruling on a unit that ran out of send-backs, deciding a plan revision and recommending delivery are each an `answer` to a decision the service opened. Kicking, retrying, reopening or sending work back is a `transition`.
+The manager warns you of likely overruns and tells you that you can change limits in conversation. During planning, building or a wait, you can set totals, remove limits or delegate a one-time increase within bounds you give. You can specify one limit and let the manager choose an increase for the other in the same request. The manager uses the conversation and each project's usage, progress and remaining work to resolve references and choose any delegated amounts. If the instruction remains ambiguous, the manager asks in conversation without blocking work or changing budgets. Another workgroup needs its own manager, even for the same project.
+
+An actionable instruction takes effect in that turn without an approval step. Only the current owner message authorizes it. A retry keeps that message and reports any adjustment already made without repeating it. The service checks membership, holds, limits and recorded usage together. Each new finite limit must be positive and exceed usage. A refusal leaves the entire request unapplied. A successful change keeps usage and running work intact and applies on subsequent checks. The manager reports the projects, old and new limits and usage and explains any choices.
+
+Ruling on a unit that ran out of send-backs, deciding a plan revision and recommending delivery are each an `answer` to a decision the service opened. Kicking, retrying, reopening or sending work back is a `transition`.
 
 Worker roles have `ask`, which opens a decision for the manager, `done`, and the outcome tool of their turn type (`verdict`, `object`, `concede`, `final_report`). They read through their view the same way.
 

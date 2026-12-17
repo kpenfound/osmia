@@ -35,6 +35,9 @@ type Turn struct {
 	Note string `json:"note,omitempty"`
 	// Cause names the history entry or decision that queued the turn.
 	Cause string `json:"cause,omitempty"`
+	// BudgetChange records the result of the owner's one adjustment so a
+	// retried manager session can report it without applying it again.
+	BudgetChange string `json:"-"`
 	// Request and Response are blob references of what the session was
 	// sent and what it replied.
 	Request  string `json:"request,omitempty"`
@@ -73,26 +76,27 @@ func (u Turn) Scopes() []string { return []string{u.Workstream, u.Workgroup, u.P
 func (u Turn) Active() bool { return u.State == TurnQueued || u.State == TurnRunning }
 
 type turnBody struct {
-	Note      string          `json:"note,omitempty"`
-	Cause     string          `json:"cause,omitempty"`
-	Request   string          `json:"request,omitempty"`
-	Response  string          `json:"response,omitempty"`
-	Outcome   string          `json:"outcome,omitempty"`
-	Report    json.RawMessage `json:"report,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	Client    string          `json:"client,omitempty"`
-	Session   string          `json:"session,omitempty"`
-	Backend   string          `json:"backend,omitempty"`
-	CostUSD   float64         `json:"cost_usd,omitempty"`
-	NotBefore time.Time       `json:"not_before,omitzero"`
-	Profile   string          `json:"profile,omitempty"`
-	Model     string          `json:"model,omitempty"`
-	Tokens    *Usage          `json:"tokens,omitempty"`
-	Partial   bool            `json:"tokens_partial,omitempty"`
+	BudgetChange string          `json:"budget_change,omitempty"`
+	Note         string          `json:"note,omitempty"`
+	Cause        string          `json:"cause,omitempty"`
+	Request      string          `json:"request,omitempty"`
+	Response     string          `json:"response,omitempty"`
+	Outcome      string          `json:"outcome,omitempty"`
+	Report       json.RawMessage `json:"report,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Client       string          `json:"client,omitempty"`
+	Session      string          `json:"session,omitempty"`
+	Backend      string          `json:"backend,omitempty"`
+	CostUSD      float64         `json:"cost_usd,omitempty"`
+	NotBefore    time.Time       `json:"not_before,omitzero"`
+	Profile      string          `json:"profile,omitempty"`
+	Model        string          `json:"model,omitempty"`
+	Tokens       *Usage          `json:"tokens,omitempty"`
+	Partial      bool            `json:"tokens_partial,omitempty"`
 }
 
 func (u Turn) body() (string, error) {
-	return encode(turnBody{u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model, &u.Tokens, u.TokensPartial})
+	return encode(turnBody{u.BudgetChange, u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model, &u.Tokens, u.TokensPartial})
 }
 
 // Usage is the tokens a set of agent sessions reported. The four counts are
@@ -176,6 +180,7 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 		return u, err
 	}
 	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore, b.Profile, b.Model
+	u.BudgetChange = b.BudgetChange
 	u.TokensPartial = b.Partial
 	if b.Tokens != nil {
 		u.Tokens = *b.Tokens

@@ -742,8 +742,10 @@ func (f *Factory) registerIntake() {
 		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
 			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins, References: result.References}, result.Branch, result.Base
 			if d.Started.IsZero() {
+				limits := f.effectiveBudget(*d)
+				d.BudgetUSD, d.BudgetHours = limits.usd, limits.hours
+				d.UnlimitedUSD, d.UnlimitedHours = false, false
 				d.Started = tx.Now()
-				d.BudgetUSD, d.BudgetHours = f.Budget(d.Direct)
 			}
 		}); err != nil {
 			return err
@@ -981,8 +983,10 @@ func (f *Factory) shedOutcome(tx *store.Tx, group store.Subject) error {
 			fmt.Fprintf(&detail, "The architect replied: %s\n", data.Reply)
 		}
 	}
-	usd, hours := f.Budget(false)
-	spend := fmt.Sprintf("Ratifying gives each workstream %s. It asks the owner before going past either.", describeBudget(usd, hours))
+	spend, err := f.ratificationSpend(tx.Reader(), members)
+	if err != nil {
+		return err
+	}
 	question := fmt.Sprintf("The spec and plan of %q are drafted and no objection stands. Recommend ratification?", group.Name)
 	if standing > 0 {
 		question = fmt.Sprintf("Debate on %q ended with %d objections standing. Recommend ratification, redraft or debate again?", group.Name, standing)

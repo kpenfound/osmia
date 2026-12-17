@@ -168,8 +168,10 @@ osmia status
 ```
 
 An architect drafts a spec and a plan from the file, a committee argues with
-them, and you ratify them before anything is built. The work then has eight
-hours and 60 dollars before it stops to ask you; `[budget]` sets both.
+them, and you ratify them before anything is built. By default each project has
+60 dollars including planning and eight run hours starting at build time.
+You can [change either limit](configuration.md#what-each-budget-does) by
+messaging the workgroup's manager.
 
 A design session on the page is the shorter way. You talk the work through
 with a designer that reads the code, and the brief it writes is the spec: one

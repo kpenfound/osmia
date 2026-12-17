@@ -166,6 +166,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
+	if err := st.Update(ctx, f.RefreshBudgetQuotes); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
