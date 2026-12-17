@@ -497,6 +497,12 @@ one back to the machine that holds it. A turn stays queued while the
 machines' slots together are full, so a running turn is one a machine is
 running.
 
+Run the same Osmia version on the service and its clients. Both ends of a
+turn transfer symbolic links as links, including the exact target text.
+Targets must be relative and stay inside the view. A link to a missing
+file inside the view is allowed. A client and service that disagree about
+the archive format can fail a turn or lose links.
+
 A client needs the agent programs with their logins and whatever its sandbox
 needs ([Sandbox](#sandbox)). The service sends the role, profile, skills and
 prompt with each session, so none of those are configured on the client.

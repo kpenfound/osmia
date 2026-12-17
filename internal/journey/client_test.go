@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -50,6 +51,98 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 		if strings.HasPrefix(req.View, f.root) {
 			t.Fatalf("a builder's session ran in the service's own directory %s", req.View)
 		}
+	}
+}
+
+func TestRemoteCandidatePreservesTrackedLinksAndDeliberateLinkChanges(t *testing.T) {
+	none := 0
+	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots = &none })
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{Checks: flow.AgentChecks, CI: flow.NoCI}, http.StatusOK)
+	for name, target := range map[string]string{
+		".claude/skills": "../skills/",
+		".codex/skills":  "../skills",
+		"diff.patch":     "README",
+		"obsolete":       "README",
+		"retarget":       "README",
+		"tools":          "skills",
+	} {
+		path := filepath.Join(f.scratch, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(f.scratch, "skills"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", f.scratch, "add", ".")
+	f.upstreamCommit("skills/SKILL.md", "resume")
+	checkLink := func(req turns.Request, name, want string) {
+		t.Helper()
+		got, err := os.Readlink(filepath.Join(req.View, name))
+		if err != nil || got != want {
+			t.Errorf("%s: %s points to %q, want %q: %v", req.Turn.Type, name, got, want, err)
+		}
+	}
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		checkLink(req, ".claude/skills", "../skills/")
+		checkLink(req, "retarget", "README")
+		for _, name := range []string{"retarget", "obsolete", "tools"} {
+			if err := os.Remove(filepath.Join(req.View, name)); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Symlink("skills/SKILL.md", filepath.Join(req.View, "retarget")); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(filepath.Join(req.View, "tools"), 0700); err != nil {
+			return "", err
+		}
+		if err := os.Symlink("../generated", filepath.Join(req.View, "tools", "output")); err != nil {
+			return "", err
+		}
+		call(t, req, "done", map[string]string{"summary": "Updated the skill links."})
+		return "Done.", nil
+	})
+	checkCandidate := func(req turns.Request) {
+		t.Helper()
+		checkLink(req, ".claude/skills", "../skills/")
+		checkLink(req, ".codex/skills", "../skills")
+		checkLink(req, "retarget", "skills/SKILL.md")
+		checkLink(req, "tools/output", "../generated")
+		if _, err := os.Lstat(filepath.Join(req.View, "obsolete")); !os.IsNotExist(err) {
+			t.Errorf("%s: obsolete link remains: %v", req.Turn.Type, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(req.View, "README")); err != nil || string(data) != "widgets\n" {
+			t.Errorf("%s: diff overlay changed README: %q, %v", req.Turn.Type, data, err)
+		}
+	}
+	f.agents.on("check-unit", func(t *testing.T, req turns.Request) (string, error) {
+		checkCandidate(req)
+		call(t, req, "check_result", map[string]any{"state": "passed", "commands": []map[string]any{{"command": "make test", "exit_code": 0}}})
+		return "Passed.", nil
+	})
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		checkCandidate(req)
+		call(t, req, "verdict", map[string]string{"decision": "satisfactory", "summary": "Links verified.", "title": "Update skill links", "body": "Point at the skill."})
+		return "Approved.", nil
+	})
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	worker := fleet.Worker{Server: f.url, Name: "workshop", Slots: 1, Sandbox: "none", Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	go func() { done <- worker.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	f.agents.on("manage", manager(map[string][2]string{"final-outcome": {"deliver", "The skill links were checked."}}))
+	f.handInDirect("remote-links")
+	f.card("deliver")
+	head := f.host.pull(1).Head
+	if diff := git(t, "-C", f.upstream, "diff", "--name-status", "--no-renames", "main", head); diff != "D\tobsolete\nM\tretarget\nD\ttools\nA\ttools/output" {
+		t.Errorf("pushed changes: %s", diff)
+	}
+	if target := git(t, "-C", f.upstream, "show", head+":retarget"); target != "skills/SKILL.md" {
+		t.Errorf("pushed link points to %q", target)
 	}
 }
 
