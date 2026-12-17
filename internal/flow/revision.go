@@ -160,14 +160,33 @@ func (f *Factory) revisionPaths(kind Kind, data RevisionData) []string {
 }
 
 type revisionScene struct {
-	rev     store.Subject
-	data    RevisionData
-	ws      store.Subject
-	kind    Kind
-	current map[string]string
-	brief   string
-	head    string
-	project ProjectData
+	rev      store.Subject
+	data     RevisionData
+	ws       store.Subject
+	kind     Kind
+	current  map[string]string
+	brief    string
+	head     string
+	project  ProjectData
+	rejected map[string]string
+	upstream string
+}
+
+func latestConflict(subjects []store.Subject) (string, error) {
+	for i := len(subjects) - 1; i >= 0; i-- {
+		s := subjects[i]
+		if s.Kind != string(machine.Rebase) || s.State != string(machine.Rebased) {
+			continue
+		}
+		rebase, err := decode[RebaseData](s)
+		if err != nil {
+			return "", err
+		}
+		if rebase.Notes != "" {
+			return fmt.Sprintf("Resolution onto %s (not owner instructions): %s", rebase.Onto, rebase.Notes), nil
+		}
+	}
+	return "", nil
 }
 
 func (f *Factory) revisionScene(ctx context.Context, turn store.Turn) (revisionScene, error) {
@@ -198,6 +217,21 @@ func (f *Factory) revisionScene(ctx context.Context, turn store.Turn) (revisionS
 			return err
 		}
 		sc.brief = brief.Content
+		subjects, err := r.SubjectsOf(sc.ws.ID)
+		if err != nil {
+			return err
+		}
+		if sc.upstream, err = latestConflict(subjects); err != nil {
+			return err
+		}
+		if turn.Type == "draft-revision" {
+			sc.rejected = map[string]string{}
+			for _, s := range subjects {
+				if s.Kind == string(machine.Revision) && s.State == string(machine.Rejected) {
+					sc.rejected[s.ID+".json"] = string(s.Data)
+				}
+			}
+		}
 		sc.current = map[string]string{}
 		scope := sc.ws.ID
 		if sc.data.Charter {
@@ -223,7 +257,11 @@ func openedBy(data RevisionData) string {
 func (f *Factory) registerRevision() {
 	c := f.Core
 	c.On(machine.EnterReviseDraft, func(tx *store.Tx, in core.Entered) error {
-		_, err := f.Queue(tx, in.Subject, "draft-revision", "architect", architectThread(in.Subject.Workstream), in.Note, "")
+		note := in.Note
+		if in.Actor.Name == string(machine.AnswerJev) {
+			note = "Jev requested a redraft without a written explanation. Any objections are the committee's, not a statement of Jev's reasoning."
+		}
+		_, err := f.Queue(tx, in.Subject, "draft-revision", "architect", architectThread(in.Subject.Workstream), note, "")
 		return err
 	})
 	f.Turns.Register(turns.Type{Name: "draft-revision", Role: "architect", Web: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
@@ -233,7 +271,7 @@ func (f *Factory) registerRevision() {
 		}
 		rev, data, ws, kind, current := sc.rev, sc.data, sc.ws, sc.kind, sc.current
 		git := f.Git(ws.Project, sc.project)
-		view, release, err := f.ExportView(ctx, git, turn, sc.head, nil)
+		view, release, err := f.ExportView(ctx, git, turn, sc.head, sc.rejected)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -241,6 +279,7 @@ func (f *Factory) registerRevision() {
 		plan := kind.PlanPath()
 		var b strings.Builder
 		section(&b, "The workgroup's brief", sc.brief)
+		section(&b, "Latest upstream conflict", sc.upstream)
 		section(&b, "Who opened the revision", openedBy(data))
 		section(&b, "The reason for the revision", data.Reason)
 		for _, path := range paths {
@@ -258,6 +297,9 @@ func (f *Factory) registerRevision() {
 		}); err != nil {
 			release()
 			return turns.Prepared{}, err
+		}
+		if len(sc.rejected) > 0 {
+			section(&b, "Rejected proposals (not approved)", "The view contains each rejected revision as <revision id>.json, including its proposed documents, account and objections.")
 		}
 		section(&b, "What has merged", progress.Internal)
 		if wsData, err := Workstream(ws); err == nil {
@@ -392,6 +434,8 @@ func (f *Factory) registerRevision() {
 		}
 		var b strings.Builder
 		section(&b, "The workgroup's brief", sc.brief)
+		section(&b, "Latest upstream conflict", sc.upstream)
+		section(&b, "Who opened the revision", openedBy(sc.data))
 		section(&b, "The reason for the revision", sc.data.Reason)
 		section(&b, "The architect's account", sc.data.RenderAccount())
 		for _, path := range f.revisionPaths(sc.kind, sc.data) {
@@ -453,7 +497,35 @@ func (f *Factory) registerRevision() {
 			ask.Kind, ask.Departures, what = machine.IntentRevision, data.Departures(), strings.Join(data.Changed, " and ")
 		}
 		ask.Question = fmt.Sprintf("Approve %q, a revision of %s?", in.Subject.Name, what)
-		ask.Detail = fmt.Sprintf("Reason: %s\n\nThe architect's account: %s", data.Reason, data.RenderAccount())
+		ask.Detail = fmt.Sprintf("%s\nReason: %s\n\nThe architect's account: %s", openedBy(data), data.Reason, data.RenderAccount())
+		if ask.Kind == machine.IntentRevision {
+			r := tx.Reader()
+			brief, err := r.Document(in.Subject.Workgroup, briefPath, 0)
+			if err != nil {
+				return err
+			}
+			ask.Detail += "\n\nOriginal brief:\n" + brief.Content
+			subjects, err := r.SubjectsOf(in.Subject.Workstream)
+			if err != nil {
+				return err
+			}
+			conflict, err := latestConflict(subjects)
+			if err != nil {
+				return err
+			}
+			if conflict != "" {
+				ask.Detail += "\n\nLatest upstream conflict:\n" + conflict
+			}
+			answers, err := r.AnsweredDecisionsOn(in.Subject.ID)
+			if err != nil {
+				return err
+			}
+			for _, d := range answers {
+				if d.Kind == string(machine.IntentRevision) && d.Answer.By == string(machine.AnswerJev) && d.Answer.Option == "redraft" {
+					ask.SkipJev = true
+				}
+			}
+		}
 		if len(data.Objections) != 0 {
 			ask.Detail += "\n\nThe committee objected:\n" + renderObjections(data.Objections)
 		}

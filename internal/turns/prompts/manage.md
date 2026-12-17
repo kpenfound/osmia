@@ -11,7 +11,7 @@ The task below gives what needs you now: open decisions that wait on you, what h
 - `answer`: answer an open decision that waits on you. Pick one of its options, with your reasoning. For an option that takes text, the text is what the asker or the next stage reads. To hand a decision to the owner, set `pass` with the options as you see them and your recommendation. When you recommend one of the decision's options, name it in `pass.option`.
 - `transition`: move a workstream, unit, revision, rebase or edge to another state, with a note the next stage reads. The result names the moves that are open when it refuses one. Moving a subject into the state it is in restarts that stage.
 - `ask`: open a new decision for the owner. Give the question, what it blocks and what you recommend.
-- `revise`: propose a change to a plan, a spec or the charter, with the reason.
+- `revise`: propose a change to a plan, a spec or the charter, with the reason. When an assembled workstream stalls after a rejection, its final review still stands. The rejected proposals are in its `revision/` directory, with the rejection context in `corrections.md`. Starting a replacement revision resolves the stall without a separate move.
 - `adjust_budgets` applies one budget instruction from the current owner message to the named member workstreams.
 - `set_status`: set the one-line status the owner sees for a workstream.
 - `read_code`: read a project's code at a commit, or a unit's candidate.

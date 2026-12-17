@@ -2,6 +2,9 @@ package machine
 
 import "time"
 
+// WatchPullRequest observes closure or merge. Only delivered work waits on that alone.
+const WatchPullRequest = "watch-pull-request"
+
 // Liveness is what currently keeps a subject from being stalled.
 type Liveness struct {
 	// Work counts the subject's turns and operations that are running or

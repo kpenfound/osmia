@@ -401,10 +401,10 @@ func (f *Factory) registerDelivery() {
 		if _, err := f.Start(tx, ws, "watch-checks", watchInput{Commit: result.PullRequest.Pushed, Since: tx.Now()}); err != nil {
 			return err
 		}
-		if watching, err := f.watching(tx.Reader(), ws, "watch-pull-request"); err != nil || watching {
+		if watching, err := f.watching(tx.Reader(), ws, machine.WatchPullRequest); err != nil || watching {
 			return err
 		}
-		_, err = f.Start(tx, ws, "watch-pull-request", nil)
+		_, err = f.Start(tx, ws, machine.WatchPullRequest, nil)
 		return err
 	})
 
@@ -673,14 +673,14 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return err
 		}
-		if watching, err := f.watching(tx.Reader(), ws, "watch-pull-request"); err != nil || watching {
+		if watching, err := f.watching(tx.Reader(), ws, machine.WatchPullRequest); err != nil || watching {
 			return err
 		}
-		_, err = f.Start(tx, ws, "watch-pull-request", nil)
+		_, err = f.Start(tx, ws, machine.WatchPullRequest, nil)
 		return err
 	})
 
-	f.Act("watch-pull-request", func(ctx context.Context, op store.Operation) (any, error) {
+	f.Act(machine.WatchPullRequest, func(ctx context.Context, op store.Operation) (any, error) {
 		_, data, projectID, project, err := f.workstreamContext(ctx, op.Subject)
 		if err != nil {
 			return nil, err

@@ -107,7 +107,7 @@ func (f *factory) laterCardOfKind(kind string, earlier store.Decision) store.Dec
 	return next
 }
 
-func offersRedraftToTheOwnerOnly(d store.Decision) bool {
+func offersRedraftWithOwnerAuthority(d store.Decision) bool {
 	for _, o := range d.Options {
 		if o.Name == "redraft" {
 			return o.Needs == "owner" && o.Text && o.Optional
@@ -130,7 +130,7 @@ const (
 var restartChanges = []map[string]string{{"change": "Uploads also continue after a restart.", "basis": "owner", "cites": "Say that uploads also survive a restart."}}
 
 func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesTheRedraft(t *testing.T) {
-	scripted := &jev{picks: map[string]pick{"intent-revision": {"redraft", 0.99}}}
+	scripted := &jev{picks: map[string]pick{"intent-revision": {"reject", 0.99}}}
 	f := newFactoryWith(t, scripted, nil)
 	units := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))
 	f.builders(units)
@@ -183,8 +183,8 @@ func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesT
 	revision := f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Say that uploads also survive a restart."}, http.StatusAccepted)["id"].(string)
 
 	proposed := f.card("intent-revision")
-	if !offersRedraftToTheOwnerOnly(proposed) {
-		t.Fatalf("the intent-revision card does not offer Redraft with optional text to the owner alone: %+v", proposed.Options)
+	if !offersRedraftWithOwnerAuthority(proposed) {
+		t.Fatalf("the intent-revision card does not offer Redraft with optional text to the owner: %+v", proposed.Options)
 	}
 	if len(proposed.Passed) != 2 || proposed.Passed[0].By != "jev" || proposed.Passed[1].By != "manager" {
 		t.Fatalf("the intent-revision card reached the owner passed by %+v, want Jev then the manager", proposed.Passed)
@@ -193,7 +193,7 @@ func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesT
 		t.Fatalf("the intent-revision card does not show the committee's objection:\n%s", proposed.Detail)
 	}
 	if looked := string(f.request(http.MethodGet, "/history/"+revision+"?kind=jev", nil, http.StatusOK)); !strings.Contains(looked, `"outcome":"unoffered"`) {
-		t.Fatalf("Jev's pick of Redraft on the intent revision was not refused as an option it is not offered:\n%s", looked)
+		t.Fatalf("Jev's pick of Reject on the intent revision was not refused as an option it is not offered:\n%s", looked)
 	}
 
 	f.post("/workgroups/"+group+"/message", server.MessageRequest{Text: "Send the revision back."}, http.StatusAccepted)
@@ -305,7 +305,7 @@ func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing
 	revision := f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Add a unit for the remaining work."}, http.StatusAccepted)["id"].(string)
 
 	proposed := f.card("revision")
-	if !offersRedraftToTheOwnerOnly(proposed) || proposed.Recommended != "redraft" {
+	if !offersRedraftWithOwnerAuthority(proposed) || proposed.Recommended != "redraft" {
 		t.Fatalf("the revision card offers %+v and recommends %q, want Redraft for the owner alone, recommended", proposed.Options, proposed.Recommended)
 	}
 	if len(proposed.Passed) != 2 || proposed.Passed[0].By != "jev" || proposed.Passed[1].By != "manager" {

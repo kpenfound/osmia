@@ -41,14 +41,30 @@ func (f *Factory) correctionHistory(r *store.Reader, ws store.Subject) (string, 
 	names := map[string]string{}
 	for _, s := range subjects {
 		names[s.ID] = s.Name
-		if s.Kind != string(machine.Revision) || s.State != string(machine.Applied) {
+		if s.Kind != string(machine.Revision) || (s.State != string(machine.Applied) && s.State != string(machine.Rejected)) {
 			continue
 		}
 		d, err := decode[RevisionData](s)
 		if err != nil {
 			return "", err
 		}
-		entries = append(entries, entry{at: s.Updated, text: fmt.Sprintf("Applied revision: %s\n%s\nReason: %s\nArchitect: %s", s.Name, openedBy(d), d.Reason, d.RenderAccount())})
+		title := "Applied revision: " + s.Name
+		if s.State == string(machine.Rejected) {
+			title = fmt.Sprintf("Rejected revision %s (not approved): %s", s.ID, s.Name)
+			answers, err := r.AnsweredDecisionsOn(s.ID)
+			if err != nil {
+				return "", err
+			}
+			for _, decision := range answers {
+				if a := decision.Answer; a.Option == "reject" {
+					title += fmt.Sprintf("\nRejected by %s: %s", a.By, firstNonEmpty(a.Text, "No written reason given."))
+				}
+			}
+			if len(d.Objections) > 0 {
+				title += "\nCommittee objections:\n" + renderObjections(d.Objections)
+			}
+		}
+		entries = append(entries, entry{at: s.Updated, text: fmt.Sprintf("%s\n%s\nReason: %s\nArchitect: %s", title, openedBy(d), d.Reason, d.RenderAccount())})
 	}
 	completed, err := r.CompletedTurns(ws.ID)
 	if err != nil {

@@ -3,6 +3,7 @@ package journey
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +135,102 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
 }
 
+func TestRejectedCorrectionReturnsToTheManagerWhileThePullRequestStaysOpen(t *testing.T) {
+	f := newFactoryWith(t, &jev{picks: map[string]pick{"intent-revision": {"redraft", 0.99}}}, nil)
+	units := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"))
+	f.builders(units)
+	const rejection = "Keep the existing restart guarantee."
+	var drafts atomic.Int32
+	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
+		switch drafts.Add(1) {
+		case 1:
+			call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": restartSpec, "plan.json": units}, "reply": "Cover restarts.", "title": "Add restart coverage", "changes": restartChanges})
+		case 2:
+			if !strings.Contains(req.Prompt, vagueRestart) || !strings.Contains(req.Prompt, "Cover restarts.") || !strings.Contains(req.Prompt, "Jev requested a redraft") {
+				t.Errorf("incomplete redraft: %s", req.Prompt)
+			}
+			call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": redraftSpec, "plan.json": units}, "reply": "Server restarts only.", "title": "Name server restarts", "changes": restartChanges})
+		case 3:
+			if !strings.Contains(req.Prompt, rejection) || !strings.Contains(req.Prompt, clientGap) {
+				t.Errorf("missing rejection: %s", req.Prompt)
+			}
+			files, err := filepath.Glob(filepath.Join(req.View, "r_*.json"))
+			if err != nil || len(files) != 1 {
+				return "", fmt.Errorf("missing rejected proposal: %v %v", files, err)
+			}
+			body, err := os.ReadFile(files[0])
+			var prior flow.RevisionData
+			if err != nil || json.Unmarshal(body, &prior) != nil || prior.Proposed["spec.md"] != redraftSpec {
+				t.Errorf("rejected spec missing: %s", body)
+			}
+			revised := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt"), unitPlan("progress", 1, "progress.txt"))
+			call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": revised}, "reply": "Keep the spec.", "title": "Report progress"})
+		default:
+			t.Error("unexpected further draft")
+		}
+		return "Drafted.", nil
+	})
+	f.agents.on("debate-revision", func(t *testing.T, req turns.Request) (string, error) {
+		what := vagueRestart
+		if drafts.Load() > 1 {
+			what = clientGap
+		}
+		call(t, req, "object", map[string]any{"objections": []map[string]string{{"what": what, "cites": "spec.md", "change": "Clarify the scope."}}})
+		return "Objected.", nil
+	})
+	var finals atomic.Int32
+	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
+		report := map[string]any{"summary": "Reviewed progress.", "title": "Uploads", "body": "Resume uploads."}
+		if finals.Add(1) == 1 {
+			report["findings"] = []map[string]any{{"blocking": true, "what": "Missing progress.", "action": "Report progress.", "criteria": []int{1}}}
+		}
+		call(t, req, "final_report", report)
+		return "Reviewed.", nil
+	})
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "shed-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
+			case "final-outcome":
+				option := "revise"
+				if finals.Load() > 1 {
+					option = "deliver"
+				}
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": option, "text": "Review progress after restart."})
+			case "intent-revision":
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Unclear scope.", "recommendation": "Keep the original spec."}})
+			case "stalled":
+				status, _ := os.ReadFile(filepath.Join(req.View, "status.md"))
+				ws := regexpWorkstream.FindStringSubmatch(string(status))[1]
+				history, _ := os.ReadFile(filepath.Join(req.View, ws, "corrections.md"))
+				for _, want := range []string{"Missing progress.", clientGap, rejection, "Server restarts only."} {
+					if !strings.Contains(string(history), want) {
+						t.Errorf("missing %q: %s", want, history)
+					}
+				}
+				call(t, req, "revise", map[string]string{"workstream": ws, "reason": "Fix progress in the plan."})
+			case "revision":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve"})
+			default:
+				t.Errorf("unhandled decision %s", m[2])
+			}
+		}
+		return "Handled.", nil
+	})
+	_, ws := f.handIn("reject-revision")
+	f.answer(f.card("ratify"), "ratify", "")
+	card := f.card("intent-revision")
+	if drafts.Load() != 2 || !strings.Contains(card.Detail, clientGap) || !strings.Contains(card.Detail, "Uploads should survive a dropped connection.") {
+		t.Fatalf("expected debated redraft: %+v", card)
+	}
+	f.answer(card, "reject", rejection)
+	f.card("deliver")
+	if drafts.Load() != 3 || finals.Load() != 2 || f.document(ws, "spec.md") != spec {
+		t.Fatal("the replacement did not keep the approved spec and reach review")
+	}
+}
+
 func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
@@ -167,7 +264,7 @@ func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
 		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "Both lines stand and no marker remains."})
 		return "Sound.", nil
 	})
-	f.handIn("uploads-conflict")
+	_, ws := f.handIn("uploads-conflict")
 	f.answer(f.card("ratify"), "ratify", "")
 	f.card("deliver")
 	pr := f.host.pull(1)
@@ -176,6 +273,20 @@ func TestAConflictWithUpstreamIsResolvedReviewedAndThenPublished(t *testing.T) {
 	}
 	if base := git(t, "-C", f.upstream, "merge-base", "main", pr.Head); base != git(t, "-C", f.upstream, "rev-parse", "main") {
 		t.Fatal("the pushed branch is not on top of the moved upstream")
+	}
+	f.specRevision()
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The partial chunk cap is a separate choice.", "recommendation": "Keep both lines without a new limit."}})
+		}
+		return "Passed.", nil
+	})
+	f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Reconcile partial chunks with upstream."}, http.StatusAccepted)
+	card := f.card("intent-revision")
+	for _, given := range []string{card.Detail, f.agents.turnsOf("draft-revision")[0].Prompt, f.agents.turnsOf("debate-revision")[0].Prompt} {
+		if !strings.Contains(given, "resume.txt: kept both lines.") || !strings.Contains(given, "Uploads should survive a dropped connection.") {
+			t.Errorf("missing conflict evidence or brief: %s", given)
+		}
 	}
 }
 
