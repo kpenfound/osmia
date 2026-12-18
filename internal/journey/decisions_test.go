@@ -30,7 +30,7 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
 		if name == "resume" && asked.CompareAndSwap(false, true) {
 			call(t, req, "ask", map[string]string{"question": "Should a resumed upload keep its original chunk size?"})
-			return "Asked.", nil
+			return "Asked.", &turns.Limited{Profile: req.Role.Profile, Why: "quota"}
 		}
 		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built\n"), 0600); err != nil {
 			return "", err

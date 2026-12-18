@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 // LocalClient is the name of the service's own machine as a client.
@@ -112,13 +114,13 @@ func abandoned(p *placed, reason string) Outcome {
 }
 
 type placed struct {
-	req           turns.Request
-	offer         Offer
-	client        string
-	claimed       bool
-	returned      bool
-	filesReceived bool
-	done          chan Outcome
+	req      turns.Request
+	offer    Offer
+	client   string
+	claimed  bool
+	returned bool
+	upload   string
+	done     chan Outcome
 }
 
 func (f *Fleet) settle(p *placed, out Outcome) {
@@ -310,20 +312,29 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 	f.notify()
 	f.mu.Unlock()
 	var out Outcome
+	gaveUp := false
 	select {
 	case out = <-p.done:
 	case <-ctx.Done():
 		f.mu.Lock()
-		gaveUp := !p.returned
+		gaveUp = !p.returned
 		f.settle(p, abandoned(p, ""))
 		f.mu.Unlock()
 		out = <-p.done
-		if gaveUp {
-			result := turns.Result{Usage: out.usage()}
-			if p.claimed {
-				result.Abandoned = where
-			}
-			return result, ctx.Err()
+	}
+	if p.upload != "" {
+		defer os.RemoveAll(p.upload)
+	}
+	if gaveUp {
+		result := turns.Result{Usage: out.usage()}
+		if p.claimed {
+			result.Abandoned = where
+		}
+		return result, ctx.Err()
+	}
+	if out.Error == "" && p.upload != "" {
+		if err := workspace.MirrorProject(p.upload, req.View); err != nil {
+			out.Error = "keep returned files: " + err.Error()
 		}
 	}
 	return out.result(where, req.Role.Profile)
@@ -484,11 +495,21 @@ func (f *Fleet) Return(id, turn string, r *http.Request) error {
 	if !p.req.Type.Writable {
 		return &core.Refused{Reason: "this turn's view is read-only, so it is not taken back"}
 	}
-	if err := Unpack(http.MaxBytesReader(nil, r.Body, MaxView), p.req.View); err != nil {
+	dir, err := os.MkdirTemp("", "osmia-return-")
+	if err != nil {
+		return err
+	}
+	if err := Unpack(http.MaxBytesReader(nil, r.Body, MaxView), dir); err != nil {
+		os.RemoveAll(dir)
 		return err
 	}
 	f.mu.Lock()
-	p.filesReceived = true
+	if p.returned || p.upload != "" {
+		f.mu.Unlock()
+		os.RemoveAll(dir)
+		return &core.Refused{Reason: "the service is no longer waiting for this view"}
+	}
+	p.upload = dir
 	f.mu.Unlock()
 	return nil
 }
@@ -506,8 +527,8 @@ func (f *Fleet) Finish(id, turn string, out Outcome) error {
 	if !p.claimed {
 		return &core.Refused{Reason: "no client claimed that turn, so it has no result yet"}
 	}
-	if out.Limit != nil && p.req.Type.Writable && !p.filesReceived {
-		out.Error = "the limited session did not return its writable view"
+	if out.Error == "" && p.req.Type.Writable && p.upload == "" {
+		out.Error = "the session did not return its writable view"
 	}
 	f.settle(p, out)
 	return nil

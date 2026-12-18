@@ -245,6 +245,10 @@ func TestGitFallbackCarriesOnlyBuilderFilesAcrossProfiles(t *testing.T) {
 			f := limitedFactory(t, remote, "backup", config.Sandbox{Provider: config.SandboxNone})
 			f.builders("")
 			for _, kind := range []string{"implement", "review-unit"} {
+				want := "builder"
+				if kind == "review-unit" {
+					want = "builder and backup"
+				}
 				var commits string
 				f.agents.on(kind, func(t *testing.T, req turns.Request) (string, error) {
 					revisions := git(t, "-C", req.View, "show-ref", "--head")
@@ -263,14 +267,23 @@ func TestGitFallbackCarriesOnlyBuilderFilesAcrossProfiles(t *testing.T) {
 						return "", &turns.Limited{Profile: "default", Why: "quota"}
 					}
 					data, err := os.ReadFile(file)
-					if err != nil || string(data) != "builder" || commits != revisions || git(t, "-C", req.View, "diff", "--cached", "--name-only") != "" {
+					if err != nil || string(data) != want || commits != revisions || git(t, "-C", req.View, "diff", "--cached", "--name-only") != "" {
 						t.Errorf("%s fallback: file %q (%v), refs %q, want %q", kind, data, err, revisions, commits)
 					}
-					if kind == "review-unit" {
-						return approveDirect(t, req)
+					if req.Turn.Attempt != 1 {
+						t.Errorf("fallback spent a retry: attempt %d", req.Turn.Attempt)
 					}
-					call(t, req, "done", map[string]string{"summary": "Resumed."})
-					return "Done.", nil
+					if kind == "review-unit" {
+						approveDirect(t, req)
+					} else {
+						if !remote {
+							earlier := f.agents.turnsOf(kind)[0]
+							call(t, earlier, "done", map[string]string{"summary": "Late report from the first profile."})
+						}
+						putFile(t, file, string(data)+" and backup")
+						call(t, req, "done", map[string]string{"summary": "Resumed."})
+					}
+					return "Done.", &turns.Limited{Profile: req.Role.Profile, Why: "quota"}
 				})
 			}
 			if remote {
@@ -278,9 +291,7 @@ func TestGitFallbackCarriesOnlyBuilderFilesAcrossProfiles(t *testing.T) {
 			}
 			f.handInDirect("handover")
 			f.card("deliver")
-			if data := git(t, "-C", f.upstream, "show", f.host.pull(1).Head+":resume"); data != "builder" {
-				t.Errorf("delivered file: %s", data)
-			}
+			f.checkLandedReport(f.board(), "builder and backup", "Resumed.")
 		})
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
@@ -382,6 +383,7 @@ func (r *Runner) Run(ctx context.Context, turn store.Turn, sessions Sessions) er
 			runErr = nil
 		}
 		if runErr != nil {
+			current.Outcome, current.Report = "", nil
 			return r.failed(tx, current, covers, runErr)
 		}
 		current.State = store.TurnDone
@@ -460,10 +462,17 @@ func (r *Runner) failed(tx *store.Tx, turn store.Turn, covers span, cause error)
 	return err
 }
 
-func sessionTools(offered []Tool, deadline time.Time) []Tool {
+func sessionTools(offered []Tool, deadline time.Time) ([]Tool, func()) {
+	var calls sync.RWMutex
+	closed := false
 	tools := slices.Clone(offered)
 	for index, tool := range offered {
 		tools[index].Call = func(ctx context.Context, input json.RawMessage) (string, error) {
+			calls.RLock()
+			defer calls.RUnlock()
+			if closed {
+				return "Refused: this session has ended", nil
+			}
 			bounded, cancel := context.WithDeadline(ctx, deadline)
 			defer cancel()
 			out, err := tool.Call(bounded, input)
@@ -474,7 +483,11 @@ func sessionTools(offered []Tool, deadline time.Time) []Tool {
 			return out, err
 		}
 	}
-	return tools
+	return tools, func() {
+		calls.Lock()
+		closed = true
+		calls.Unlock()
+	}
 }
 
 func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions) (result Result, response string, pending []fallback, err error) {
@@ -525,31 +538,33 @@ func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions
 		given.Web = false
 	}
 	session := Request{Turn: turn, Type: given, Tools: offered, System: system, Prompt: prompt, Skills: r.skills(t, prepared.SkillsFrom), View: prepared.View, Profile: profile, Role: role, History: history}
-	used := role.Profile
-	result, err = runProfile(ctx, sessions, session)
-	var limited *Limited
-	for name, tried := profile.Fallback, map[string]bool{role.Profile: true}; errors.As(err, &limited) && name != "" && !tried[name]; {
-		tried[name] = true
-		next, ok := r.Config.Profiles[name]
-		if !ok {
-			break
-		}
+	tried := map[string]bool{}
+	for {
+		used := session.Role.Profile
+		tried[used] = true
+		result, err = runProfile(ctx, sessions, session)
 		result.Profile, result.Model = used, session.Profile.Model
-		f := fallback{session: result, next: name, cause: limited}
-		ended, recordErr := r.fellBack(ctx, turn.ID, f)
-		if ended {
+		var limited *Limited
+		if !errors.As(err, &limited) {
 			break
 		}
-		if recordErr != nil {
+		name := session.Profile.Fallback
+		next, ok := r.Config.Profiles[name]
+		if !ok || tried[name] {
+			name = ""
+		}
+		f := fallback{session: result, next: name, cause: err}
+		startFallback, limitErr := r.afterLimit(ctx, turn.ID, f)
+		if !startFallback {
+			err = limitErr
+			break
+		}
+		if limitErr != nil {
 			pending = append(pending, f)
 		}
-		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prompt)
+		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, used, prompt)
 		session.Role.Profile = name
-		used = name
-		result, err = runProfile(ctx, sessions, session)
-		name = next.Fallback
 	}
-	result.Profile, result.Model = used, session.Profile.Model
 	if result.Reply != "" {
 		if ref, blobErr := r.Store.PutBlob(scope, []byte(result.Reply)); blobErr == nil {
 			response = ref
@@ -598,8 +613,10 @@ func runSession(ctx context.Context, sessions Sessions, req Request) (Result, er
 	bounded, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	deadline, _ := bounded.Deadline()
-	req.Tools = sessionTools(req.Tools, deadline)
+	var closeTools func()
+	req.Tools, closeTools = sessionTools(req.Tools, deadline)
 	out, err := sessions.Run(bounded, req)
+	closeTools()
 	if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 		return out, fmt.Errorf("the session ran past its %s timeout and was stopped", limit)
 	}
@@ -609,7 +626,7 @@ func runSession(ctx context.Context, sessions Sessions, req Request) (Result, er
 type fallback struct {
 	session Result
 	next    string
-	cause   *Limited
+	cause   error
 }
 
 type span struct {
@@ -617,27 +634,31 @@ type span struct {
 	client string
 }
 
-func (r *Runner) fellBack(ctx context.Context, id string, f fallback) (bool, error) {
-	var ended bool
-	err := r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+func (r *Runner) afterLimit(ctx context.Context, id string, f fallback) (startFallback bool, err error) {
+	err = r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
 		current, err := tx.Reader().Turn(id)
-		if errors.Is(err, store.ErrNotFound) {
-			ended = true
-			return nil
-		}
 		if err != nil {
 			return err
 		}
-		if current.State != store.TurnRunning || (current.Outcome != "" && r.Types[current.Type].Failure != nil) {
-			ended = true
+		if current.State != store.TurnRunning {
+			return f.cause
+		}
+		if current.Outcome != "" {
+			if r.Types[current.Type].Failure != nil {
+				return f.cause
+			}
 			return nil
 		}
+		if f.next == "" {
+			return f.cause
+		}
+		startFallback = true
 		if err := fallbackRow(tx, &current, f); err != nil {
 			return err
 		}
 		return tx.SaveTurn(current, store.TurnRunning)
 	})
-	return ended, err
+	return startFallback, err
 }
 
 func fallbackRow(tx *store.Tx, turn *store.Turn, f fallback) error {

@@ -374,18 +374,24 @@ however many workgroups are active.
 
 ## Capacity limits and fallbacks
 
-On the service or a client, a provider usage or rate limit sends the turn
-to the profile's `fallback` at once. The same rule applies if a registry
-pull limit blocks the session's Git probe or sandbox creation. If the
-fallback hits a limit, the turn tries that profile's own fallback. With
-none left, it waits until the reported reset time, or fifteen minutes if
-there is no future reset time. Neither fallback nor waiting spends a retry.
+If a session hits a provider usage or rate limit before the service accepts
+a report, the turn switches to the profile's `fallback` at once. A registry
+pull limit at the session's Git probe or sandbox creation has the same
+effect. Each fallback follows the same rule. With none left, the turn
+waits until the reported reset time, or fifteen minutes if there is no
+future reset time. Neither fallback nor waiting spends a retry.
 
 A builder's fallback gets its project files with fresh Git metadata and
-the same comparison revisions. A remote builder returns the files when
-the session ends, before reporting the limit. If the transfer fails, the
-attempt fails and no fallback starts. A reviewer returns only a report.
-Its fallback starts from the reviewed files.
+the same comparison revisions. A reviewer returns only a report. Its
+fallback starts from the reviewed files.
+
+After the service accepts a report, a limit on any profile ends the turn
+with that report. There is no fallback, wait or retry. For a writable
+view, the service must also keep the files from that same session.
+Remote clients return the files before reporting success or a limit.
+If the files cannot be returned or kept, the attempt fails without a
+fallback. The turn's history gives the reason and a retry starts without
+the report.
 
 ## Skills
 

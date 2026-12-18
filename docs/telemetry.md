@@ -84,14 +84,12 @@ not a guarantee that every session had a price. Claude reports its cost;
 
 `attempt` is the turn's running attempt number on `osmia.turn`,
 `osmia.turn-retry`, `osmia.turn-failed` and `osmia.turn-fallback`. On
-`osmia.turn-limited` it is that number less one: a run that ends at a
-provider limit does not count against the retry budget, and the turn's next
-run uses the same number again. An attempt numbered 3 that falls back and
-then reaches a limit on the fallback profile exports an `osmia.turn-fallback`
-span with `attempt` 3 and an `osmia.turn-limited` span with `attempt` 2, and
-the rows of its next run carry 3. So `attempt` does not identify one run of a
-turn: read each span's figures from the span itself, and never group on
-`attempt`.
+`osmia.turn-limited` it is that number less one. Waiting for capacity
+spends no retry, so the next run uses the same number. An attempt
+numbered 3 that falls back and then waits for capacity exports an
+`osmia.turn-fallback` span with `attempt` 3 and an `osmia.turn-limited`
+span with `attempt` 2. The rows of its next run carry 3. Read each span's
+figures from the span itself and never group on `attempt`.
 
 ### Tokens
 
@@ -106,6 +104,15 @@ the `osmia.turn-fallback` row cannot be recorded as the fallback starts, the
 fallback still runs, and the row is recorded just before the attempt's final
 row, still naming the limited session's profile, model, agent and client. A
 turn queued again starts its next attempt with no usage carried over.
+
+Before an accepted report, a capacity limit produces `osmia.turn-fallback`
+when another profile starts or `osmia.turn-limited` when the turn waits.
+After an accepted report, the same limit finishes the turn. Its
+`osmia.turn` span counts that session once, with its profile, client and
+tokens and the turn's accumulated cost. There is no fallback or wait
+span for that session. If a writable view fails to return or the service
+cannot keep it, the session counts on `osmia.turn-retry` or
+`osmia.turn-failed` even if it reported before the failure.
 
 | Attribute | Meaning |
 | --- | --- |
