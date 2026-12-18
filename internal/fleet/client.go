@@ -87,57 +87,110 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.Poll <= 0 {
 		w.Poll = 25 * time.Second
 	}
+	var running sync.WaitGroup
+	defer running.Wait()
+	var slots chan struct{}
+	for ctx.Err() == nil {
+		git, limited := sessions.ProbeGit(ctx, w.Sandbox, w.Log)
+		client, err := w.connect(ctx, git, limited)
+		if slots == nil {
+			if err != nil {
+				return err
+			}
+			slots = make(chan struct{}, w.Slots)
+			running.Go(func() { w.renew(ctx, client) })
+		}
+		if err == nil {
+			err = w.claim(ctx, client, limited, slots, &running)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		w.Log.Warn("asking the service for work failed", "error", err)
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+	}
+	return nil
+}
+
+func (w *Worker) connect(ctx context.Context, git, limited bool) (string, error) {
 	var connected struct {
 		Client string `json:"client"`
 	}
-	connect := func() error {
-		gitErr := sessions.CheckGit(ctx, w.Sandbox)
-		if gitErr != nil {
-			w.Log.Warn("client cannot run Git turns", "error", gitErr)
+	in := ConnectRequest{Name: w.Name, Slots: w.Slots, Sandbox: w.Sandbox, Git: git, GitLimited: limited}
+	err := w.post(ctx, "/connect", in, &connected)
+	return connected.Client, err
+}
+
+func (w *Worker) renew(ctx context.Context, client string) {
+	tick := time.NewTicker(min(w.Poll, Lease/3))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			bounded, cancel := context.WithTimeout(ctx, Lease/3)
+			resp, err := w.do(bounded, http.MethodPost, "/"+client+"/renew", nil, nil)
+			cancel()
+			if err == nil {
+				resp.Body.Close()
+			} else if ctx.Err() == nil {
+				w.Log.Warn("renewing the client lease failed", "error", err)
+			}
 		}
-		return w.post(ctx, "/connect", map[string]any{
-			"name": w.Name, "slots": w.Slots, "sandbox": w.Sandbox,
-			"git": gitErr == nil,
-		}, &connected)
 	}
-	if err := connect(); err != nil {
-		return err
-	}
-	var running sync.WaitGroup
-	defer running.Wait()
-	slots := make(chan struct{}, w.Slots)
+}
+
+func (w *Worker) retryGit(ctx context.Context) {
+	git := sessions.RetryGit(ctx, w.Sandbox, w.Log)
 	for ctx.Err() == nil {
+		if _, err := w.connect(ctx, git, false); err == nil {
+			return
+		} else if ctx.Err() == nil {
+			w.Log.Warn("reporting Git support failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (w *Worker) claim(ctx context.Context, client string, limited bool, slots chan struct{}, running *sync.WaitGroup) error {
+	if limited {
+		probe, cancel := context.WithCancel(ctx)
+		var retry sync.WaitGroup
+		retry.Go(func() { w.retryGit(probe) })
+		defer retry.Wait()
+		defer cancel()
+	}
+	for {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
-			return nil
+			return ctx.Err()
 		}
 		var offer Offer
-		resp, err := w.do(ctx, http.MethodPost, fmt.Sprintf("/%s/claim?wait=%s", connected.Client, w.Poll), nil, &offer)
-		if err != nil || resp.StatusCode == http.StatusNoContent {
+		resp, err := w.do(ctx, http.MethodPost, fmt.Sprintf("/%s/claim?wait=%s", client, w.Poll), nil, &offer)
+		if err != nil {
 			<-slots
-			if err != nil && ctx.Err() == nil {
-				w.Log.Warn("asking the service for work failed", "error", err.Error())
-				select {
-				case <-time.After(2 * time.Second):
-				case <-ctx.Done():
-				}
-				connect()
-			}
+			return err
+		}
+		if resp.StatusCode == http.StatusNoContent {
+			<-slots
 			continue
 		}
-		running.Add(1)
-		client := connected.Client
-		go func() {
-			defer running.Done()
+		running.Go(func() {
 			defer func() { <-slots }()
 			out := w.session(ctx, client, offer)
 			if err := w.post(context.WithoutCancel(ctx), fmt.Sprintf("/%s/turns/%s/result", client, offer.Turn), out, nil); err != nil {
 				w.Log.Warn("returning a turn's result failed", "turn", offer.Turn, "error", err.Error())
 			}
-		}()
+		})
 	}
-	return nil
 }
 
 func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcome {
@@ -173,19 +226,35 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 	}
 	result, runErr := w.Sessions.Run(ctx, req)
 	out := outcomeOf(result)
-	if runErr != nil {
+	var limited *turns.Limited
+	if runErr != nil && !errors.As(runErr, &limited) {
 		out.Error = runErr.Error()
 		return out
 	}
 	if offer.Writable {
-		reader, writer := io.Pipe()
-		go func() { writer.CloseWithError(Pack(view, writer)) }()
-		resp, err := w.do(ctx, http.MethodPut, fmt.Sprintf("/%s/turns/%s/view", client, offer.Turn), reader, nil)
-		if err != nil {
-			out.Error = errors.Join(errors.New("return the view"), err).Error()
+		if err := w.returnView(ctx, client, offer.Turn, view); err != nil {
+			out.Error = "return the view: " + err.Error()
 			return out
 		}
-		resp.Body.Close()
+	}
+	if limited != nil {
+		out.Limit = &Limit{Why: limited.Why, Until: limited.Until}
 	}
 	return out
+}
+
+func (w *Worker) returnView(ctx context.Context, client, turn, view string) error {
+	reader, writer := io.Pipe()
+	packed := make(chan error, 1)
+	go func() {
+		err := Pack(view, writer)
+		writer.CloseWithError(err)
+		packed <- err
+	}()
+	resp, err := w.do(ctx, http.MethodPut, fmt.Sprintf("/%s/turns/%s/view", client, turn), reader, nil)
+	reader.Close()
+	if err == nil {
+		resp.Body.Close()
+	}
+	return errors.Join(err, <-packed)
 }

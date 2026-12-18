@@ -151,6 +151,9 @@ func unpack(r io.Reader, dir string, withGit bool) error {
 			return fmt.Errorf("the archive holds %q, which is not a regular file, directory or symbolic link", header.Name)
 		}
 	}
+	if _, err := io.Copy(io.Discard, zip); err != nil {
+		return err
+	}
 	for _, link := range links {
 		if err := os.Symlink(link.Linkname, filepath.Join(dir, filepath.FromSlash(link.Name))); err != nil {
 			return err

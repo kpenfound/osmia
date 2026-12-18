@@ -374,10 +374,18 @@ however many workgroups are active.
 
 ## Capacity limits and fallbacks
 
-When a session cannot run because its provider's usage limit or rate limit
-was reached, the turn runs at once on the profile's `fallback`, and on that
-profile's own fallback after it. With no fallback left, the turn waits
-until the limit lifts and spends no retry.
+On the service or a client, a provider usage or rate limit sends the turn
+to the profile's `fallback` at once. The same rule applies if a registry
+pull limit blocks the session's Git probe or sandbox creation. If the
+fallback hits a limit, the turn tries that profile's own fallback. With
+none left, it waits until the reported reset time, or fifteen minutes if
+there is no future reset time. Neither fallback nor waiting spends a retry.
+
+A builder's fallback gets its project files with fresh Git metadata and
+the same comparison revisions. A remote builder returns the files when
+the session ends, before reporting the limit. If the transfer fails, the
+attempt fails and no fallback starts. A reviewer returns only a report.
+Its fallback starts from the reviewed files.
 
 ## Skills
 
@@ -531,12 +539,20 @@ one back to the machine that holds it. A turn stays queued until a compatible
 slot is free. Waiting for a Git slot costs no run hours or retries and does
 not start the session timeout.
 
+A client renews its lease even while all its slots are occupied or a
+sandbox probe is running. Renewal leaves its slots and sessions in place
+and takes no new work. After two minutes without contact the service treats
+the client as gone and retries its turns.
+
 On connect a client reports whether it supports disposable Git repositories.
 The local client checks at service startup when it has slots. Each machine
 runs `git --version` on the host for `confined` and `none`, or in a temporary
-sandbox from the saved template for `sbx`. A failed probe leaves the machine
-available for other turns. After installing Git or rebuilding the template,
-restart the service or client on that machine to refresh its capability.
+sandbox from the saved template for `sbx`. If a registry pull limit blocks
+the probe, the machine retries automatically until the probe succeeds or
+reports another failure. It can run other turns in the meantime. Git turns
+require a successful probe. If Git is missing or the template is unusable,
+the machine logs the reason. After installing Git or rebuilding the template,
+restart the service or client on that machine to check again.
 The machine checks again before starting each Git session. The service sends
 the repository with the view and refuses Git metadata in a returned view.
 

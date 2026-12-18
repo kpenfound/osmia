@@ -2,7 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/kpenfound/agentcore/agent"
 )
 
 // Check reports whether the template saved now exists and carries Git and a Claude
@@ -32,6 +35,9 @@ func (h Host) withTemplate(ctx context.Context, check func(context.Context, stri
 			h.say("warning: %v", rmErr)
 		}
 	}()
+	if errors.Is(createErr, agent.ErrRegistryRateLimited) {
+		return createErr
+	}
 	if createErr != nil {
 		return fmt.Errorf("template %s is not usable; it must be saved with osmia sandbox build: %w", Template, createErr)
 	}

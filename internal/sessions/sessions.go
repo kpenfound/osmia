@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/agentcore/mcphost"
@@ -203,6 +205,33 @@ func CheckGit(ctx context.Context, provider string) error {
 	return exec.CommandContext(ctx, "git", "--version").Run()
 }
 
+// ProbeGit reports whether the machine can take Git turns and whether a
+// temporary registry limit prevented the check.
+func ProbeGit(ctx context.Context, provider string, log *slog.Logger) (available, limited bool) {
+	err := CheckGit(ctx, provider)
+	if err != nil && ctx.Err() == nil {
+		log.Warn("machine cannot run Git turns", "error", err)
+	}
+	return err == nil, errors.Is(err, agent.ErrRegistryRateLimited)
+}
+
+// RetryGit retries a limited probe until it can establish Git support.
+func RetryGit(ctx context.Context, provider string, log *slog.Logger) bool {
+	for delay := 2 * time.Second; ; delay = min(2*delay, time.Minute) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		if available, limited := ProbeGit(ctx, provider, log); !limited {
+			return available
+		}
+	}
+}
+
+// RegistryLimit describes a sandbox creation blocked by Docker Hub.
+const RegistryLimit = "Docker Hub's pull rate limit holds back new sandboxes"
+
 // Run runs one session to its end.
 func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
 	backend := req.Profile.Agent
@@ -215,6 +244,9 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	}
 	if req.Type.UsesGit() {
 		if err := CheckGit(ctx, r.provider); err != nil {
+			if errors.Is(err, agent.ErrRegistryRateLimited) {
+				return turns.Result{}, &turns.Limited{Profile: req.Role.Profile, Why: RegistryLimit}
+			}
 			return turns.Result{}, fmt.Errorf("the session needs Git: %w", err)
 		}
 		meta := filepath.Join(view, ".git")
@@ -311,7 +343,7 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		result, err = run(reduced, turns.NoWeb+prompt)
 	}
 	if errors.Is(err, agent.ErrRegistryRateLimited) {
-		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
+		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: RegistryLimit}
 	}
 	if err != nil {
 		return turns.Result{Usage: usage}, err

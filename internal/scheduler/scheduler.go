@@ -62,11 +62,10 @@ func lane(turn store.Turn) string {
 	return turn.Thread
 }
 
-// SetPaused sets the function that reports whether the factory is paused. A
-// paused factory starts no turn and no operation.
-func (s *Scheduler) SetPaused(fn func() bool) { s.paused = fn }
-
-func (s *Scheduler) defaults() {
+// Init prepares the scheduler before the service starts accepting requests.
+// The paused function reports whether new work is on hold.
+func (s *Scheduler) Init(paused func() bool) {
+	s.paused = paused
 	if s.Now == nil {
 		s.Now = time.Now
 	}
@@ -139,7 +138,6 @@ func (s *Scheduler) Recover(ctx context.Context) error {
 
 // Run schedules work until the context ends, then waits for what it started.
 func (s *Scheduler) Run(ctx context.Context) error {
-	s.defaults()
 	if err := s.Recover(ctx); err != nil {
 		return err
 	}

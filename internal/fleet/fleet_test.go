@@ -86,7 +86,7 @@ func claim(t *testing.T, f *Fleet) *Offer {
 func connected(t *testing.T, now func() time.Time) *Fleet {
 	t.Helper()
 	f := New(nil, 0, "", false, now)
-	if _, err := f.Connect("workshop", 1, "confined", false); err != nil {
+	if _, err := f.Connect(ConnectRequest{Name: "workshop", Slots: 1, Sandbox: "confined", Git: false}); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -372,7 +372,7 @@ func TestOnlyCapableClientsReceiveGitAndOnlyProjectFilesComeBack(t *testing.T) {
 		}
 		t.Run(kind.Name, func(t *testing.T) {
 			f := connected(t, nil)
-			if _, err := f.Connect("capable", 1, "confined", true); err != nil {
+			if _, err := f.Connect(ConnectRequest{Name: "capable", Slots: 1, Sandbox: "confined", Git: true}); err != nil {
 				t.Fatal(err)
 			}
 			view := t.TempDir()

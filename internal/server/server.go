@@ -97,6 +97,7 @@ type Server struct {
 	events    *hub
 	describe  func() ([]byte, error)
 	upgrade   func(context.Context)
+	retryGit  bool
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -131,13 +132,9 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if o.Config.Capacity.LocalSlots != nil {
 		slots = *o.Config.Capacity.LocalSlots
 	}
-	localGit := false
+	var localGit, retryGit bool
 	if o.Sessions != nil && slots > 0 {
-		if err := sessions.CheckGit(ctx, o.Config.Sandbox.Provider); err != nil {
-			o.Log.Warn("local client cannot run Git turns", "error", err)
-		} else {
-			localGit = true
-		}
+		localGit, retryGit = sessions.ProbeGit(ctx, o.Config.Sandbox.Provider, o.Log)
 	}
 	placement := fleet.New(o.Sessions, slots, o.Config.Sandbox.Provider, localGit, o.Now)
 	web, err := research.New(o.Config.Research, o.HTTP)
@@ -160,6 +157,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
 	s.upgrade = runUpgrade
+	s.retryGit = retryGit
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
@@ -169,7 +167,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}
-	s.Scheduler.SetPaused(s.paused.Load)
+	s.Scheduler.Init(s.paused.Load)
 	if err := st.Update(ctx, features.Resume); err != nil {
 		st.Close()
 		return nil, err
@@ -236,6 +234,16 @@ func (s *Server) retireFlakeFixes(tx *store.Tx) error {
 
 // Run runs the scheduler and keeps the board current until the context ends.
 func (s *Server) Run(ctx context.Context) error {
+	if s.retryGit {
+		var probe sync.WaitGroup
+		probe.Go(func() {
+			if sessions.RetryGit(ctx, s.Config.Sandbox.Provider, s.log) {
+				s.Fleet.EnableLocalGit()
+				s.Scheduler.Wake()
+			}
+		})
+		defer probe.Wait()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

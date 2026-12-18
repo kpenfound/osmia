@@ -17,6 +17,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -24,8 +25,7 @@ import (
 // LocalClient is the name of the service's own machine as a client.
 const LocalClient = "local"
 
-// Lease is how long a client may go without asking for work before the
-// service treats it as gone.
+// Lease is how long the service waits for contact before dropping a client.
 const Lease = 2 * time.Minute
 
 // Offer is one turn offered to a client: everything it needs to run the
@@ -62,6 +62,12 @@ type OfferedTool struct {
 	Schema      json.RawMessage `json:"schema"`
 }
 
+// Limit reports the reason a session stopped and the reset time, if known.
+type Limit struct {
+	Why   string    `json:"why"`
+	Until time.Time `json:"until,omitzero"`
+}
+
 // Outcome is what a client reports when a session ended. The token counts are summed over the agentcore invocations
 // that reported usage. Sessions is how many invocations the client ran and
 // Unreported how many of them reported no usage. An outcome without Sessions
@@ -73,6 +79,7 @@ type Outcome struct {
 	Backend          string  `json:"backend,omitempty"`
 	CostUSD          float64 `json:"cost_usd,omitempty"`
 	Error            string  `json:"error,omitempty"`
+	Limit            *Limit  `json:"limit,omitempty"`
 	TokensInput      int64   `json:"tokens_input,omitempty"`
 	TokensCacheRead  int64   `json:"tokens_cache_read,omitempty"`
 	TokensCacheWrite int64   `json:"tokens_cache_write,omitempty"`
@@ -105,12 +112,13 @@ func abandoned(p *placed, reason string) Outcome {
 }
 
 type placed struct {
-	req      turns.Request
-	offer    Offer
-	client   string
-	claimed  bool
-	returned bool
-	done     chan Outcome
+	req           turns.Request
+	offer         Offer
+	client        string
+	claimed       bool
+	returned      bool
+	filesReceived bool
+	done          chan Outcome
 }
 
 func (f *Fleet) settle(p *placed, out Outcome) {
@@ -123,12 +131,13 @@ func (f *Fleet) settle(p *placed, out Outcome) {
 }
 
 type client struct {
-	name    string
-	sandbox string
-	git     bool
-	slots   int
-	running int
-	seen    time.Time
+	name       string
+	sandbox    string
+	git        bool
+	gitLimited bool
+	slots      int
+	running    int
+	seen       time.Time
 }
 
 // Fleet places sessions on compatible clients.
@@ -154,6 +163,13 @@ func New(local turns.Sessions, slots int, sandbox string, git bool, now func() t
 		sessions: local, now: now,
 		clients: map[string]*client{}, turns: map[string]*placed{}, changed: make(chan struct{}),
 	}
+}
+
+// EnableLocalGit admits Git turns after a successful local probe.
+func (f *Fleet) EnableLocalGit() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.local.git = true
 }
 
 func (f *Fleet) notify() {
@@ -281,9 +297,14 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		p.offer.Tools = append(p.offer.Tools, OfferedTool{tool.Name, tool.Description, tool.Schema})
 	}
 	f.mu.Lock()
-	if f.clients[where] != s.client || req.Type.UsesGit() && !s.client.git {
+	if f.clients[where] != s.client {
 		f.mu.Unlock()
 		return turns.Result{}, fmt.Errorf("client %s became unavailable before the session started", where)
+	}
+	if req.Type.UsesGit() && !s.client.git {
+		out := s.client.noGit(p)
+		f.mu.Unlock()
+		return out.result(where, req.Role.Profile)
 	}
 	f.turns[p.offer.Turn] = p
 	f.notify()
@@ -305,50 +326,92 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 			return result, ctx.Err()
 		}
 	}
+	return out.result(where, req.Role.Profile)
+}
+
+func (out Outcome) result(where, profile string) (turns.Result, error) {
 	result := turns.Result{Reply: out.Reply, Session: out.Session, Backend: out.Backend, CostUSD: out.CostUSD, Client: where, Usage: out.usage()}
 	if out.Error != "" {
 		return result, errors.New(out.Error)
 	}
+	if out.Limit != nil {
+		return result, &turns.Limited{Profile: profile, Why: out.Limit.Why, Until: out.Limit.Until}
+	}
 	return result, nil
+}
+
+func (c *client) noGit(p *placed) Outcome {
+	if c.gitLimited {
+		return Outcome{Limit: &Limit{Why: sessions.RegistryLimit}, Sessions: new(int)}
+	}
+	return abandoned(p, "the client reconnected without Git support")
+}
+
+// ConnectRequest advertises one machine's sandbox, slots and Git capability.
+type ConnectRequest struct {
+	Git        bool   `json:"git,omitempty"`
+	GitLimited bool   `json:"git_limited,omitempty"`
+	Name       string `json:"name"`
+	Sandbox    string `json:"sandbox"`
+	Slots      int    `json:"slots"`
 }
 
 // Connect adds a client that runs up to slots sessions at once, each in the
 // sandbox it names, or renews one that is connected. It returns the
 // identifier the client uses in its later requests.
-func (f *Fleet) Connect(name string, slots int, sandbox string, git bool) (string, error) {
-	if name == "" || name == LocalClient || slots < 1 || sandbox == "" {
+func (f *Fleet) Connect(in ConnectRequest) (string, error) {
+	if in.Name == "" || in.Name == LocalClient || in.Slots < 1 || in.Sandbox == "" {
 		return "", &core.Refused{Reason: "a client needs a name other than local, at least one slot and the sandbox its sessions run in"}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if existing, ok := f.clients[name]; ok {
-		existing.slots, existing.sandbox, existing.git, existing.seen = slots, sandbox, git, f.now()
-		f.notify()
-		return name, nil
+	f.expire()
+	c := f.clients[in.Name]
+	if c == nil {
+		c = &client{name: in.Name}
+		f.clients[in.Name] = c
 	}
-	f.clients[name] = &client{name: name, sandbox: sandbox, git: git, slots: slots, seen: f.now()}
+	c.slots, c.sandbox, c.seen = in.Slots, in.Sandbox, f.now()
+	c.git, c.gitLimited = in.Git && !in.GitLimited, in.GitLimited
+	if !c.git {
+		for _, p := range f.turns {
+			if p.client == in.Name && !p.claimed && p.req.Type.UsesGit() {
+				f.settle(p, c.noGit(p))
+			}
+		}
+	}
 	f.notify()
-	return name, nil
+	return in.Name, nil
+}
+
+// Renew keeps a connected client's placements without claiming another turn.
+func (f *Fleet) Renew(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.renew(id)
+}
+
+func (f *Fleet) renew(id string) error {
+	f.expire()
+	c := f.clients[id]
+	if c == nil {
+		return &core.Refused{Reason: "this client is not connected; connect again"}
+	}
+	c.seen = f.now()
+	return nil
 }
 
 // Claim waits up to wait for a turn placed on the client and returns its
 // offer. Each call renews the client's lease.
 func (f *Fleet) Claim(ctx context.Context, id string, wait time.Duration) (*Offer, error) {
+	if err := f.Renew(id); err != nil {
+		return nil, err
+	}
 	deadline := time.After(wait)
 	for {
 		f.mu.Lock()
-		c, ok := f.clients[id]
-		if !ok {
-			f.mu.Unlock()
-			return nil, &core.Refused{Reason: "this client is not connected; connect again"}
-		}
-		c.seen = f.now()
 		for _, p := range f.turns {
 			if p.client == id && !p.claimed {
-				if p.req.Type.UsesGit() && !c.git {
-					f.settle(p, abandoned(p, "the client reconnected without Git support"))
-					continue
-				}
 				p.claimed = true
 				offer := p.offer
 				f.mu.Unlock()
@@ -374,8 +437,8 @@ func (f *Fleet) placed(id, turn string) (*placed, error) {
 }
 
 func (f *Fleet) lookup(id, turn string) (*placed, error) {
-	if c := f.clients[id]; c != nil {
-		c.seen = f.now()
+	if err := f.renew(id); err != nil {
+		return nil, err
 	}
 	p, ok := f.turns[turn]
 	if !ok || p.client != id || p.returned {
@@ -421,7 +484,13 @@ func (f *Fleet) Return(id, turn string, r *http.Request) error {
 	if !p.req.Type.Writable {
 		return &core.Refused{Reason: "this turn's view is read-only, so it is not taken back"}
 	}
-	return Unpack(http.MaxBytesReader(nil, r.Body, MaxView), p.req.View)
+	if err := Unpack(http.MaxBytesReader(nil, r.Body, MaxView), p.req.View); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	p.filesReceived = true
+	f.mu.Unlock()
+	return nil
 }
 
 // Finish records the end of a placed turn's session. The turn is named as
@@ -436,6 +505,9 @@ func (f *Fleet) Finish(id, turn string, out Outcome) error {
 	}
 	if !p.claimed {
 		return &core.Refused{Reason: "no client claimed that turn, so it has no result yet"}
+	}
+	if out.Limit != nil && p.req.Type.Writable && !p.filesReceived {
+		out.Error = "the limited session did not return its writable view"
 	}
 	f.settle(p, out)
 	return nil

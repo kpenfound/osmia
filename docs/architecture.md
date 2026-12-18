@@ -141,6 +141,7 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 
 | Capability | Stand-in |
 | --- | --- |
+| Recognising registry pull limits in the output of a standalone `sbx create` | Agentcore exposes `ErrRegistryRateLimited` for its own creates. [sandbox](../internal/sandbox) checks the probe's output for HTTP 429 and registry pull limit messages before shortening diagnostics. |
 | Counting a Jev request's tokens before sending it | [checkselect](../internal/checkselect) budgets one token per JSON byte of state and questions, batches the questions and checks the encoded body size. |
 | Opting a single Jev request into long context | [decide](../internal/decide) supplies a System One HTTP transport through the shared judge's provider hook. It adds the opt-in header only for selection requests marked in their request context, including retries. |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |

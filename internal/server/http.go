@@ -270,9 +270,14 @@ var Routes = []Route{
 	}, (*Server).clients},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/clients/connect", Summary: "Connect a machine that runs sessions for the service", ID: "connectClient",
-		Request:   jsonBody[ConnectRequest]("The client's name, capacity, sandbox and support for disposable Git repositories.", "name", "slots", "sandbox"),
+		Request:   jsonBody[fleet.ConnectRequest]("The client's name, capacity, sandbox and support for disposable Git repositories.", "name", "slots", "sandbox"),
 		Responses: responses{http.StatusOK: jsonReply[ConnectReply]("The client is connected.")},
 	}, (*Server).clientConnect},
+	{openapi.Operation{
+		Method: http.MethodPost, Path: "/clients/{id}/renew", Summary: "Renew a client's lease without claiming work", ID: "renewClient",
+		PathParams: []openapi.PathParam{clientParam},
+		Responses:  responses{http.StatusNoContent: {Description: "The lease is renewed."}},
+	}, (*Server).clientRenew},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/clients/{id}/claim", Summary: "Wait for a turn placed on a client; the offer's turn names this placement, and the client uses that name in every request about the session", ID: "claimTurn",
 		PathParams: []openapi.PathParam{clientParam},
@@ -1332,30 +1337,30 @@ func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
-// ConnectRequest connects a client that runs up to Slots sessions at once,
-// each in the sandbox it names.
-type ConnectRequest struct {
-	Git     bool   `json:"git,omitempty"`
-	Name    string `json:"name"`
-	Sandbox string `json:"sandbox"`
-	Slots   int    `json:"slots"`
-}
-
 // ConnectReply names the connected client.
 type ConnectReply struct {
 	Client string `json:"client"`
 }
 
 func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
-	var in ConnectRequest
+	var in fleet.ConnectRequest
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	id, err := s.Fleet.Connect(in.Name, in.Slots, in.Sandbox, in.Git)
+	id, err := s.Fleet.Connect(in)
 	if err != nil {
 		return err
 	}
+	s.Scheduler.Wake()
 	reply(w, http.StatusOK, ConnectReply{Client: id})
+	return nil
+}
+
+func (s *Server) clientRenew(w http.ResponseWriter, r *http.Request) error {
+	if err := s.Fleet.Renew(r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 

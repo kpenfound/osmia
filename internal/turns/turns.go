@@ -544,6 +544,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions
 			pending = append(pending, f)
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prompt)
+		session.Role.Profile = name
 		used = name
 		result, err = runProfile(ctx, sessions, session)
 		name = next.Fallback

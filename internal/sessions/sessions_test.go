@@ -493,3 +493,38 @@ func TestGitTurnNeedsGitInTheSavedTemplate(t *testing.T) {
 		t.Fatalf("session without sandbox Git: %v, starts %d", err, h.cli.Record(t).Starts)
 	}
 }
+
+func TestRegistryLimitsAtTheGitProbeAndSandboxCreationKeepTheirMeaning(t *testing.T) {
+	for _, probe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("probe=%t", probe), func(t *testing.T) {
+			h := newHost(t, "claude", agenttest.Turn{})
+			if probe {
+				script := `#!/bin/sh
+if [ "$1" = create ]; then
+  echo "fetch manifest: response status code 429" >&2
+  echo "failed to create sandbox" >&2
+  exit 1
+fi
+`
+				if err := os.WriteFile(filepath.Join(h.bin, "sbx"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.runner.boundary = sbx{engine: func(context.Context) (string, string, error) {
+					err := os.WriteFile(filepath.Join(h.bin, "rate-limit-create"), nil, 0600)
+					return "docker-container://dagger-engine-v1.2.3", "v1.2.3", err
+				}}
+			}
+			h.prepareGit(t)
+			req := h.request("claude", turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Git: true})
+			result, err := h.runner.Run(t.Context(), req)
+			var limited *turns.Limited
+			if !errors.As(err, &limited) || limited.Profile != "default" || !strings.Contains(limited.Why, "pull rate limit") {
+				t.Fatalf("expected the profile's registry limit, got %v", err)
+			}
+			if probe && result.Usage.Sessions != 0 {
+				t.Errorf("the probe counted as a session: %+v", result.Usage)
+			}
+		})
+	}
+}

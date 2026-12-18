@@ -17,8 +17,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kpenfound/agentcore/agent"
 )
 
 const (
@@ -114,8 +117,8 @@ func (h Host) resolve(name string) (string, error) {
 	return "", fmt.Errorf("%s is required on PATH", name)
 }
 
-// run runs name with args, feeding stdin, and returns its standard output. A
-// failure carries the last line the command wrote to standard error.
+var pullLimit = regexp.MustCompile(`(?i)\b(429|toomanyrequests)\b|pull rate limit`)
+
 func (h Host) run(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	path, err := h.resolve(name)
 	if err != nil {
@@ -132,6 +135,9 @@ func (h Host) run(ctx context.Context, stdin, name string, args ...string) (stri
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return out.String(), fmt.Errorf("%s: %w", describe(name, args), ctx.Err())
+		}
+		if name == "sbx" && len(args) > 0 && args[0] == "create" && (pullLimit.Match(diag.Bytes()) || pullLimit.Match(out.Bytes())) {
+			return out.String(), agent.ErrRegistryRateLimited
 		}
 		if last := lastLine(diag.String()); last != "" {
 			return out.String(), fmt.Errorf("%s: %w: %s", describe(name, args), err, last)

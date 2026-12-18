@@ -334,7 +334,7 @@ A session receives its view, its skills, its scoped MCP endpoint and an environm
 
 A machine that cannot provide the sandbox it names runs no session and the service does not start. Nothing falls back to a weaker sandbox. `none` is never a default, and while any machine runs it the page says so in its top bar.
 
-The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
+The supported backends are Claude and Codex. A profile may name a fallback profile. On any machine, a provider limit during a session or a registry pull limit at its Git probe or sandbox creation sends the turn to its fallback at once. Each fallback has the same rule. With no fallback left the turn waits until the reported reset time, or fifteen minutes if none is known. Neither fallback nor waiting spends a retry.
 
 Feature implementation and final review (direct `review-unit` and shared `review-final`) use ordinary Git. Under `confined` and `sbx`, the builder can write its view. The reviewer starts in writable scratch with a separate read-only view. Claude gets Bash and Codex gets the shell with `apply_patch`, the pair its backend requires. The outer sandbox enforces the read-only mount. Other read-only turns have no shell.
 
@@ -342,7 +342,9 @@ With `dagger.builders` set, a builder's executable `sbx` session gets access to 
 
 ### 7.2 Clients
 
-Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in the sandbox its own configuration names, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client advertises support for disposable Git repositories on connect. The scheduler reserves a compatible slot before starting a turn. A Git turn stays queued while all Git slots are busy or unavailable, leaving other slots free for other turns. The service sends the prepared repository with the view. Clients omit Git metadata on return and the service rejects returned archives containing it. Reviewers return reports only. The service keeps the factory state, project history and tool handlers.
+Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in the sandbox its own configuration names, sends every tool call back to the service and returns a writable view when the session ends. A client renews its lease even while every slot is busy or a sandbox probe is running. Renewal claims no work and leaves reservations in place. After two minutes without contact the service treats the client as gone and retries its turns.
+
+The local machine checks Git at startup and remote clients report Git support on connection. A machine whose probe hits a registry pull limit retries the probe automatically. It can run other turns while it waits. A missing Git executable or unusable template leaves it unavailable for Git turns. The scheduler reserves a compatible slot before starting a turn. A Git turn stays queued while all Git slots are busy or unavailable, leaving other slots free for other turns. The service sends the prepared repository with the view. Clients omit Git metadata on return and the service rejects returned archives containing it. A limited builder returns its files before reporting the limit. A failed transfer fails the attempt. Reviewers return reports only. The service keeps the factory state, project history and tool handlers.
 
 ### 7.3 Workspaces
 

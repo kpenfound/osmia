@@ -23,11 +23,11 @@ func TestTurnsWaitForACompatibleSlotBeforeStartingAnAttempt(t *testing.T) {
 			defer st.Close()
 			cfg := config.Default()
 			machines := fleet.New(nil, 0, "", false, nil)
-			if _, err := machines.Connect("plain", 1, "confined", false); err != nil {
+			if _, err := machines.Connect(fleet.ConnectRequest{Name: "plain", Slots: 1, Sandbox: "confined", Git: false}); err != nil {
 				t.Fatal(err)
 			}
 			if busy {
-				if _, err := machines.Connect("git", 1, "confined", true); err != nil {
+				if _, err := machines.Connect(fleet.ConnectRequest{Name: "git", Slots: 1, Sandbox: "confined", Git: true}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -35,7 +35,7 @@ func TestTurnsWaitForACompatibleSlotBeforeStartingAnAttempt(t *testing.T) {
 			prepare := func(context.Context, store.Turn) (turns.Prepared, error) { return turns.Prepared{}, nil }
 			runner.Register(turns.Type{Name: "design", Role: "designer", Commands: true, Prepare: prepare}, turns.Type{Name: "manage", Role: "manager", Prepare: prepare})
 			s := &Scheduler{Store: st, Config: cfg, Turns: runner, Flow: &flow.Factory{Store: st}, Fleet: machines}
-			s.defaults()
+			s.Init(nil)
 			ctx, cancel := context.WithCancel(ctx)
 			defer s.done.Wait()
 			defer cancel()
@@ -80,7 +80,7 @@ func TestTurnsWaitForACompatibleSlotBeforeStartingAnAttempt(t *testing.T) {
 				if err := machines.Finish("git", first.Turn, fleet.Outcome{}); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := machines.Connect("git", 1, "confined", true); err != nil {
+			} else if _, err := machines.Connect(fleet.ConnectRequest{Name: "git", Slots: 1, Sandbox: "confined", Git: true}); err != nil {
 				t.Fatal(err)
 			}
 			s.done.Wait()
