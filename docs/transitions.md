@@ -31,7 +31,7 @@ All moves require that no operation of the workstream is running, except the mov
 | ratified | ratified | manager | | Start the seal operation again. |
 | ratified | building | service | Every member's seal operation succeeded. | Hand the workstream to its kind's step function. |
 | building | building | manager | | Hand the workstream to its kind's step function again. |
-| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for configured CI. Use the direct review or queue `review-final`. |
+| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for configured CI. Use the direct candidate's approval or queue `review-final`. |
 | building | assembled | manager | The kind reports nothing left in flight. | As above. |
 | assembled | assembled | manager | | Run the assembled entry again on the current branch. |
 | assembled | assembled | service | A rebase finished. | Run the assembled entry again. |
@@ -67,7 +67,7 @@ At startup the service routes units in `checking` as it would a completed implem
 | implementing, checking, reviewing, approved | implementing | manager | | Queue `implement` with the note. An owner send-back resets the allowances. |
 | implementing, checking, reviewing, approved | reviewing | manager | Direct work only. | Queue `review-unit` with the note. |
 | approved | approved | manager | | Retry landing. |
-| implementing, checking, reviewing | approved | owner | | Record approval in place of a verdict and start landing. |
+| implementing, checking, reviewing | approved | owner | | Record owner approval for this candidate, keep its review findings open if any, and start landing. |
 | planned, ready, implementing, checking, reviewing | removed | service | An applied revision dropped the unit. | |
 | removed | planned | service | An applied revision added the unit again. | |
 
@@ -172,7 +172,7 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
-| `final-outcome` | A final review is recorded. | Workstream | Jev, then manager; the owner alone after the workstream's second final review | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
+| `final-outcome` | The branch review or direct approval is recorded. Direct work shows a satisfactory verdict, findings at the review limit, or owner approval over findings or without a verdict. The card lists open findings on the landed candidate. | Workstream | Jev, then manager. Only the owner decides after two rounds. Direct rounds reuse the approval and add no review. The two-round limit carries across plan revisions. | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Review again: assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, offered on a project with `delivery = "jev"` while no edge of the workstream is waiting: fast-forward the base branch. Revise: opens a revision of the plan. |
 | `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting. Rerun the checks. Continue without results: owner only. |
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |

@@ -94,19 +94,26 @@ type UnitData struct {
 	Stuck int `json:"stuck,omitempty"`
 	// Reviewed counts the reviews of the unit that had findings.
 	Reviewed int `json:"reviewed,omitempty"`
-	// Open are the findings of the unit's last review that it landed
-	// with, because it had used its reviews.
+	// Open holds findings left open on ApprovalCandidate.
 	Open []flow.Finding `json:"open,omitempty"`
 	// Notes are the remarks of every review of the unit that did not send
 	// it back.
 	Notes []string `json:"notes,omitempty"`
-	// Approval names who approved the candidate in place of a verdict.
-	Approval string `json:"approval,omitempty"`
-	Merged   string `json:"merged,omitempty"`
+	// Approval records an owner decision or review limit for ApprovalCandidate.
+	Approval          string `json:"approval,omitempty"`
+	ApprovalCandidate string `json:"approval_candidate,omitempty"`
+	Merged            string `json:"merged,omitempty"`
 }
 
 func (data UnitData) hasBuilderReport() bool {
 	return data.ReportCandidate != "" && data.ReportCandidate == data.Candidate && data.Report != ""
+}
+
+func (data UnitData) candidateVerdict() *Verdict {
+	if data.Candidate == "" || data.Verdict == nil || data.Verdict.Candidate != data.Candidate {
+		return nil
+	}
+	return data.Verdict
 }
 
 // Kind is the feature kind.
@@ -186,12 +193,22 @@ func Register(f *flow.Factory) *Kind {
 		return err
 	})
 	c.On(enterApprove, func(tx *store.Tx, in core.Entered) error {
-		if in.Actor.Authority == machine.Owner {
+		if in.Actor.Authority == machine.Owner && in.From != Approved {
 			data, err := unit(in.Subject)
 			if err != nil {
 				return err
 			}
+			direct, err := isDirect(tx.Reader(), in.Subject)
+			if err != nil {
+				return err
+			}
 			data.Approval = "owner"
+			if direct {
+				data.ApprovalCandidate, data.Open = data.Candidate, nil
+				if v := data.candidateVerdict(); v != nil {
+					data.Open = v.Findings
+				}
+			}
 			if _, err := tx.SetData(in.Subject, data); err != nil {
 				return err
 			}
@@ -594,6 +611,8 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, er
 	return summary, nil
 }
 
+const directUnitID = "work"
+
 // Direct returns the spec and plan of a workstream built straight from its
 // brief: the brief as the spec, and one unit that does what it asks.
 func (k *Kind) Direct(title, brief string) map[string]string {
@@ -602,7 +621,7 @@ func (k *Kind) Direct(title, brief string) map[string]string {
 		spec += "\n## Acceptance\n\n1. The finished work does what this brief asks.\n"
 	}
 	plan, err := json.MarshalIndent(Plan{Units: []PlanUnit{{
-		ID:         "work",
+		ID:         directUnitID,
 		Title:      strings.TrimSpace(title),
 		Task:       "Do what the spec asks. The spec is the owner's brief, handed in to be built directly, with no architect's plan between it and you. Keep to what it asks for.",
 		Acceptance: []string{"The finished work does what the brief asks, and nothing the brief does not ask for."},
@@ -614,30 +633,59 @@ func (k *Kind) Direct(title, brief string) map[string]string {
 	return map[string]string{SpecPath: spec, PlanPath: string(plan)}
 }
 
-// Reviewed returns the review a direct workstream's units ended with.
+// Reviewed returns the direct unit's evidence even after a revision adds units.
 func (k *Kind) Reviewed(r *store.Reader, ws store.Subject) (flow.DirectReview, error) {
+	stream, err := flow.Workstream(ws)
+	if err != nil {
+		return flow.DirectReview{}, err
+	}
 	units, err := k.units(r, ws.ID)
 	if err != nil {
 		return flow.DirectReview{}, err
 	}
-	var out flow.DirectReview
 	for _, u := range units {
-		data, err := unit(u)
-		if err != nil {
-			return flow.DirectReview{}, err
-		}
-		if u.State != string(Merged) {
-			continue
-		}
-		out.Open = append(out.Open, data.Open...)
-		if v := data.Verdict; v != nil {
-			out.Summary = strings.TrimSpace(out.Summary + "\n\n" + v.Summary)
-			if v.Candidate == data.Candidate && v.Title != "" {
-				out.Title, out.Body = v.Title, v.Body
+		if u.State == string(Merged) && (stream.Direct || u.Name == directUnitID) {
+			data, err := unit(u)
+			if err != nil {
+				return flow.DirectReview{}, err
 			}
+			return data.directReview(), nil
 		}
 	}
-	return out, nil
+	return flow.DirectReview{FinalReview: flow.FinalReview{Approval: flow.ApprovalUnspecified}}, nil
+}
+
+func (data UnitData) directReview() flow.DirectReview {
+	var out flow.DirectReview
+	out.Candidate, out.Approval = data.Candidate, flow.ApprovalUnspecified
+	var approval string
+	if data.Candidate != "" && data.ApprovalCandidate == data.Candidate {
+		approval = data.Approval
+	}
+	v := data.candidateVerdict()
+	if v == nil {
+		if approval == "owner" {
+			out.Approval = flow.OwnerWithoutReview
+		}
+		return out
+	}
+	out.Number = 1
+	out.Summary, out.Findings = strings.TrimSpace(v.Summary), v.Findings
+	out.Title, out.Body = v.Title, v.Body
+	switch v.Decision {
+	case "satisfactory":
+		out.Approval = flow.Satisfactory
+	case "findings":
+		switch approval {
+		case "owner":
+			out.Approval = flow.OwnerOverFindings
+		case "review cap":
+			out.Approval = flow.ReviewLimit
+		default:
+			out.Approval = flow.FindingsRecorded
+		}
+	}
+	return out
 }
 
 // Grown says which of a draft's counts a redraft raised: its numbered
@@ -686,7 +734,7 @@ func (k *Kind) Notes(r *store.Reader, ws store.Subject) (string, string, error) 
 			fmt.Fprintf(&b, "- %s: %s\n", data.Title, note)
 		}
 		for _, finding := range data.Open {
-			fmt.Fprintf(&b, "- %s: left open when the unit had used its reviews: %s Asked: %s\n", data.Title, finding.What, finding.Action)
+			fmt.Fprintf(&b, "- %s: left open on %s: %s Asked: %s\n", data.Title, cmp.Or(data.ApprovalCandidate, "an unspecified candidate"), finding.What, finding.Action)
 		}
 	}
 	return "Notes from the unit reviews", b.String(), nil
@@ -1187,6 +1235,7 @@ func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
 		return err
 	}
 	data.Verdict = &verdict
+	data.Approval, data.ApprovalCandidate, data.Open = "", "", nil
 	for _, note := range verdict.Notes {
 		if note = strings.TrimSpace(note); note != "" && !slices.Contains(data.Notes, note) {
 			data.Notes = append(data.Notes, note)
@@ -1201,7 +1250,7 @@ func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
 	}
 	data.Reviewed++
 	if data.Reviewed >= max(k.f.Config.Budget.Reviews, 1) {
-		data.Open, data.Approval = verdict.Findings, "review cap"
+		data.Approval, data.ApprovalCandidate, data.Open = "review cap", data.Candidate, verdict.Findings
 		if _, err := tx.SetData(s, data); err != nil {
 			return err
 		}

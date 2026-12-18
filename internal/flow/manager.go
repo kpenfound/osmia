@@ -89,7 +89,11 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 		}
 		if review := renderReview(data.Review); review != "" {
 			files[m.ID+"/final-review.md"] = review
-			fmt.Fprintf(&status, " Its last final review is in `%s/final-review.md`.", m.ID)
+			if data.Review.Approval != "" {
+				fmt.Fprintf(&status, " %s See `%s/final-review.md`.", data.Review.approvalText(), m.ID)
+			} else {
+				fmt.Fprintf(&status, " Its last final review is in `%s/final-review.md`.", m.ID)
+			}
 		}
 		history, err := f.correctionHistory(r, m)
 		if err != nil {
@@ -100,7 +104,7 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 			fmt.Fprintf(&status, " Earlier attempts and reviews are in `%s/corrections.md`.", m.ID)
 		}
 		if data.Direct {
-			status.WriteString(" Built straight from the brief: one unit, with its review as the only review.")
+			status.WriteString(" One unit builds the brief directly.")
 		}
 		fmt.Fprintf(&status, " Budget: %s. %s", f.effectiveBudget(data), budgetUsage(data))
 		status.WriteString("\n\n")

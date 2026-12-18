@@ -1571,7 +1571,7 @@ func TestDirectLandingConflictReturnsToReviewOnTheNewBase(t *testing.T) {
 	f := checkoutProject(t)
 	data := f.candidate()
 	data.Verdict = &feature.Verdict{Decision: "findings", Base: f.base, Candidate: data.Candidate, Findings: []flow.Finding{{What: "Missing progress.", Action: "Show progress."}}}
-	data.Approval = "owner"
+	data.Approval, data.ApprovalCandidate, data.Open = "owner", data.Candidate, data.Verdict.Findings
 	putFile(t, filepath.Join(f.work, "README"), "show progress\n")
 	git(t, "-C", f.work, "commit", "-qam", "progress")
 	head := git(t, "-C", f.work, "rev-parse", "HEAD")
@@ -1597,7 +1597,11 @@ func TestDirectLandingConflictReturnsToReviewOnTheNewBase(t *testing.T) {
 	f.start(journeyConfig(nil))
 	f.waitForUpgrade()
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
-	f.card("deliver")
+	d := f.card("deliver")
+	ws, err := flow.Workstream(findSubject(f.board(), d.Subject))
+	if err != nil || ws.Review == nil || ws.Review.Approval != flow.Satisfactory || ws.Review.Candidate == data.Candidate || len(ws.Review.Findings) != 0 || strings.Contains(d.Detail, "Missing progress.") {
+		t.Fatalf("approval after resolving conflicts: %+v, %v, %s", ws.Review, err, d.Detail)
+	}
 	if len(f.agents.turnsOf("review-unit")) != 1 || len(f.agents.turnsOf("implement")) != 1 || git(t, "-C", f.upstream, "show", oldBranch+":README") != "show progress and resume uploads" {
 		t.Fatalf("expected a reviewed resolution: %s", f.describe())
 	}

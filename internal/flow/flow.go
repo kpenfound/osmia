@@ -139,13 +139,28 @@ type Finding struct {
 	Earlier int `json:"earlier,omitempty"`
 }
 
-// FinalReview is one recorded final review.
+// DirectApproval describes the evidence for landing a direct candidate.
+type DirectApproval string
+
+// The basis for direct approval can be unknown in records without a candidate.
+const (
+	Satisfactory        DirectApproval = "satisfactory"
+	ReviewLimit         DirectApproval = "review-limit"
+	OwnerOverFindings   DirectApproval = "owner-over-findings"
+	OwnerWithoutReview  DirectApproval = "owner-without-review"
+	FindingsRecorded    DirectApproval = "findings"
+	ApprovalUnspecified DirectApproval = "unspecified"
+)
+
+// FinalReview records a branch review or the approval of a direct candidate.
 type FinalReview struct {
-	Number   int          `json:"number"`
-	Commit   string       `json:"commit"`
-	Summary  string       `json:"summary"`
-	Findings []Finding    `json:"findings,omitempty"`
-	Checks   *CheckResult `json:"checks,omitempty"`
+	Approval  DirectApproval `json:"approval,omitempty"`
+	Candidate string         `json:"candidate,omitempty"`
+	Number    int            `json:"number"`
+	Commit    string         `json:"commit"`
+	Summary   string         `json:"summary"`
+	Findings  []Finding      `json:"findings,omitempty"`
+	Checks    *CheckResult   `json:"checks,omitempty"`
 	// Unchecked is true when the owner chose to continue without check
 	// results.
 	Unchecked bool `json:"unchecked,omitempty"`
@@ -170,13 +185,16 @@ type WorkstreamData struct {
 	PullRequest *PullRequest `json:"pull_request,omitempty"`
 	Review      *FinalReview `json:"review,omitempty"`
 	Reviews     int          `json:"reviews,omitempty"`
+	// UnattributedReview preserves a delivery record that did not identify its candidate.
+	UnattributedReview *FinalReview `json:"unattributed_review,omitempty"`
+	// DeliveryRounds counts outcomes across plan revisions, including reuse of a direct approval.
+	DeliveryRounds int `json:"delivery_rounds,omitempty"`
 	// Outcome is how the workstream ended, once it has: merged, closed,
 	// abandoned or the word its kind gave.
 	Outcome string  `json:"outcome,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	// Direct is true for a workstream built straight from its brief: one
-	// unit, no architect and no debate, with the unit's review as its one
-	// review.
+	// unit, no architect or debate and no separate branch review.
 	Direct bool `json:"direct,omitempty"`
 	// BudgetUSD and BudgetHours are the owner's limits. Before building,
 	// a zero inherits the configured default unless explicitly removed.
@@ -194,13 +212,11 @@ type WorkstreamData struct {
 	Rebased time.Time `json:"rebased,omitzero"`
 }
 
-// DirectReview is the review a direct workstream's one unit ended with. Open
-// are the findings it landed with when it had used its reviews.
+// DirectReview gives the landed candidate's approval and any reviewer-written PR text.
 type DirectReview struct {
-	Summary string
-	Title   string
-	Body    string
-	Open    []Finding
+	FinalReview
+	Title string
+	Body  string
 }
 
 // BuildSummary keeps the record for reviewers and revision authors separate
@@ -253,8 +269,7 @@ type Kind interface {
 	// its brief, with no architect and no debate; nil when the kind is
 	// always planned.
 	Direct(title, brief string) map[string]string
-	// Reviewed returns what the build of a direct workstream ended with:
-	// the review of its work, which stands in for a final review.
+	// Reviewed returns the approval of a direct workstream's landed candidate.
 	Reviewed(r *store.Reader, workstream store.Subject) (DirectReview, error)
 	// Grown says what a redraft adds to the documents it answers a debate
 	// about, such as criteria; empty when it adds nothing. A debate may

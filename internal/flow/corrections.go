@@ -70,6 +70,19 @@ func (f *Factory) correctionHistory(r *store.Reader, ws store.Subject) (string, 
 	if err != nil {
 		return "", err
 	}
+	data, err := Workstream(ws)
+	if err != nil {
+		return "", err
+	}
+	if data.DeliveryRounds > data.Reviews {
+		number := data.Reviews
+		for i, turn := range slices.Backward(completed) {
+			if turn.Type == "review-final" && turn.Outcome == "reviewed" {
+				completed[i].Cause = reviewCause(number)
+				number--
+			}
+		}
+	}
 	for _, t := range completed {
 		recap := f.Turns.Types[t.Type].Recap
 		if recap == nil {

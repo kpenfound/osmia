@@ -174,6 +174,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
+	if err := st.Update(ctx, f.RefreshDirectApprovals); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
 		st.Close()
 		return nil, err

@@ -75,8 +75,8 @@ const (
 	WorkLeft Requirement = "work-left"
 	// PullRequestOpen holds while the workstream's pull request is open.
 	PullRequestOpen Requirement = "pull-request-open"
-	// ReviewCurrent holds when the latest final review read the pushed
-	// commit and the pull request text is the reviewed text.
+	// ReviewCurrent holds when a recorded final review or direct approval
+	// covers the commit the service prepared for delivery.
 	ReviewCurrent Requirement = "review-current"
 	// EdgesSettled holds when no dependency edge of the workstream is
 	// waiting.
