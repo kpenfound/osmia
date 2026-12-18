@@ -136,3 +136,16 @@ func TestAfterTwoFinalReviewsWhatHappensNextIsTheOwners(t *testing.T) {
 		t.Fatalf("the deliver card carries %q by %q, want the manager's brief %q", deliver.Recommendation, deliver.RecommendationBy, brief)
 	}
 }
+
+func TestHillClimbFinalReviewComparesTheKeptAttemptToTheRecordedBase(t *testing.T) {
+	f := newFactory(t, nil)
+	f.publishWithoutStatuses()
+	f.startClimb(guardrailSpec, func(t *testing.T, req turns.Request) (string, error) {
+		f.agents.on("manage", passReviewDecision)
+		return climbScore("90")(t, req)
+	})
+	f.reviewAfterMissingCI(f.card("checks-missing"), "score.txt", map[string]string{"score.txt": "90"})
+	if body := f.host.pull(1).Body; !strings.Contains(body, "Baseline 100, best 90") || !strings.Contains(body, "Attempt 1 kept") {
+		t.Fatalf("the reviewed climb lost its scores: %s", body)
+	}
+}

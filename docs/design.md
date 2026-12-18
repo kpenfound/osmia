@@ -235,11 +235,15 @@ The manager, revision architect, builders and reviewers can see what earlier att
 
 ### 5.3 Final review and delivery
 
-At assembled, the service opens the draft pull request and waits for the statuses the project's CI posts on the pushed commit. The initial feature draft names the change and gives the number of commits on the branch. It keeps that description if the owner approves direct work without a reviewer description. A project that names no CI is not waited on, and the final reviewer is told that nothing checked the push.
+At assembled, the service opens the draft pull request and reads the project's CI statuses on the signed commit it pushed (`PullRequest.Pushed`). If no status arrives within the grace period, `checks-missing` opens. Only the owner can continue without results. A project that names no CI skips the wait, and the shared final reviewer is told that no CI checked the push.
+
+The initial feature draft names the change and gives the number of commits on the branch. It keeps that description if the owner approves direct work without a reviewer description.
+
+For planned features and Hill Climb, the final reviewer gets a read-only Git view checked out at `osmia-reviewed` (`PullRequest.Reviewed`). The task names that revision and `osmia-base` (`PullRequest.Base`) for the whole comparison. The service supplies no generated patch. It checks both commits and their ancestry before starting the session. A missing or invalid comparison fails the turn.
 
 For planned work, one reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. For direct work the unit review serves as the final review (section 1.1). In both cases the reviewer writes the public title and Markdown description for a repository reader. They explain the problem, result, scope and exclusions of the current change. The list of units and their criteria, review findings and advice to the owner stay internal. The manager turns blocking findings that need code into a revision, or leaves them to you.
 
-Each review replaces the title and description. The service keeps the reviewer's Markdown intact through subsequent pushes and marking ready. It puts any merge prerequisites first (section 5.5) and discloses checks reported by an agent (section 7.4). A Hill Climb includes its scores and attempts.
+Each review replaces the title and description. The reviewer distinguishes verification the builders reported, checks the service ran earlier and CI on the push. The service keeps the reviewer's Markdown intact through subsequent pushes and marking ready. It puts any merge prerequisites first (section 5.5) and discloses who ran the checks (section 7.4). A Hill Climb includes its scores and attempts.
 
 When the final review is recorded, the manager gets a decision: deliver, revise the plan to add work, or review again. Answering deliver passes it to the owner with the manager's brief, a short account of whether what was built matches what you asked for and what deploying it needs. Delivery approval is that owner decision. It pins the reviewed commit and the pull request text. A changed commit or text needs a fresh approval. Every push is signed with your key on the service host, and agent co-author trailers are removed.
 
@@ -269,6 +273,8 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
 The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` for building and verification and `review-unit` for direct final review. Hill Climb adds `climb-evaluator` and `climb-attempt`.
+
+The `review-final` turn runs commands in a read-only Git view with writable scratch. Its task names `osmia-base` (`PullRequest.Base`) and the checked-out `osmia-reviewed` (`PullRequest.Reviewed`). The reviewer compares them with Git. The service reads CI on `PullRequest.Pushed` and supplies no generated patch for this turn. The separate `review-conflict` turn receives a patch.
 
 The `advocate` runs the `initiative` turn on the initiative's schedule, independently of hand-in (section 1.3).
 

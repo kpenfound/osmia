@@ -475,20 +475,16 @@ func (f *Factory) registerDelivery() {
 		return f.queueFinalReview(tx, in.Subject, nil, true, "")
 	})
 
-	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Outcome: true, Recap: recapFinal, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Commands: true, Outcome: true, Recap: recapFinal, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		ws, data, projectID, project, err := f.workstreamContext(ctx, turn.Subject)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		if data.PullRequest == nil || data.Review == nil {
+		pr := data.PullRequest
+		if pr == nil || data.Review == nil {
 			return turns.Prepared{}, errors.New("the workstream has no pushed commit to review")
 		}
-		git := f.Git(projectID, project)
-		diff, err := git.Diff(ctx, data.PullRequest.Base, data.PullRequest.Reviewed)
-		if err != nil {
-			return turns.Prepared{}, err
-		}
-		view, release, err := f.ExportView(ctx, git, turn, data.PullRequest.Reviewed, map[string]string{"diff.patch": diff})
+		view, release, err := f.ReviewGitView(ctx, f.Git(projectID, project), turn, pr.Base, pr.Reviewed, "")
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -522,7 +518,8 @@ func (f *Factory) registerDelivery() {
 			release()
 			return turns.Prepared{}, err
 		}
-		section(&b, "Check result", renderChecks(data.Review.Checks, data.Review.Unchecked))
+		section(&b, "CI on pushed commit "+pr.Pushed, renderChecks(data.Review.Checks, data.Review.Unchecked))
+		section(&b, "The change to review", fmt.Sprintf("Compare the recorded base %s (%s) to the checked-out commit %s (%s) with `git -C <view> diff %s %s --`.", workspace.ViewBase, pr.Base, workspace.ViewReviewed, pr.Reviewed, workspace.ViewBase, workspace.ViewReviewed))
 		section(&b, "What this turn is for", fmt.Sprintf("This is final review %d. %s", data.Review.Number, turn.Note))
 		tool := turns.Tool{
 			Name:        "final_report",
