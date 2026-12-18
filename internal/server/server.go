@@ -28,6 +28,7 @@ import (
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/research"
 	"github.com/kpenfound/osmia/internal/scheduler"
+	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/traces"
@@ -130,14 +131,21 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if o.Config.Capacity.LocalSlots != nil {
 		slots = *o.Config.Capacity.LocalSlots
 	}
-	placement := fleet.New(o.Sessions, slots, o.Now)
-	placement.Sandbox = o.Config.Sandbox.Provider
+	localGit := false
+	if o.Sessions != nil && slots > 0 {
+		if err := sessions.CheckGit(ctx, o.Config.Sandbox.Provider); err != nil {
+			o.Log.Warn("local client cannot run Git turns", "error", err)
+		} else {
+			localGit = true
+		}
+	}
+	placement := fleet.New(o.Sessions, slots, o.Config.Sandbox.Provider, localGit, o.Now)
 	web, err := research.New(o.Config.Research, o.HTTP)
 	if err != nil {
 		st.Close()
 		return nil, err
 	}
-	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement, Research: web}
+	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
 	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	feature.Register(f)
 	hillclimb.Register(f, o.Measure)
@@ -160,7 +168,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
-	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Slots: placement.Slots}
+	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}
 	s.Scheduler.SetPaused(s.paused.Load)
 	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
 		st.Close()

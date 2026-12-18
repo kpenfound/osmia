@@ -332,6 +332,10 @@ CLAUDE
 sbx exec -i -u root "$sandbox" env DAGGER_VERSION="$DAGGER_VERSION" BIN_DIR=/usr/local/bin CI=1 sh -eu <<'INSTALL'
 # The Claude kit writes settings as agent when creating a sandbox from this image.
 install -d -o agent -g agent /home/agent/.claude
+if ! command -v git >/dev/null; then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y git
+fi
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSL https://dl.dagger.io/dagger/install.sh -o "$installer"
@@ -346,6 +350,7 @@ if ! version_at_least "$codex_version" "$CODEX_MIN_VERSION"; then
     exit 1
 fi
 sbx exec "$sandbox" claude --version
+sbx exec "$sandbox" git --version
 dagger_version=$(sbx exec "$sandbox" dagger version)
 printf '%s\n' "$dagger_version"
 if [[ "$(awk '$1 == "version:" {print $2}' <<<"$dagger_version")" != "v${DAGGER_VERSION}" ]]; then

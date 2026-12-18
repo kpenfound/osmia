@@ -270,7 +270,7 @@ var Routes = []Route{
 	}, (*Server).clients},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/clients/connect", Summary: "Connect a machine that runs sessions for the service", ID: "connectClient",
-		Request:   jsonBody[ConnectRequest]("The client's name, how many sessions it runs at once and the sandbox it runs them in.", "name", "slots", "sandbox"),
+		Request:   jsonBody[ConnectRequest]("The client's name, capacity, sandbox and support for disposable Git repositories.", "name", "slots", "sandbox"),
 		Responses: responses{http.StatusOK: jsonReply[ConnectReply]("The client is connected.")},
 	}, (*Server).clientConnect},
 	{openapi.Operation{
@@ -1338,6 +1338,7 @@ func (s *Server) clients(w http.ResponseWriter, _ *http.Request) error {
 // ConnectRequest connects a client that runs up to Slots sessions at once,
 // each in the sandbox it names.
 type ConnectRequest struct {
+	Git     bool   `json:"git,omitempty"`
 	Name    string `json:"name"`
 	Sandbox string `json:"sandbox"`
 	Slots   int    `json:"slots"`
@@ -1353,7 +1354,7 @@ func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	id, err := s.Fleet.Connect(in.Name, in.Slots, in.Sandbox)
+	id, err := s.Fleet.Connect(in.Name, in.Slots, in.Sandbox, in.Git)
 	if err != nil {
 		return err
 	}

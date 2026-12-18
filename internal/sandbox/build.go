@@ -11,7 +11,7 @@ import (
 // and saves it only when every verification passes: sbx and dagger are on
 // PATH; the host's Dagger release is read, installed in the template and
 // verified; Docker Engine is removed; Codex is at least CodexMinVersion;
-// Claude Code is installed; and a probe finds no Docker Engine as root and as
+// Git and Claude Code are installed; and a probe finds no Docker Engine as root and as
 // the agent user. A refused build, or a failed save, returns the reason and
 // leaves the template saved before in place. The only sandbox it creates,
 // stops or removes is its own temporary one, so sandboxes running from an
@@ -81,6 +81,9 @@ func (h Host) Build(ctx context.Context) (err error) {
 		return fmt.Errorf("the build sandbox has no usable Claude Code: %w", err)
 	}
 	h.say("%s", strings.TrimSpace(claudeOutput))
+	if _, err := h.sbx(ctx, "", "exec", name, "git", "--version"); err != nil {
+		return fmt.Errorf("the build sandbox has no usable Git: %w", err)
+	}
 	guestDagger, err := h.sbx(ctx, "", "exec", name, "dagger", "version")
 	if err != nil {
 		return fmt.Errorf("could not read the Dagger version in the build sandbox: %w", err)

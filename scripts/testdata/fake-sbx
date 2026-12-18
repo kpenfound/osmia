@@ -99,6 +99,9 @@ case "$*" in
     claude=$(cat "$(sandbox_dir "$name")/claude")
     [[ $claude != MISSING ]] || exit 127
     echo "$claude" ;;
+"git --version")
+    [[ -z ${FAKE_SBX_NO_GIT:-} ]] || exit 127
+    echo "git version 2.39.5" ;;
 "dagger version") echo "version:     ${FAKE_SBX_DAGGER_VERSION:-v0.19.0}" ;;
 *) cat >/dev/null ;; # installer scripts piped on stdin
 esac

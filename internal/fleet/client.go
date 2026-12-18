@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -80,6 +81,9 @@ func (w *Worker) post(ctx context.Context, path string, in, out any) error {
 // Run connects to the service and runs the turns it places here until the
 // context ends.
 func (w *Worker) Run(ctx context.Context) error {
+	if w.Log == nil {
+		w.Log = slog.Default()
+	}
 	if w.Poll <= 0 {
 		w.Poll = 25 * time.Second
 	}
@@ -87,7 +91,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		Client string `json:"client"`
 	}
 	connect := func() error {
-		return w.post(ctx, "/connect", map[string]any{"name": w.Name, "slots": w.Slots, "sandbox": w.Sandbox}, &connected)
+		gitErr := sessions.CheckGit(ctx, w.Sandbox)
+		if gitErr != nil {
+			w.Log.Warn("client cannot run Git turns", "error", gitErr)
+		}
+		return w.post(ctx, "/connect", map[string]any{
+			"name": w.Name, "slots": w.Slots, "sandbox": w.Sandbox,
+			"git": gitErr == nil,
+		}, &connected)
 	}
 	if err := connect(); err != nil {
 		return err
@@ -116,11 +127,12 @@ func (w *Worker) Run(ctx context.Context) error {
 			continue
 		}
 		running.Add(1)
+		client := connected.Client
 		go func() {
 			defer running.Done()
 			defer func() { <-slots }()
-			out := w.session(ctx, connected.Client, offer)
-			if err := w.post(context.WithoutCancel(ctx), fmt.Sprintf("/%s/turns/%s/result", connected.Client, offer.Turn), out, nil); err != nil {
+			out := w.session(ctx, client, offer)
+			if err := w.post(context.WithoutCancel(ctx), fmt.Sprintf("/%s/turns/%s/result", client, offer.Turn), out, nil); err != nil {
 				w.Log.Warn("returning a turn's result failed", "turn", offer.Turn, "error", err.Error())
 			}
 		}()
@@ -139,14 +151,15 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 	if err != nil {
 		return fail(err)
 	}
-	err = Unpack(resp.Body, view)
+	kind := turns.Type{Name: offer.Type, Role: offer.Role, Writable: offer.Writable, Execute: offer.Execute, Git: offer.Git, Commands: offer.Commands, Web: offer.Web}
+	err = unpack(resp.Body, view, kind.UsesGit())
 	resp.Body.Close()
 	if err != nil {
 		return fail(fmt.Errorf("unpack the view: %w", err))
 	}
 	req := turns.Request{
 		Turn:   store.Turn{ID: offer.Turn, Thread: offer.Thread, Attempt: offer.Attempt, Type: offer.Type, Role: offer.Role},
-		Type:   turns.Type{Name: offer.Type, Role: offer.Role, Writable: offer.Writable, Execute: offer.Execute, Web: offer.Web},
+		Type:   kind,
 		System: offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, History: offer.History,
 	}
 	for _, tool := range offer.Tools {

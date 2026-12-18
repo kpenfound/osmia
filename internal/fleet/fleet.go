@@ -43,6 +43,8 @@ type Offer struct {
 	Role     string         `json:"role"`
 	Writable bool           `json:"writable"`
 	Execute  bool           `json:"execute"`
+	Git      bool           `json:"git,omitempty"`
+	Commands bool           `json:"commands,omitempty"`
 	Web      bool           `json:"web"`
 	System   string         `json:"system"`
 	Prompt   string         `json:"prompt"`
@@ -123,35 +125,35 @@ func (f *Fleet) settle(p *placed, out Outcome) {
 type client struct {
 	name    string
 	sandbox string
+	git     bool
 	slots   int
 	running int
 	seen    time.Time
 }
 
-// Fleet places sessions. It implements turns.Sessions.
+// Fleet places sessions on compatible clients.
 type Fleet struct {
-	// Local runs sessions on the service's machine, and LocalSlots is how
-	// many it runs at once; zero runs none there.
-	Local      turns.Sessions
-	LocalSlots int
-	// Sandbox names what the local client's sessions run in.
-	Sandbox string
-	Now     func() time.Time
+	local    client
+	sessions turns.Sessions
+	now      func() time.Time
 
-	mu           sync.Mutex
-	clients      map[string]*client
-	turns        map[string]*placed
-	localRunning int
-	changed      chan struct{}
-	next         int
+	mu      sync.Mutex
+	clients map[string]*client
+	turns   map[string]*placed
+	changed chan struct{}
+	next    int
 }
 
 // New returns a fleet with the local client only.
-func New(local turns.Sessions, localSlots int, now func() time.Time) *Fleet {
+func New(local turns.Sessions, slots int, sandbox string, git bool, now func() time.Time) *Fleet {
 	if now == nil {
 		now = time.Now
 	}
-	return &Fleet{Local: local, LocalSlots: localSlots, Now: now, clients: map[string]*client{}, turns: map[string]*placed{}, changed: make(chan struct{})}
+	return &Fleet{
+		local:    client{name: LocalClient, slots: slots, sandbox: sandbox, git: git},
+		sessions: local, now: now,
+		clients: map[string]*client{}, turns: map[string]*placed{}, changed: make(chan struct{}),
+	}
 }
 
 func (f *Fleet) notify() {
@@ -173,7 +175,7 @@ type Status struct {
 func (f *Fleet) Clients() []Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := []Status{{Name: LocalClient, Sandbox: f.Sandbox, Slots: f.LocalSlots, Running: f.localRunning}}
+	out := []Status{{Name: LocalClient, Sandbox: f.local.sandbox, Slots: f.local.slots, Running: f.local.running}}
 	for _, c := range f.clients {
 		out = append(out, Status{Name: c.name, Sandbox: c.sandbox, Slots: c.slots, Running: c.running, Seen: c.seen})
 	}
@@ -187,8 +189,8 @@ func (f *Fleet) Slots() int {
 	defer f.mu.Unlock()
 	f.expire()
 	slots := 0
-	if f.Local != nil {
-		slots = f.LocalSlots
+	if f.sessions != nil {
+		slots = f.local.slots
 	}
 	for _, c := range f.clients {
 		slots += c.slots
@@ -197,7 +199,7 @@ func (f *Fleet) Slots() int {
 }
 
 func (f *Fleet) expire() {
-	now := f.Now()
+	now := f.now()
 	for id, c := range f.clients {
 		if now.Sub(c.seen) < Lease {
 			continue
@@ -211,90 +213,81 @@ func (f *Fleet) expire() {
 	}
 }
 
-func (f *Fleet) choose(prefer string) (string, bool) {
-	f.expire()
-	free := func(name string) bool {
-		if name == LocalClient {
-			return f.Local != nil && f.localRunning < f.LocalSlots
-		}
-		c, ok := f.clients[name]
-		return ok && c.running < c.slots
-	}
-	if prefer != "" && free(prefer) {
-		return prefer, true
-	}
-	names := []string{LocalClient}
-	for id := range f.clients {
-		names = append(names, id)
-	}
-	for i := range names {
-		name := names[(f.next+i)%len(names)]
-		if free(name) {
-			f.next = (f.next + i + 1) % len(names)
-			return name, true
-		}
-	}
-	return "", false
+// Slot holds a place on one client for a turn and its fallback sessions.
+type Slot struct {
+	fleet  *Fleet
+	client *client
 }
 
-// Run places one session on a client and waits for it to end. A session that
-// resumes a saved one goes back to the client that holds it when that client
-// has a free slot.
-func (f *Fleet) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
-	var where string
-	for {
-		f.mu.Lock()
-		name, ok := f.choose(req.Turn.Client)
-		if ok {
-			where = name
-			if name == LocalClient {
-				f.localRunning++
-			} else {
-				f.clients[name].running++
-			}
-			f.mu.Unlock()
-			break
-		}
-		wait := f.changed
-		f.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return turns.Result{}, ctx.Err()
-		case <-wait:
-		case <-time.After(5 * time.Second):
+// Reserve takes a compatible slot before the scheduler claims the turn.
+// It returns nil when the turn must stay queued.
+func (f *Fleet) Reserve(prefer string, git bool) *Slot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expire()
+	var available []*client
+	consider := func(c *client) {
+		if c.running < c.slots && (!git || c.git) {
+			available = append(available, c)
 		}
 	}
-	if where == LocalClient {
-		defer func() {
-			f.mu.Lock()
-			f.localRunning--
-			f.notify()
-			f.mu.Unlock()
-		}()
-		result, err := f.Local.Run(ctx, req)
+	if f.sessions != nil {
+		consider(&f.local)
+	}
+	for _, c := range f.clients {
+		consider(c)
+	}
+	if len(available) == 0 {
+		return nil
+	}
+	chosen := available[f.next%len(available)]
+	f.next++
+	for _, c := range available {
+		if c.name == prefer {
+			chosen = c
+			break
+		}
+		if !c.git && chosen.git {
+			chosen = c
+		}
+	}
+	chosen.running++
+	return &Slot{fleet: f, client: chosen}
+}
+
+// Release makes the slot available to another turn.
+func (s *Slot) Release() {
+	f := s.fleet
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s.client.running--
+}
+
+// Run places one session on the reserved client and waits for it to end.
+func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
+	f := s.fleet
+	if s.client == &f.local {
+		result, err := f.sessions.Run(ctx, req)
 		result.Client = LocalClient
 		return result, err
 	}
+	where := s.client.name
 	p := &placed{req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
 		Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
+		Git: req.Type.Git, Commands: req.Type.Commands,
 		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
 	for _, tool := range req.Tools {
 		p.offer.Tools = append(p.offer.Tools, OfferedTool{tool.Name, tool.Description, tool.Schema})
 	}
 	f.mu.Lock()
+	if f.clients[where] != s.client || req.Type.UsesGit() && !s.client.git {
+		f.mu.Unlock()
+		return turns.Result{}, fmt.Errorf("client %s became unavailable before the session started", where)
+	}
 	f.turns[p.offer.Turn] = p
 	f.notify()
 	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		delete(f.turns, p.offer.Turn)
-		if c := f.clients[where]; c != nil {
-			c.running--
-		}
-		f.notify()
-		f.mu.Unlock()
-	}()
 	var out Outcome
 	select {
 	case out = <-p.done:
@@ -322,17 +315,18 @@ func (f *Fleet) Run(ctx context.Context, req turns.Request) (turns.Result, error
 // Connect adds a client that runs up to slots sessions at once, each in the
 // sandbox it names, or renews one that is connected. It returns the
 // identifier the client uses in its later requests.
-func (f *Fleet) Connect(name string, slots int, sandbox string) (string, error) {
+func (f *Fleet) Connect(name string, slots int, sandbox string, git bool) (string, error) {
 	if name == "" || name == LocalClient || slots < 1 || sandbox == "" {
 		return "", &core.Refused{Reason: "a client needs a name other than local, at least one slot and the sandbox its sessions run in"}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if existing, ok := f.clients[name]; ok {
-		existing.slots, existing.sandbox, existing.seen = slots, sandbox, f.Now()
+		existing.slots, existing.sandbox, existing.git, existing.seen = slots, sandbox, git, f.now()
+		f.notify()
 		return name, nil
 	}
-	f.clients[name] = &client{name: name, sandbox: sandbox, slots: slots, seen: f.Now()}
+	f.clients[name] = &client{name: name, sandbox: sandbox, git: git, slots: slots, seen: f.now()}
 	f.notify()
 	return name, nil
 }
@@ -348,9 +342,13 @@ func (f *Fleet) Claim(ctx context.Context, id string, wait time.Duration) (*Offe
 			f.mu.Unlock()
 			return nil, &core.Refused{Reason: "this client is not connected; connect again"}
 		}
-		c.seen = f.Now()
+		c.seen = f.now()
 		for _, p := range f.turns {
 			if p.client == id && !p.claimed {
+				if p.req.Type.UsesGit() && !c.git {
+					f.settle(p, abandoned(p, "the client reconnected without Git support"))
+					continue
+				}
 				p.claimed = true
 				offer := p.offer
 				f.mu.Unlock()
@@ -377,7 +375,7 @@ func (f *Fleet) placed(id, turn string) (*placed, error) {
 
 func (f *Fleet) lookup(id, turn string) (*placed, error) {
 	if c := f.clients[id]; c != nil {
-		c.seen = f.Now()
+		c.seen = f.now()
 	}
 	p, ok := f.turns[turn]
 	if !ok || p.client != id || p.returned {
@@ -393,7 +391,7 @@ func (f *Fleet) View(id, turn string, w http.ResponseWriter) error {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/gzip")
-	return Pack(p.req.View, w)
+	return pack(p.req.View, w, p.req.Type.UsesGit())
 }
 
 // Tool runs one tool call of a placed turn and returns the text the agent

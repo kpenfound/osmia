@@ -235,6 +235,9 @@
       "ConnectRequestInput": {
         "additionalProperties": false,
         "properties": {
+          "git": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -878,7 +881,13 @@
           "attempt": {
             "type": "integer"
           },
+          "commands": {
+            "type": "boolean"
+          },
           "execute": {
+            "type": "boolean"
+          },
+          "git": {
             "type": "boolean"
           },
           "history": {
@@ -1877,7 +1886,7 @@
               }
             }
           },
-          "description": "The client's name, how many sessions it runs at once and the sandbox it runs them in. The body is at most 4 MiB.",
+          "description": "The client's name, capacity, sandbox and support for disposable Git repositories. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {

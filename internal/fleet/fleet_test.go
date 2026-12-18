@@ -8,10 +8,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kpenfound/agentcore/agent/agenttest"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -41,7 +46,9 @@ type ended struct {
 func place(ctx context.Context, f *Fleet, turn string) chan ended {
 	done := make(chan ended, 1)
 	go func() {
-		result, err := f.Run(ctx, turns.Request{Turn: store.Turn{ID: turn}})
+		slot := f.Reserve("", false)
+		result, err := slot.Run(ctx, turns.Request{Turn: store.Turn{ID: turn}})
+		slot.Release()
 		done <- ended{result, err}
 	}()
 	return done
@@ -78,8 +85,8 @@ func claim(t *testing.T, f *Fleet) *Offer {
 
 func connected(t *testing.T, now func() time.Time) *Fleet {
 	t.Helper()
-	f := New(nil, 0, now)
-	if _, err := f.Connect("workshop", 1, "confined"); err != nil {
+	f := New(nil, 0, "", false, now)
+	if _, err := f.Connect("workshop", 1, "confined", false); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -146,9 +153,7 @@ func TestASessionTheServiceStopsWaitingForCountsOnlyWhenAClientClaimedIt(t *test
 			}
 			if tc.expire {
 				c.advance(Lease)
-				ended, stop := context.WithCancel(context.Background())
-				stop()
-				f.Run(ended, turns.Request{Turn: store.Turn{ID: "t2"}})
+				f.Slots()
 			} else {
 				cancel()
 			}
@@ -259,12 +264,49 @@ func TestAClaimAsTheContextEndsCountsExactlyWhenTheClientGotTheOffer(t *testing.
 	}
 }
 
+func TestWorkerAdvertisesGitOnlyWhenItRunsInTheSavedTemplate(t *testing.T) {
+	bin := filepath.Dir(agenttest.Sbx(t, "PWD"))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	advertised := make(chan bool, 1)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var capabilities struct {
+			Git bool `json:"git"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&capabilities); err != nil {
+			t.Error(err)
+		}
+		advertised <- capabilities.Git
+		http.Error(w, "stop after connect", http.StatusServiceUnavailable)
+	}))
+	defer service.Close()
+	worker := Worker{Server: service.URL, Name: "workshop", Slots: 1, Sandbox: "sbx", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, available := range []bool{true, false} {
+		if !available {
+			if err := os.WriteFile(filepath.Join(bin, "fail-setup"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := worker.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "stop after connect") {
+			t.Fatalf("connect: %v", err)
+		}
+		if got := <-advertised; got != available {
+			t.Errorf("advertised Git %t when available %t", got, available)
+		}
+	}
+}
+
 func TestTheWorkerReturnsExplicitCountsUnderTheNameItsOfferGave(t *testing.T) {
 	results := make(chan map[string]any, 1)
 	var offered sync.Once
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/clients/connect":
+			var capabilities struct {
+				Git bool `json:"git"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&capabilities); err != nil || !capabilities.Git {
+				t.Errorf("Git capability missing from connect: %v", err)
+			}
 			json.NewEncoder(w).Encode(map[string]string{"client": "workshop"})
 		case "/v1/clients/workshop/claim":
 			sent := false
@@ -297,5 +339,101 @@ func TestTheWorkerReturnsExplicitCountsUnderTheNameItsOfferGave(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the worker never returned a result")
+	}
+}
+
+type remoteGitSession struct {
+	t        *testing.T
+	writable bool
+}
+
+func (s remoteGitSession) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
+	if req.Type.Writable != s.writable || req.Type.Commands == s.writable || !req.Type.UsesGit() {
+		s.t.Errorf("wrong client permissions: %+v", req.Type)
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", req.View, "show", "osmia-base:tracked").CombinedOutput()
+	if err != nil || string(out) != "original" {
+		s.t.Errorf("client Git view: %s, %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(req.View, "tracked"), []byte("edited"), 0600); err != nil {
+		return turns.Result{}, err
+	}
+	if err := os.WriteFile(filepath.Join(req.View, ".git", "config"), []byte("untrusted"), 0600); err != nil {
+		return turns.Result{}, err
+	}
+	return turns.Result{Reply: "report"}, nil
+}
+
+func TestOnlyCapableClientsReceiveGitAndOnlyProjectFilesComeBack(t *testing.T) {
+	for _, writable := range []bool{true, false} {
+		kind := turns.Type{Name: "review", Commands: true}
+		if writable {
+			kind = turns.Type{Name: "builder", Git: true, Writable: true, Execute: true}
+		}
+		t.Run(kind.Name, func(t *testing.T) {
+			f := connected(t, nil)
+			if _, err := f.Connect("capable", 1, "confined", true); err != nil {
+				t.Fatal(err)
+			}
+			view := t.TempDir()
+			if err := os.WriteFile(filepath.Join(view, "tracked"), []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"init", "--template="}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "base"}, {"tag", "osmia-base"}} {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = view
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+			}
+			done := make(chan ended, 1)
+			go func() {
+				slot := f.Reserve("workshop", kind.UsesGit())
+				defer slot.Release()
+				result, err := slot.Run(t.Context(), turns.Request{Turn: store.Turn{ID: "git", Client: "workshop"}, Type: kind, View: view})
+				done <- ended{result, err}
+			}()
+			waitPlaced(t, f, "git")
+			if offer, err := f.Claim(t.Context(), "workshop", 0); err != nil || offer != nil {
+				t.Fatalf("client without Git: %+v, %v", offer, err)
+			}
+			offer, err := f.Claim(t.Context(), "capable", time.Second)
+			if err != nil || offer == nil {
+				t.Fatalf("capable client: %+v, %v", offer, err)
+			}
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				if r.Method == http.MethodGet {
+					err = f.View("capable", offer.Turn, w)
+				} else {
+					err = f.Return("capable", offer.Turn, r)
+				}
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+				}
+			}))
+			defer service.Close()
+			worker := Worker{Root: t.TempDir(), Server: service.URL, Sessions: remoteGitSession{t, writable}}
+			out := worker.session(t.Context(), "capable", *offer)
+			if err := f.Finish("capable", offer.Turn, out); err != nil {
+				t.Fatal(err)
+			}
+			if got := receive(t, done); got.err != nil || got.result.Reply != "report" {
+				t.Fatalf("result: %+v", got)
+			}
+			want := "original"
+			if writable {
+				want = "edited"
+			}
+			if data, err := os.ReadFile(filepath.Join(view, "tracked")); err != nil || string(data) != want {
+				t.Errorf("returned %q, want %q: %v", data, want, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(view, ".git", "config")); err != nil || strings.Contains(string(data), "untrusted") {
+				t.Errorf("metadata returned: %s, %v", data, err)
+			}
+			if _, err := os.Stat(filepath.Join(worker.Root, "views", offer.Turn)); !os.IsNotExist(err) {
+				t.Errorf("client retained the repository: %v", err)
+			}
+		})
 	}
 }

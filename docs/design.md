@@ -91,7 +91,7 @@ The activity feed groups the latest 500 events by activation, even when its star
 2. **Work is handed, not mined.** An initiative you schedule may propose a design to the queue. It cannot hand in or start work. Only you mark a proposal ready (sections 1.2 and 1.3).
 3. **The owner talks to one role.** The manager faces you. No other agent addresses you.
 4. **The outer machine is Go.** States, transitions, readiness, capacity and landing order are code. Models work inside turns. Nothing on the scheduling path waits on a model.
-5. **Agents never touch version control or credentials.** A session gets a directory of files and scoped tools. The service commits, rebases, signs and pushes.
+5. **The service owns project history and delivery credentials.** It alone commits, rebases, signs and pushes project work. Agents use Git only in disposable repositories the service prepares.
 6. **Each question has one answer in the code.** What state a subject is in, whether it may run, who must decide and which moves are legal are each computed in one place (section 4).
 7. **The hot path reads current state only.** History is written for people and for telemetry. No scheduling, readiness or inbox read depends on it (section 8).
 8. **The service owns protocol and skills own method.** A turn's built-in prompt says what the turn is, which tools it has and how it ends. How to plan, write, review or test comes from skills (section 6).
@@ -257,7 +257,7 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 - a protocol prompt: what this turn is for, what the agent receives, which tools it has and how the turn ends;
 - its tools and the outcome each tool records;
 - its view: read-only or writable, and which files;
-- its permissions: `Execute`, `Web`;
+- its permissions for execution, Git, reviewer commands and the web;
 - the skills it loads by default.
 
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
@@ -314,23 +314,29 @@ A session receives its view, its skills, its scoped MCP endpoint and an environm
 
 | Sandbox | What holds the session | What the session can still reach |
 |---|---|---|
-| `confined`, the default | The operating system: Landlock on Linux, Seatbelt on macOS. The session reads and writes its view, the agent's own files and the paths the configuration adds, and can run no version control executable. | The network, and the agent's own login. |
-| `sbx` | A Docker Sandbox from the `osmia:latest` template. The session reaches nothing of the machine but its view, and the sandbox's proxy holds the agent's login. | The network through the proxy. |
+| `confined`, the default | The operating system: Landlock on Linux, Seatbelt on macOS. The turn determines view access. The session also reaches the agent's own files and the paths the configuration adds. The operating system denies version control executables for turns without a Git grant. | The network, and the agent's own login. |
+| `sbx` | A Docker Sandbox from the `osmia:latest` template. The session gets its mounts and the proxy holds the agent's login. For turns without Git, agentcore puts stand-ins for version control executables first on PATH. | The network through the proxy. |
 | `none` | Nothing. The session is a process of the service's user. | Everything that user can: its files, its version control, its credentials and the network. |
 
 A machine that cannot provide the sandbox it names runs no session and the service does not start. Nothing falls back to a weaker sandbox. `none` is never a default, and while any machine runs it the page says so in its top bar.
 
 The supported backends are Claude and Codex. A profile may name a fallback profile: a turn whose provider has no capacity runs on the fallback at once, and waits for the limit to lift when no fallback is left.
 
-With `dagger.builders` set, a builder's `sbx` sandbox also gets the Dagger CLI on the engine the service's Dagger checks use, so it can run those checks while it builds. The sandbox reaches that engine's container alone, through a port the service forwards for the session; it gets no Docker endpoint. No other sandbox can be given the engine.
+Feature implementation and final review (direct `review-unit` and shared `review-final`) use ordinary Git. Under `confined` and `sbx`, the builder can write its view. The reviewer starts in writable scratch with a separate read-only view. Claude gets Bash and Codex gets the shell with `apply_patch`, the pair its backend requires. The outer sandbox enforces the read-only mount. Other read-only turns have no shell.
+
+With `dagger.builders` set, a builder's executable `sbx` session gets access to the Dagger engine on its machine. Reviewer commands never grant this access. The sandbox reaches that engine's container alone, through a port the service forwards for the session; it gets no Docker endpoint. No other sandbox can be given the engine.
 
 ### 7.2 Clients
 
-Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in the sandbox its own configuration names, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client holds a session's files and saved session and nothing else. The service keeps all state, every git write, every check run and every tool handler.
+Sessions run on clients. The service's own machine is the built-in local client. Any other machine that reaches the API can run `osmia client`: it asks the service for turns, downloads each turn's view, runs the session in the sandbox its own configuration names, sends every tool call back to the service and returns a writable view when the session ends. A client that stops asking for two minutes is treated as gone and its turns are retried. A client advertises support for disposable Git repositories on connect. The scheduler reserves a compatible slot before starting a turn. A Git turn stays queued while all Git slots are busy or unavailable, leaving other slots free for other turns. The service sends the prepared repository with the view. Clients omit Git metadata on return and the service rejects returned archives containing it. Reviewers return reports only. The service keeps the factory state, project history and tool handlers.
 
 ### 7.3 Workspaces
 
-On first use, Osmia creates a bare Git repository at `<root>/repositories/<project ID>.git`. It sets the `upstream` and optional `fork` remotes from the project's GitHub names. It keeps linked worktrees under `<root>/workspaces/<project ID>/`, one for the feature branch and one per unit in flight. A builder gets a view of the files. The service captures changes from the returned view and commits them itself.
+On first use, Osmia creates a bare Git repository at `<root>/repositories/<project ID>.git`. It sets the `upstream` and optional `fork` remotes from the project's GitHub names. It keeps linked worktrees under `<root>/workspaces/<project ID>/`, one for the feature branch and one per unit in flight. The service keeps this repository and its linked worktrees out of session grants.
+
+For feature implementation the service copies worktree files into a fresh repository indexed at the actual replay base, tagged `osmia-base`. A detached HEAD leaves that tag stable across local commits. The builder can inspect earlier edits, conflict resolutions, staged and unstaged changes and deletions with `git diff osmia-base`, and new files with `git status`. Git ignores the reference projects directory. The service mirrors only project files back to its own worktree and snapshots them with its own index. Git commands that change files count as edits. The disposable index, hooks, configuration, objects and refs are discarded. On a profile fallback the next session gets fresh Git metadata and the same recorded revisions. Builder file edits carry over. A reviewer starts again with the reviewed files.
+
+Final reviewers get a disposable checkout of `osmia-reviewed` and compare it to `osmia-base`. A direct follow-up on the same base can also compare `osmia-previous` to `osmia-reviewed`. The service checks the recorded commit IDs, availability and required ancestry before preparing a repository. A failed comparison fails preparation. Each tag points at the recorded commit in a shallow repository with no remote or link back to service storage.
 
 Osmia records a worktree move before updating its files and branch. After an interruption it finishes the recorded move before the next use of that worktree. A discarded hill-climb attempt keeps its measured result and reason. Publishing completes the move before fetching the upstream base again. Independent staged and unstaged edits stay in place. An overlapping edit stops the move.
 
@@ -483,12 +489,12 @@ The board holds only current state, so its size follows the amount of live work 
 
 ## 12. Security
 
-- The service owns version control and delivery. It makes every commit, rebase and push itself, from what a session leaves in its view, and a view holds no version control metadata.
+- The service alone commits, rebases, signs and pushes project history. Agent Git access is for disposable repositories only (section 7.3). They contain no service configuration, signing material, remotes or linked-worktree metadata.
 - Git reaches GitHub over HTTPS. Osmia passes `GITHUB_TOKEN` to individual Git network commands. It needs read access to the upstream and any fork, including private repositories, and push access to the fork when configured or to the upstream otherwise. Credentials stay out of remote URLs, repositories and views. Git never prompts for them.
 - Delivery signs each commit using the Git identity and signing key configured for the service user. Git needs `user.name`, `user.email`, `user.signingKey` and the appropriate `gpg.format`. The signing program must work without prompting.
-- A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service puts no delivery credential there.
-- What a session can reach beyond that is its sandbox's (section 7.1). Under `sbx` an agent holds no version control tool, no credential and no network path of its own. Under `confined` it holds no version control tool and reaches no file outside what it is given, and it does reach the network and its own login. Under `none` the session is unrestricted and can read the service user's keys and push from Osmia's repository.
-- Read-only roles cannot write to their view or run commands. The advocate has no general web access: the service reads only the selected inputs for its project. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
+- A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service grants no version control credential variable. Git sessions start with system and global Git configuration disabled.
+- Under `confined`, sessions have network access and access to the granted paths. Under `sbx`, executable stand-ins work by name only. Neither Osmia nor agentcore can withhold credentials an operator-configured `sbx` proxy injects. Keep delivery credentials out of that proxy. `none` enforces nothing. A session can read the service user's keys and push from Osmia's repository.
+- Read-only views under enforced sandboxes stay read-only even when the turn has reviewer commands (section 7.1). The advocate has no general web access: the service reads only the selected inputs for its project. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
 - A Hill Climb evaluator runs outside every sandbox (section 9).
 - Every tool call is authorised by the service against the turn's grant.
 

@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 //go:embed prompts/*.md
@@ -61,13 +64,18 @@ type Prepared struct {
 type Type struct {
 	Name string
 	Role string
-	// Writable gives the session a view it may change. Execute lets it
-	// run commands. Web gives it the web: the service's own search and
+	// Writable gives the session a view it may change. Execute lets a
+	// writable turn run code with the configured builder engine. Git gives
+	// it a disposable repository. Commands lets a read-only reviewer run
+	// commands in a disposable repository without the engine.
+	// Web gives it the web: the service's own search and
 	// page reader when the service has them, and otherwise the agent
 	// backend's web tools. A session's request carries Web only in the
 	// second case.
 	Writable bool
 	Execute  bool
+	Git      bool
+	Commands bool
 	Web      bool
 	// Outcome is true for a turn that must end by recording an outcome
 	// through one of its tools. A turn that ends without one failed.
@@ -83,6 +91,9 @@ type Type struct {
 	Recap   func(store.Turn) (string, error)
 	Prepare func(ctx context.Context, turn store.Turn) (Prepared, error)
 }
+
+// UsesGit reports whether the session needs a disposable repository.
+func (t Type) UsesGit() bool { return t.Git || t.Commands }
 
 // Request is everything a session is given.
 type Request struct {
@@ -144,10 +155,9 @@ type Sessions interface {
 
 // Runner runs queued turns.
 type Runner struct {
-	Store    *store.Store
-	Core     *core.Core
-	Config   *config.Config
-	Sessions Sessions
+	Store  *store.Store
+	Core   *core.Core
+	Config *config.Config
 	// Research searches the web and reads pages for the turn types that
 	// have Web. Nil leaves those turns to the agent backend's web tools.
 	Research Research
@@ -326,13 +336,13 @@ func (r *Runner) Claim(tx *store.Tx, turn *store.Turn) error {
 // Run runs one claimed turn to its end and records the result. A turn that
 // fails is queued again until its retry budget is spent; then it is failed
 // and its subject gets a work-stuck decision unless its type handles failure.
-func (r *Runner) Run(ctx context.Context, turn store.Turn) error {
+func (r *Runner) Run(ctx context.Context, turn store.Turn, sessions Sessions) error {
 	var result Result
 	var response string
 	var pending []fallback
 	var runErr error
 	if turn.Outcome == "" {
-		result, response, pending, runErr = r.session(ctx, turn)
+		result, response, pending, runErr = r.session(ctx, turn, sessions)
 	}
 	return r.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
 		current, err := tx.Reader().Turn(turn.ID)
@@ -467,7 +477,7 @@ func sessionTools(offered []Tool, deadline time.Time) []Tool {
 	return tools
 }
 
-func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, response string, pending []fallback, err error) {
+func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions) (result Result, response string, pending []fallback, err error) {
 	t, ok := r.Types[turn.Type]
 	if !ok {
 		return Result{}, "", nil, fmt.Errorf("unknown turn type %s", turn.Type)
@@ -514,24 +524,9 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		offered = append(slices.Clone(offered), r.research(turn)...)
 		given.Web = false
 	}
-	run := func(req Request) (Result, error) {
-		limit := req.Profile.Timeout.D()
-		if limit <= 0 {
-			limit = config.DefaultTurnTimeout
-		}
-		bounded, cancel := context.WithTimeout(ctx, limit)
-		defer cancel()
-		deadline, _ := bounded.Deadline()
-		req.Tools = sessionTools(offered, deadline)
-		out, err := r.Sessions.Run(bounded, req)
-		if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-			return out, fmt.Errorf("the session ran past its %s timeout and was stopped", limit)
-		}
-		return out, err
-	}
-	session := Request{Turn: turn, Type: given, System: system, Prompt: prompt, Skills: r.skills(t, prepared.SkillsFrom), View: prepared.View, Profile: profile, Role: role, History: history}
+	session := Request{Turn: turn, Type: given, Tools: offered, System: system, Prompt: prompt, Skills: r.skills(t, prepared.SkillsFrom), View: prepared.View, Profile: profile, Role: role, History: history}
 	used := role.Profile
-	result, err = run(session)
+	result, err = runProfile(ctx, sessions, session)
 	var limited *Limited
 	for name, tried := profile.Fallback, map[string]bool{role.Profile: true}; errors.As(err, &limited) && name != "" && !tried[name]; {
 		tried[name] = true
@@ -550,7 +545,7 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 		session.Profile, session.Prompt = next, fmt.Sprintf("This turn runs on the fallback profile %s because %s had no capacity.\n\n%s", name, role.Profile, prompt)
 		used = name
-		result, err = run(session)
+		result, err = runProfile(ctx, sessions, session)
 		name = next.Fallback
 	}
 	result.Profile, result.Model = used, session.Profile.Model
@@ -568,6 +563,46 @@ func (r *Runner) session(ctx context.Context, turn store.Turn) (result Result, r
 		}
 	}
 	return result, response, pending, nil
+}
+
+func runProfile(ctx context.Context, sessions Sessions, req Request) (Result, error) {
+	if !req.Type.UsesGit() || req.Profile.Fallback == "" {
+		return runSession(ctx, sessions, req)
+	}
+	prepared := req.View
+	view, err := os.MkdirTemp(filepath.Dir(prepared), "session-")
+	if err != nil {
+		return Result{}, err
+	}
+	defer os.RemoveAll(view)
+	if err := os.CopyFS(view, os.DirFS(prepared)); err != nil {
+		return Result{}, fmt.Errorf("copy Git view for session: %w", err)
+	}
+	req.View = view
+	out, err := runSession(ctx, sessions, req)
+	var limited *Limited
+	if req.Type.Writable && (err == nil || errors.As(err, &limited)) {
+		if copyErr := workspace.MirrorProject(view, prepared); copyErr != nil {
+			return out, fmt.Errorf("keep builder edits: %w", copyErr)
+		}
+	}
+	return out, err
+}
+
+func runSession(ctx context.Context, sessions Sessions, req Request) (Result, error) {
+	limit := req.Profile.Timeout.D()
+	if limit <= 0 {
+		limit = config.DefaultTurnTimeout
+	}
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	deadline, _ := bounded.Deadline()
+	req.Tools = sessionTools(req.Tools, deadline)
+	out, err := sessions.Run(bounded, req)
+	if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return out, fmt.Errorf("the session ran past its %s timeout and was stopped", limit)
+	}
+	return out, err
 }
 
 type fallback struct {

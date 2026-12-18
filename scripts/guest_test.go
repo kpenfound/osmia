@@ -32,6 +32,7 @@ type guest struct {
 	dockerHost string
 	probe      string
 	noClaude   bool
+	noGit      bool
 	daggerTag  string
 	codexOut   string
 
@@ -226,6 +227,9 @@ func (g *guest) environment(t *testing.T) (env []string, log string) {
 		"FAKE_GUEST_ROOT=" + g.root,
 		"FAKE_GUEST_DOCKER_HOST=" + g.dockerHost,
 		"FAKE_SBX_PROBE=" + g.probe,
+	}
+	if g.noGit {
+		env = append(env, "FAKE_SBX_NO_GIT=1")
 	}
 	if g.noClaude {
 		env = append(env, "FAKE_SBX_NO_CLAUDE=1")

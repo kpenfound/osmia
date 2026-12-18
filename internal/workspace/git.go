@@ -1,6 +1,5 @@
 // Package workspace manages each project's Git repository and its linked
-// worktrees under the Osmia root. The service runs Git and gives agents
-// plain views of the files they need.
+// worktrees under the Osmia root. The service prepares separate views for agents.
 package workspace
 
 import (
@@ -260,27 +259,38 @@ func (g *Git) Integrated(ctx context.Context, head, onto string) (bool, error) {
 	return strings.TrimSpace(merged) == tree, nil
 }
 
-// Diff reads two recorded commits directly, independently of moving branches.
-func (g *Git) Diff(ctx context.Context, base, candidate string) (string, error) {
+func (g *Git) comparison(ctx context.Context, base, candidate string) error {
 	for _, revision := range []string{base, candidate} {
 		if len(revision) != 40 {
-			return "", fmt.Errorf("invalid recorded commit %q", revision)
+			return fmt.Errorf("invalid recorded commit %q", revision)
 		}
 		for _, ch := range revision {
 			if ch < '0' || ch > '9' && ch < 'a' || ch > 'f' {
-				return "", fmt.Errorf("invalid recorded commit %q", revision)
+				return fmt.Errorf("invalid recorded commit %q", revision)
 			}
 		}
-		if _, err := g.run(ctx, "cat-file", "-e", revision+"^{commit}"); err != nil {
-			return "", fmt.Errorf("recorded commit %s is unavailable: %w", revision, err)
+		kind, err := g.run(ctx, "cat-file", "-t", revision)
+		if err != nil {
+			return fmt.Errorf("recorded commit %s is unavailable: %w", revision, err)
+		}
+		if kind != "commit" {
+			return fmt.Errorf("recorded commit %s is a %s", revision, kind)
 		}
 	}
 	ancestor, err := g.Ancestor(ctx, base, candidate)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !ancestor {
-		return "", fmt.Errorf("recorded candidate %s does not descend from base %s", candidate, base)
+		return fmt.Errorf("recorded candidate %s does not descend from base %s", candidate, base)
+	}
+	return nil
+}
+
+// Diff reads two recorded commits directly, independently of moving branches.
+func (g *Git) Diff(ctx context.Context, base, candidate string) (string, error) {
+	if err := g.comparison(ctx, base, candidate); err != nil {
+		return "", err
 	}
 	return g.runInRaw(ctx, g.Repository, nil, "diff", "--no-ext-diff", "--binary", "--no-renames", base, candidate, "--")
 }
@@ -288,7 +298,7 @@ func (g *Git) Diff(ctx context.Context, base, candidate string) (string, error) 
 // ChangedPaths lists the paths changed between the same recorded commits used
 // for Diff, including both sides of a rename as separate changes.
 func (g *Git) ChangedPaths(ctx context.Context, base, candidate string) ([]string, error) {
-	if _, err := g.Diff(ctx, base, candidate); err != nil {
+	if err := g.comparison(ctx, base, candidate); err != nil {
 		return nil, err
 	}
 	out, err := g.runInRaw(ctx, g.Repository, nil, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, candidate, "--")

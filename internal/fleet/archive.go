@@ -19,6 +19,10 @@ const maxFile = 256 << 20
 // Pack writes directories, regular files and symbolic links to a gzipped
 // tar without following links or including version control metadata.
 func Pack(dir string, w io.Writer) error {
+	return pack(dir, w, false)
+}
+
+func pack(dir string, w io.Writer, withGit bool) error {
 	zip := gzip.NewWriter(w)
 	archive := tar.NewWriter(zip)
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -29,7 +33,7 @@ func Pack(dir string, w io.Writer) error {
 		if err != nil || rel == "." {
 			return err
 		}
-		if d.Name() == ".git" {
+		if strings.EqualFold(d.Name(), ".git") && !(withGit && rel == ".git" && d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -68,6 +72,10 @@ func Pack(dir string, w io.Writer) error {
 // Unpack replaces the contents of dir, preserving version control metadata.
 // It installs links after all file writes and refuses links outside the view.
 func Unpack(r io.Reader, dir string) error {
+	return unpack(r, dir, false)
+}
+
+func unpack(r io.Reader, dir string, withGit bool) error {
 	zip, err := gzip.NewReader(r)
 	if err != nil {
 		return err
@@ -77,7 +85,7 @@ func Unpack(r io.Reader, dir string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == ".git" {
+		if !withGit && entry.Name() == ".git" {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
@@ -101,8 +109,12 @@ func Unpack(r io.Reader, dir string) error {
 		if !fs.ValidPath(name) || name == "." || !filepath.IsLocal(filepath.FromSlash(name)) {
 			return fmt.Errorf("the archive holds %q, which may not be unpacked", header.Name)
 		}
-		for part := range strings.SplitSeq(name, "/") {
-			if strings.EqualFold(part, ".git") {
+		metadata := withGit && (name == ".git" || strings.HasPrefix(name, ".git/"))
+		if metadata && header.Typeflag == tar.TypeSymlink {
+			return fmt.Errorf("the repository holds a symbolic link at %q", name)
+		}
+		for i, part := range strings.Split(name, "/") {
+			if strings.EqualFold(part, ".git") && !(metadata && i == 0) {
 				return fmt.Errorf("the archive holds version control metadata at %q", header.Name)
 			}
 		}
@@ -118,7 +130,7 @@ func Unpack(r io.Reader, dir string) error {
 			}
 			links = append(links, header)
 		case tar.TypeReg:
-			if header.Size > maxFile {
+			if !metadata && header.Size > maxFile {
 				return fmt.Errorf("%s is larger than a view may hold", header.Name)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {

@@ -1,7 +1,7 @@
 // Package sandbox builds and checks the osmia:latest sbx template.
 //
 // Build is the recipe scripts/build-sandbox.sh follows, with every one of its
-// verifications, and Check reports whether the template saved now carries a
+// verifications, and Check reports whether the template saved now carries Git and a
 // Claude Code that runs Fable 5.2. Both run on the host that owns the sbx
 // templates, need no running service and find sbx and dagger on PATH.
 package sandbox
@@ -38,7 +38,7 @@ const (
 	BuildTimeout = time.Hour
 
 	// CheckTimeout bounds a readiness check. A check creates one sandbox from
-	// the template, runs one command in it and removes it, which takes seconds
+	// the template, queries its tools and removes it, which takes seconds
 	// to a minute.
 	CheckTimeout = 5 * time.Minute
 
@@ -67,7 +67,7 @@ func GuestProbe() string { return guest("probe.sh") }
 // ClaudeInstall is the script that installs Claude Code in the build sandbox.
 func ClaudeInstall() string { return guest("claude-install.sh") }
 
-// DaggerInstall is the script that installs the Dagger CLI in the build
+// DaggerInstall is the script that installs Git and the Dagger CLI in the build
 // sandbox, as root, with DAGGER_VERSION, BIN_DIR and CI in its environment.
 func DaggerInstall() string { return guest("dagger-install.sh") }
 

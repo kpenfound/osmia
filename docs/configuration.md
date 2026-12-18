@@ -146,9 +146,27 @@ machine and a client's file for that client.
 
 | Provider | A session can | Needs |
 | --- | --- | --- |
-| `confined`, the default | Read and write its view, read its skills, read and write the agent's own files (`~/.claude` and `~/.claude.json` for Claude, `~/.codex` for Codex) and the paths `read` and `write` add, read the system's own directories, and use the network. It can run no version control executable. | Linux 6.2 or later with Landlock, or macOS. The agent programs installed and logged in for the service's user. |
+| `confined`, the default | Access its view according to the turn, read its skills, read and write the agent's own files (`~/.claude` and `~/.claude.json` for Claude, `~/.codex` for Codex) and the paths `read` and `write` add, read the system's own directories, and use the network. The operating system denies version control executables on turns without Git access. | Linux 6.2 or later with Landlock, or macOS. The agent programs installed and logged in for the service's user. |
 | `sbx` | Reach its view and its skills inside a Docker Sandbox, and the network through the sandbox's proxy, which holds the agent's login. | `sbx`, signed in, and the template `osmia sandbox build` saves. |
 | `none` | Do anything the service's user can: read every file, use Git and its credentials, use the network. | Nothing. |
+
+Agents use Git only in disposable repositories the service prepares for
+feature implementation and final review. The service alone commits, rebases,
+signs and pushes project history. Install Git on the machine for host
+sessions. `osmia sandbox build` provides Git in the `sbx` template and
+`osmia sandbox check` verifies it. Rebuild a template that lacks Git.
+
+A feature builder can edit the view and run Git commands. The service
+takes back only project files, discarding the disposable Git state. Direct
+and shared final reviewers have a shell, writable scratch and a read-only
+view under `confined` and `sbx`. They return only a report and never get
+the builder's Dagger engine. Other read-only turns have no shell.
+
+Keep service repositories, keys and delivery credentials out of sandbox
+paths and proxy settings. Neither Osmia nor agentcore can withhold
+credentials an operator-configured `sbx` proxy injects. For turns without
+Git, `sbx` shadows version control executables by name on PATH.
+`none` enforces nothing.
 
 The service refuses to start on a machine that cannot provide the sandbox its
 file names, and says why. It never falls back to another sandbox. `osmia
@@ -176,8 +194,9 @@ of its own in `TMPDIR`.
 
 A session's environment is built from names. Under `confined` and `none` it
 holds `PATH`, `HOME`, the agent's own credential variables when they are set,
-and the variables `env` lists. Under `confined`, a file whose `env` lists a
-version control variable such as `GITHUB_TOKEN` is refused at the start.
+and the variables `env` lists. Both providers refuse version control variables
+such as `GITHUB_TOKEN` in `env`. Git sessions start with system and global
+Git configuration disabled.
 
 `none` is for a machine where the agents are already trusted with everything
 on it. Nothing selects it for you. While any machine runs it, the page shows
@@ -518,9 +537,18 @@ must let the factory's agent read and post to that source.
 Another machine runs sessions for the service with
 `osmia client --server <url> --slots <n>`. The service places a new session
 on whichever machine has a free slot and sends a session that resumes a saved
-one back to the machine that holds it. A turn stays queued while the
-machines' slots together are full, so a running turn is one a machine is
-running.
+one back to the machine that holds it. A turn stays queued until a compatible
+slot is free. Waiting for a Git slot costs no run hours or retries and does
+not start the session timeout.
+
+On connect a client reports whether it supports disposable Git repositories.
+The local client checks at service startup when it has slots. Each machine
+runs `git --version` on the host for `confined` and `none`, or in a temporary
+sandbox from the saved template for `sbx`. A failed probe leaves the machine
+available for other turns. After installing Git or rebuilding the template,
+restart the service or client on that machine to refresh its capability.
+The machine checks again before starting each Git session. The service sends
+the repository with the view and refuses Git metadata in a returned view.
 
 Run the same Osmia version on the service and its clients. Both ends of a
 turn transfer symbolic links as links, including the exact target text.

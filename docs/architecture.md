@@ -105,14 +105,35 @@ names, and `flow.Factory.Settle` refuses any other.
 
 ## The agent boundary
 
-A session gets a directory of files, its skills and one MCP endpoint. A
-read-only turn's view is an export of an exact commit. A builder's view is a
-copy of its unit's worktree without version control metadata; when the session
-ends the service copies the files back, snapshots them and records the
-candidate commit. The service gives no session a version control tool or a
-delivery credential. Whether a session can reach one anyway is its sandbox's
-to enforce, and [design section 12](design.md#12-security) says what each
-sandbox holds.
+The service alone commits, rebases, signs and pushes project history.
+Agents use Git only in disposable repositories the service prepares.
+[workspace](../internal/workspace) verifies recorded commits and ancestry,
+then fetches those commits by ID into a fresh shallow repository with no
+remote, hooks, signing material or link to a service worktree.
+[flow](../internal/flow/views.go) mirrors a builder's worktree files over an
+index at `osmia-base`. Capture mirrors the final project files back, skipping
+Git metadata and reference projects. A `.gitignore` inside the reference
+directory excludes its contents even when the project allows selected file
+types. The service snapshots only project files. When a Git session can fall
+back to another profile, it gets a copy of the prepared view. Only builder
+file edits carry over to the next session.
+Final reviewers get a checkout at `osmia-reviewed` and the recorded base.
+A direct follow-up can also have `osmia-previous`.
+
+The turn type declares Git for implementation or command access for final
+review. [sessions](../internal/sessions) checks the sandbox policy against
+the grants. Under `confined` and `sbx`, reviewers run commands with writable
+scratch and a read-only view. Codex requires `apply_patch` with its shell.
+Only writable executable turns can receive the configured builder engine.
+The scheduler reserves a compatible [fleet](../internal/fleet) slot before
+it claims a turn and starts its clock. For `sbx`, a probe in the saved
+template establishes Git support on each machine. The fleet sends
+the disposable repository with the view and refuses Git metadata on return.
+A reviewer returns only its report.
+
+No session grant includes delivery credentials. Neither Osmia nor agentcore
+can withhold credentials an operator-configured `sbx` proxy injects.
+`none` enforces nothing. See [design section 12](design.md#12-security).
 
 ## Agentcore gaps
 

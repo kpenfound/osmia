@@ -45,11 +45,14 @@ func (s sbx) run(ctx context.Context, r agent.Runner, in invocation) (*agent.Res
 		if err != nil {
 			return nil, err
 		}
-		if out, err := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", in.view).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("prepare the view for Dagger: %s: %w", strings.TrimSpace(string(out)), err)
+		if !grants.VCS {
+			if out, err := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", in.view).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("prepare the view for Dagger: %s: %w", strings.TrimSpace(string(out)), err)
+			}
+			grants.Mounts[0].EmptyRepository = true
 		}
 		profile.Dagger = &agent.Dagger{Engine: engine, Version: release}
-		grants.DaggerEngine, grants.Mounts[0].EmptyRepository = engine, true
+		grants.DaggerEngine = engine
 	}
 	session, err := agent.NewSbx(r, backend, sandbox.Template).Prepare(ctx, grants)
 	if err != nil {
