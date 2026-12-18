@@ -55,7 +55,13 @@ how it reads the answer. None of them tests the component itself.
 | Hearsay | The journeys post to and read from `hearsaytest`, the stand-in Hearsay publishes | Hearsay's own rules for accepting a record, which Hearsay's journeys hold the stand-in to |
 
 `dagger-cli-contract` is the one test that uses a real outside component. It
-needs no credential and publishes nothing.
+needs no credential and publishes nothing. The check installs the CLI for
+the running engine's release. To verify compatibility with both Dagger
+v1.0.0-beta.32 and v1.0.0-beta.33, run the check on each engine. The contract
+checks the top-level links in each release's format and the complete paths
+and collection keys used to run selected checks. On beta.32 the engine needs
+`dimensionKeys(all: true)` to include keys shared by every item in a listing.
+On beta.33 `dimensionKeys` returns all collection keys and takes no argument.
 
 ## Fakes
 

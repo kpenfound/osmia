@@ -185,6 +185,10 @@ func (p *checkProbe) dagger(scenario selectionCase) string {
 	script := `#!/bin/sh
 set -eu
 dir=$(dirname "$0")
+if [ "$1" = api ] && grep -q '__type' "$5"; then
+    echo '{"artifact":{"fields":[{"name":"dimensionKeys","args":[]}]}}'
+    exit 0
+fi
 echo "$*" >> "$dir/log"
 case "$1" in
     list) printf 'dag+check://suite\ndag+check://lint\n' ;;

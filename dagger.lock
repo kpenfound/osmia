@@ -31,7 +31,6 @@
 ["","oci-sha",["docker.io/library/golang:1.27.1"],"sha256:162be5298a40ed317005c8339c6de4d10d3eef336d66dc8e9259b03ab9d3a6d2"]
 ["","oci-sha",["docker.io/library/node:24-slim"],"sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"]
 ["","oci-sha",["mcr.microsoft.com/playwright:v1.52.0-noble"],"sha256:a021500a801bab0611049217ffad6b9697d827205c15babb86a53bc1a61c02d5"]
-["","oci-sha",["mcr.microsoft.com/playwright:v1.56.1-noble"],"sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a"]
 ["","vanity-url",["https://dagger.io/go"],"https://github.com/dagger/go"]
 ["","vanity-url",["https://dagger.io/go/staticcheck"],"https://github.com/dagger/go/staticcheck"]
 ["","vanity-url",["https://dagger.io/sdk/dang"],"https://github.com/dagger/dang-sdk"]

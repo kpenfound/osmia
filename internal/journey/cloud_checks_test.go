@@ -59,6 +59,10 @@ func TestCloudCheckRecovery(t *testing.T) {
 			bin := filepath.Join(dir, "dagger")
 			script := `#!/bin/sh
 set -eu
+if [ "$1" = api ] && grep -q '__type' "$5"; then
+    echo '{"artifact":{"fields":[{"name":"dimensionKeys","args":[]}]}}'
+    exit 0
+fi
 case "$1" in
  api) echo '{"currentWorkspace":{"checks":{"selection":{"items":[{"path":["api"],"dimensionKeys":[]},{"path":["lint"],"dimensionKeys":[]},{"path":["uploads"],"dimensionKeys":[]},{"path":["web"],"dimensionKeys":[]}]}}}}'; exit 0 ;;
  list) exit 1 ;;

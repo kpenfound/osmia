@@ -100,19 +100,19 @@ func workspace(ctx context.Context, dir string) error {
 	return nil
 }
 
-func (d Dagger) list(ctx context.Context, dir string, descriptions checkselect.Descriptions, all bool, roots ...string) ([]string, error) {
+func (d Dagger) list(ctx context.Context, dir string, listing *checkselect.Listing, all bool, roots ...string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return descriptions.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
+	return listing.List(ctx, all, roots, func(ctx context.Context, stdout, stderr io.Writer, args ...string) (int, error) {
 		return d.command(ctx, dir, stdout, stderr, args...)
 	})
 }
 
 type selection struct {
-	runner       Dagger
-	state        map[string]any
-	descriptions checkselect.Descriptions
-	details      []string
+	runner  Dagger
+	state   map[string]any
+	listing checkselect.Listing
+	details []string
 }
 
 func (s *selection) ask(ctx context.Context, stage string, request systemone.Request) (systemone.Response, error) {
@@ -139,7 +139,7 @@ func (s *selection) ask(ctx context.Context, stage string, request systemone.Req
 }
 
 func (s *selection) breadth(ctx context.Context, dir string, links []string) (checkselect.BreadthResult, error) {
-	roots, err := s.runner.list(ctx, dir, s.descriptions, false)
+	roots, err := s.runner.list(ctx, dir, &s.listing, false)
 	if err != nil || len(roots) == 0 {
 		return checkselect.BreadthResult{}, errors.New("top-level listing failed or empty")
 	}
@@ -148,7 +148,7 @@ func (s *selection) breadth(ctx context.Context, dir string, links []string) (ch
 	}
 	members := map[string][]string{}
 	for _, root := range roots {
-		if members[root], err = s.runner.list(ctx, dir, s.descriptions, true, root); err != nil {
+		if members[root], err = s.runner.list(ctx, dir, &s.listing, true, root); err != nil {
 			return checkselect.BreadthResult{}, errors.New("scoped listing failed")
 		}
 	}
@@ -156,7 +156,7 @@ func (s *selection) breadth(ctx context.Context, dir string, links []string) (ch
 	if err != nil {
 		return checkselect.BreadthResult{}, err
 	}
-	response, err := s.ask(ctx, "breadth", checkselect.BreadthRequest(s.state, plan, s.descriptions))
+	response, err := s.ask(ctx, "breadth", checkselect.BreadthRequest(s.state, plan, s.listing.Descriptions))
 	if err != nil {
 		return checkselect.BreadthResult{}, err
 	}
@@ -174,7 +174,7 @@ func (s *selection) prefilter(ctx context.Context, dir string, links []string) [
 		return links
 	}
 	plan := checkselect.Depth(kept)
-	response, err := s.ask(ctx, "depth", checkselect.DepthRequest(s.state, plan, s.descriptions))
+	response, err := s.ask(ctx, "depth", checkselect.DepthRequest(s.state, plan, s.listing.Descriptions))
 	if err == nil {
 		if applied, ok := checkselect.ApplyDepth(response, plan); ok {
 			return applied.Links
@@ -193,7 +193,7 @@ type checkPlan struct {
 }
 
 func (d Dagger) selectChecks(ctx context.Context, dir string, input flow.CheckInput) checkPlan {
-	s := selection{descriptions: checkselect.Descriptions{}}
+	var s selection
 	all := func(reason string) checkPlan {
 		s.details = append(s.details, "The service ran every check because "+reason+".")
 		return checkPlan{groups: []checkselect.Invocation{{}}, details: strings.Join(s.details, " ")}
@@ -204,7 +204,7 @@ func (d Dagger) selectChecks(ctx context.Context, dir string, input flow.CheckIn
 	if input.Diff == "" {
 		return all("the diff is empty")
 	}
-	links, err := d.list(ctx, dir, s.descriptions, true)
+	links, err := d.list(ctx, dir, &s.listing, true)
 	if err != nil {
 		return all("the Dagger listing failed")
 	}
@@ -223,7 +223,7 @@ func (d Dagger) selectChecks(ctx context.Context, dir string, input flow.CheckIn
 	if len(candidates) == 0 {
 		return all("there were no candidates to rank")
 	}
-	response, err := s.ask(ctx, "ranking", checkselect.Request(s.state, candidates, s.descriptions))
+	response, err := s.ask(ctx, "ranking", checkselect.Request(s.state, candidates, s.listing.Descriptions))
 	if err != nil {
 		return all("ranking failed (" + err.Error() + ")")
 	}

@@ -11,14 +11,13 @@ import (
 	"strings"
 )
 
-// ListingQuery reads complete check coordinates without evaluating checks.
-const ListingQuery = `query OsmiaChecks($root: String!) {
+const listingQuery = `query OsmiaChecks($root: String!) {
   currentWorkspace {
     checks: artifacts {
       modules { name description }
       definitions: dimensionDefinitions { identifier name kind }
       selection: filterUri(uri: $root) {
-        items { path moduleName description dimensionKeys(all: true) { dimension key } }
+        items { path moduleName description dimensionKeys { dimension key } }
       }
     }
   }
@@ -33,47 +32,105 @@ type description struct {
 	Check             string `json:"check,omitempty"`
 }
 
+// Listing shares the engine's query and check descriptions across one selection.
+type Listing struct {
+	Descriptions
+	query string
+}
+
+type listCommand func(context.Context, io.Writer, io.Writer, ...string) (int, error)
+
 // List reads top-level CLI links or expanded check metadata. Expanded links
 // retain their full path and every collection key, in parent-to-child order.
-func (d Descriptions) List(ctx context.Context, all bool, roots []string, run func(context.Context, io.Writer, io.Writer, ...string) (int, error)) ([]string, error) {
-	args := []string{"list", "checks", "--format=link"}
-	if all {
-		file, err := os.CreateTemp("", "osmia-check-list-*.graphql")
+func (l *Listing) List(ctx context.Context, all bool, roots []string, run listCommand) ([]string, error) {
+	if !all {
+		output, err := run.output(ctx, "list", "checks", "--format=link")
 		if err != nil {
 			return nil, err
 		}
-		defer os.Remove(file.Name())
-		_, writeErr := file.WriteString(ListingQuery)
-		closeErr := file.Close()
-		if writeErr != nil {
-			return nil, writeErr
-		}
-		if closeErr != nil {
-			return nil, closeErr
-		}
-		root := "dag+check://"
-		if len(roots) == 1 {
-			root = roots[0]
-		} else if len(roots) > 1 {
-			return nil, fmt.Errorf("check listing accepts at most one root")
-		}
-		args = []string{"api", "query", "-M", "--doc", file.Name(), "--var", "root=" + root}
+		return distinct(Links(output)), nil
 	}
-	var stdout, stderr limitedListing
-	exit, err := run(ctx, &stdout, &stderr, args...)
+	root := "dag+check://"
+	if len(roots) == 1 {
+		root = roots[0]
+	} else if len(roots) > 1 {
+		return nil, fmt.Errorf("check listing accepts at most one root")
+	}
+	if l.query == "" {
+		query, err := run.coordinateQuery(ctx)
+		if err != nil {
+			return nil, err
+		}
+		l.query = query
+		l.Descriptions = Descriptions{}
+	}
+	output, err := run.graphql(ctx, l.query, "--var", "root="+root)
 	if err != nil {
 		return nil, err
 	}
+	return l.MetadataLinks([]byte(output))
+}
+
+func (run listCommand) coordinateQuery(ctx context.Context) (string, error) {
+	output, err := run.graphql(ctx, `{ artifact: __type(name: "Artifact") { fields { name args { name } } } }`)
+	if err != nil {
+		return "", err
+	}
+	var schema struct {
+		Artifact struct {
+			Fields []struct {
+				Name string
+				Args []struct{ Name string }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(output), &schema); err != nil {
+		return "", fmt.Errorf("decode Dagger artifact schema: %w", err)
+	}
+	for _, field := range schema.Artifact.Fields {
+		if field.Name != "dimensionKeys" {
+			continue
+		}
+		for _, arg := range field.Args {
+			if arg.Name == "all" {
+				return strings.Replace(listingQuery, "dimensionKeys", "dimensionKeys(all: true)", 1), nil
+			}
+		}
+		return listingQuery, nil
+	}
+	return "", fmt.Errorf("missing dimensionKeys in Dagger artifact schema")
+}
+
+func (run listCommand) graphql(ctx context.Context, query string, args ...string) (string, error) {
+	file, err := os.CreateTemp("", "osmia-check-list-*.graphql")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(query)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return run.output(ctx, append([]string{"api", "query", "-M", "--doc", file.Name()}, args...)...)
+}
+
+func (run listCommand) output(ctx context.Context, args ...string) (string, error) {
+	var stdout, stderr limitedListing
+	exit, err := run(ctx, &stdout, &stderr, args...)
+	if err != nil {
+		return "", err
+	}
 	if exit != 0 {
-		return nil, fmt.Errorf("dagger list checks exited %d: %s", exit, strings.TrimSpace(stderr.String()+"\n"+stdout.String()))
+		return "", fmt.Errorf("dagger %s exited %d: %s", strings.Join(args[:2], " "), exit, strings.TrimSpace(stderr.String()+"\n"+stdout.String()))
 	}
 	if stdout.over || stderr.over {
-		return nil, fmt.Errorf("dagger check listing exceeds %d bytes", listingLimit)
+		return "", fmt.Errorf("dagger check listing exceeds %d bytes", listingLimit)
 	}
-	if !all {
-		return distinct(Links(stdout.String())), nil
-	}
-	return d.MetadataLinks([]byte(stdout.String()))
+	return stdout.String(), nil
 }
 
 const listingLimit = 16 << 20

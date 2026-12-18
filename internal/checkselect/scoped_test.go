@@ -42,9 +42,10 @@ func scopedFixture(t *testing.T, membership map[string][]string) (BreadthPlan, [
 func TestBreadthScopedRealDaggerShapes(t *testing.T) {
 	t.Parallel()
 	membership := realShapeMembership()
+	membership["dag://#OsmiaDev.webLint"] = []string{"dag+check://web-lint"}
 	p, expanded := scopedFixture(t, membership)
 	r := BreadthRequest(nil, p, nil)
-	if len(r.Questions) != 4 || len(p.Uncovered) != 0 {
+	if len(r.Questions) != 5 || len(p.Uncovered) != 0 {
 		t.Fatalf("questions %+v, uncovered %q", r.Questions, p.Uncovered)
 	}
 	var attributed []string
