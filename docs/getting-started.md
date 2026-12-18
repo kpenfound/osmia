@@ -9,15 +9,15 @@ what it gives you, what you run without, and how to tell it is on.
 The factory needs Git, one agent (Claude Code or Codex, with an account for
 it) and a GitHub token. Nothing else has to be installed or signed up for.
 
-Four parts have a provider you choose. Each starts on a choice that needs no
-outside service, and [Choosing providers](#choosing-providers) covers the
-others.
+Four parts have a provider you choose. Each default works without an outside
+service. For setup instructions, see [Sandbox](#sandbox),
+[Checks and CI](#checks-and-ci) and [Web](#web).
 
 | Part | It starts on | You can choose instead | Chosen |
 | --- | --- | --- | --- |
 | Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
 | Hill Climb checks guardrail | `agent`, no service runner | `dagger`, the project's [Dagger](https://dagger.io) checks, run by the service | per project |
-| CI: what the final review waits for | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
+| CI on the pushed commit | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
 | Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
 Delivery has one provider, GitHub: the service pushes a branch and opens a
@@ -212,10 +212,17 @@ review for direct work. A planned unit in `reviewing` goes to landing.
 
 ### What to expect at the end
 
-When the units have landed, the service pushes the branch and opens a draft
-pull request. It waits for configured CI on the pushed commit. Planned work
-gets a final review of the assembled branch. Direct work uses its existing
-review. You decide whether to mark the pull request ready.
+Osmia pushes the assembled branch and opens a draft pull request. If you
+configured CI, Osmia waits for results on the pushed commit before taking
+the next step.
+
+- For planned work and Hill Climb, the shared final reviewer gets the CI
+  results and reviews the assembled branch.
+- Direct work goes to review before the push. After the CI wait, Osmia
+  reuses the reviewer's verdict or your approval and shows the CI results
+  with the delivery decision.
+
+You decide whether to mark the pull request ready.
 
 ### Sandbox
 
@@ -247,8 +254,8 @@ osmia project set widgets --checks dagger --ci dagger-cloud
 | --- | --- | --- |
 | `--checks` | `agent` | No service runner. This is the default. |
 | | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it asks for every affected check. |
-| `--ci` | `none` | The final review does not wait. |
-| | `dagger-cloud` | The service reads the statuses Dagger Cloud posts on the pushed commit and gives the result to the final reviewer. When none arrives within `poll.checks_grace` you get a card that asks whether to keep waiting or continue without check results. |
+| `--ci` | `none` | Osmia skips the wait for CI. |
+| | `dagger-cloud` | Osmia reads the statuses Dagger Cloud posts on the pushed commit. [What to expect at the end](#what-to-expect-at-the-end) explains how each kind of work uses the results. If no status arrives within `poll.checks_grace`, a card asks whether to keep waiting or continue without results. |
 
 For a Hill Climb guardrail, Jev gets changed paths and line counts without
 patch text, plus Dagger's links, hierarchy and descriptions. Osmia batches
@@ -280,7 +287,7 @@ Each part is off until you configure it. `GET /v1/health` lists them under
 
 | Part | What it gives you | Without it | Turn it on |
 | --- | --- | --- | --- |
-| Jev | Answers decisions that have set options, and selects Dagger checks for a change | The manager or you answer every decision, and Hill Climb guardrails run every check | `[jev]` and its API key |
+| Jev | Answers decisions that have set options and selects Dagger checks for Hill Climb guardrails | The manager or you answer every decision, and Hill Climb guardrails run every check | `[jev]` and its API key |
 | Memory | Planning roles read your earlier decisions; your answers and approved documents are kept | No memory between pieces of work beyond each project's charter | `[hearsay]`, a running [Hearsay](https://github.com/kpenfound/hearsay) |
 | Telemetry | The history as OpenTelemetry spans: turns, checks, decisions, cost | No export. The page and the API still show everything | `telemetry.endpoint`, any OTLP/HTTP collector |
 | Dictation | Speak a message on the page | Type it | `[transcribe]`, an OpenAI-compatible transcription service |
