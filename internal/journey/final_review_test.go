@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +55,9 @@ func (f *factory) plannedReview() store.Decision {
 func (f *factory) reviewAfterMissingCI(missing store.Decision, changed string, files map[string]string) {
 	t := f.t
 	t.Helper()
+	if !strings.Contains(missing.Detail, "start final review") {
+		t.Fatalf("continuing without CI on the assembled branch: %+v", missing)
+	}
 	ws, err := flow.Workstream(findSubject(f.board(), missing.Subject))
 	if err != nil || ws.PullRequest == nil {
 		t.Fatalf("missing pull request: %+v, %v", ws, err)
@@ -156,6 +160,11 @@ func TestFinalReviewRequiresTheRecordedComparison(t *testing.T) {
 			}
 			f.answer(missing, "continue", "")
 			stuck := f.card("work-stuck")
+			if !slices.ContainsFunc(stuck.Options, func(o store.Option) bool {
+				return o.Name == "move:assembled" && strings.Contains(o.Label, "final review")
+			}) {
+				t.Fatalf("republishing a planned branch: %+v", stuck.Options)
+			}
 			if !strings.Contains(stuck.Detail, tc.why) || len(f.agents.turnsOf("review-final")) != 0 {
 				t.Fatalf("expected a visible failure before the final reviewer started: %+v", stuck)
 			}

@@ -172,7 +172,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
-	if err := st.Update(ctx, f.RefreshDirectApprovals); err != nil {
+	if err := st.Update(ctx, f.RefreshDeliveryDecisions); err != nil {
 		st.Close()
 		return nil, err
 	}

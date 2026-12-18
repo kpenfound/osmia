@@ -265,7 +265,15 @@ func TestDirectApprovalKeepsThePreviousCandidatesFindingsInHistory(t *testing.T)
 	})
 	f.handInDirect("uploads-rebuilt")
 	f.answer(f.card("work-stuck"), "move:approved", "Accept the new candidate.")
-	f.answer(f.card("checks-missing"), "continue", "")
+	missing := f.card("checks-missing")
+	if !strings.Contains(missing.Detail, "reuse the landed candidate's approval") || strings.Contains(missing.Detail, "final review") {
+		t.Fatalf("continuing without CI on direct work: %+v", missing)
+	}
+	f.post("/decisions/"+missing.ID+"/answer", server.AnswerRequest{Option: "rerun"}, http.StatusConflict)
+	if !strings.Contains(missing.Detail, "cannot request a rerun") {
+		t.Errorf("the card should explain why rerun is unavailable: %s", missing.Detail)
+	}
+	f.answer(missing, "continue", "")
 	d := want.delivery(f)
 	ws, _ := flow.Workstream(findSubject(f.board(), d.Subject))
 	if ws.Review.Candidate == earlier.Load() || !ws.Review.Unchecked || ws.Review.Commit == ws.PullRequest.Pushed || strings.Contains(d.Detail, "Checked upload identity.") {
@@ -276,6 +284,42 @@ func TestDirectApprovalKeepsThePreviousCandidatesFindingsInHistory(t *testing.T)
 	}
 	f.answer(d, "ready", "")
 	f.eventually("ready after the rebuild", func(server.Board) bool { return !f.host.pull(1).Draft })
+}
+
+func TestRestartRefreshesTheOpenDirectChoiceAndKeepsTheAnsweredLabel(t *testing.T) {
+	f := newFactory(t, nil)
+	f.builders("")
+	f.agents.on("review-unit", approveDirect)
+	f.agents.on("manage", passReviewDecision)
+	ws := f.handInDirect("repeat-approval")
+	legacyChoice := func() store.Decision {
+		t.Helper()
+		d := f.card("final-outcome")
+		if len(d.Options) != 3 || d.Options[2].Name != "review" {
+			t.Fatalf("delivery options: %+v", d.Options)
+		}
+		d.Options[2].Label = "Review again"
+		if err := f.server.Store.Update(t.Context(), func(tx *store.Tx) error { return tx.SaveDecision(d) }); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	f.answer(legacyChoice(), "review", "Check CI again.")
+	pending := legacyChoice()
+	f.stop()
+	f.start(journeyConfig(nil))
+	d := f.card("final-outcome")
+	if d.ID != pending.ID || len(d.Options) != 3 || !strings.Contains(d.Options[2].Label, "Direct work reuses its approval") {
+		t.Fatalf("pending choice after restart: %+v", d)
+	}
+	pending.Options[2].Label = d.Options[2].Label
+	if !slices.Equal(pending.Options, d.Options) {
+		t.Fatalf("delivery options changed on restart: %+v", d.Options)
+	}
+	history := string(f.request(http.MethodGet, "/history/"+ws+"?kind=decision-answered", nil, http.StatusOK))
+	if !strings.Contains(history, `"label":"Review again"`) {
+		t.Fatalf("answered choice after restart: %s", history)
+	}
 }
 
 func TestDirectDeliveryRoundsLeaveUnreviewedWorkWithTheOwner(t *testing.T) {
@@ -307,6 +351,9 @@ func reviseDirectApproval(t *testing.T, count int32) (*factory, string) {
 	if rounds.Load() != count || !strings.Contains(outcome.Question, "without a review") || strings.Contains(outcome.Question, "final reviews") ||
 		count > 2 && slices.ContainsFunc(outcome.Options, func(o store.Option) bool { return o.Needs != "owner" }) {
 		t.Fatalf("delivery decision %d: %+v", count, outcome)
+	}
+	if len(outcome.Options) != 3 || outcome.Options[2].Name != "review" || !strings.Contains(outcome.Options[2].Label, "Direct work reuses its approval") {
+		t.Fatalf("repeating direct delivery: %+v", outcome.Options)
 	}
 	data, err := flow.Workstream(findSubject(f.board(), ws))
 	if err != nil || data.Reviews != 0 || len(f.agents.turnsOf("review-unit")) != 1 || len(f.agents.turnsOf("review-final")) != 0 {

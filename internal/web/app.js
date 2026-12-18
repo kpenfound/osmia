@@ -886,7 +886,6 @@ const tones = {
   "in-shed": ["live", "bolt", "in debate"],
   ratified: ["live", "bolt", "sealing"],
   building: ["live", "bolt", "building"],
-  assembled: ["live", "bolt", "in final review"],
   delivered: ["waiting", "check", "pull request open"],
   open: ["waiting", "standby", "open"],
   started: ["live", "bolt", "started"],
@@ -900,6 +899,7 @@ function needsOwner(subject) {
 
 function tone(subject) {
   if (needsOwner(subject)) return ["needs", "warning", "needs you"];
+  if (subject.state === "assembled") return ["live", "bolt", subject.data?.direct ? "using prior approval" : "final review"];
   return tones[subject.state] || ["", "standby", subject.state];
 }
 

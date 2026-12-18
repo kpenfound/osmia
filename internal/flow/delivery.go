@@ -347,9 +347,21 @@ func (data *WorkstreamData) restoreDirectApproval(r *store.Reader, ws store.Subj
 	return true, nil
 }
 
-// RefreshDirectApprovals ties existing direct delivery decisions to the landed
-// unit's evidence while retaining the original record and its commit pin.
-func (f *Factory) RefreshDirectApprovals(tx *store.Tx) error {
+func (f *Factory) checksMissingDetail(direct bool) string {
+	choices := "You can keep waiting or request a rerun."
+	if f.Rerun == nil {
+		choices = "You can keep waiting. This service cannot request a rerun."
+	}
+	next := "start final review"
+	if direct {
+		next = "reuse the landed candidate's approval"
+	}
+	return choices + " Only the owner can continue without results. Continuing will " + next + "."
+}
+
+// RefreshDeliveryDecisions updates open delivery choices and ties direct approvals
+// to the landed unit's evidence while retaining the original record and commit pin.
+func (f *Factory) RefreshDeliveryDecisions(tx *store.Tx) error {
 	workstreams, err := tx.Reader().ByKind(string(machine.Workstream))
 	if err != nil {
 		return err
@@ -390,6 +402,46 @@ func (f *Factory) RefreshDirectApprovals(tx *store.Tx) error {
 			}
 			ask := finalOutcome(ws, data)
 			d.Question, d.Detail = ask.Question, ask.Detail
+			if err := tx.SaveDecision(d); err != nil {
+				return err
+			}
+		}
+	}
+	return f.refreshDeliveryWording(tx)
+}
+
+func (f *Factory) refreshDeliveryWording(tx *store.Tx) error {
+	open, err := tx.Reader().OpenDecisions()
+	if err != nil {
+		return err
+	}
+	for _, d := range open {
+		if d.Subject != d.Workstream {
+			continue
+		}
+		ws, err := tx.Reader().Subject(d.Subject)
+		if err != nil {
+			return err
+		}
+		changed := false
+		if d.Kind == string(machine.ChecksMissing) {
+			data, err := Workstream(ws)
+			if err != nil {
+				return err
+			}
+			detail := f.checksMissingDetail(data.Direct)
+			changed = d.Detail != detail
+			d.Detail = detail
+		}
+		label := f.Core.Table.MoveLabel(machine.Workstream, machine.State(ws.State), machine.Assembled)
+		for i, o := range d.Options {
+			republish := d.Kind == string(machine.FinalOutcome) && o.Name == "review"
+			if (republish || o.Move == string(machine.Assembled)) && o.Label != label {
+				d.Options[i].Label = label
+				changed = true
+			}
+		}
+		if changed {
 			if err := tx.SaveDecision(d); err != nil {
 				return err
 			}
@@ -610,9 +662,13 @@ func (f *Factory) registerDelivery() {
 			return err
 		}
 		if result.State == "none" && project.CI != NoCI {
-			_, err := f.Core.Open(tx, core.Ask{Kind: machine.ChecksMissing, Subject: ws.ID,
+			data, err := Workstream(ws)
+			if err != nil {
+				return err
+			}
+			_, err = f.Core.Open(tx, core.Ask{Kind: machine.ChecksMissing, Subject: ws.ID,
 				Question: fmt.Sprintf("No check status arrived for the current push of %q.", ws.Name),
-				Detail:   "Keep waiting, or continue the final review without check results. Only the owner can continue without them."})
+				Detail:   f.checksMissingDetail(data.Direct)})
 			return err
 		}
 		return f.queueFinalReview(tx, ws, &result, false, "")

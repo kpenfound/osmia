@@ -71,7 +71,7 @@ const (
 	BuildSettled Requirement = "build-settled"
 	// WorkLeft holds when the workstream's kind reports something still to
 	// build. A workstream with nothing left would leave building at once
-	// and be published and reviewed again as it stands.
+	// and publish the same branch again.
 	WorkLeft Requirement = "work-left"
 	// PullRequestOpen holds while the workstream's pull request is open.
 	PullRequestOpen Requirement = "pull-request-open"
@@ -194,8 +194,9 @@ func Spine() *Table {
 	t.Describe(Workstream, Ratified, Ratified, "Seal again: fetch upstream and create the branch again")
 	t.Describe(Workstream, None, Building, "Build: return to building the plan's units")
 	t.Describe(Workstream, Building, Building, "Build again: start whatever the plan says is ready")
-	t.Describe(Workstream, None, Assembled, "Assemble: publish the branch and run final review")
-	t.Describe(Workstream, Assembled, Assembled, "Review again: run final review on the current branch")
+	const afterPublish = "Direct work reuses its approval. Other work goes to final review."
+	t.Describe(Workstream, None, Assembled, "Publish the branch. "+afterPublish)
+	t.Describe(Workstream, Assembled, Assembled, "Republish the branch. "+afterPublish)
 	t.Describe(Workstream, None, Delivered, "Mark the pull request ready for review")
 	t.Describe(Workstream, None, Gone, "Abandon: delete this workstream and everything recorded for it")
 
@@ -293,7 +294,7 @@ func Spine() *Table {
 		DecisionSpec{Kind: FinalOutcome, Subjects: []Kind{Workstream}, Chain: judged, Options: []Option{
 			{Name: "deliver", Label: "Deliver", Effect: Effect{Open: Deliver}},
 			{Name: "revise", Label: "Revise the plan to add work", Text: true, Effect: Effect{Run: RunRevise}},
-			{Name: "review", Label: "Review again", Text: true, Effect: Effect{Move: Assembled}},
+			{Name: "review", Label: t.MoveLabel(Workstream, Assembled, Assembled), Text: true, Effect: Effect{Move: Assembled}},
 		}},
 		DecisionSpec{Kind: Deliver, Subjects: []Kind{Workstream}, Chain: owned, OwnerThreshold: true, Options: []Option{
 			{Name: "ready", Label: "Mark ready for review", Needs: Owner, Effect: Effect{Move: Delivered}},
