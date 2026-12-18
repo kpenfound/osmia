@@ -28,6 +28,7 @@ import (
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/research"
 	"github.com/kpenfound/osmia/internal/scheduler"
+	"github.com/kpenfound/osmia/internal/sessions"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/telemetry"
 	"github.com/kpenfound/osmia/internal/traces"
@@ -96,6 +97,7 @@ type Server struct {
 	events    *hub
 	describe  func() ([]byte, error)
 	upgrade   func(context.Context)
+	retryGit  bool
 }
 
 // New opens the store under the root and wires the service. It fails when
@@ -130,16 +132,19 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if o.Config.Capacity.LocalSlots != nil {
 		slots = *o.Config.Capacity.LocalSlots
 	}
-	placement := fleet.New(o.Sessions, slots, o.Now)
-	placement.Sandbox = o.Config.Sandbox.Provider
+	var localGit, retryGit bool
+	if o.Sessions != nil && slots > 0 {
+		localGit, retryGit = sessions.ProbeGit(ctx, o.Config.Sandbox.Provider, o.Log)
+	}
+	placement := fleet.New(o.Sessions, slots, o.Config.Sandbox.Provider, localGit, o.Now)
 	web, err := research.New(o.Config.Research, o.HTTP)
 	if err != nil {
 		st.Close()
 		return nil, err
 	}
-	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Sessions: placement, Research: web}
+	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
 	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
-	feature.Register(f)
+	features := feature.Register(f)
 	hillclimb.Register(f, o.Measure)
 	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
 	if err != nil {
@@ -152,6 +157,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s := &Server{Store: st, Core: c, Flow: f, Fleet: placement, Config: o.Config, now: o.Now, http: o.HTTP, log: o.Log, dirty: make(chan struct{}, 1), events: newHub(), describe: o.OpenAPI}
 	s.upgrade = runUpgrade
+	s.retryGit = retryGit
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	initiative.Register(f, s.Traces, o.Issues)
 	judge := o.Judge
@@ -160,8 +166,16 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
-	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Slots: placement.Slots}
-	s.Scheduler.SetPaused(s.paused.Load)
+	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}
+	s.Scheduler.Init(s.paused.Load)
+	if err := st.Update(ctx, features.Resume); err != nil {
+		st.Close()
+		return nil, err
+	}
+	if err := st.Update(ctx, f.RefreshDeliveryDecisions); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
 		st.Close()
 		return nil, err
@@ -220,6 +234,16 @@ func (s *Server) retireFlakeFixes(tx *store.Tx) error {
 
 // Run runs the scheduler and keeps the board current until the context ends.
 func (s *Server) Run(ctx context.Context) error {
+	if s.retryGit {
+		var probe sync.WaitGroup
+		probe.Go(func() {
+			if sessions.RetryGit(ctx, s.Config.Sandbox.Provider, s.log) {
+				s.Fleet.EnableLocalGit()
+				s.Scheduler.Wake()
+			}
+		})
+		defer probe.Wait()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

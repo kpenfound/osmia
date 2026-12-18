@@ -30,13 +30,17 @@ time; every other span is instantaneous.
 | `osmia.reference-opened` | A builder or an architect ended its turn with `open_project`, and the project became one the work reads. | none | `reference`, `reference_project`, `commit`, `turn`, `type`, `role` |
 | `osmia.operation` | An operation succeeded. | from its start | `operation`, `action`, `attempt`, `outcome` |
 | `osmia.operation-retry`, `osmia.operation-failed` | An attempt failed, or the retry budget is spent. | from its start | as `osmia.operation` |
-| `osmia.check` | A unit or Hill Climb guardrail completed its checks. | from the run's start | `unit` or `climb`, `state`, `selected`, `selection`, `selection_details`, `failed`, `flaky`, `reported`, `attempt` |
+| `osmia.check` | A Hill Climb guardrail completed its checks. | from the run's start | `climb`, `state`, `selected`, `selection`, `selection_details`, `failed`, `flaky`, `reported`, `attempt` |
 | `osmia.decision-open` | A decision opened. | none | `decision`, `decision_kind`, `answerer` |
 | `osmia.decision-passed` | A decision moved to its next answerer. | the time the answerer held it | `decision`, `decision_kind`, `by`, `answerer`, `why` |
 | `osmia.jev` | Jev looked at one decision. | the call to Jev, when one was made | `decision`, `decision_kind`, `outcome`, `pick`, `confidence`, `threshold`, `offered` |
 | `osmia.decision-answered` | A decision was answered. | since it opened | `decision`, `decision_kind`, `option`, `label`, `by`, `confidence`, `recommended`, `recommended_by`, `question`, `text` |
 | `osmia.research` | A session searched the web or read a page. | none | `turn`, `tool`, `about`, `found`, `ok`, `error` |
 | `osmia.decision-void` | A decision was voided by a move of its subject. | none | `decision`, `decision_kind`, `answerer` |
+
+Feature verification belongs to the builder's `implement` report. Historical
+`osmia.check` spans with `unit` identify separate runs. On those spans,
+`reported` distinguishes an agent report from a service result.
 
 On `osmia.check`, only a subset of checks sets `selected` to true.
 `selection` names the links reached on either attempt and separately lists
@@ -80,14 +84,12 @@ not a guarantee that every session had a price. Claude reports its cost;
 
 `attempt` is the turn's running attempt number on `osmia.turn`,
 `osmia.turn-retry`, `osmia.turn-failed` and `osmia.turn-fallback`. On
-`osmia.turn-limited` it is that number less one: a run that ends at a
-provider limit does not count against the retry budget, and the turn's next
-run uses the same number again. An attempt numbered 3 that falls back and
-then reaches a limit on the fallback profile exports an `osmia.turn-fallback`
-span with `attempt` 3 and an `osmia.turn-limited` span with `attempt` 2, and
-the rows of its next run carry 3. So `attempt` does not identify one run of a
-turn: read each span's figures from the span itself, and never group on
-`attempt`.
+`osmia.turn-limited` it is that number less one. Waiting for capacity
+spends no retry, so the next run uses the same number. An attempt
+numbered 3 that falls back and then waits for capacity exports an
+`osmia.turn-fallback` span with `attempt` 3 and an `osmia.turn-limited`
+span with `attempt` 2. The rows of its next run carry 3. Read each span's
+figures from the span itself and never group on `attempt`.
 
 ### Tokens
 
@@ -102,6 +104,15 @@ the `osmia.turn-fallback` row cannot be recorded as the fallback starts, the
 fallback still runs, and the row is recorded just before the attempt's final
 row, still naming the limited session's profile, model, agent and client. A
 turn queued again starts its next attempt with no usage carried over.
+
+Before an accepted report, a capacity limit produces `osmia.turn-fallback`
+when another profile starts or `osmia.turn-limited` when the turn waits.
+After an accepted report, the same limit finishes the turn. Its
+`osmia.turn` span counts that session once, with its profile, client and
+tokens and the turn's accumulated cost. There is no fallback or wait
+span for that session. If a writable view fails to return or the service
+cannot keep it, the session counts on `osmia.turn-retry` or
+`osmia.turn-failed` even if it reported before the failure.
 
 | Attribute | Meaning |
 | --- | --- |

@@ -1,7 +1,7 @@
 // Package sandbox builds and checks the osmia:latest sbx template.
 //
 // Build is the recipe scripts/build-sandbox.sh follows, with every one of its
-// verifications, and Check reports whether the template saved now carries a
+// verifications, and Check reports whether the template saved now carries Git and a
 // Claude Code that runs Fable 5.2. Both run on the host that owns the sbx
 // templates, need no running service and find sbx and dagger on PATH.
 package sandbox
@@ -17,8 +17,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kpenfound/agentcore/agent"
 )
 
 const (
@@ -38,7 +41,7 @@ const (
 	BuildTimeout = time.Hour
 
 	// CheckTimeout bounds a readiness check. A check creates one sandbox from
-	// the template, runs one command in it and removes it, which takes seconds
+	// the template, queries its tools and removes it, which takes seconds
 	// to a minute.
 	CheckTimeout = 5 * time.Minute
 
@@ -67,7 +70,7 @@ func GuestProbe() string { return guest("probe.sh") }
 // ClaudeInstall is the script that installs Claude Code in the build sandbox.
 func ClaudeInstall() string { return guest("claude-install.sh") }
 
-// DaggerInstall is the script that installs the Dagger CLI in the build
+// DaggerInstall is the script that installs Git and the Dagger CLI in the build
 // sandbox, as root, with DAGGER_VERSION, BIN_DIR and CI in its environment.
 func DaggerInstall() string { return guest("dagger-install.sh") }
 
@@ -114,8 +117,8 @@ func (h Host) resolve(name string) (string, error) {
 	return "", fmt.Errorf("%s is required on PATH", name)
 }
 
-// run runs name with args, feeding stdin, and returns its standard output. A
-// failure carries the last line the command wrote to standard error.
+var pullLimit = regexp.MustCompile(`(?i)\b(429|toomanyrequests)\b|pull rate limit`)
+
 func (h Host) run(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	path, err := h.resolve(name)
 	if err != nil {
@@ -132,6 +135,9 @@ func (h Host) run(ctx context.Context, stdin, name string, args ...string) (stri
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return out.String(), fmt.Errorf("%s: %w", describe(name, args), ctx.Err())
+		}
+		if name == "sbx" && len(args) > 0 && args[0] == "create" && (pullLimit.Match(diag.Bytes()) || pullLimit.Match(out.Bytes())) {
+			return out.String(), agent.ErrRegistryRateLimited
 		}
 		if last := lastLine(diag.String()); last != "" {
 			return out.String(), fmt.Errorf("%s: %w: %s", describe(name, args), err, last)

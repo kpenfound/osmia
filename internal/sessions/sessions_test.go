@@ -23,13 +23,15 @@ import (
 
 type fixture struct {
 	runner *Runner
+	cli    *agenttest.SessionFixture
 	bin    string
 	view   string
 }
 
 func newFixture(t *testing.T, cfg config.Sandbox, backend string, turn agenttest.Turn) fixture {
 	t.Helper()
-	path := []string{agenttest.Session(t, backend, turn).Dir, os.Getenv("PATH")}
+	cli := agenttest.Session(t, backend, turn)
+	path := []string{cli.Dir, os.Getenv("PATH")}
 	bin := ""
 	if cfg.Provider == config.SandboxSbx {
 		bin = filepath.Dir(agenttest.Sbx(t, "PWD"))
@@ -44,7 +46,7 @@ func newFixture(t *testing.T, cfg config.Sandbox, backend string, turn agenttest
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture{runner: runner, bin: bin, view: view}
+	return fixture{runner: runner, cli: cli, bin: bin, view: view}
 }
 
 func newHost(t *testing.T, backend string, turn agenttest.Turn) fixture {
@@ -85,6 +87,9 @@ func TestAReadOnlyTurnAsksForTheTemplateAndAReadOnlyViewAndReturnsItsReply(t *te
 				t.Errorf("Claude cost %g USD, want its reported 0.50 USD", result.CostUSD)
 			}
 			view, _ := filepath.EvalSymlinks(h.view)
+			if !strings.Contains(strings.Join(h.recorded(t, "sbx-exec.txt"), " "), "denied-bin") {
+				t.Error("the read-only session can run version control by name")
+			}
 			create := h.recorded(t, "sbx-create.txt")
 			if i := slices.Index(create, "--template"); i < 0 || create[i+1] != sandbox.Template {
 				t.Errorf("sbx create does not name the template %s: %q", sandbox.Template, create)
@@ -250,7 +255,16 @@ func TestAConfinedSessionIsHeldToItsViewTheAgentsFilesAndTheConfiguredPaths(t *t
 			if result.Reply != "The unit holds." || len(held.held) == 0 {
 				t.Fatalf("result %+v after %d confined starts", result, len(held.held))
 			}
-			mounts := held.held[len(held.held)-1].Mounts
+			confinement := held.held[len(held.held)-1]
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			git, err = filepath.EvalSymlinks(git)
+			if err != nil || !slices.Contains(confinement.Denied, git) {
+				t.Errorf("Git missing from denied executables: %v, %v", confinement.Denied, err)
+			}
+			mounts := confinement.Mounts
 			own := map[string]string{"claude": ".claude", "codex": ".codex"}[backend]
 			for path, want := range map[string]agent.Access{h.view: agent.ReadOnly, toolchain: agent.ReadOnly, cache: agent.ReadWrite, filepath.Join(home, own): agent.ReadWrite, filepath.Join(home, ".ssh"): "", home: "", "/": ""} {
 				if got := access(mounts, path); got != want {
@@ -315,6 +329,201 @@ func TestASessionWithNoSandboxRunsUnconfinedAndReturnsItsReply(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(h.view, "built.txt")); err != nil {
 				t.Errorf("the session's file is not in the view: %v", err)
+			}
+		})
+	}
+}
+
+func (h fixture) prepareGit(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q", "--template="}, {"config", "user.name", "Session"}, {"config", "user.email", "session@localhost"}, {"add", "."}, {"commit", "-qm", "base"}, {"tag", "osmia-base"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = h.view
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", args, err, out)
+		}
+	}
+}
+
+func TestGitTurnsReceiveCommandsAndOnlyBuildersReceiveTheEngine(t *testing.T) {
+	for _, backend := range []string{"claude", "codex"} {
+		for _, provider := range []string{config.SandboxConfined, config.SandboxNone, config.SandboxSbx} {
+			for _, mode := range []string{"builder", "reviewer", "builder with engine"} {
+				if mode == "builder with engine" && provider != config.SandboxSbx {
+					continue
+				}
+				t.Run(backend+"/"+provider+"/"+mode, func(t *testing.T) {
+					checkGitSession(t, backend, provider, mode)
+				})
+			}
+		}
+	}
+}
+
+func checkGitSession(t *testing.T, backend, provider, mode string) {
+	t.Helper()
+	engine := mode == "builder with engine"
+	credentials := []string{"GITHUB_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK"}
+	t.Setenv("HOME", t.TempDir())
+	for _, name := range credentials {
+		t.Setenv(name, "private")
+	}
+	h := newFixture(t, config.Sandbox{Provider: provider}, backend, agenttest.Turn{ResultText: "done", Files: map[string]string{"written": "ok"}})
+	h.prepareGit(t)
+	held := &confiner{}
+	h.runner.Confiner = held
+	used := false
+	if provider == config.SandboxSbx && mode != "builder" {
+		h.runner.boundary = sbx{engine: func(context.Context) (string, string, error) {
+			used = true
+			return "docker-container://dagger-engine-v1.2.3", "v1.2.3", nil
+		}}
+	}
+	review := mode == "reviewer"
+	kind := turns.Type{Role: "builder", Writable: true, Execute: true, Git: true}
+	if review {
+		kind = turns.Type{Role: "reviewer", Commands: true}
+	}
+	if _, err := h.runner.Run(t.Context(), h.request(backend, kind)); err != nil {
+		t.Fatal(err)
+	}
+	if used != engine {
+		t.Fatalf("engine requested: %t", used)
+	}
+	session := h.cli.Record(t).Sessions[0]
+	for _, name := range credentials {
+		_, received := session.Environment[name]
+		if provider == config.SandboxSbx {
+			received = strings.Contains(strings.Join(h.recorded(t, "sbx-exec.txt"), " "), "--env "+name)
+		}
+		if received {
+			t.Errorf("session received %s", name)
+		}
+	}
+	view, _ := filepath.EvalSymlinks(h.view)
+	want := agent.ReadWrite
+	if review {
+		want = agent.ReadOnly
+		if _, err := os.Stat(filepath.Join(view, "written")); !os.IsNotExist(err) {
+			t.Error("reviewer wrote into view")
+		}
+		if _, err := os.Stat(session.WorkingDirectory); !os.IsNotExist(err) {
+			t.Errorf("review scratch left behind: %s", session.WorkingDirectory)
+		}
+	} else {
+		for _, args := range [][]string{{"add", "written"}, {"commit", "-qm", "edited"}, {"branch", "local"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = view
+			cmd.Env = []string{}
+			for k, v := range session.Environment {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v: %s", args, err, out)
+			}
+		}
+	}
+	switch provider {
+	case config.SandboxConfined:
+		c := held.held[len(held.held)-1]
+		if len(c.Denied) != 0 || access(c.Mounts, view) != want {
+			t.Errorf("confinement: %+v", c)
+		}
+		if review && !slices.ContainsFunc(c.Mounts, func(m agent.Mount) bool { return m.Path == session.WorkingDirectory && m.Access == agent.ReadWrite }) {
+			t.Errorf("no writable scratch in %+v", c.Mounts)
+		}
+	case config.SandboxSbx:
+		if strings.Contains(strings.Join(h.recorded(t, "sbx-exec.txt"), " "), "denied-bin") {
+			t.Error("the session has version control stand-ins on PATH")
+		}
+		binds := h.recorded(t, "sbx-create.txt")
+		if review && (!slices.Contains(binds, view+":ro") || !slices.Contains(binds, session.WorkingDirectory)) {
+			t.Errorf("review mounts: %v, cwd %q", binds, session.WorkingDirectory)
+		}
+		if !review && !slices.Contains(binds, view) {
+			t.Errorf("builder mounts: %v", binds)
+		}
+	}
+}
+
+func TestOnlyCommandTurnsGetTheBackendShell(t *testing.T) {
+	for _, tc := range []struct {
+		kind  turns.Type
+		shell bool
+	}{
+		{turns.Type{}, false},
+		{turns.Type{Writable: true}, false},
+		{turns.Type{Writable: true, Execute: true}, true},
+		{turns.Type{Commands: true}, true},
+	} {
+		claude := nativeTools("claude", tc.kind, false)
+		codex := nativeTools("codex", tc.kind, false)
+		if slices.Contains(claude, "Bash") != tc.shell || slices.Contains(codex, "shell") != tc.shell || slices.Contains(codex, "apply_patch") != (tc.kind.Writable || tc.shell) {
+			t.Errorf("shell %t, writable %t: Claude %v, Codex %v", tc.shell, tc.kind.Writable, claude, codex)
+		}
+	}
+}
+
+func TestAGitTurnCannotStartWithoutItsRepository(t *testing.T) {
+	h := newHost(t, "codex", agenttest.Turn{ResultText: "ran"})
+	_, err := h.runner.Run(t.Context(), h.request("codex", turns.Type{Role: "reviewer", Commands: true}))
+	if err == nil || h.cli.Record(t).Starts != 0 {
+		t.Fatalf("session without repository: %v", err)
+	}
+}
+
+func TestGitGrantsCannotAddHostCredentialsToTheEnvironment(t *testing.T) {
+	for _, provider := range []string{config.SandboxConfined, config.SandboxNone} {
+		for _, name := range []string{"GITHUB_TOKEN", "GIT_*", "SSH_AUTH_SOCK"} {
+			if _, err := New(t.TempDir(), config.Sandbox{Provider: provider, Env: []string{name}}, nil); err == nil {
+				t.Errorf("%s accepted %s", provider, name)
+			}
+		}
+	}
+}
+
+func TestGitTurnNeedsGitInTheSavedTemplate(t *testing.T) {
+	h := newHost(t, "codex", agenttest.Turn{ResultText: "ran"})
+	h.prepareGit(t)
+	if err := os.WriteFile(filepath.Join(h.bin, "fail-setup"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.runner.Run(t.Context(), h.request("codex", turns.Type{Role: "reviewer", Commands: true}))
+	if err == nil || !strings.Contains(err.Error(), "git --version") || h.cli.Record(t).Starts != 0 {
+		t.Fatalf("session without sandbox Git: %v, starts %d", err, h.cli.Record(t).Starts)
+	}
+}
+
+func TestRegistryLimitsAtTheGitProbeAndSandboxCreationKeepTheirMeaning(t *testing.T) {
+	for _, probe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("probe=%t", probe), func(t *testing.T) {
+			h := newHost(t, "claude", agenttest.Turn{})
+			if probe {
+				script := `#!/bin/sh
+if [ "$1" = create ]; then
+  echo "fetch manifest: response status code 429" >&2
+  echo "failed to create sandbox" >&2
+  exit 1
+fi
+`
+				if err := os.WriteFile(filepath.Join(h.bin, "sbx"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.runner.boundary = sbx{engine: func(context.Context) (string, string, error) {
+					err := os.WriteFile(filepath.Join(h.bin, "rate-limit-create"), nil, 0600)
+					return "docker-container://dagger-engine-v1.2.3", "v1.2.3", err
+				}}
+			}
+			h.prepareGit(t)
+			req := h.request("claude", turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Git: true})
+			result, err := h.runner.Run(t.Context(), req)
+			var limited *turns.Limited
+			if !errors.As(err, &limited) || limited.Profile != "default" || !strings.Contains(limited.Why, "pull rate limit") {
+				t.Fatalf("expected the profile's registry limit, got %v", err)
+			}
+			if probe && result.Usage.Sessions != 0 {
+				t.Errorf("the probe counted as a session: %+v", result.Usage)
 			}
 		})
 	}

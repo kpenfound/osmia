@@ -24,6 +24,8 @@ func TestViewArchiveCannotRedirectWrites(t *testing.T) {
 		"file through link": {link("skills", outside), file("skills/created")},
 		"link through link": {link("skills", outside), link("skills/created", "README")},
 		"alias":             {link("skills", "safe"), file("skills/created")},
+		"Git config":        {file(".git/config")},
+		"nested repository": {file("project/.Git/index")},
 		"metadata":          {link("skills", ".git"), file("skills/config")},
 		"unclean":           {file("skills/../.git/config")},
 		"hardlink":          {{Name: "skills", Typeflag: tar.TypeLink, Linkname: "README"}},

@@ -30,7 +30,7 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 		name := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
 		if name == "resume" && asked.CompareAndSwap(false, true) {
 			call(t, req, "ask", map[string]string{"question": "Should a resumed upload keep its original chunk size?"})
-			return "Asked.", nil
+			return "Asked.", &turns.Limited{Profile: req.Role.Profile, Why: "quota"}
 		}
 		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built\n"), 0600); err != nil {
 			return "", err
@@ -91,16 +91,15 @@ func TestAQuestionBlocksItsUnitUntilTheOwnerAnswersItAndTheAnswerIsRemembered(t 
 }
 
 func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 1 })
+	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks, c.Budget.Reviews = 1, 4 })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
-	f.checks.fail = 1
 	var reviews atomic.Int32
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
-		if reviews.Add(1) == 1 {
-			call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.", "findings": []map[string]string{{"what": "The file does not say which upload it resumes.", "where": "resume.txt", "action": "Name the upload."}}})
+		if reviews.Add(1) <= 2 {
+			call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "findings", "summary": "Read the file.", "findings": []map[string]string{{"what": "The file does not say which upload it resumes.", "where": "resume.txt", "action": "Name the upload."}}})
 			return "Findings.", nil
 		}
-		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists in the candidate."})
+		call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "satisfactory", "summary": "The file exists in the candidate."})
 		return "Approved.", nil
 	})
 	var stuck atomic.Int32
@@ -121,8 +120,7 @@ func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
 		}
 		return "Handled.", nil
 	})
-	f.handIn("uploads-sendback")
-	f.answer(f.card("ratify"), "ratify", "")
+	f.handInDirect("uploads-sendback")
 	f.card("deliver")
 
 	if stuck.Load() != 1 {
@@ -130,14 +128,9 @@ func TestAUnitThatKeepsBeingSentBackBecomesTheManagersDecision(t *testing.T) {
 	}
 	var told []string
 	for _, req := range f.agents.turnsOf("implement") {
-		if strings.HasSuffix(req.Turn.Thread, "/resume") {
-			told = append(told, req.Turn.Note)
-			if shown := strings.Contains(req.Prompt, "FAIL: TestResume"); shown != (len(told) == 2) {
-				t.Errorf("build %d of the unit: shown the failed checks' output = %v, want it only on the build after the checks failed:\n%s", len(told), shown, req.Prompt)
-			}
-		}
+		told = append(told, req.Turn.Note)
 	}
-	if len(told) != 3 || !strings.Contains(told[1], "checks failed on your candidate: go:test") || told[2] != "Name the upload in the first line." {
+	if len(told) != 3 || !strings.Contains(told[1], "The file does not say which upload it resumes.") || told[2] != "Name the upload in the first line." {
 		t.Fatalf("the builder of the sent-back unit was told %q", told)
 	}
 	for _, d := range f.inbox() {
@@ -186,10 +179,7 @@ func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	var builds atomic.Int32
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
-		name, text := "dedupe.txt", "the dedupe file\n"
-		if strings.HasSuffix(req.Turn.Thread, "/resume") {
-			name, text = "resume.txt", fmt.Sprintf("build %d of the resume file\n", builds.Add(1))
-		}
+		name, text := "resume.txt", fmt.Sprintf("build %d of the resume file\n", builds.Add(1))
 		if err := os.WriteFile(filepath.Join(req.View, name), []byte(text), 0600); err != nil {
 			return "", err
 		}
@@ -198,15 +188,11 @@ func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
 	})
 	var reviews atomic.Int32
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.HasSuffix(req.Turn.Thread, "/resume") {
-			call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists."})
-			return "Approved.", nil
-		}
 		finding := map[string]any{"what": "The file does not name the upload.", "where": "resume.txt", "action": "Name the upload."}
 		if reviews.Add(1) > 1 {
 			finding["earlier"] = 1
 		}
-		call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.", "findings": []map[string]any{finding}})
+		call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "findings", "summary": "Read the file.", "findings": []map[string]any{finding}})
 		return "Findings.", nil
 	})
 	var stuck atomic.Int32
@@ -219,7 +205,7 @@ func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
 					call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:implementing", "text": "Name the upload."})
 					continue
 				}
-				unit, _ := subject(f.board(), "unit", "resume")
+				unit, _ := subject(f.board(), "unit", "work")
 				answered = call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:implementing", "text": "Once more."})
 				moved = call(t, req, "transition", map[string]string{"subject": unit.ID, "to": "implementing", "note": "Once more."})
 				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Naming the upload is outside the brief.", "recommendation": "Land it as it is.", "option": "move:approved"}})
@@ -231,8 +217,7 @@ func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
 		}
 		return "Handled.", nil
 	})
-	f.handIn("uploads-stuck-twice")
-	f.answer(f.card("ratify"), "ratify", "")
+	f.handInDirect("uploads-stuck-twice")
 
 	card := f.card("unit-stuck")
 	for _, refusal := range []string{answered, moved} {
@@ -245,7 +230,7 @@ func TestAUnitStuckASecondTimeIsTheOwnersToLandOrSendBack(t *testing.T) {
 	}
 	f.answer(card, "move:approved", "Land it.")
 	f.card("deliver")
-	if unit, _ := subject(f.board(), "unit", "resume"); unit.State != "merged" || builds.Load() != 3 {
+	if unit, _ := subject(f.board(), "unit", "work"); unit.State != "merged" || builds.Load() != 3 {
 		t.Fatalf("the unit the owner landed is %s after %d builds", unit.State, builds.Load())
 	}
 }

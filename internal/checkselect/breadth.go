@@ -54,7 +54,7 @@ func BreadthScoped(topLevel, expanded []string, scoped map[string][]string) (Bre
 		}
 		root := &plan.Roots[matches[0]]
 		root.Links = append(root.Links, link)
-		root.Collection = root.Collection || link != root.Link
+		root.Collection = root.Collection || len(itemFilters(parseAddress(link))) > 0
 	}
 	return plan, nil
 }

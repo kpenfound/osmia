@@ -19,6 +19,7 @@ import (
 
 const (
 	testOne   = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a&go-test=TestOne"
+	testTwo   = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=a&go-test=TestTwo"
 	testBreak = "dag+check://go/modules/packages/tests/test?go-module=.&go-package=broken&go-test=TestBroken"
 )
 
@@ -78,14 +79,14 @@ func TestRealDaggerCLI(t *testing.T) {
 	d := Dagger{}
 	passing, failing := fixture(t, false), fixture(t, true)
 
+	address, release, engineErr := d.Engine(ctx)
 	t.Run("the engine is named for the release the CLI reports", func(t *testing.T) {
 		out, err := exec.CommandContext(ctx, "dagger", "version").CombinedOutput()
 		if err != nil {
 			t.Fatalf("dagger version: %v: %s", err, out)
 		}
-		address, release, err := d.Engine(ctx)
-		if err != nil {
-			t.Fatal(err)
+		if engineErr != nil {
+			t.Fatal(engineErr)
 		}
 		if !strings.Contains(string(out), release) || address != "docker-container://dagger-engine-"+release {
 			t.Fatalf("engine %q at release %q; dagger version says:\n%s", address, release, out)
@@ -110,27 +111,36 @@ func TestRealDaggerCLI(t *testing.T) {
 		}
 	})
 	t.Run("the collections and every test are listed as links", func(t *testing.T) {
-		roots, err := d.list(ctx, failing, checkselect.Descriptions{}, false)
+		var listing checkselect.Listing
+		roots, err := d.list(ctx, failing, &listing, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"dag+check://dang-sdk/generate/stale", "dag+check://go/modules/packages/generate/stale", "dag+check://go/modules/packages/tests/test", "dag+check://standalone"}
+		want := []string{"dag://#Fixture.standalone", "dag://#GoPackage.generate.stale", "dag://#GoTest.test", "dag://#WorkspaceSDK.generate.stale"}
+		if release == "v1.0.0-beta.32" {
+			want = []string{"dag+check://dang-sdk/generate/stale", "dag+check://go/modules/packages/generate/stale", "dag+check://go/modules/packages/tests/test", "dag+check://standalone"}
+		}
 		if !slices.Equal(roots, want) {
 			t.Fatalf("top-level checks %q, want %q", roots, want)
 		}
-		links, err := d.list(ctx, failing, checkselect.Descriptions{}, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(links, testOne) || !slices.Contains(links, testBreak) || !slices.Contains(links, "dag+check://standalone") {
-			t.Fatalf("expanded checks %q", links)
-		}
-		scoped, err := d.list(ctx, failing, checkselect.Descriptions{}, true, want[2])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(scoped) != 3 || !slices.Contains(scoped, testOne) || !slices.Contains(scoped, testBreak) {
-			t.Fatalf("checks of %s: %q", want[2], scoped)
+		const staleA = "dag+check://go/modules/packages/generate/stale?go-module=.&go-package=a"
+		const staleBroken = "dag+check://go/modules/packages/generate/stale?go-module=.&go-package=broken"
+		for _, tc := range []struct {
+			dir   string
+			roots []string
+			want  []string
+		}{
+			{failing, nil, []string{"dag+check://dang-sdk/generate/stale", staleA, staleBroken, testOne, testTwo, testBreak, "dag+check://standalone"}},
+			{failing, roots[2:3], []string{testOne, testTwo, testBreak}},
+			{passing, roots[1:2], []string{staleA}},
+		} {
+			links, err := d.list(ctx, tc.dir, &listing, true, tc.roots...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(links, tc.want) {
+				t.Fatalf("expanded checks of %q: %q, want %q", tc.roots, links, tc.want)
+			}
 		}
 	})
 	t.Run("a selection runs its checks and no others", func(t *testing.T) {
@@ -144,11 +154,11 @@ func TestRealDaggerCLI(t *testing.T) {
 			return result.State, output
 		}
 		state, output := run(testOne)
-		if state != "passed" || !strings.Contains(output, "TestOne") || strings.Contains(output, "TestBroken") {
+		if state != "passed" || !strings.Contains(output, "TestOne") || strings.Contains(output, "TestTwo") || strings.Contains(output, "TestBroken") {
 			t.Fatalf("state %s\n%s", state, output)
 		}
 		state, output = run(testOne, testBreak)
-		if state != "failed" || !strings.Contains(output, "TestBroken") {
+		if state != "failed" || !strings.Contains(output, "TestOne") || strings.Contains(output, "TestTwo") || !strings.Contains(output, "TestBroken") {
 			t.Fatalf("state %s\n%s", state, output)
 		}
 	})

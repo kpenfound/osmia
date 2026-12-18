@@ -69,6 +69,11 @@ func (a *agents) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	if s == nil {
 		return turns.Result{}, fmt.Errorf("no scripted agent for a %s turn", req.Turn.Type)
 	}
+	if req.Type.UsesGit() {
+		if err := checkGitView(req); err != nil {
+			return turns.Result{}, err
+		}
+	}
 	spent := store.Usage{Sessions: 1, Unreported: 1}
 	type ended struct {
 		reply string
@@ -334,6 +339,22 @@ func gitWithInput(t *testing.T, input string, args ...string) string {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func checkGitView(req turns.Request) error {
+	if !req.Type.Writable && !req.Type.Commands {
+		return fmt.Errorf("%s has a Git view without command access", req.Type.Name)
+	}
+	refs := []string{workspace.ViewBase}
+	if !req.Type.Writable {
+		refs = append(refs, workspace.ViewReviewed)
+	}
+	for _, ref := range refs {
+		if out, err := gitTry("-C", req.View, "rev-parse", "--verify", ref+"^{commit}"); err != nil {
+			return fmt.Errorf("%s lacks %s: %w: %s", req.Type.Name, ref, err, out)
+		}
+	}
+	return nil
 }
 
 func gitTry(args ...string) (string, error) {

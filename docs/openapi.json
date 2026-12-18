@@ -235,6 +235,12 @@
       "ConnectRequestInput": {
         "additionalProperties": false,
         "properties": {
+          "git": {
+            "type": "boolean"
+          },
+          "git_limited": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -820,6 +826,19 @@
         ],
         "type": "object"
       },
+      "LimitInput": {
+        "additionalProperties": false,
+        "properties": {
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Message": {
         "properties": {
           "at": {
@@ -878,7 +897,13 @@
           "attempt": {
             "type": "integer"
           },
+          "commands": {
+            "type": "boolean"
+          },
           "execute": {
+            "type": "boolean"
+          },
+          "git": {
             "type": "boolean"
           },
           "history": {
@@ -1056,6 +1081,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "limit": {
+            "$ref": "#/components/schemas/LimitInput"
           },
           "reply": {
             "type": "string"
@@ -1877,7 +1905,7 @@
               }
             }
           },
-          "description": "The client's name, how many sessions it runs at once and the sandbox it runs them in. The body is at most 4 MiB.",
+          "description": "The client's name, capacity, sandbox and support for disposable Git repositories. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -1940,6 +1968,31 @@
           }
         },
         "summary": "Wait for a turn placed on a client; the offer's turn names this placement, and the client uses that name in every request about the session"
+      }
+    },
+    "/v1/clients/{id}/renew": {
+      "post": {
+        "operationId": "renewClient",
+        "parameters": [
+          {
+            "description": "The client's identifier, as connect returned it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The lease is renewed."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Renew a client's lease without claiming work"
       }
     },
     "/v1/clients/{id}/turns/{turn}/result": {

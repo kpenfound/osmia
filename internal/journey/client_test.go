@@ -89,6 +89,9 @@ func TestRemoteCandidatePreservesTrackedLinksAndDeliberateLinkChanges(t *testing
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
 		checkLink(req, ".claude/skills", "../skills/")
 		checkLink(req, "retarget", "README")
+		if !req.Type.Git || git(t, "-C", req.View, "rev-parse", "osmia-base") != git(t, "-C", f.upstream, "rev-parse", "main") {
+			t.Error("remote builder lacks the recorded replay base")
+		}
 		for _, name := range []string{"retarget", "obsolete", "tools"} {
 			if err := os.Remove(filepath.Join(req.View, name)); err != nil {
 				return "", err
@@ -119,13 +122,12 @@ func TestRemoteCandidatePreservesTrackedLinksAndDeliberateLinkChanges(t *testing
 			t.Errorf("%s: diff overlay changed README: %q, %v", req.Turn.Type, data, err)
 		}
 	}
-	f.agents.on("check-unit", func(t *testing.T, req turns.Request) (string, error) {
-		checkCandidate(req)
-		call(t, req, "check_result", map[string]any{"state": "passed", "commands": []map[string]any{{"command": "make test", "exit_code": 0}}})
-		return "Passed.", nil
-	})
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
 		checkCandidate(req)
+		checkLink(req, "diff.patch", "README")
+		if !req.Type.Commands || req.Type.Writable || !strings.Contains(git(t, "-C", req.View, "diff", "--name-only", "osmia-base", "osmia-reviewed"), "retarget") {
+			t.Errorf("remote review lacks the link change or has the wrong permissions: %+v", req.Type)
+		}
 		call(t, req, "verdict", map[string]string{"decision": "satisfactory", "summary": "Links verified.", "title": "Update skill links", "body": "Point at the skill."})
 		return "Approved.", nil
 	})

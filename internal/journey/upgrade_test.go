@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
@@ -1448,4 +1450,304 @@ func TestUpgradeDoesNotHoldDeliveryForAReferenceUnderRepair(t *testing.T) {
 	if got := f.card("storage-repair"); got.ID != d.ID {
 		t.Fatal(got)
 	}
+}
+
+func (f *checkoutFactory) candidate() feature.UnitData {
+	t := f.t
+	dir := filepath.Join(filepath.Dir(f.work), "u_resume")
+	git(t, "-C", f.checkout, "worktree", "add", "-q", "-b", oldBranch+"--resume", dir, "main")
+	putFile(t, filepath.Join(dir, "README"), "resume uploads\n")
+	git(t, "-C", dir, "commit", "-qam", "resume")
+	plan, err := feature.ParsePlan(f.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return feature.UnitData{PlanUnit: plan.Units[0], Base: f.base, Candidate: git(t, "-C", dir, "rev-parse", "HEAD"), Report: "Implemented resume."}
+}
+
+func (f *checkoutFactory) seedCandidate(data feature.UnitData, direct bool, state, action string, running bool) {
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Direct = direct
+		u, err := tx.Create(store.Subject{ID: "u_resume", Name: "resume", Kind: "unit", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: state}, data)
+		if err != nil {
+			return err
+		}
+		if action == "unit-checks" || action == "land" {
+			op, err := tx.StartOperation(store.Operation{ID: "o_unit", Subject: u.ID, Project: u.Project, Workstream: u.Workstream, Workgroup: u.Workgroup, Action: action})
+			if err != nil || !running {
+				return err
+			}
+			op.State, op.Attempts = store.OperationRunning, 1
+			return tx.SaveOperation(op, store.OperationPending)
+		}
+		role := "reviewer"
+		if action == "check-unit" || action == "implement" {
+			role = "builder"
+		}
+		turn, err := tx.QueueTurn(store.Turn{ID: "t_unit", Subject: u.ID, Project: u.Project, Workstream: u.Workstream, Workgroup: u.Workgroup, Type: action, Role: role, Thread: "w_widgets/" + role + "/resume"})
+		if err != nil || !running {
+			return err
+		}
+		turn.State, turn.Started, turn.Attempt = store.TurnRunning, tx.Now(), 1
+		if action == "check-unit" {
+			turn.Outcome, turn.Report = "checked", json.RawMessage(`{"result":{"state":"failed","reported":true}}`)
+		} else {
+			turn.Outcome, turn.Report = "verdict", json.RawMessage(`{"decision":"findings","summary":"Discard this result."}`)
+		}
+		return tx.SaveTurn(turn, store.TurnQueued)
+	})
+}
+
+func TestStartupRoutesPendingCandidatesAndRetainsCompletedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, action string
+		direct, running     bool
+	}{
+		{"queued operation", "checking", "unit-checks", false, false},
+		{"running operation", "checking", "unit-checks", true, true},
+		{"queued check turn", "checking", "check-unit", true, false},
+		{"running check turn", "checking", "check-unit", false, true},
+		{"queued planned review", "reviewing", "review-unit", false, false},
+		{"running planned review", "reviewing", "review-unit", false, true},
+		{"queued direct review", "reviewing", "review-unit", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := checkoutProject(t)
+			data := f.candidate()
+			if tc.state == "reviewing" {
+				data.CheckedCandidate = data.Candidate
+				data.Checks = &flow.CheckResult{State: "passed", Reported: tc.running}
+				data.Verdict = &feature.Verdict{Decision: "findings", Summary: "Earlier verdict", Candidate: f.base}
+				data.Notes = []string{"Earlier note"}
+				data.Open = []flow.Finding{{What: "Earlier finding"}}
+				data.Reviewed, data.SendBacks = 1, 1
+			}
+			f.seedCandidate(data, tc.direct, tc.state, tc.action, tc.running)
+			f.start(journeyConfig(nil))
+			f.waitForUpgrade()
+			f.stop()
+			f.start(journeyConfig(nil))
+			board := f.board()
+			u, _ := subject(board, "unit", "resume")
+			var got feature.UnitData
+			if err := u.Decode(&got); err != nil || !reflect.DeepEqual(got, data) {
+				t.Fatalf("candidate or evidence changed during recovery: %s (%v)", u.Data, err)
+			}
+			if tc.direct {
+				if u.State != "reviewing" || len(board.Turns) != 1 || board.Turns[0].Type != "review-unit" || (board.Turns[0].ID == "t_unit") != (tc.state == "reviewing") {
+					t.Fatalf("expected one direct review: %s", f.describe())
+				}
+				f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+					if !strings.Contains(req.Prompt, "No builder verification report for this candidate") {
+						t.Errorf("the reviewer was not told the builder report lacks a candidate")
+					}
+					return approveDirect(t, req)
+				})
+			} else if u.State != "approved" || len(board.Turns) != 0 || len(board.Operations) != 1 || board.Operations[0].Action != "land" {
+				t.Fatalf("expected only landing: %s", f.describe())
+			}
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			f.card("deliver")
+			if f.checks.runs != 0 || len(f.agents.turnsOf("check-unit")) != 0 || (len(f.agents.turnsOf("review-unit")) > 0) != tc.direct || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" {
+				t.Fatalf("unexpected work after recovery: %s", f.describe())
+			}
+			body := f.host.pull(1).Body
+			if strings.Contains(body, "Builders reported") ||
+				strings.Contains(body, "An agent reported separate test results") != (data.Checks != nil && data.Checks.Reported) ||
+				strings.Contains(body, "The service ran checks") != (data.Checks != nil && !data.Checks.Reported) {
+				t.Errorf("wrong verification source after recovery: %s", body)
+			}
+			if tc.state == "reviewing" && !tc.direct {
+				prompt := f.agents.turnsOf("review-final")[0].Prompt
+				if !strings.Contains(prompt, "Earlier note") || !strings.Contains(prompt, "Earlier finding") || strings.Contains(prompt, "Discard this result.") {
+					t.Errorf("wrong review evidence: %s", prompt)
+				}
+			}
+		})
+	}
+}
+
+func TestDirectLandingConflictReturnsToReviewOnTheNewBase(t *testing.T) {
+	f := checkoutProject(t)
+	data := f.candidate()
+	data.Verdict = &feature.Verdict{Decision: "findings", Base: f.base, Candidate: data.Candidate, Findings: []flow.Finding{{What: "Missing progress.", Action: "Show progress."}}}
+	data.Approval, data.ApprovalCandidate, data.Open = "owner", data.Candidate, data.Verdict.Findings
+	putFile(t, filepath.Join(f.work, "README"), "show progress\n")
+	git(t, "-C", f.work, "commit", "-qam", "progress")
+	head := git(t, "-C", f.work, "rev-parse", "HEAD")
+	f.seedCandidate(data, true, "approved", "land", false)
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		if !strings.Contains(req.Turn.Note, "README") || !strings.Contains(req.Prompt, head) || git(t, "-C", req.View, "rev-parse", "osmia-base") != head {
+			t.Errorf("builder missing conflict path or replay base: %s", req.Prompt)
+		}
+		putFile(t, filepath.Join(req.View, "README"), "show progress and resume uploads\n")
+		call(t, req, "done", map[string]string{"summary": "Kept both changes."})
+		return "Done.", nil
+	})
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if _, err := gitTry("-C", req.View, "rev-parse", "--verify", "osmia-previous"); err == nil || !strings.Contains(req.Prompt, "base moved") || !strings.Contains(req.Prompt, "Missing progress.") {
+			t.Errorf("unexpected follow-up: %s", req.Prompt)
+		}
+		diff := git(t, "-C", req.View, "diff", "osmia-base", "osmia-reviewed")
+		if !strings.Contains(diff, "-show progress\n+show progress and resume uploads") {
+			t.Errorf("wrong full comparison: %s", diff)
+		}
+		return approveDirect(t, req)
+	})
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	d := f.card("deliver")
+	ws, err := flow.Workstream(findSubject(f.board(), d.Subject))
+	if err != nil || ws.Review == nil || ws.Review.Approval != flow.Satisfactory || ws.Review.Candidate == data.Candidate || len(ws.Review.Findings) != 0 || strings.Contains(d.Detail, "Missing progress.") {
+		t.Fatalf("approval after resolving conflicts: %+v, %v, %s", ws.Review, err, d.Detail)
+	}
+	if len(f.agents.turnsOf("review-unit")) != 1 || len(f.agents.turnsOf("implement")) != 1 || git(t, "-C", f.upstream, "show", oldBranch+":README") != "show progress and resume uploads" {
+		t.Fatalf("expected a reviewed resolution: %s", f.describe())
+	}
+}
+
+func TestDirectReviewRequiresTheRecordedComparison(t *testing.T) {
+	for _, tc := range []struct{ revision, why string }{
+		{"missing base", "unavailable"},
+		{"missing candidate", "unavailable"},
+		{"unrelated", "does not descend"},
+	} {
+		t.Run(tc.revision, func(t *testing.T) {
+			f := checkoutProject(t)
+			data := f.candidate()
+			f.seedCandidate(data, true, "reviewing", "review-unit", false)
+			f.start(journeyConfig(func(cfg *config.Config) { cfg.Budget.Retries = 0 }))
+			f.waitForUpgrade()
+			switch tc.revision {
+			case "missing base":
+				data.Base = strings.Repeat("0", 40)
+			case "missing candidate":
+				data.Candidate = strings.Repeat("0", 40)
+			case "unrelated":
+				data.Base = git(t, "-C", f.repo, "commit-tree", f.base+"^{tree}", "-m", "unrelated")
+			}
+			if err := f.server.Store.Update(t.Context(), func(tx *store.Tx) error {
+				u, err := tx.Reader().Subject("u_resume")
+				if err != nil {
+					return err
+				}
+				_, err = tx.SetData(u, data)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+				for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+					call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Review blocked.", "recommendation": "Restore the recorded commit."}})
+				}
+				return "Passed.", nil
+			})
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			d := f.card("work-stuck")
+			if !strings.Contains(d.Detail, tc.why) || len(f.agents.turnsOf("review-unit")) != 0 {
+				t.Fatalf("expected a visible preparation failure before review: %+v", d)
+			}
+		})
+	}
+}
+
+func TestManagerRetriesAPlannedLandingWithoutChecksOrReview(t *testing.T) {
+	f := checkoutProject(t)
+	f.seedCandidate(f.candidate(), false, "approved", "land", false)
+	f.start(journeyConfig(func(cfg *config.Config) { cfg.Budget.Retries = 0 }))
+	f.waitForUpgrade()
+	lock := git(t, "-C", f.work, "rev-parse", "--git-path", "index.lock")
+	putFile(t, lock, "")
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "work-stuck":
+				for _, to := range []string{"reviewing", "checking"} {
+					if strings.Contains(req.Prompt, "move:"+to) {
+						t.Errorf("the manager was offered move:%s for a planned landing", to)
+					}
+					answer := call(t, req, "transition", map[string]string{"subject": "u_resume", "to": to, "note": "Try again."})
+					if !strings.HasPrefix(answer, "Refused: ") {
+						t.Errorf("manager moved a planned candidate to %s: %s", to, answer)
+					}
+				}
+				if err := os.Remove(lock); err != nil {
+					return "", err
+				}
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "move:approved", "text": "The lock is gone. Retry landing."})
+			case "final-outcome":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Ready."})
+			}
+		}
+		return "Handled.", nil
+	})
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
+	if _, err := os.Stat(lock); !os.IsNotExist(err) || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" || f.checks.runs != 0 || len(f.agents.turnsOf("review-unit")) != 0 || len(f.agents.turnsOf("implement")) != 0 {
+		t.Fatalf("expected the manager to retry landing the same candidate: %s", f.describe())
+	}
+}
+
+func TestBuilderVerificationAndEarlierChecksOnTheSameCandidateReachThePullRequest(t *testing.T) {
+	for _, source := range []string{"agent", "service"} {
+		t.Run(source, func(t *testing.T) {
+			f := checkoutProject(t)
+			data := f.candidate()
+			data.Checks = &flow.CheckResult{State: "failed", Reported: source == "agent"}
+			data.CheckedCandidate = data.Candidate
+			f.seedCandidate(data, false, "implementing", "implement", false)
+			f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+				call(t, req, "done", map[string]string{"summary": "The resume test passed on retry without edits."})
+				return "Done.", nil
+			})
+			f.start(journeyConfig(nil))
+			f.waitForUpgrade()
+			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+			f.card("deliver")
+			body := f.host.pull(1).Body
+			disclosure := "Builders reported their own verification. The service ran no new checks on those units. The service ran checks on earlier work."
+			if source == "agent" {
+				disclosure = "Builders reported their own verification. The service ran no checks on those units. An agent reported separate test results for earlier work."
+			}
+			if f.checks.runs != 0 || !strings.Contains(body, disclosure) {
+				t.Errorf("verification with earlier %s checks: %s", source, body)
+			}
+		})
+	}
+}
+
+func TestStartupKeepsTheOwnersDirectUnitDecisionWithApplicableMoves(t *testing.T) {
+	f := checkoutProject(t)
+	data := f.candidate()
+	data.Stuck = 2
+	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
+		ws.Direct = true
+		u, err := tx.Create(store.Subject{ID: "u_resume", Name: "resume", Kind: "unit", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "reviewing"}, data)
+		if err != nil {
+			return err
+		}
+		var options []store.Option
+		for _, move := range []string{"implementing", "checking", "reviewing", "approved"} {
+			options = append(options, store.Option{Name: "move:" + move, Move: move, Needs: "owner", Text: true})
+		}
+		_, err = tx.OpenDecision(store.Decision{ID: "d_stuck", Subject: u.ID, Project: u.Project, Workstream: u.Workstream, Workgroup: u.Workgroup,
+			Kind: "unit-stuck", Question: "What should happen?", Answerer: "owner", Options: options,
+			Recommended: "move:checking", Recommendation: "Run checks again.", RecommendationBy: "manager"})
+		return err
+	})
+	f.start(journeyConfig(nil))
+	f.waitForUpgrade()
+	card := f.card("unit-stuck")
+	if card.ID != "d_stuck" || card.Recommended != "" || card.Recommendation != "" || len(card.Options) != 3 {
+		t.Fatalf("recovered decision: %+v", card)
+	}
+	for _, o := range card.Options {
+		if o.Needs != "owner" || o.Move == "checking" {
+			t.Errorf("unexpected option: %+v", o)
+		}
+	}
+	f.answer(card, "move:approved", "Land this candidate.")
+	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	f.card("deliver")
 }

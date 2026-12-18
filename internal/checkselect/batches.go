@@ -31,8 +31,6 @@ func Batches(stage systemone.Request, model string, long bool) ([]Batch, []strin
 	if len(stage.Questions) > MaxQuestions {
 		return nil, nil, fmt.Errorf("more than %d questions", MaxQuestions)
 	}
-	state := maps.Clone(stage.State.(map[string]any))
-	stage.State = state
 	var dropped []string
 	for {
 		if batches := partition(stage, model, long); batches != nil {
@@ -46,18 +44,10 @@ func Batches(stage systemone.Request, model string, long bool) ([]Batch, []strin
 				removed = true
 			}
 		}
-		switch {
-		case removed:
-			dropped = append(dropped, "descriptions")
-		case state["spec"] != nil:
-			delete(state, "spec")
-			dropped = append(dropped, "spec")
-		case state["charter"] != nil:
-			delete(state, "charter")
-			dropped = append(dropped, "charter")
-		default:
+		if !removed {
 			return nil, dropped, fmt.Errorf("content too large")
 		}
+		dropped = append(dropped, "descriptions")
 	}
 }
 

@@ -886,7 +886,6 @@ const tones = {
   "in-shed": ["live", "bolt", "in debate"],
   ratified: ["live", "bolt", "sealing"],
   building: ["live", "bolt", "building"],
-  assembled: ["live", "bolt", "in final review"],
   delivered: ["waiting", "check", "pull request open"],
   open: ["waiting", "standby", "open"],
   started: ["live", "bolt", "started"],
@@ -900,6 +899,7 @@ function needsOwner(subject) {
 
 function tone(subject) {
   if (needsOwner(subject)) return ["needs", "warning", "needs you"];
+  if (subject.state === "assembled") return ["live", "bolt", subject.data?.direct ? "using prior approval" : "final review"];
   return tones[subject.state] || ["", "standby", subject.state];
 }
 
@@ -2113,11 +2113,11 @@ function newView() {
 
 const factoryParts = [
   ["sandbox", "Sandbox", "What holds an agent session on the service's machine. With none, a session reaches everything the service's user can."],
-  ["checks", "Checks", "What checks a unit, as each project chooses: a check runner of the service, or an agent session that runs the tests and reports."],
-  ["ci", "CI", "The service whose result on a pushed branch the final review waits for, as each project chooses. While it is off the review starts at once."],
+  ["checks", "Checks", "Each project chooses a runner for the Hill Climb guardrail. “agent” means no service runner. Feature builders choose and run their own checks."],
+  ["ci", "CI", "When configured, Osmia waits for CI on the pushed commit. For planned work and Hill Climb, the shared final reviewer gets the result. For direct work, Osmia then reuses the earlier verdict or your approval and shows the result at delivery."],
   ["delivery", "Delivery", "Pushes feature branches and opens pull requests. While it is off nothing is pushed."],
   ["web", "Web", "Where sessions search and read the web: the service's own tools, or the agent's."],
-  ["jev", "Jev", "Answers decisions that have set options and selects the checks a change needs. While it is off the manager or you decide, and every unit runs every check."],
+  ["jev", "Jev", "Answers decisions that have set options and selects checks for the Hill Climb guardrail. With Jev off, you or the manager decide, and the guardrail runs every check."],
   ["memory", "Memory", "What planning roles read of earlier decisions, and where yours are kept."],
   ["telemetry", "Telemetry", "Exports the history as spans."],
   ["dictation", "Dictation", "Lets you speak a message."],
@@ -2312,8 +2312,8 @@ function projectsView() {
         el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" },
           projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
           pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"),
-          pair("Checks", p.data.checks === "agent" ? "an agent session runs the tests and reports" : p.data.checks),
-          pair("CI", p.data.ci === "none" ? "none, so the final review does not wait" : p.data.ci),
+          pair("Hill Climb checks", p.data.checks === "agent" ? "agent (no service runner)" : p.data.checks),
+          pair("CI on push", p.data.ci === "none" ? "none (no wait for CI)" : p.data.ci),
           pair("Telemetry services", p.data.telemetry_services?.join(", ") || "none", true)
         )))
       );

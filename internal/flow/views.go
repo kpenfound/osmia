@@ -3,8 +3,6 @@ package flow
 import (
 	"context"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -133,116 +131,61 @@ func (f *Factory) WritableView(turn store.Turn, w workspace.Worktree) (dir strin
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", nil, nil, err
 	}
-	if err := mirror(w.Path, dir); err != nil {
+	if err := workspace.MirrorProject(w.Path, dir); err != nil {
 		release()
 		return "", nil, nil, err
 	}
-	return dir, func() error { return mirror(dir, w.Path) }, release, nil
+	return dir, func() error { return workspace.MirrorProject(dir, w.Path) }, release, nil
 }
 
-// ReferencesDir is the directory of a turn's view that holds the projects its
-// work reads and does not change. It is never part of the project's branch.
-const ReferencesDir = ".osmia-references"
-
-func metadata(name string) bool { return name == ".git" || name == ReferencesDir }
-
-func mirror(from, to string) error {
-	kept := map[string]bool{}
-	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+// WritableGitView gives a builder the worktree's files and a disposable
+// repository at workspace.ViewBase. Capture copies only project files back.
+func (f *Factory) WritableGitView(ctx context.Context, git *workspace.Git, turn store.Turn, w workspace.Worktree, base string) (string, func() error, func(), error) {
+	dir, release, err := f.gitView(turn, func(dir string) error {
+		if err := git.BuilderRepository(ctx, dir, w, base); err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(from, path)
-		if err != nil || rel == "." {
-			return err
-		}
-		if metadata(d.Name()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		kept[rel] = true
-		target := filepath.Join(to, rel)
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if existing, err := os.Lstat(target); err == nil && existing.IsDir() {
-				return nil
-			}
-		}
-		if err := os.RemoveAll(target); err != nil {
-			return err
-		}
-		switch {
-		case d.IsDir():
-			return os.Mkdir(target, 0700)
-		case info.Mode()&fs.ModeSymlink != 0:
-			link, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			return os.Symlink(link, target)
-		case info.Mode().IsRegular():
-			return copyFile(path, target, info.Mode().Perm())
-		}
-		return nil
+		return workspace.MirrorProject(w.Path, dir)
 	})
 	if err != nil {
-		return err
+		return "", nil, nil, err
 	}
-	var stale []string
-	err = filepath.WalkDir(to, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(to, path)
-		if err != nil || rel == "." {
-			return err
-		}
-		if metadata(d.Name()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !kept[rel] {
-			stale = append(stale, path)
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, path := range stale {
-		if err := os.RemoveAll(path); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dir, func() error { return workspace.MirrorProject(dir, w.Path) }, release, nil
 }
 
-func copyFile(from, to string, mode fs.FileMode) error {
-	in, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+// ReviewGitView gives a reviewer a disposable checkout of workspace.ViewReviewed
+// with workspace.ViewBase and, when provided, workspace.ViewPrevious.
+func (f *Factory) ReviewGitView(ctx context.Context, git *workspace.Git, turn store.Turn, base, reviewed, previous string) (string, func(), error) {
+	return f.gitView(turn, func(dir string) error {
+		return git.ReviewRepository(ctx, dir, base, reviewed, previous)
+	})
 }
+
+func (f *Factory) gitView(turn store.Turn, prepare func(string) error) (string, func(), error) {
+	root := f.viewDir(turn)
+	dir := filepath.Join(root, "repo")
+	if err := os.RemoveAll(root); err != nil {
+		return "", nil, err
+	}
+	release := func() { os.RemoveAll(root) }
+	if err := prepare(dir); err != nil {
+		release()
+		return "", nil, err
+	}
+	refs := filepath.Join(dir, ReferencesDir)
+	if err := os.Mkdir(refs, 0700); err != nil {
+		release()
+		return "", nil, fmt.Errorf("prepare reference directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(refs, ".gitignore"), []byte("*\n"), 0600); err != nil {
+		release()
+		return "", nil, err
+	}
+	return dir, release, nil
+}
+
+// ReferencesDir holds the reference projects outside the delivered files.
+const ReferencesDir = workspace.ReferencesDir
 
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {

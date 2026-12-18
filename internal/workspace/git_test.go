@@ -1640,3 +1640,76 @@ exec "` + real + `" "$@"
 		})
 	}
 }
+
+func TestReviewRepositoryUsesOnlyTheRecordedRevisions(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	base := git(t, "-C", f.clone, "rev-parse", "HEAD")
+	previous := f.advance(t, "diff.patch")
+	reviewed := f.advance(t, "since-last-review.patch")
+	f.advance(t, "later")
+	if _, err := f.provider.Fetch(ctx, "upstream", "main"); err != nil {
+		t.Fatal(err)
+	}
+	view := t.TempDir()
+	if err := f.provider.ReviewRepository(ctx, view, base, reviewed, previous); err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range map[string]string{"osmia-base": base, "osmia-previous": previous, "osmia-reviewed": reviewed, "HEAD": reviewed} {
+		if got := git(t, "-C", view, "rev-parse", name); got != expected {
+			t.Errorf("%s=%s, want %s", name, got, expected)
+		}
+	}
+	if got := git(t, "-C", view, "diff", "--name-only", "osmia-previous", "osmia-reviewed"); got != "since-last-review.patch" {
+		t.Errorf("follow-up changes %q", got)
+	}
+	if got := git(t, "-C", view, "diff", "--name-only", "osmia-base", "osmia-reviewed"); got != "diff.patch\nsince-last-review.patch" {
+		t.Errorf("full changes %q", got)
+	}
+	if got := git(t, "-C", view, "status", "--porcelain"); got != "" {
+		t.Errorf("checkout differs from reviewed: %s", got)
+	}
+	if got := git(t, "-C", view, "for-each-ref", "--format=%(refname)"); got != "refs/tags/osmia-base\nrefs/tags/osmia-previous\nrefs/tags/osmia-reviewed" {
+		t.Errorf("unexpected refs: %s", got)
+	}
+	if got := git(t, "-C", view, "remote"); got != "" {
+		t.Errorf("unexpected remotes: %s", got)
+	}
+	for _, name := range []string{"hooks", "objects/info/alternates", "commondir", "worktrees", "FETCH_HEAD"} {
+		if _, err := os.Lstat(filepath.Join(view, ".git", name)); !os.IsNotExist(err) {
+			t.Errorf("unexpected %s: %v", name, err)
+		}
+	}
+	if err := f.provider.ReviewRepository(ctx, t.TempDir(), base, base, ""); err != nil {
+		t.Fatalf("identical revisions: %v", err)
+	}
+}
+
+func TestReviewRepositoryRefusesInvalidComparisonsBeforeCheckout(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	base := git(t, "-C", f.clone, "rev-parse", "HEAD")
+	next := f.advance(t, "next")
+	last := f.advance(t, "last")
+	if _, err := f.provider.Fetch(ctx, "upstream", "main"); err != nil {
+		t.Fatal(err)
+	}
+	missing := strings.Repeat("e", 40)
+	for _, tc := range []struct{ base, reviewed, previous, reason string }{
+		{"main", next, "", "invalid recorded commit"},
+		{base, missing, "", "unavailable"},
+		{base, next, missing, "unavailable"},
+		{next, base, "", "does not descend"},
+		{base, next, last, "does not descend"},
+		{next, last, base, "does not descend"},
+	} {
+		view := filepath.Join(t.TempDir(), "view")
+		err := f.provider.ReviewRepository(ctx, view, tc.base, tc.reviewed, tc.previous)
+		if err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("comparison %+v: %v", tc, err)
+		}
+		if _, err := os.Lstat(view); !os.IsNotExist(err) {
+			t.Errorf("prepared invalid view: %v", err)
+		}
+	}
+}

@@ -10,14 +10,14 @@ Call `submit_draft` once with every document the task lists. For a feature these
 
 - `spec.md`: what must be true when the work is done, what it must not do, and acceptance criteria as a numbered list so they can be cited. Describe observable behaviour, because reviewers judge the result against it and cannot judge a procedure.
 
-Every sentence of a spec is enforced to the letter. A builder builds whatever makes it hold and a reviewer sends the work back until it does, whatever that costs. So write each requirement only as strongly as the brief needs:
+Every sentence of a spec is enforced to the letter. A builder must make each requirement hold, and the final reviewer judges the assembled result against the spec. So write each requirement only as strongly as the brief needs:
 
 - Require what someone who uses the result depends on. Do not promise that incidental details stay as they are, such as the wording of an error, the order of keys in a reply or the layout of a file, unless the brief asks for it or something named would break.
 - "Nothing else changes" is a requirement like any other. Say what must keep working and for whom. "Byte for byte", "exactly" and "in every case" are promises a builder will bend the code to keep.
 - Before a criterion that forbids a change, ask what breaks without it. When the answer is nothing you can name, leave the criterion out.
 - `plan.json`: the units of work. Each unit has an `id`, a `title`, a `task`, `acceptance` as a list of conditions someone using or reading the finished work could observe, the `criteria` numbers it serves, the unit ids it `depends_on`, and a `footprint` of path globs it expects to touch. A unit may also carry `after`, and so may the plan. Units whose footprints overlap are built one after another.
 
-Passing the project's checks is decided by the service for every unit, so do not write it into acceptance.
+Builders choose and report targeted checks. Keep acceptance about the required behaviour so the builder can choose how to verify it.
 
 ### What a unit is
 
@@ -63,9 +63,9 @@ When the work spans several projects, each project has its own workstream and it
 - A unit that can only be built once another project's pull request has merged names that project in its `after`. The service holds the unit until then and builds the rest.
 - A plan whose pull request must merge after another project's, with nothing waiting to be built, names that project in a top-level `after`.
 
-Never write such a dependency into a task or an acceptance item as a precondition to check. A builder cannot make another repository change, so a unit with a precondition it cannot meet is built, refused and sent back until someone steps in.
+Never write such a dependency into a task or an acceptance item as a precondition to check. A builder cannot make another repository change, so the plan must say when to wait for it.
 
-Keep acceptance to what the brief needs. An item about an input the system will not be given asks for code and tests nobody wanted, and the reviewer will hold the builder to it.
+Keep acceptance to what the brief needs. An item about an input the system will not be given asks for code and tests nobody wanted.
 
 ## Questions
 

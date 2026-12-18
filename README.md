@@ -11,7 +11,7 @@ works on. Agents receive scoped files and tools; the service owns version
 control and delivery credentials.
 
 It needs Git, Claude Code or Codex, and a GitHub token. The sandbox that holds
-an agent, what checks a unit, the CI a pull request waits for and web search
+an agent, the Hill Climb check runner, pull request CI and web search
 each have a provider you choose, and each starts on one that needs no outside
 service.
 
@@ -54,8 +54,8 @@ message says Osmia no longer uses it.
 Work you talk through in a design session is built straight from its brief:
 
 1. The designer reads the code and writes the brief with you. A builder does
-   the work in a sandbox, the project's checks run on the exact result, and a
-   reviewer reads it.
+   the work in a sandbox, runs targeted checks and reports the results.
+   One reviewer reads the change before it lands.
 2. The service signs and pushes the branch and opens a pull request with the
    reviewer's description. You mark it ready.
 3. When the pull request merges or closes, the workstream is deleted.
@@ -65,13 +65,15 @@ planned first:
 
 1. An architect drafts a numbered spec and a plan of units. A committee argues
    against them, and you ratify.
-2. Each unit is built, checked, reviewed and landed as one commit.
+2. Each builder runs targeted checks and reports how they verified each
+   acceptance item, including gaps. Each unit goes straight to landing as
+   one commit.
 3. A final review reads the whole branch before you mark the pull request
    ready.
 
 Every workstream has a budget of hours and money and stops to ask you when it
-reaches either. A unit gets two reviews and then lands with what is still open
-recorded for you.
+reaches either. By default direct work gets up to two reviews and then
+lands with remaining findings recorded for you.
 
 Anything that blocks work is a decision. A decision waits on Jev, then the
 manager, then you, and answering it is the only way the work resumes.

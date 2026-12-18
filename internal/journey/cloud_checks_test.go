@@ -14,6 +14,7 @@ import (
 	daggerchecks "github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/decide"
+	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -58,13 +59,17 @@ func TestCloudCheckRecovery(t *testing.T) {
 			bin := filepath.Join(dir, "dagger")
 			script := `#!/bin/sh
 set -eu
+if [ "$1" = api ] && grep -q '__type' "$5"; then
+    echo '{"artifact":{"fields":[{"name":"dimensionKeys","args":[]}]}}'
+    exit 0
+fi
 case "$1" in
  api) echo '{"currentWorkspace":{"checks":{"selection":{"items":[{"path":["api"],"dimensionKeys":[]},{"path":["lint"],"dimensionKeys":[]},{"path":["uploads"],"dimensionKeys":[]},{"path":["web"],"dimensionKeys":[]}]}}}}'; exit 0 ;;
  list) exit 1 ;;
 esac
 log="$0.log"
 echo "$*" >> "$log"
-test -s resume.txt
+test "$(cat score.txt)" = 90
 if [ "$1" = --engine=cloud ]; then
  test "$DAGGER_CLOUD_TOKEN" = fake-token
  echo "$CLOUD_RESULT"
@@ -87,24 +92,18 @@ fi
 				t.Fatal(err)
 			}
 			f := newFactory(t, nil)
-			unit := unitPlan("resume", 1, "resume.txt")
-			unit["criteria"] = []int{1, 2}
-			f.builders(plan(unit))
 			f.server.Flow.Checks[provider] = daggerchecks.Dagger{Bin: bin, CloudToken: "fake-token", Judge: decide.NewJudge(config.Jev{}, runnerJudge{})}
-			if tc.name == "blocked" {
-				f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
-					for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
-						if m[2] == "work-stuck" {
+			ws := f.startClimb(guardrailSpec, func(t *testing.T, req turns.Request) (string, error) {
+				if tc.name == "blocked" {
+					f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+						for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
 							call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The engine is unavailable.", "recommendation": "Check the runner."}})
-						} else {
-							call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
 						}
-					}
-					return "Handled.", nil
-				})
-			}
-			group, ws := f.handIn("recovery")
-			f.answer(f.card("ratify"), "ratify", "")
+						return "Handled.", nil
+					})
+				}
+				return climbScore("90")(t, req)
+			})
 			if tc.name == "blocked" {
 				f.card("work-stuck")
 			} else {
@@ -112,8 +111,23 @@ fi
 			}
 			f.stop()
 			f.start(journeyConfig(nil))
+			if tc.name != "blocked" {
+				climb, _ := subject(f.board(), "climb", "climb")
+				var data hillclimb.Data
+				if err := climb.Decode(&data); err != nil || len(data.Attempts) != 1 || data.Attempts[0].Checks == nil {
+					t.Fatalf("missing guardrail result: %s (%v)", climb.Data, err)
+				}
+				attempt := data.Attempts[0]
+				want := "passed"
+				if tc.name == "regression" {
+					want = "failed"
+				}
+				if attempt.Checks.State != want || attempt.Kept != (want == "passed") || (len(attempt.Checks.Flaky) != 0) != (tc.name == "local flake") {
+					t.Fatalf("unexpected guardrail result: %s", climb.Data)
+				}
+			}
 			var c server.Conversation
-			if err := json.Unmarshal(f.request(http.MethodGet, "/workgroups/"+group+"/conversation", nil, http.StatusOK), &c); err != nil {
+			if err := json.Unmarshal(f.request(http.MethodGet, "/workgroups/"+ws.Workgroup+"/conversation", nil, http.StatusOK), &c); err != nil {
 				t.Fatal(err)
 			}
 			var notices []string
@@ -131,12 +145,12 @@ fi
 			const uploads = "check --progress=report dag+check://uploads\n"
 			flakes := f.flakes(f.project, time.Time{})
 			if tc.cloud == "" {
-				if len(notices) != 0 || len(flakes) != 1 || string(log) != api+lint+api+lint+uploads {
+				if len(notices) != 0 || len(flakes) != 0 || string(log) != api+lint+api+lint+uploads {
 					t.Fatalf("local retry: %s %v %v", log, notices, flakes)
 				}
 				return
 			}
-			if len(notices) != 2 || !strings.Contains(notices[0], "resume: dagger check dag+check://lint failed locally") || !strings.Contains(notices[1], tc.want) || len(flakes) != 0 {
+			if len(notices) != 2 || !strings.Contains(notices[0], "climb: dagger check dag+check://lint failed locally") || !strings.Contains(notices[1], tc.want) || len(flakes) != 0 {
 				t.Fatalf("notices %v, flakes %v", notices, flakes)
 			}
 			want := api + lint + "--engine=cloud " + lint
@@ -146,14 +160,12 @@ fi
 					t.Fatalf("no trace link: %s", notices[1])
 				}
 				want += uploads
-			case "regression":
-				want += api + lint + uploads
 			}
 			if string(log) != want {
 				t.Fatalf("wanted %q, ran %q", want, log)
 			}
 			var events []store.Event
-			if err := f.server.Store.View(t.Context(), func(r *store.Reader) (err error) { events, err = r.HistoryOf(ws, "check-notice", 0, 10); return }); err != nil || len(events) != 2 {
+			if err := f.server.Store.View(t.Context(), func(r *store.Reader) (err error) { events, err = r.HistoryOf(ws.ID, "check-notice", 0, 10); return }); err != nil || len(events) != 2 {
 				t.Fatalf("evidence: %v %v", events, err)
 			}
 			evidence := tc.cloud

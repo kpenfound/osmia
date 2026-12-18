@@ -303,7 +303,11 @@ func (f *Factory) registerRevision() {
 		}
 		section(&b, "What has merged", progress.Internal)
 		if wsData, err := Workstream(ws); err == nil {
-			section(&b, "The last final review of the branch", renderReview(wsData.Review))
+			title := "The last final review of the branch"
+			if wsData.Review != nil && wsData.Review.Approval != "" {
+				title = "Approval of the landed candidate"
+			}
+			section(&b, title, renderReview(wsData.Review))
 		}
 		if len(data.Proposed) != 0 {
 			for _, path := range paths {

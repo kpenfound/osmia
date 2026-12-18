@@ -10,14 +10,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/agentcore/mcphost"
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/sandbox"
 	"github.com/kpenfound/osmia/internal/skills"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -72,10 +76,11 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 	switch cfg.Provider {
 	case config.SandboxSbx:
 		r.boundary = sbx{engine: engine}
-	case config.SandboxConfined:
-		r.boundary = host{confined: true, cfg: cfg}
-	case config.SandboxNone:
-		r.boundary = host{cfg: cfg}
+	case config.SandboxConfined, config.SandboxNone:
+		if _, err := agent.NewPolicy(agent.SandboxNone, agent.Grants{Env: cfg.Env}); err != nil {
+			return nil, fmt.Errorf("sandbox.env: %w", err)
+		}
+		r.boundary = host{confined: cfg.Provider == config.SandboxConfined, cfg: cfg}
 	default:
 		return nil, fmt.Errorf("sandbox %q is not one this build runs sessions in", cfg.Provider)
 	}
@@ -110,14 +115,15 @@ func (r *Runner) runner() agent.Runner {
 
 func nativeTools(backend string, t turns.Type, withSkills bool) []string {
 	tools := []string{}
+	shell := t.Writable && (t.Execute || t.Git) || !t.Writable && t.Commands
 	switch backend {
 	case agent.AgentClaude:
 		tools = append(tools, "Read", "Glob", "Grep")
 		if t.Writable {
 			tools = append(tools, "Write", "Edit")
-			if t.Execute {
-				tools = append(tools, "Bash")
-			}
+		}
+		if shell {
+			tools = append(tools, "Bash")
 		}
 		if withSkills {
 			tools = append(tools, "Skill")
@@ -126,11 +132,11 @@ func nativeTools(backend string, t turns.Type, withSkills bool) []string {
 			tools = append(tools, "WebSearch", "WebFetch")
 		}
 	case agent.AgentCodex:
-		if t.Writable {
+		if t.Writable || shell {
 			tools = append(tools, "apply_patch")
-			if t.Execute {
-				tools = append(tools, "shell")
-			}
+		}
+		if shell {
+			tools = append(tools, "shell")
 		}
 		if t.Web {
 			tools = append(tools, "web_search")
@@ -169,8 +175,8 @@ func checkPolicy(p agent.Policy, grants agent.Grants, in invocation) error {
 	switch {
 	case !p.Reads(in.view) || p.Writes(in.view) != in.writable:
 		return problem("its access to the view differs")
-	case p.VCS:
-		return problem("it grants version control")
+	case p.VCS != grants.VCS:
+		return problem("its version control access differs")
 	case p.Tools == nil || !slices.Equal(p.Tools, in.native):
 		return problem("its built-in tools differ")
 	case !slices.Equal(p.MCPServers, []string{serverName}):
@@ -182,12 +188,49 @@ func checkPolicy(p agent.Policy, grants agent.Grants, in invocation) error {
 		}
 	}
 	for _, name := range agent.VCSExecutables {
-		if !slices.Contains(p.DeniedExecutables, name) {
-			return problem("it does not deny " + name)
+		if slices.Contains(p.DeniedExecutables, name) == grants.VCS {
+			return problem("its permission to run " + name + " differs")
 		}
 	}
 	return nil
 }
+
+// CheckGit verifies that the sandbox provides a usable Git executable.
+func CheckGit(ctx context.Context, provider string) error {
+	ctx, cancel := context.WithTimeout(ctx, sandbox.CheckTimeout)
+	defer cancel()
+	if provider == config.SandboxSbx {
+		return sandbox.Host{}.CheckGit(ctx)
+	}
+	return exec.CommandContext(ctx, "git", "--version").Run()
+}
+
+// ProbeGit reports whether the machine can take Git turns and whether a
+// temporary registry limit prevented the check.
+func ProbeGit(ctx context.Context, provider string, log *slog.Logger) (available, limited bool) {
+	err := CheckGit(ctx, provider)
+	if err != nil && ctx.Err() == nil {
+		log.Warn("machine cannot run Git turns", "error", err)
+	}
+	return err == nil, errors.Is(err, agent.ErrRegistryRateLimited)
+}
+
+// RetryGit retries a limited probe until it can establish Git support.
+func RetryGit(ctx context.Context, provider string, log *slog.Logger) bool {
+	for delay := 2 * time.Second; ; delay = min(2*delay, time.Minute) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		if available, limited := ProbeGit(ctx, provider, log); !limited {
+			return available
+		}
+	}
+}
+
+// RegistryLimit describes a sandbox creation blocked by Docker Hub.
+const RegistryLimit = "Docker Hub's pull rate limit holds back new sandboxes"
 
 // Run runs one session to its end.
 func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
@@ -199,12 +242,32 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	if err != nil {
 		return turns.Result{}, err
 	}
+	if req.Type.UsesGit() {
+		if err := CheckGit(ctx, r.provider); err != nil {
+			if errors.Is(err, agent.ErrRegistryRateLimited) {
+				return turns.Result{}, &turns.Limited{Profile: req.Role.Profile, Why: RegistryLimit}
+			}
+			return turns.Result{}, fmt.Errorf("the session needs Git: %w", err)
+		}
+		meta := filepath.Join(view, ".git")
+		if info, err := os.Lstat(meta); err != nil || !info.IsDir() {
+			return turns.Result{}, fmt.Errorf("no disposable Git repository in %s", view)
+		}
+		for _, file := range []string{"HEAD", "index"} {
+			if info, err := os.Lstat(filepath.Join(meta, file)); err != nil || !info.Mode().IsRegular() {
+				return turns.Result{}, fmt.Errorf("the disposable Git repository in %s lacks %s", view, file)
+			}
+		}
+	}
 	sessionDir, err := filepath.Abs(filepath.Join(r.Directory, fmt.Sprintf("%s-%d", req.Turn.ID, req.Turn.Attempt)))
 	if err != nil {
 		return turns.Result{}, err
 	}
 	if err := os.MkdirAll(sessionDir, 0700); err != nil {
 		return turns.Result{}, err
+	}
+	if req.Type.UsesGit() && !req.Type.Writable {
+		defer os.RemoveAll(sessionDir)
 	}
 	hosted, err := server(req)
 	if err != nil {
@@ -219,9 +282,16 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	if req.Type.Writable {
 		access = agent.ReadWrite
 	}
+	env := map[string]string{tokenEnvironment: endpoint.Token}
 	grants := agent.Grants{
+		VCS:    req.Type.UsesGit(),
 		Env:    []string{tokenEnvironment},
 		Mounts: []agent.Mount{{Path: view, Access: access}, {Path: sessionDir, Access: agent.ReadOnly}},
+	}
+	if grants.VCS {
+		grants.Env = append(grants.Env, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
+		env["GIT_CONFIG_GLOBAL"] = os.DevNull
+		env["GIT_CONFIG_NOSYSTEM"] = "1"
 	}
 	prompt := req.Prompt
 	workspace := vcs.Directory(view)
@@ -260,8 +330,8 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		granted.Mounts = slices.Clone(grants.Mounts)
 		granted.Tools = append(slices.Clone(native), "mcp__"+serverName)
 		result, err := r.boundary.run(ctx, r.runner(), invocation{
-			request: agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: map[string]string{tokenEnvironment: endpoint.Token}, SessionDir: sessionDir},
-			grants:  granted, endpoint: endpoint, view: view, writable: t.Writable, execute: t.Execute, native: native, role: req.Role,
+			request: agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir},
+			grants:  granted, endpoint: endpoint, view: view, writable: t.Writable, execute: t.Writable && t.Execute, native: native, role: req.Role,
 		})
 		usage = usage.Add(usageOf(result, err))
 		return result, err
@@ -273,7 +343,7 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		result, err = run(reduced, turns.NoWeb+prompt)
 	}
 	if errors.Is(err, agent.ErrRegistryRateLimited) {
-		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: "Docker Hub's pull rate limit holds back new sandboxes"}
+		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: RegistryLimit}
 	}
 	if err != nil {
 		return turns.Result{Usage: usage}, err

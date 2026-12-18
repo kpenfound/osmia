@@ -13,7 +13,7 @@ web = "127.0.0.1:8080"
 
 [capacity]
 turns = 4            # agent sessions at once
-checks = 2           # unit check runs at once
+checks = 2           # must be positive for compatibility, has no effect
 per_workstream = 2   # sessions one workstream may hold
 
 # What holds an agent session on this machine. See
@@ -40,7 +40,7 @@ provider = "confined"
 provider = "agent"
 # api_key_env = "EXA_API_KEY"
 
-# Register a GitHub repository without a checkout, then choose its checks and CI.
+# Register a GitHub repository without a checkout, then choose its Hill Climb runner and CI.
 #   osmia project add <name> <owner/repo>
 #   osmia project set <name> --checks dagger --ci dagger-cloud
 #

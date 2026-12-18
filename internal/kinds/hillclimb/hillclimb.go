@@ -706,7 +706,7 @@ func (k *Kind) measureAction(ctx context.Context, op store.Operation) (any, erro
 	}
 	checks, checked := k.f.ChecksOf(c.project)
 	if c.spec.Guardrails.Checks && !checked {
-		return nil, errors.New("the climb spec's checks guardrail needs checks the service runs, and this project's checks are run by an agent session; revise the climb spec or set the project's checks")
+		return nil, errors.New("the climb spec's checks guardrail needs checks the service runs, and this project has no service check runner; revise the climb spec or set the project's checks")
 	}
 	dir, err := os.MkdirTemp("", "osmia-climb-")
 	if err != nil {

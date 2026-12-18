@@ -26,7 +26,7 @@ func (r result) wantNotReady(t *testing.T, reason ...string) {
 }
 
 // wantCheckSandboxOnly checks that the check made one sandbox from the saved
-// template, ran only a version query in it, removed it, and neither stopped
+// template, ran only version queries in it, removed it, and neither stopped
 // nor saved anything.
 func (r result) wantCheckSandboxOnly(t *testing.T) {
 	t.Helper()
@@ -34,7 +34,7 @@ func (r result) wantCheckSandboxOnly(t *testing.T) {
 		switch {
 		case strings.HasPrefix(c, "stop "), strings.HasPrefix(c, "template "):
 			t.Errorf("the check made the call %q", c)
-		case strings.HasPrefix(c, "exec ") && !strings.HasSuffix(c, " claude --version"):
+		case strings.HasPrefix(c, "exec ") && !strings.HasSuffix(c, " claude --version") && !strings.HasSuffix(c, " git --version"):
 			t.Errorf("the check ran %q", c)
 		}
 	}
@@ -232,4 +232,16 @@ func TestCheckNeverReadsEvidenceOfAFailedAttempt(t *testing.T) {
 	g.saveFails = false
 	res := g.runCheck(t)
 	res.wantNotReady(t, "2.0.0")
+}
+
+func TestTheTemplateNeedsGitForSessions(t *testing.T) {
+	eachBuild(t, func(t *testing.T, p buildPath) {
+		g := newGuest(t)
+		g.noGit = true
+		if res := p.run(g, t); res.err == nil || !res.has("git --version") || res.has("template save") {
+			t.Fatalf("build without Git: %v, calls %v", res.err, res.calls)
+		}
+		g.saveTemplate("2.1.321 (Claude Code)")
+		g.runCheck(t).wantNotReady(t, "Git")
+	})
 }

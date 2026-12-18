@@ -19,6 +19,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -40,8 +41,7 @@ type Scheduler struct {
 	// files of deleted work.
 	Tick  time.Duration
 	Sweep time.Duration
-	// Slots reports how many sessions the machines run at once, together.
-	Slots func() int
+	Fleet *fleet.Fleet
 
 	mu      sync.Mutex
 	running map[string]running
@@ -62,11 +62,10 @@ func lane(turn store.Turn) string {
 	return turn.Thread
 }
 
-// SetPaused sets the function that reports whether the factory is paused. A
-// paused factory starts no turn and no operation.
-func (s *Scheduler) SetPaused(fn func() bool) { s.paused = fn }
-
-func (s *Scheduler) defaults() {
+// Init prepares the scheduler before the service starts accepting requests.
+// The paused function reports whether new work is on hold.
+func (s *Scheduler) Init(paused func() bool) {
+	s.paused = paused
 	if s.Now == nil {
 		s.Now = time.Now
 	}
@@ -85,7 +84,7 @@ func (s *Scheduler) defaults() {
 
 // Limit is the most sessions the service runs at once: the machines' slots
 // together, capped by capacity.turns. A turn past it stays queued.
-func (s *Scheduler) Limit() int { return min(s.Slots(), s.Config.Capacity.Turns) }
+func (s *Scheduler) Limit() int { return min(s.Fleet.Slots(), s.Config.Capacity.Turns) }
 
 // Wake asks the scheduler to look for work now.
 func (s *Scheduler) Wake() {
@@ -139,7 +138,6 @@ func (s *Scheduler) Recover(ctx context.Context) error {
 
 // Run schedules work until the context ends, then waits for what it started.
 func (s *Scheduler) Run(ctx context.Context) error {
-	s.defaults()
 	if err := s.Recover(ctx); err != nil {
 		return err
 	}
@@ -285,14 +283,11 @@ func (s *Scheduler) pass(ctx context.Context) error {
 			threads[lane(turn)] = true
 		}
 	}
-	checksRunning, busy := 0, map[string]bool{}
+	busy := map[string]bool{}
 	for _, op := range operations {
 		live[op.ID] = true
 		if op.State != store.OperationRunning {
 			continue
-		}
-		if op.Action == "unit-checks" {
-			checksRunning++
 		}
 		if !watch(op.Action) {
 			busy[op.Workstream] = true
@@ -344,14 +339,23 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream {
 			continue
 		}
-		turnsRunning++
-		perWorkstream[turn.Workstream]++
-		threads[lane(turn)] = true
-		s.launch(ctx, turn.ID, lane(turn), func(ctx context.Context) {
-			if err := s.runTurn(ctx, turn.ID); err != nil && ctx.Err() == nil {
+		slot := s.Fleet.Reserve(turn.Client, s.Turns.Types[turn.Type].UsesGit())
+		if slot == nil {
+			continue
+		}
+		started := s.launch(ctx, turn.ID, lane(turn), func(ctx context.Context) {
+			defer slot.Release()
+			if err := s.runTurn(ctx, turn.ID, slot); err != nil && ctx.Err() == nil {
 				s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
 			}
 		})
+		if !started {
+			slot.Release()
+			continue
+		}
+		turnsRunning++
+		perWorkstream[turn.Workstream]++
+		threads[lane(turn)] = true
 	}
 	now := s.Now()
 	for _, op := range operations {
@@ -363,12 +367,6 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 		if !watch(op.Action) && busy[op.Workstream] {
 			continue
-		}
-		if op.Action == "unit-checks" {
-			if checksRunning >= s.Config.Capacity.Checks {
-				continue
-			}
-			checksRunning++
 		}
 		if !watch(op.Action) {
 			busy[op.Workstream] = true
@@ -408,11 +406,11 @@ func (s *Scheduler) refill(ctx context.Context) error {
 	}
 }
 
-func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(context.Context)) {
+func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(context.Context)) bool {
 	s.mu.Lock()
 	if _, already := s.running[id]; already {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s.running[id] = running{cancel, lane}
@@ -429,9 +427,10 @@ func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(contex
 		}()
 		run(ctx)
 	}()
+	return true
 }
 
-func (s *Scheduler) runTurn(ctx context.Context, id string) error {
+func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot) error {
 	var turn store.Turn
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
 		paused, err := tx.Reader().Setting(flow.PausedSetting)
@@ -448,7 +447,7 @@ func (s *Scheduler) runTurn(ctx context.Context, id string) error {
 	if err != nil || turn.State != store.TurnRunning {
 		return err
 	}
-	return s.Turns.Run(ctx, turn)
+	return s.Turns.Run(ctx, turn, slot)
 }
 
 func (s *Scheduler) operate(ctx context.Context, id string) error {

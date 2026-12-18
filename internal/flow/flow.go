@@ -33,8 +33,7 @@ type ProjectData struct {
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
-	// Checks names what checks a unit's candidate: AgentChecks, or a check
-	// runner the service has.
+	// Checks selects a service runner for Hill Climb guardrails, or AgentChecks.
 	Checks string `json:"checks,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
@@ -44,9 +43,7 @@ type ProjectData struct {
 }
 
 const (
-	// AgentChecks is the check provider of a project whose candidates are
-	// checked by an agent session that runs the project's tests and reports
-	// the result.
+	// AgentChecks leaves the project without a service check runner.
 	AgentChecks = "agent"
 	// NoCI is the CI of a project nothing checks after the push.
 	NoCI = "none"
@@ -142,13 +139,28 @@ type Finding struct {
 	Earlier int `json:"earlier,omitempty"`
 }
 
-// FinalReview is one recorded final review.
+// DirectApproval describes the evidence for landing a direct candidate.
+type DirectApproval string
+
+// The basis for direct approval can be unknown in records without a candidate.
+const (
+	Satisfactory        DirectApproval = "satisfactory"
+	ReviewLimit         DirectApproval = "review-limit"
+	OwnerOverFindings   DirectApproval = "owner-over-findings"
+	OwnerWithoutReview  DirectApproval = "owner-without-review"
+	FindingsRecorded    DirectApproval = "findings"
+	ApprovalUnspecified DirectApproval = "unspecified"
+)
+
+// FinalReview records a branch review or the approval of a direct candidate.
 type FinalReview struct {
-	Number   int          `json:"number"`
-	Commit   string       `json:"commit"`
-	Summary  string       `json:"summary"`
-	Findings []Finding    `json:"findings,omitempty"`
-	Checks   *CheckResult `json:"checks,omitempty"`
+	Approval  DirectApproval `json:"approval,omitempty"`
+	Candidate string         `json:"candidate,omitempty"`
+	Number    int            `json:"number"`
+	Commit    string         `json:"commit"`
+	Summary   string         `json:"summary"`
+	Findings  []Finding      `json:"findings,omitempty"`
+	Checks    *CheckResult   `json:"checks,omitempty"`
 	// Unchecked is true when the owner chose to continue without check
 	// results.
 	Unchecked bool `json:"unchecked,omitempty"`
@@ -173,13 +185,16 @@ type WorkstreamData struct {
 	PullRequest *PullRequest `json:"pull_request,omitempty"`
 	Review      *FinalReview `json:"review,omitempty"`
 	Reviews     int          `json:"reviews,omitempty"`
+	// UnattributedReview preserves a delivery record that did not identify its candidate.
+	UnattributedReview *FinalReview `json:"unattributed_review,omitempty"`
+	// DeliveryRounds counts outcomes across plan revisions, including reuse of a direct approval.
+	DeliveryRounds int `json:"delivery_rounds,omitempty"`
 	// Outcome is how the workstream ended, once it has: merged, closed,
 	// abandoned or the word its kind gave.
 	Outcome string  `json:"outcome,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	// Direct is true for a workstream built straight from its brief: one
-	// unit, no architect and no debate, with the unit's review as its one
-	// review.
+	// unit, no architect or debate and no separate branch review.
 	Direct bool `json:"direct,omitempty"`
 	// BudgetUSD and BudgetHours are the owner's limits. Before building,
 	// a zero inherits the configured default unless explicitly removed.
@@ -197,13 +212,11 @@ type WorkstreamData struct {
 	Rebased time.Time `json:"rebased,omitzero"`
 }
 
-// DirectReview is the review a direct workstream's one unit ended with. Open
-// are the findings it landed with when it had used its reviews.
+// DirectReview gives the landed candidate's approval and any reviewer-written PR text.
 type DirectReview struct {
-	Summary string
-	Title   string
-	Body    string
-	Open    []Finding
+	FinalReview
+	Title string
+	Body  string
 }
 
 // BuildSummary keeps the record for reviewers and revision authors separate
@@ -256,8 +269,7 @@ type Kind interface {
 	// its brief, with no architect and no debate; nil when the kind is
 	// always planned.
 	Direct(title, brief string) map[string]string
-	// Reviewed returns what the build of a direct workstream ended with:
-	// the review of its work, which stands in for a final review.
+	// Reviewed returns the approval of a direct workstream's landed candidate.
 	Reviewed(r *store.Reader, workstream store.Subject) (DirectReview, error)
 	// Grown says what a redraft adds to the documents it answers a debate
 	// about, such as criteria; empty when it adds nothing. A debate may
@@ -287,10 +299,8 @@ type Kind interface {
 }
 
 // CheckInput describes the change from the base to the exported commit.
-// Unit is nil for an experiment's checks guardrail.
 type CheckInput struct {
 	Diff   string
-	Unit   *UnitChecks
 	Notice func(message, output string) error
 }
 
@@ -318,13 +328,6 @@ func (f *Factory) CheckNotice(ctx context.Context, s store.Subject) func(string,
 type CheckBlocked struct{ Reason string }
 
 func (e *CheckBlocked) Error() string { return e.Reason }
-
-// UnitChecks supplies the current charter, sealed spec and whether the
-// service observes the project's CI.
-type UnitChecks struct {
-	Charter, Spec string
-	CI            bool
-}
 
 // Checks runs a project's checks on an exported commit.
 type Checks interface {
@@ -505,16 +508,14 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 	return s, p, err
 }
 
-// ChecksOf returns the runner of a project's checks. It reports false for a
-// project whose checks an agent session runs, and for one that names a
-// runner this service does not have.
+// ChecksOf looks up the project's Hill Climb guardrail runner.
 func (f *Factory) ChecksOf(p ProjectData) (Checks, bool) {
 	runner, ok := f.Checks[p.Checks]
 	return runner, ok
 }
 
 // Settle fills in the choices a project being registered leaves out and
-// checks the ones it makes: agent checks and no CI unless it says otherwise.
+// checks the ones it makes: no service runner and no CI unless it says otherwise.
 func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	if p.Checks == "" {
 		p.Checks = AgentChecks

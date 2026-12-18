@@ -1,5 +1,4 @@
-// Package feature is the workstream kind that builds a ratified spec as
-// units: each unit is built by a builder, checked, reviewed and landed as one
+// Package feature builds a plan or a direct brief. Each unit lands as one
 // commit on the feature branch.
 package feature
 

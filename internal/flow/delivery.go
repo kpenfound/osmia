@@ -54,11 +54,9 @@ func recapFinal(turn store.Turn) (string, error) {
 
 func finalThread(workstream string) string { return workstream + "/final" }
 
-// finalReviews is how many final reviews a workstream gets before the
-// decision that follows one is the owner's alone. Each review costs a publish,
-// a wait for checks and a session, and a decider that keeps asking for another
-// without the branch changing would otherwise never stop.
-const finalReviews = 2
+func reviewCause(number int) string { return fmt.Sprintf("review-%d", number) }
+
+const managedRounds = 2
 
 func (f *Factory) workstreamContext(ctx context.Context, id string) (ws store.Subject, data WorkstreamData, projectID string, project ProjectData, err error) {
 	err = f.Store.View(ctx, func(r *store.Reader) (err error) {
@@ -264,14 +262,15 @@ func (f *Factory) queueFinalReview(tx *store.Tx, ws store.Subject, checks *Check
 	if err != nil {
 		return err
 	}
-	_, err = f.Queue(tx, ws, "review-final", "reviewer", finalThread(ws.ID), note, fmt.Sprintf("review-%d", data.Review.Number))
+	_, err = f.Queue(tx, ws, "review-final", "reviewer", finalThread(ws.ID), note, reviewCause(data.Review.Number))
 	return err
 }
 
-// directReview records the review of a direct workstream as its final
-// review: the review its one unit ended with already read the whole change,
-// so no second reviewer reads it again. Findings that unit landed with are
-// carried as the review's findings, for the owner to weigh before delivery.
+func (d *WorkstreamData) recordDirect(review FinalReview, commit string, checks *CheckResult, unchecked bool) {
+	review.Commit, review.Checks, review.Unchecked = commit, checks, unchecked
+	d.Reviews, d.Review = review.Number, &review
+}
+
 func (f *Factory) directReview(tx *store.Tx, ws store.Subject, checks *CheckResult, unchecked bool) error {
 	kind, err := f.KindOf(ws)
 	if err != nil {
@@ -281,13 +280,16 @@ func (f *Factory) directReview(tx *store.Tx, ws store.Subject, checks *CheckResu
 	if err != nil {
 		return err
 	}
+	if review.Candidate == "" {
+		return errors.New("the direct workstream has no landed candidate")
+	}
 	landed, err := kind.Summary(tx.Reader(), ws)
 	if err != nil {
 		return err
 	}
 	ws, _, err = f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
-		d.Reviews++
-		d.Review = &FinalReview{Number: d.Reviews, Commit: d.PullRequest.Reviewed, Checks: checks, Unchecked: unchecked, Summary: firstNonEmpty(review.Summary, "The work was approved without a review."), Findings: review.Open}
+		d.DeliveryRounds++
+		d.recordDirect(review.FinalReview, d.PullRequest.Reviewed, checks, unchecked)
 		if strings.TrimSpace(review.Title) != "" && strings.TrimSpace(review.Body) != "" {
 			d.PullRequest.describe(review.Title, review.Body, landed)
 		}
@@ -297,6 +299,155 @@ func (f *Factory) directReview(tx *store.Tx, ws store.Subject, checks *CheckResu
 	}
 	_, err = f.Start(tx, ws, "describe-pull-request", nil)
 	return err
+}
+
+func (data *WorkstreamData) restoreDirectApproval(r *store.Reader, ws store.Subject, kind Kind) (bool, error) {
+	old := data.Review
+	rounds := data.Reviews
+	if old.recorded() {
+		rounds = max(rounds, old.Number)
+	}
+	branches := 0
+	if !data.Direct {
+		plan, err := r.Document(ws.ID, kind.PlanPath(), 1)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		if plan.Author != "service" {
+			return false, nil
+		}
+		thread, err := r.Thread(finalThread(ws.ID))
+		if err != nil {
+			return false, err
+		}
+		for _, turn := range thread {
+			if turn.State == store.TurnDone && turn.Outcome == "reviewed" {
+				branches++
+			}
+		}
+		if branches >= rounds {
+			return false, nil
+		}
+	}
+	review, err := kind.Reviewed(r, ws)
+	if err != nil {
+		return false, err
+	}
+	data.DeliveryRounds = rounds
+	if branches == 0 && old.recorded() {
+		data.UnattributedReview = old
+		data.recordDirect(review.FinalReview, old.Commit, old.Checks, old.Unchecked)
+	} else {
+		data.Reviews = branches + review.Number
+		old.Number = data.Reviews
+		if !old.recorded() {
+			old.Number++
+		}
+	}
+	return true, nil
+}
+
+func (f *Factory) checksMissingDetail(direct bool) string {
+	choices := "You can keep waiting or request a rerun."
+	if f.Rerun == nil {
+		choices = "You can keep waiting. This service cannot request a rerun."
+	}
+	next := "start final review"
+	if direct {
+		next = "reuse the landed candidate's approval"
+	}
+	return choices + " Only the owner can continue without results. Continuing will " + next + "."
+}
+
+// RefreshDeliveryDecisions updates open delivery choices and ties direct approvals
+// to the landed unit's evidence while retaining the original record and commit pin.
+func (f *Factory) RefreshDeliveryDecisions(tx *store.Tx) error {
+	workstreams, err := tx.Reader().ByKind(string(machine.Workstream))
+	if err != nil {
+		return err
+	}
+	for _, ws := range workstreams {
+		data, err := Workstream(ws)
+		if err != nil {
+			return err
+		}
+		old := data.Review
+		if old == nil || data.DeliveryRounds != 0 || old.Approval != "" {
+			continue
+		}
+		kind, err := f.KindOf(ws)
+		if err != nil {
+			return err
+		}
+		restored, err := data.restoreDirectApproval(tx.Reader(), ws, kind)
+		if err != nil {
+			return err
+		}
+		if !restored {
+			continue
+		}
+		if _, err := tx.SetData(ws, data); err != nil {
+			return err
+		}
+		if !data.Review.recorded() {
+			continue
+		}
+		open, err := tx.Reader().OpenDecisionsOn(ws.ID)
+		if err != nil {
+			return err
+		}
+		for _, d := range open {
+			if d.Kind != string(machine.FinalOutcome) && d.Kind != string(machine.Deliver) {
+				continue
+			}
+			ask := finalOutcome(ws, data)
+			d.Question, d.Detail = ask.Question, ask.Detail
+			if err := tx.SaveDecision(d); err != nil {
+				return err
+			}
+		}
+	}
+	return f.refreshDeliveryWording(tx)
+}
+
+func (f *Factory) refreshDeliveryWording(tx *store.Tx) error {
+	open, err := tx.Reader().OpenDecisions()
+	if err != nil {
+		return err
+	}
+	for _, d := range open {
+		if d.Subject != d.Workstream {
+			continue
+		}
+		ws, err := tx.Reader().Subject(d.Subject)
+		if err != nil {
+			return err
+		}
+		changed := false
+		if d.Kind == string(machine.ChecksMissing) {
+			data, err := Workstream(ws)
+			if err != nil {
+				return err
+			}
+			detail := f.checksMissingDetail(data.Direct)
+			changed = d.Detail != detail
+			d.Detail = detail
+		}
+		label := f.Core.Table.MoveLabel(machine.Workstream, machine.State(ws.State), machine.Assembled)
+		for i, o := range d.Options {
+			republish := d.Kind == string(machine.FinalOutcome) && o.Name == "review"
+			if (republish || o.Move == string(machine.Assembled)) && o.Label != label {
+				d.Options[i].Label = label
+				changed = true
+			}
+		}
+		if changed {
+			if err := tx.SaveDecision(d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func renderChecks(c *CheckResult, unchecked bool) string {
@@ -348,22 +499,80 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// renderReview is a workstream's last final review as a document: what the
-// reviewer said the branch does, its findings and the check result.
+func (review *FinalReview) recorded() bool {
+	return review != nil && (review.Approval != "" || review.Summary != "")
+}
+
+func (review *FinalReview) approvalText() string {
+	switch review.Approval {
+	case Satisfactory:
+		return "The reviewer found the landed candidate satisfactory."
+	case ReviewLimit:
+		n := len(review.Findings)
+		return fmt.Sprintf("The landed candidate reached the review limit. Its review left %d %s open.", n, plural(n, "finding", "findings"))
+	case OwnerOverFindings:
+		return "The owner approved the landed candidate over the reviewer's open findings."
+	case OwnerWithoutReview:
+		return "The owner approved the landed candidate without a review."
+	case FindingsRecorded:
+		return "The reviewer reported findings on the landed candidate. The record does not say how it was approved."
+	default:
+		return "The record does not establish how the landed candidate was approved or whether it was reviewed."
+	}
+}
+
 func renderReview(review *FinalReview) string {
-	if review == nil || review.Summary == "" {
+	if !review.recorded() {
 		return ""
 	}
-	out := fmt.Sprintf("Final review %d, of commit %s.\n\n%s\n", review.Number, review.Commit, review.Summary)
+	if review.Approval != "" {
+		return review.approvalText() + "\n\n" + review.detail()
+	}
+	return fmt.Sprintf("Final review %d, of commit %s.\n", review.Number, review.Commit) + review.detail()
+}
+
+func (review *FinalReview) detail() string {
+	var out string
+	if review.Approval != "" {
+		out = fmt.Sprintf("Recorded branch commit %s.\n", review.Commit)
+		if review.Candidate != "" {
+			out += "Landed candidate " + review.Candidate + ".\n"
+		}
+	}
+	if review.Summary != "" {
+		out += "\n" + review.Summary + "\n"
+	}
 	if len(review.Findings) != 0 {
 		out += "\nFindings:\n\n" + renderFindings(review.Findings)
-	} else {
+	} else if review.Approval == "" {
 		out += "\nIt has no findings.\n"
 	}
 	if checks := renderChecks(review.Checks, review.Unchecked); checks != "" {
 		out += "\n" + checks + "\n"
 	}
 	return out
+}
+
+func finalOutcome(ws store.Subject, data WorkstreamData) core.Ask {
+	review := data.Review
+	ask := core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Owner: max(data.DeliveryRounds, review.Number) > managedRounds}
+	if review.Approval != "" {
+		ask.Question = fmt.Sprintf("%q is built. %s Deliver it?", ws.Name, review.approvalText())
+		ask.Detail = strings.TrimSpace(review.detail())
+	} else {
+		ask.Question = fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", review.Number, ws.Name)
+		if n := blocking(review.Findings); n > 0 {
+			ask.Question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", review.Number, ws.Name, n)
+		}
+		ask.Detail = strings.TrimSpace(review.Summary + "\n\n" + renderFindings(review.Findings) + "\n" + renderChecks(review.Checks, review.Unchecked))
+	}
+	if ask.Owner {
+		ask.Question = "It is the owner's to say what happens next. " + ask.Question
+		if review.Number > managedRounds {
+			ask.Question = fmt.Sprintf("%q has had %d final reviews. %s", ws.Name, review.Number, ask.Question)
+		}
+	}
+	return ask
 }
 
 func blocking(findings []Finding) int {
@@ -453,9 +662,13 @@ func (f *Factory) registerDelivery() {
 			return err
 		}
 		if result.State == "none" && project.CI != NoCI {
-			_, err := f.Core.Open(tx, core.Ask{Kind: machine.ChecksMissing, Subject: ws.ID,
+			data, err := Workstream(ws)
+			if err != nil {
+				return err
+			}
+			_, err = f.Core.Open(tx, core.Ask{Kind: machine.ChecksMissing, Subject: ws.ID,
 				Question: fmt.Sprintf("No check status arrived for the current push of %q.", ws.Name),
-				Detail:   "Keep waiting, or continue the final review without check results. Only the owner can continue without them."})
+				Detail:   f.checksMissingDetail(data.Direct)})
 			return err
 		}
 		return f.queueFinalReview(tx, ws, &result, false, "")
@@ -475,20 +688,16 @@ func (f *Factory) registerDelivery() {
 		return f.queueFinalReview(tx, in.Subject, nil, true, "")
 	})
 
-	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Outcome: true, Recap: recapFinal, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
+	f.Turns.Register(turns.Type{Name: "review-final", Role: "reviewer", Commands: true, Outcome: true, Recap: recapFinal, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
 		ws, data, projectID, project, err := f.workstreamContext(ctx, turn.Subject)
 		if err != nil {
 			return turns.Prepared{}, err
 		}
-		if data.PullRequest == nil || data.Review == nil {
+		pr := data.PullRequest
+		if pr == nil || data.Review == nil {
 			return turns.Prepared{}, errors.New("the workstream has no pushed commit to review")
 		}
-		git := f.Git(projectID, project)
-		diff, err := git.Diff(ctx, data.PullRequest.Base, data.PullRequest.Reviewed)
-		if err != nil {
-			return turns.Prepared{}, err
-		}
-		view, release, err := f.ExportView(ctx, git, turn, data.PullRequest.Reviewed, map[string]string{"diff.patch": diff})
+		view, release, err := f.ReviewGitView(ctx, f.Git(projectID, project), turn, pr.Base, pr.Reviewed, "")
 		if err != nil {
 			return turns.Prepared{}, err
 		}
@@ -522,7 +731,8 @@ func (f *Factory) registerDelivery() {
 			release()
 			return turns.Prepared{}, err
 		}
-		section(&b, "Check result", renderChecks(data.Review.Checks, data.Review.Unchecked))
+		section(&b, "CI on pushed commit "+pr.Pushed, renderChecks(data.Review.Checks, data.Review.Unchecked))
+		section(&b, "The change to review", fmt.Sprintf("Compare the recorded base %s (%s) to the checked-out commit %s (%s) with `git -C <view> diff %s %s --`.", workspace.ViewBase, pr.Base, workspace.ViewReviewed, pr.Reviewed, workspace.ViewBase, workspace.ViewReviewed))
 		section(&b, "What this turn is for", fmt.Sprintf("This is final review %d. %s", data.Review.Number, turn.Note))
 		tool := turns.Tool{
 			Name:        "final_report",
@@ -571,6 +781,7 @@ func (f *Factory) registerDelivery() {
 				return
 			}
 			d.Review.Summary, d.Review.Findings = report.Summary, report.Findings
+			d.DeliveryRounds = max(d.DeliveryRounds, d.Reviews) + 1
 			d.Reviews = d.Review.Number
 			if d.PullRequest != nil {
 				d.PullRequest.describe(report.Title, report.Body, landed)
@@ -591,10 +802,10 @@ func (f *Factory) registerDelivery() {
 		switch {
 		case data.PullRequest == nil:
 			return false, "it has no pull request yet", nil
-		case data.Review == nil || data.Review.Summary == "":
-			return false, "the final review of the pushed commit is not recorded yet", nil
-		case data.Review.Commit != data.PullRequest.Reviewed:
-			return false, "the branch changed after its final review, so it needs a fresh one", nil
+		case !data.Review.recorded():
+			return false, "the final review or direct approval is not recorded yet", nil
+		case data.Review.Commit == "" || data.Review.Commit != data.PullRequest.Reviewed:
+			return false, "the branch changed after its last review or approval, so it needs a fresh one", nil
 		}
 		return true, "", nil
 	})
@@ -634,23 +845,10 @@ func (f *Factory) registerDelivery() {
 			return err
 		}
 		data, err := Workstream(ws)
-		if err != nil || data.Review == nil {
+		if err != nil || !data.Review.recorded() {
 			return err
 		}
-		question := fmt.Sprintf("Final review %d of %q found nothing blocking. Deliver it?", data.Review.Number, ws.Name)
-		if n := len(data.Review.Findings); data.Direct && n > 0 {
-			question = fmt.Sprintf("%q is built. Its review left %d findings open that it had no reviews left to settle. Deliver it as it is, or keep working?", ws.Name, n)
-		} else if data.Direct {
-			question = fmt.Sprintf("%q is built and its review found it ready. Deliver it?", ws.Name)
-		} else if n := blocking(data.Review.Findings); n > 0 {
-			question = fmt.Sprintf("Final review %d of %q has %d blocking findings. Keep working, review again or deliver as it is?", data.Review.Number, ws.Name, n)
-		}
-		detail := data.Review.Summary + "\n\n" + renderFindings(data.Review.Findings) + "\n" + renderChecks(data.Review.Checks, data.Review.Unchecked)
-		again := data.Review.Number > finalReviews
-		if again {
-			question = fmt.Sprintf("%q has had %d final reviews. It is the owner's to say what happens next. %s", ws.Name, data.Review.Number, question)
-		}
-		_, err = f.Core.Open(tx, core.Ask{Kind: machine.FinalOutcome, Subject: ws.ID, Question: question, Detail: strings.TrimSpace(detail), Owner: again})
+		_, err = f.Core.Open(tx, finalOutcome(ws, data))
 		return err
 	})
 	c.On(machine.EnterMarkReady, func(tx *store.Tx, in core.Entered) error {

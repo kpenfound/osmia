@@ -802,7 +802,7 @@ func (f *Factory) registerIntake() {
 		if err != nil || !settled {
 			return !settled, "", err
 		}
-		return false, "everything in its plan is built, so there is nothing to keep working on. Revise the plan to add the work that is missing, review it again or deliver it", nil
+		return false, "everything in its plan is built, so there is nothing to keep working on. Revise the plan to add the work that is missing, republish the branch or deliver it", nil
 	})
 	c.Require(machine.Idle, func(r *store.Reader, s store.Subject) (bool, string, error) {
 		operations, err := r.ActiveOperationsIn(s.Workstream)
