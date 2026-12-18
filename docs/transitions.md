@@ -31,13 +31,13 @@ All moves require that no operation of the workstream is running, except the mov
 | ratified | ratified | manager | | Start the seal operation again. |
 | ratified | building | service | Every member's seal operation succeeded. | Hand the workstream to its kind's step function. |
 | building | building | manager | | Hand the workstream to its kind's step function again. |
-| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for check statuses. Queue `review-final`. |
+| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for configured CI. Use the direct review or queue `review-final`. |
 | building | assembled | manager | The kind reports nothing left in flight. | As above. |
 | assembled | assembled | manager | | Run the assembled entry again on the current branch. |
 | assembled | assembled | service | A rebase finished. | Run the assembled entry again. |
 | assembled, delivered | building | service | A revision was applied, or a rebase changed the branch. | Hand back to the kind's step function. |
 | assembled, delivered | building | manager | The pull request is open. Something of the plan is still to build. | As above. |
-| assembled | delivered | owner | The final review read the pushed commit. A workstream this one was built on top of has merged. | Put the approved text on the pull request, opening with what has to merge first when an edge of the workstream is waiting, and mark it ready. |
+| assembled | delivered | owner | The final review or owner approval covers the recorded change. A workstream this one was built on top of has merged. | Put the approved text on the pull request, opening with what has to merge first when an edge of the workstream is waiting, and mark it ready. |
 | delivered | assembled | manager | The pull request is open. | Run the assembled entry again. |
 | building, assembled, delivered | gone | service | The pull request merged or closed, upstream already holds the branch's changes, or the kind ended the work. | Delete (design section 8.4). |
 | `*` | gone | owner | | Cancel turns, release capacity, delete. |
@@ -46,7 +46,9 @@ The manager's exit from every state is one of the manager rows above or `ask`, w
 
 ## Unit (kind `feature`)
 
-Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No move applies while the unit's landing operation is running.
+Review and landing require a recorded candidate. The manager and owner wait for a running landing to finish. The builder chooses targeted checks and reports verification during implementation. Neither a passing result nor self-review is required.
+
+At startup the service routes units in `checking` as it would a completed implementation. Planned units found in `reviewing` go to `approved`. The transition cancels queued and interrupted work and discards its unfinished results. Completed records keep their meaning. Open decisions on units that stay in place keep their answerer and authority. The service removes obsolete moves and offers review only for direct candidates.
 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
@@ -55,17 +57,17 @@ Moves to `checking`, `reviewing` or `approved` require a recorded candidate. No 
 | planned | ready | manager | Every unit it depends on has merged, and so has every project it names in `after`. | |
 | ready | planned | manager | | |
 | ready | implementing | service | Readiness check passes (footprints, capacity, pause, budget). | Queue an `implement` turn. |
-| implementing | checking | service | The builder's `done` recorded a candidate. | Start the unit-checks operation on the candidate, or queue a `check-unit` turn when the project's checks are an agent's. |
-| checking | reviewing | service | Checks passed on the candidate. | Queue a `review-unit` turn. |
-| checking | implementing | service | Checks failed. Send-back budget remains. | Queue an `implement` turn with the failures. |
-| reviewing | approved | service | The verdict is satisfactory for the current candidate, or it has findings and the unit has had its reviews. | Record the findings as open when there are any. Start the landing operation. |
-| reviewing | implementing | service | The verdict has findings. Send-back budget remains. | Queue an `implement` turn with the findings. |
-| approved | reviewing | service | A rebase changed the candidate. | Queue a `review-unit` turn. |
-| approved | merged | service | The landing operation succeeded. | Rebase units in flight. |
-| implementing, checking, reviewing, approved | implementing | manager | | Queue an `implement` turn with the note and a fresh send-back budget. |
-| implementing, checking, reviewing, approved | checking | manager | | Check the candidate again, the same way. |
-| implementing, checking, reviewing, approved | reviewing | manager | A completed check run exists for the candidate. | Queue a `review-unit` turn with the note. |
-| implementing, checking, reviewing | approved | owner | | Record the owner's approval in place of a verdict. Start the landing operation. |
+| implementing, checking | approved | service | Planned candidate recorded. | Start landing. |
+| implementing, checking | reviewing | service | Direct candidate recorded. | Queue the direct final review (`review-unit`). |
+| reviewing | reviewing | service | The direct candidate changed during review. | Queue review of the current candidate. |
+| reviewing | approved | service | Satisfactory verdict, review limit reached or work became planned. | Record findings left open at the limit. Start landing. |
+| reviewing | implementing | service | Findings with review and send-back allowance left. | Queue `implement` with the findings. |
+| approved | implementing | service | Landing conflicts. | Queue `implement` with the conflicting paths. |
+| approved | merged | service | Landing succeeded. | Advance the workstream. |
+| implementing, checking, reviewing, approved | implementing | manager | | Queue `implement` with the note. An owner send-back resets the allowances. |
+| implementing, checking, reviewing, approved | reviewing | manager | Direct work only. | Queue `review-unit` with the note. |
+| approved | approved | manager | | Retry landing. |
+| implementing, checking, reviewing | approved | owner | | Record approval in place of a verdict and start landing. |
 | planned, ready, implementing, checking, reviewing | removed | service | An applied revision dropped the unit. | |
 | removed | planned | service | An applied revision added the unit again. | |
 

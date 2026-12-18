@@ -99,7 +99,7 @@ func run(args []string, out io.Writer) error {
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
-	projectChecks := flags.String("checks", "", "what checks a project's candidates: agent, or a check runner such as dagger")
+	projectChecks := flags.String("checks", "", "Hill Climb check runner (dagger, or agent for no runner)")
 	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
 	var telemetryServices []string
 	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
@@ -610,7 +610,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
 	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
-	optional(found("dagger"), "dagger on PATH", "a project whose checks are dagger cannot be checked")
+	optional(found("dagger"), "dagger on PATH", "Hill Climb cannot run Dagger guardrails")
 	if cfg != nil {
 		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")
 		_, err := research.New(cfg.Research, nil)

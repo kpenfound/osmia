@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -123,12 +124,23 @@ func TestARevisionThatDropsAUnitThatCannotBeBuiltRemovesItAndItsCard(t *testing.
 
 func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *testing.T) {
 	f := newFactory(t, nil)
-	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	f.builders("")
 	var builds atomic.Int32
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
-		name, text := "dedupe.txt", "the dedupe file\n"
-		if strings.HasSuffix(req.Turn.Thread, "/resume") {
-			name, text = "resume.txt", fmt.Sprintf("build %d of the resume file\n", builds.Add(1))
+		n := builds.Add(1)
+		name, text := "resume.txt", fmt.Sprintf("build %d of the resume file\n", n)
+		if n == 1 {
+			putFile(t, filepath.Join(req.View, "README"), "tracked change")
+			for _, file := range []string{"diff.patch", "since-last-review.patch"} {
+				putFile(t, filepath.Join(req.View, file), "project data")
+			}
+		} else {
+			status := git(t, "-C", req.View, "status", "--short")
+			diff := git(t, "-C", req.View, "diff", "osmia-base")
+			first, err := os.ReadFile(filepath.Join(req.View, name))
+			if !strings.Contains(status, "?? resume.txt") || !strings.Contains(diff, "+tracked change") || err != nil || !strings.Contains(string(first), "build 1") {
+				t.Errorf("missing earlier edits: %s, %s, %s (%v)", status, diff, first, err)
+			}
 		}
 		if err := os.WriteFile(filepath.Join(req.View, name), []byte(text), 0600); err != nil {
 			return "", err
@@ -137,41 +149,38 @@ func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *tes
 		return "Done.", nil
 	})
 	var reviews atomic.Int32
-	var refusal string
+	var refusal, previous string
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.HasSuffix(req.Turn.Thread, "/resume") {
-			call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The file exists."})
-			return "Approved.", nil
-		}
-		since, err := os.ReadFile(filepath.Join(req.View, "since-last-review.patch"))
-		if reviews.Add(1) == 1 {
-			if err == nil || !strings.Contains(req.Prompt, "its only full one") {
-				t.Errorf("the first review was not given as the one full review:\n%s", req.Prompt)
+		for _, file := range []string{"diff.patch", "since-last-review.patch"} {
+			if got, err := os.ReadFile(filepath.Join(req.View, file)); err != nil || string(got) != "project data" {
+				t.Errorf("project file %s: %q, %v", file, got, err)
 			}
-			call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.",
+		}
+		base := git(t, "-C", req.View, "rev-parse", "osmia-base")
+		current := git(t, "-C", req.View, "rev-parse", "osmia-reviewed")
+		if !strings.Contains(req.Prompt, "git diff osmia-base osmia-reviewed") || base != git(t, "-C", f.upstream, "rev-parse", "main") || current != git(t, "-C", req.View, "rev-parse", "HEAD") {
+			t.Errorf("unexpected comparison: %s", req.Prompt)
+		}
+		if reviews.Add(1) == 1 {
+			previous = current
+			call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "findings", "summary": "Read the file.",
 				"findings": []map[string]any{{"what": "The file does not name the upload.", "where": "resume.txt", "action": "Name the upload."}},
 				"notes":    []string{"The file's format is not written down anywhere."}})
 			return "Findings.", nil
 		}
-		if err != nil || !strings.Contains(string(since), "+build 2 of the resume file") || strings.Contains(string(since), "README") {
-			t.Errorf("the follow-up reviewer's view does not hold what changed since the last review: %v\n%s", err, since)
+		since := git(t, "-C", req.View, "diff", "osmia-previous", "osmia-reviewed")
+		if !strings.Contains(req.Prompt, "git diff osmia-previous osmia-reviewed") || git(t, "-C", req.View, "rev-parse", "osmia-previous") != previous || !strings.Contains(since, "+build 2 of the resume file") || !strings.Contains(since, "-build 1 of the resume file") || strings.Contains(since, "diff.patch") {
+			t.Errorf("the follow-up reviewer's view does not hold what changed since the last review:\n%s", since)
 		}
 		if !strings.Contains(req.Prompt, "Unit review 2") || !strings.Contains(req.Prompt, "This is a follow-up review") || !strings.Contains(req.Prompt, "1. The file does not name the upload.") {
 			t.Errorf("the follow-up reviewer was not given its earlier finding by number:\n%s", req.Prompt)
 		}
-		refusal = call(t, req, "verdict", map[string]any{"decision": "findings", "summary": "Read the file.",
+		refusal = call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "findings", "summary": "Read the file.",
 			"findings": []map[string]any{{"what": "The README does not mention resuming.", "where": "README", "action": "Describe it."}}})
-		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "The upload is named."})
+		call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "satisfactory", "summary": "The upload is named."})
 		return "Approved.", nil
 	})
-	var final string
-	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
-		final = req.Prompt
-		call(t, req, "final_report", map[string]any{"summary": "Uploads resume.", "title": "Resume uploads", "body": "Uploads resume."})
-		return "Reviewed.", nil
-	})
-	f.handIn("uploads-follow-up")
-	f.answer(f.card("ratify"), "ratify", "")
+	f.handInDirect("uploads-follow-up")
 	f.card("deliver")
 
 	retry := f.agents.turnsOf("implement")[1]
@@ -186,7 +195,9 @@ func TestAReviewAfterASendBackFollowsUpItsFindingsAndReadsOnlyWhatChanged(t *tes
 	if !strings.HasPrefix(refusal, "Refused: ") || !strings.Contains(refusal, "names no file changed since your last review (resume.txt)") {
 		t.Fatalf("a new finding about a file that did not change was answered %q", refusal)
 	}
-	if !strings.Contains(final, "## Notes from the unit reviews") || !strings.Contains(final, "The file's format is not written down anywhere.") {
-		t.Fatalf("the final reviewer was not given the unit reviewer's note:\n%s", final)
+	u, _ := subject(f.board(), "unit", "work")
+	var data feature.UnitData
+	if err := u.Decode(&data); err != nil || len(data.Notes) != 1 || data.Notes[0] != "The file's format is not written down anywhere." || data.Checks != nil || data.SendBacks != 1 {
+		t.Errorf("review record: %s (%v)", u.Data, err)
 	}
 }

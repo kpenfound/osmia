@@ -147,7 +147,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
 	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
-	feature.Register(f)
+	features := feature.Register(f)
 	hillclimb.Register(f, o.Measure)
 	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
 	if err != nil {
@@ -170,6 +170,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}
 	s.Scheduler.SetPaused(s.paused.Load)
+	if err := st.Update(ctx, features.Resume); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := st.Update(ctx, s.retireFlakeFixes); err != nil {
 		st.Close()
 		return nil, err

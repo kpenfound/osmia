@@ -56,7 +56,6 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 		})
 	}
 	watch("draft", nil)
-	watch("review-unit", nil)
 	watch("review-final", nil)
 	var moved sync.Once
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
@@ -67,6 +66,9 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 		}
 		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte("built\n"), 0600); err != nil {
 			return "", err
+		}
+		if status := git(t, "-C", req.View, "status", "--short", "--untracked-files=all"); status != "?? "+name+".txt" {
+			t.Errorf("unexpected unit changes: %s", status)
 		}
 		moved.Do(func() {
 			scratch := filepath.Join(filepath.Dir(f.root), "gadgets-scratch")
@@ -96,12 +98,12 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 
 	mu.Lock()
 	defer mu.Unlock()
-	for _, turn := range []string{"draft architect", "implement resume", "implement dedupe", "review-unit resume", "review-unit dedupe", "review-final final"} {
+	for _, turn := range []string{"draft architect", "implement resume", "implement dedupe", "review-final final"} {
 		if read[turn] != "gadgets" {
 			t.Errorf("the %s turn read the reference project's README as %q, want it as it was when the work was sealed; turns read %v", turn, read[turn], read)
 		}
 	}
-	for _, turnType := range []string{"draft", "implement", "review-unit"} {
+	for _, turnType := range []string{"draft", "implement", "review-final"} {
 		if !strings.Contains(prompts[turnType], "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `"+sealedAt+"`") {
 			t.Errorf("the %s turn's task does not say where the reference project is and at which commit:\n%s", turnType, prompts[turnType])
 		}

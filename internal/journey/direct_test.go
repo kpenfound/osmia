@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,10 +29,20 @@ func (f *factory) handInDirect(key string) string {
 func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 	f := newFactory(t, reviewSkills)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt")))
-	const body = "An interrupted upload resumes where it stopped.\n\n## Checks\n\nThe candidate passed its checks before the push.\n"
+	const body = "An interrupted upload resumes where it stopped.\n\n## Checks\n\nThe builder reported a missing dependency.\n"
+	const report = "Unit checks failed because a dependency is missing. Self-review left a formatting issue."
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		putFile(t, filepath.Join(req.View, "work.txt"), "resume")
+		call(t, req, "done", map[string]string{"summary": report})
+		return "Done.", nil
+	})
 	var told string
 	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
 		told = req.Prompt
+		_, task, _ := strings.Cut(told, "## Your unit:")
+		if !strings.Contains(task, report) || !req.Type.Commands || req.Type.Writable {
+			t.Errorf("reviewer needs the builder report and read-only command access: %s", told)
+		}
 		if !slices.Equal(req.Skills, []string{"review", "unit", "writing", "prose"}) {
 			t.Errorf("direct review skills %v", req.Skills)
 		}
@@ -74,7 +85,7 @@ func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 		t.Fatalf("deliver card %+v", deliver)
 	}
 	pr := f.host.pull(1)
-	if pr.Title != "Resume interrupted uploads" || pr.Body != body {
+	if pr.Title != "Resume interrupted uploads" || pr.Body != body+builderNotice || f.checks.runs != 0 {
 		t.Fatalf("the pull request carries %q:\n%s", pr.Title, pr.Body)
 	}
 	if message := git(t, "-C", f.upstream, "show", "-s", "--format=%B", pr.Head); message != "Resumable uploads" {
@@ -87,19 +98,21 @@ func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
-	if ready := f.host.pull(1); ready.Title != pr.Title || ready.Body != body {
+	if ready := f.host.pull(1); ready.Title != pr.Title || ready.Body != pr.Body {
 		t.Fatalf("ready pull request %q:\n%s", ready.Title, ready.Body)
 	}
 }
 
 func TestDirectApprovalWithoutReviewKeepsThePublicDraft(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) { c.Budget.SendBacks = 0 })
+	f := newFactory(t, func(c *config.Config) { c.Budget.Retries = 0 })
 	f.builders("")
-	f.checks.fail = 1
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		return "", fmt.Errorf("reviewer unavailable")
+	})
 	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
 		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
 			switch m[2] {
-			case "unit-stuck":
+			case "work-stuck":
 				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "Only the owner can accept the failure.", "recommendation": "Accept it.", "option": "move:approved"}})
 			case "final-outcome":
 				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "The owner accepted the failure."})
@@ -108,10 +121,10 @@ func TestDirectApprovalWithoutReviewKeepsThePublicDraft(t *testing.T) {
 		return "Handled.", nil
 	})
 	f.handInDirect("uploads-unreviewed")
-	f.answer(f.card("unit-stuck"), "move:approved", "Accept the failed check.")
+	f.answer(f.card("work-stuck"), "move:approved", "Approve without review.")
 	deliver := f.card("deliver")
 	pr := f.host.pull(1)
-	if pr.Title != "Resumable uploads" || pr.Body != `This branch contains 1 commit for "Resumable uploads".` {
+	if pr.Title != "Resumable uploads" || pr.Body != `This branch contains 1 commit for "Resumable uploads".`+builderNotice {
 		t.Fatalf("unreviewed pull request %q:\n%s", pr.Title, pr.Body)
 	}
 	f.answer(deliver, "ready", "")
@@ -253,7 +266,9 @@ func TestTimeAWorkstreamWaitsIsNotCountedAgainstItsHours(t *testing.T) {
 	}
 	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
 	release()
-	f.eventually("the builder's session ended with the factory paused", func(b server.Board) bool { return len(b.Turns) == 0 })
+	f.eventually("the builder's session ended with the factory paused", func(b server.Board) bool {
+		return len(b.Turns) == 1 && b.Turns[0].Type == "review-unit" && b.Turns[0].State == "queued"
+	})
 
 	f.ahead.Store(int64(5 * time.Hour))
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
@@ -299,5 +314,112 @@ func TestADebateReplyThatAddsACriterionIsRefused(t *testing.T) {
 	}
 	if kept := string(f.request(http.MethodGet, "/documents/"+workstream+"/spec.md", nil, http.StatusOK)); !strings.Contains(kept, "discarding a partial one") || strings.Contains(kept, "3. A partial chunk") {
 		t.Fatalf("the spec after the debate is not the sharpened one:\n%s", kept)
+	}
+}
+
+func approveDirect(t *testing.T, req turns.Request) (string, error) {
+	call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "Uploads resume.", "title": "Resume uploads", "body": "Uploads resume."})
+	return "Approved.", nil
+}
+
+func TestManagerCanRetryDirectReviewWithoutRebuilding(t *testing.T) {
+	f := newFactory(t, func(cfg *config.Config) { cfg.Budget.Retries = 0 })
+	f.builders("")
+	var reviews atomic.Int32
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if reviews.Add(1) == 1 {
+			return "", fmt.Errorf("reviewer interrupted")
+		}
+		return approveDirect(t, req)
+	})
+	f.agents.on("manage", manager(map[string][2]string{
+		"work-stuck":    {"move:reviewing", "Review the recorded candidate."},
+		"final-outcome": {"deliver", "Ready."},
+	}))
+	f.handInDirect("retry-review")
+	f.card("deliver")
+	if reviews.Load() != 2 || len(f.agents.turnsOf("implement")) != 1 || f.checks.runs != 0 {
+		t.Fatalf("unexpected work for a review retry: %s", f.describe())
+	}
+}
+
+func TestManagerRequestedReviewDistinguishesAnEarlierReport(t *testing.T) {
+	f := newFactory(t, func(cfg *config.Config) { cfg.Budget.Retries = 0 })
+	f.builders("")
+	const report = "The resume tests passed."
+	var builds, reviews atomic.Int32
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		if builds.Add(1) == 1 {
+			putFile(t, filepath.Join(req.View, "work.txt"), "resume")
+			call(t, req, "done", map[string]string{"summary": report})
+			return "Done.", nil
+		}
+		putFile(t, filepath.Join(req.View, "work.txt"), "resume upload 42")
+		return "Interrupted.", nil
+	})
+	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
+		if reviews.Add(1) == 1 {
+			call(t, req, "verdict", map[string]any{"title": "Resume uploads", "body": "Uploads resume.", "decision": "findings", "summary": "Missing upload ID.",
+				"findings": []map[string]string{{"what": "Missing upload ID.", "where": "work.txt", "action": "Name the upload."}}})
+			return "Findings.", nil
+		}
+		if got := git(t, "-C", req.View, "show", "osmia-reviewed:work.txt"); got != "resume upload 42" {
+			t.Errorf("reviewed %q", got)
+		}
+		_, task, _ := strings.Cut(req.Prompt, "## Your unit:")
+		if !strings.Contains(task, "No builder verification report for this candidate") || strings.Contains(task, report) {
+			t.Errorf("verification for the interrupted build: %s", task)
+		}
+		return approveDirect(t, req)
+	})
+	f.agents.on("manage", manager(map[string][2]string{
+		"work-stuck":    {"move:reviewing", "Review the recorded candidate."},
+		"final-outcome": {"deliver", "Ready."},
+	}))
+	f.handInDirect("interrupted-build")
+	f.card("deliver")
+	if reviews.Load() != 2 || f.checks.runs != 0 || strings.Contains(f.host.pull(1).Body, "Builders reported") {
+		t.Fatalf("unexpected review or verification: %s", f.describe())
+	}
+}
+
+func TestAPlanRevisionUpdatesAnOpenDecisionOnDirectWork(t *testing.T) {
+	f := newFactory(t, func(cfg *config.Config) { cfg.Budget.Retries = 0 })
+	f.builders("")
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		putFile(t, filepath.Join(req.View, "work.txt"), "resume")
+		return "Interrupted.", nil
+	})
+	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
+		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
+			switch m[2] {
+			case "work-stuck":
+				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The builder stopped.", "recommendation": "Review the candidate.", "option": "move:reviewing"}})
+			case "revision":
+				call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve", "text": "Add progress reporting."})
+			}
+		}
+		return "Handled.", nil
+	})
+	ws := f.handInDirect("interrupted-direct")
+	card := f.card("work-stuck")
+	if card.Recommended != "move:reviewing" {
+		t.Fatalf("expected a recommendation to review the direct candidate: %+v", card)
+	}
+	var brief store.Document
+	if err := json.Unmarshal(f.request(http.MethodGet, "/documents/"+ws+"/spec.md", nil, http.StatusOK), &brief); err != nil {
+		t.Fatal(err)
+	}
+	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
+		revised := plan(unitPlan("work", 1, "work.txt"), unitPlan("progress", 1, "progress.txt", "work"))
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": brief.Content, "plan.json": revised}, "reply": "Added progress.", "title": "Report progress"})
+		return "Revised.", nil
+	})
+	id := f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Report progress."}, http.StatusAccepted)["id"].(string)
+	f.eventually("applied revision", func(b server.Board) bool { return state(b, id) == "applied" })
+	updated := f.card("work-stuck")
+	if updated.ID != card.ID || updated.Recommended != "" || updated.Recommendation != "" ||
+		slices.ContainsFunc(updated.Options, func(o store.Option) bool { return o.Move == "reviewing" }) {
+		t.Fatalf("decision after the work became planned: %+v", updated)
 	}
 }

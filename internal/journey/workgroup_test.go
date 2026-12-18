@@ -343,7 +343,7 @@ func TestAPullRequestThatMustMergeAfterItsSiblingIsMarkedReadyAndSaysSo(t *testi
 		t.Fatalf("the sibling is %s, want it still waiting to be delivered", state(f.board(), first))
 	}
 	notice, body, _ := strings.Cut(ready.Body, "\n\n")
-	if !strings.HasPrefix(notice, "> Merge this after ") || !strings.Contains(notice, "/pull/") || body != "An interrupted upload resumes from its last acknowledged chunk." {
+	if !strings.HasPrefix(notice, "> Merge this after ") || !strings.Contains(notice, "/pull/") || body != "An interrupted upload resumes from its last acknowledged chunk."+builderNotice {
 		t.Fatalf("the pull request marked ready does not open with what has to merge first:\n%s", ready.Body)
 	}
 }

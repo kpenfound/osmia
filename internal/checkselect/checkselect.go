@@ -46,23 +46,7 @@ const linkGuide = "Each question names a Dagger check by its link: dag+check://<
 
 // State supplies the same change summary and policy at every stage.
 func State(input flow.CheckInput) map[string]any {
-	state := map[string]any{"checks": linkGuide, "process": process, "changed_files": gitdiff.ChangedFiles(input.Diff)}
-	unit := input.Unit
-	if unit == nil {
-		state["policy"] = guardrail
-		return state
-	}
-	state["policy"] = unobserved
-	if unit.CI {
-		state["policy"] = focused
-	}
-	if unit.Charter != "" {
-		state["charter"] = unit.Charter
-	}
-	if unit.Spec != "" {
-		state["spec"] = unit.Spec
-	}
-	return state
+	return map[string]any{"checks": linkGuide, "process": process, "changed_files": gitdiff.ChangedFiles(input.Diff), "policy": guardrail}
 }
 
 // Request asks whether to run each candidate under the policy in state.

@@ -26,13 +26,15 @@ import (
 func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
-	f.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
-		summary := "The file exists in the candidate."
-		if strings.HasSuffix(req.Turn.Thread, "/progress") {
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		file := filepath.Base(req.Turn.Thread) + ".txt"
+		putFile(t, filepath.Join(req.View, file), "built by "+req.Turn.Thread)
+		summary := "Wrote " + file + "."
+		if file == "progress.txt" {
 			summary += strings.Repeat(" Verified progress after interruption.", 1024)
 		}
-		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": summary})
-		return "Approved.", nil
+		call(t, req, "done", map[string]string{"summary": summary})
+		return "Done.", nil
 	})
 	var finals atomic.Int32
 	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
@@ -43,7 +45,7 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		if !strings.Contains(req.Prompt, "Add progress (criteria 1)") {
 			t.Errorf("the second final review does not list the revision's unit:\n%s", req.Prompt)
 		}
-		if pr := f.host.pull(1); pr.Title != "Resume uploads" || pr.Body != "Uploads resume." {
+		if pr := f.host.pull(1); pr.Title != "Resume uploads" || pr.Body != "Uploads resume."+builderNotice {
 			t.Errorf("republished pull request %q:\n%s", pr.Title, pr.Body)
 		}
 		call(t, req, "final_report", map[string]any{"summary": "Uploads resume and report progress.", "title": "Resume uploads and report progress", "body": "Uploads resume and report their progress."})
@@ -107,7 +109,7 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
 	f.checkRevisionDraft("manager")
-	for _, role := range []string{"implement", "review-unit", "review-final"} {
+	for _, role := range []string{"implement", "review-final"} {
 		requests := f.agents.turnsOf(role)
 		last := requests[len(requests)-1]
 		for _, want := range []string{"Uploads should survive a dropped connection.", "Fix finding 1 of the final review.", "Added a progress unit.", "Wrote resume.txt.", "Final review 1", "A resumed upload reports no progress.", "Report progress after a resume."} {
@@ -125,7 +127,7 @@ func TestABlockingFinalFindingBecomesARevisionThatIsBuiltAndReviewedAgain(t *tes
 		}
 	}
 	pr := f.host.pull(1)
-	if pr.Title != "Resume uploads and report progress" || pr.Body != "Uploads resume and report their progress." {
+	if pr.Title != "Resume uploads and report progress" || pr.Body != "Uploads resume and report their progress."+builderNotice {
 		t.Fatalf("revised pull request %q:\n%s", pr.Title, pr.Body)
 	}
 	if out := git(t, "-C", f.upstream, "show", pr.Head+":progress.txt"); !strings.Contains(out, "built by") {
@@ -433,8 +435,6 @@ func TestProjectMemoryAndNotificationsAreDeliveredEvenAfterTheWorkIsDeleted(t *t
 		for _, want := range []string{
 			`"name":"osmia.turn"`, "implement turn ended: done",
 			`{"key":"osmia.role","value":{"stringValue":"builder"}}`, `{"key":"osmia.profile","value":{"stringValue":"default"}}`,
-			`"name":"osmia.check"`, `{"key":"osmia.state","value":{"stringValue":"passed"}}`,
-			`{"key":"osmia.subject_kind","value":{"stringValue":"unit"}}`,
 		} {
 			if !strings.Contains(text, want) {
 				return false

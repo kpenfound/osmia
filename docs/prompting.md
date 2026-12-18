@@ -54,8 +54,8 @@ Remove a sentence from an existing prompt only for one of these reasons:
 - it is duplicated, or out of date.
 
 A role with no configured skills (architect, integrator, committee) loses only the
-second and third kinds. Never remove a factory rule: owner gates, footprints, the
-check gate, the design agent's limits, untrusted-input handling, output formats,
+second and third kinds. Never remove a factory rule: owner gates, footprints,
+Hill Climb guardrails, the design agent's limits, untrusted-input handling, output formats,
 and Go alone deciding whether a Hill Climb attempt is kept. Reword them, give
 them reasons, and keep their meaning. Record a removed preference that no
 configured skill covers as a discovery for the skills project, with the role and

@@ -33,8 +33,7 @@ type ProjectData struct {
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
-	// Checks names what checks a unit's candidate: AgentChecks, or a check
-	// runner the service has.
+	// Checks selects a service runner for Hill Climb guardrails, or AgentChecks.
 	Checks string `json:"checks,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
@@ -44,9 +43,7 @@ type ProjectData struct {
 }
 
 const (
-	// AgentChecks is the check provider of a project whose candidates are
-	// checked by an agent session that runs the project's tests and reports
-	// the result.
+	// AgentChecks leaves the project without a service check runner.
 	AgentChecks = "agent"
 	// NoCI is the CI of a project nothing checks after the push.
 	NoCI = "none"
@@ -287,10 +284,8 @@ type Kind interface {
 }
 
 // CheckInput describes the change from the base to the exported commit.
-// Unit is nil for an experiment's checks guardrail.
 type CheckInput struct {
 	Diff   string
-	Unit   *UnitChecks
 	Notice func(message, output string) error
 }
 
@@ -318,13 +313,6 @@ func (f *Factory) CheckNotice(ctx context.Context, s store.Subject) func(string,
 type CheckBlocked struct{ Reason string }
 
 func (e *CheckBlocked) Error() string { return e.Reason }
-
-// UnitChecks supplies the current charter, sealed spec and whether the
-// service observes the project's CI.
-type UnitChecks struct {
-	Charter, Spec string
-	CI            bool
-}
 
 // Checks runs a project's checks on an exported commit.
 type Checks interface {
@@ -505,16 +493,14 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 	return s, p, err
 }
 
-// ChecksOf returns the runner of a project's checks. It reports false for a
-// project whose checks an agent session runs, and for one that names a
-// runner this service does not have.
+// ChecksOf looks up the project's Hill Climb guardrail runner.
 func (f *Factory) ChecksOf(p ProjectData) (Checks, bool) {
 	runner, ok := f.Checks[p.Checks]
 	return runner, ok
 }
 
 // Settle fills in the choices a project being registered leaves out and
-// checks the ones it makes: agent checks and no CI unless it says otherwise.
+// checks the ones it makes: no service runner and no CI unless it says otherwise.
 func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	if p.Checks == "" {
 		p.Checks = AgentChecks

@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -26,59 +26,40 @@ func projectData(t *testing.T, s store.Subject) flow.ProjectData {
 	return data
 }
 
-func TestAProjectWithAgentChecksAndNoCIIsBuiltOnAnAgentsReportAndReviewedWithoutWaiting(t *testing.T) {
+func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{Checks: flow.AgentChecks, CI: flow.NoCI}, http.StatusOK)
 
-	var runs atomic.Int32
-	f.agents.on("check-unit", func(t *testing.T, req turns.Request) (string, error) {
-		if req.Turn.Role != "builder" || !req.Type.Writable || !req.Type.Execute {
-			t.Errorf("a check turn ran as %s with writable %v and execute %v, not in a builder's environment", req.Turn.Role, req.Type.Writable, req.Type.Execute)
+	const report = "make test failed with exit 2 for a missing dependency. Integration checks unavailable. Skipped self-review."
+	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
+		if !req.Type.Writable || !req.Type.Execute || !req.Type.Git {
+			t.Errorf("builder cannot run checks and Git: %+v", req.Type)
 		}
-		unit := req.Turn.Thread[strings.LastIndex(req.Turn.Thread, "/")+1:]
-		if _, err := os.Stat(filepath.Join(req.View, unit+".txt")); err != nil {
-			t.Errorf("the check turn's view is not the unit's candidate: %v", err)
+		if reply := call(t, req, "done", map[string]string{"summary": " "}); !strings.HasPrefix(reply, "Refused: ") {
+			t.Errorf("empty summary was accepted: %s", reply)
 		}
-		if runs.Add(1) == 1 {
-			if out := call(t, req, "check_result", map[string]any{"state": "passed", "commands": []map[string]any{{"command": "make test", "exit_code": 2}}}); !strings.HasPrefix(out, "Refused: ") {
-				t.Errorf("a passed report that lists a failed command was accepted: %s", out)
-			}
-			call(t, req, "check_result", map[string]any{"state": "failed", "commands": []map[string]any{{"command": "make test", "exit_code": 2}}, "output": "FAIL: TestResume"})
-			return "Reported a failure.", nil
+		name := filepath.Base(req.Turn.Thread)
+		if err := os.WriteFile(filepath.Join(req.View, name+".txt"), []byte(name), 0600); err != nil {
+			return "", err
 		}
-		call(t, req, "check_result", map[string]any{"state": "passed", "commands": []map[string]any{{"command": "make test", "exit_code": 0}}})
-		return "Reported.", nil
+		call(t, req, "done", map[string]string{"summary": report})
+		return "Done.", nil
 	})
 	f.handIn("uploads-agent-checks")
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
 
-	if f.checks.runs != 0 {
-		t.Fatalf("the service's own check runner ran %d times on a project whose checks are an agent's", f.checks.runs)
-	}
-	if runs.Load() != 3 {
-		t.Fatalf("%d check turns: one that failed, its rerun and the second unit's make 3", runs.Load())
-	}
-	sentBack := false
-	for _, built := range f.agents.turnsOf("implement") {
-		sentBack = sentBack || (strings.Contains(built.Prompt, "An agent session ran the project's tests on your last candidate") && strings.Contains(built.Prompt, "FAIL: TestResume") && strings.Contains(built.Prompt, "$ make test\nexit status 2"))
-	}
-	if !sentBack {
-		t.Fatal("no builder was given the failed commands and the output the check turn reported")
-	}
-	for _, review := range f.agents.turnsOf("review-unit") {
-		if !strings.Contains(review.Prompt, "An agent session ran the project's tests on this exact candidate and reported the result; the service ran nothing itself: passed.") {
-			t.Fatalf("a reviewer was not told the check result is an agent's report:\n%s", review.Prompt)
-		}
+	if f.checks.runs != 0 || len(f.agents.turnsOf("implement")) != 2 || len(f.agents.turnsOf("review-unit")) != 0 {
+		t.Fatalf("unexpected work for two planned candidates: %s", f.describe())
 	}
 	final := f.agents.turnsOf("review-final")
 	if len(final) != 1 || !strings.Contains(final[0].Prompt, "This project names no CI, so nothing checked the pushed commit.") {
 		t.Fatalf("the final review did not run once, told that no CI checked the push: %+v", final)
 	}
 	body := f.host.pull(1).Body
-	if body != "An interrupted upload resumes from its last acknowledged chunk.\n\nAn agent session ran each unit's tests and reported the result. The service ran no check of its own." {
-		t.Fatalf("pull request with agent checks:\n%s", body)
+	if body != "An interrupted upload resumes from its last acknowledged chunk."+builderNotice {
+		t.Fatalf("missing verification disclosure:\n%s", body)
 	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
@@ -89,9 +70,9 @@ func TestAProjectWithAgentChecksAndNoCIIsBuiltOnAnAgentsReportAndReviewedWithout
 		if s.Kind != "unit" {
 			continue
 		}
-		var data struct{ Checks flow.CheckResult }
-		if err := json.Unmarshal(s.Data, &data); err != nil || !data.Checks.Reported || data.Checks.State != "passed" {
-			t.Fatalf("unit %s holds the check result %+v (%v), not a passed one marked as reported", s.Name, data.Checks, err)
+		var data feature.UnitData
+		if err := s.Decode(&data); err != nil || data.Report != report || data.Merged == "" || data.Checks != nil || data.Verdict != nil || data.SendBacks != 0 || data.Reviewed != 0 {
+			t.Fatalf("unit %s: %s (%v)", s.Name, s.Data, err)
 		}
 	}
 	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"checks":"agent"`) || !strings.Contains(health, `"ci":"off"`) {

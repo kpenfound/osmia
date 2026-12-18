@@ -1,14 +1,13 @@
 package feature
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/checkreport"
@@ -41,15 +40,14 @@ const (
 	DependenciesMerged machine.Requirement = "unit-dependencies-merged"
 	// Candidate holds when the unit has a recorded candidate.
 	Candidate machine.Requirement = "unit-candidate"
-	// Checked holds when a check run completed for the unit's candidate.
-	Checked machine.Requirement = "unit-checked"
+	// DirectUnit holds when the unit supplies the workstream's final review.
+	DirectUnit machine.Requirement = "unit-direct"
 	// NotLanding holds while the unit's landing is not running.
 	NotLanding machine.Requirement = "unit-not-landing"
 )
 
 const (
 	enterImplement machine.Entry = "unit-implement"
-	enterCheck     machine.Entry = "unit-check"
 	enterReview    machine.Entry = "unit-review"
 	enterApprove   machine.Entry = "unit-land"
 	enterMerged    machine.Entry = "unit-landed"
@@ -57,10 +55,6 @@ const (
 
 // UnitStuck is the decision of a unit whose send-back budget is spent.
 const UnitStuck machine.DecisionKind = "unit-stuck"
-
-// sinceLastReview is the file of a follow-up reviewer's view that holds what
-// the builder changed since the last review.
-const sinceLastReview = "since-last-review.patch"
 
 // checkOutputLimit bounds how much of a failed check run a builder is shown.
 const checkOutputLimit = 48 << 10
@@ -86,10 +80,12 @@ type Verdict struct {
 type UnitData struct {
 	PlanUnit
 	// Base is the feature branch commit the candidate was built on.
-	Base      string            `json:"base,omitempty"`
-	Candidate string            `json:"candidate,omitempty"`
-	Report    string            `json:"report,omitempty"`
-	Checks    *flow.CheckResult `json:"checks,omitempty"`
+	Base      string `json:"base,omitempty"`
+	Candidate string `json:"candidate,omitempty"`
+	Report    string `json:"report,omitempty"`
+	// ReportCandidate identifies the candidate covered by builder verification.
+	ReportCandidate string            `json:"report_candidate,omitempty"`
+	Checks          *flow.CheckResult `json:"checks,omitempty"`
 	// CheckedCandidate is the candidate Checks is about.
 	CheckedCandidate string   `json:"checked_candidate,omitempty"`
 	Verdict          *Verdict `json:"verdict,omitempty"`
@@ -109,6 +105,10 @@ type UnitData struct {
 	Merged   string `json:"merged,omitempty"`
 }
 
+func (data UnitData) hasBuilderReport() bool {
+	return data.ReportCandidate != "" && data.ReportCandidate == data.Candidate && data.Report != ""
+}
+
 // Kind is the feature kind.
 type Kind struct {
 	f *flow.Factory
@@ -126,15 +126,12 @@ func Register(f *flow.Factory) *Kind {
 		machine.Row{From: []machine.State{Planned}, To: Ready, Who: machine.Manager, Requires: []machine.Requirement{DependenciesMerged}},
 		machine.Row{From: []machine.State{Ready}, To: Planned, Who: machine.Manager},
 		machine.Row{From: []machine.State{Ready}, To: Implementing, Who: machine.Service, Entry: enterImplement},
-		machine.Row{From: []machine.State{Implementing}, To: Checking, Who: machine.Service, Entry: enterCheck},
-		machine.Row{From: []machine.State{Checking}, To: Reviewing, Who: machine.Service, Entry: enterReview},
-		machine.Row{From: []machine.State{Checking, Reviewing, Approved}, To: Implementing, Who: machine.Service, Entry: enterImplement},
-		machine.Row{From: []machine.State{Reviewing}, To: Approved, Who: machine.Service, Entry: enterApprove},
-		machine.Row{From: []machine.State{Approved}, To: Reviewing, Who: machine.Service, Entry: enterReview},
+		machine.Row{From: []machine.State{Implementing, Checking, Reviewing}, To: Approved, Who: machine.Service, Entry: enterApprove},
+		machine.Row{From: []machine.State{Implementing, Checking, Reviewing}, To: Reviewing, Who: machine.Service, Requires: []machine.Requirement{DirectUnit}, Entry: enterReview},
+		machine.Row{From: []machine.State{Reviewing, Approved}, To: Implementing, Who: machine.Service, Entry: enterImplement},
 		machine.Row{From: []machine.State{Approved}, To: Merged, Who: machine.Service, Entry: enterMerged},
 		machine.Row{From: started, To: Implementing, Who: machine.Manager, Requires: []machine.Requirement{NotLanding}, Entry: enterImplement},
-		machine.Row{From: started, To: Checking, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate}, Entry: enterCheck},
-		machine.Row{From: started, To: Reviewing, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate, Checked}, Entry: enterReview},
+		machine.Row{From: started, To: Reviewing, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate, DirectUnit}, Entry: enterReview},
 		machine.Row{From: []machine.State{Implementing, Checking, Reviewing}, To: Approved, Who: machine.Owner, Requires: []machine.Requirement{Candidate}, Entry: enterApprove},
 		machine.Row{From: []machine.State{Approved}, To: Approved, Who: machine.Manager, Requires: []machine.Requirement{NotLanding, Candidate}, Entry: enterApprove},
 		machine.Row{From: []machine.State{Planned, Ready, Implementing, Checking, Reviewing}, To: Removed, Who: machine.Service},
@@ -147,14 +144,17 @@ func Register(f *flow.Factory) *Kind {
 	}
 
 	c := f.Core
+	for _, kind := range []machine.DecisionKind{UnitStuck, machine.WorkStuck, machine.Stalled} {
+		c.Shaping(kind, shapeUnitMoves)
+	}
 	c.Require(DependenciesMerged, k.dependenciesMerged)
 	c.Require(Candidate, func(_ *store.Reader, s store.Subject) (bool, string, error) {
 		data, err := unit(s)
 		return data.Candidate != "", "it has no candidate yet: its builder has not finished a turn", err
 	})
-	c.Require(Checked, func(_ *store.Reader, s store.Subject) (bool, string, error) {
-		data, err := unit(s)
-		return data.Checks != nil && data.CheckedCandidate == data.Candidate, "no check run completed for its current candidate; move it to checking first", err
+	c.Require(DirectUnit, func(r *store.Reader, s store.Subject) (bool, string, error) {
+		direct, err := isDirect(r, s)
+		return direct, "only a unit built straight from the brief has its own review", err
 	})
 	c.Require(NotLanding, func(r *store.Reader, s store.Subject) (bool, string, error) {
 		operations, err := r.OperationsOn(s.ID)
@@ -181,18 +181,6 @@ func Register(f *flow.Factory) *Kind {
 		_, err = f.Queue(tx, in.Subject, "implement", "builder", in.Subject.Workstream+"/builder/"+in.Subject.Name, in.Note, "")
 		return err
 	})
-	c.On(enterCheck, func(tx *store.Tx, in core.Entered) error {
-		_, project, err := f.Project(tx.Reader(), in.Subject.Project)
-		if err != nil {
-			return err
-		}
-		if project.Checks == flow.AgentChecks {
-			_, err = f.Queue(tx, in.Subject, "check-unit", "builder", in.Subject.Workstream+"/checker/"+in.Subject.Name, in.Note, "")
-			return err
-		}
-		_, err = f.Start(tx, in.Subject, "unit-checks", nil)
-		return err
-	})
 	c.On(enterReview, func(tx *store.Tx, in core.Entered) error {
 		_, err := f.Queue(tx, in.Subject, "review-unit", "reviewer", in.Subject.Workstream+"/reviewer/"+in.Subject.Name, in.Note, "")
 		return err
@@ -216,17 +204,113 @@ func Register(f *flow.Factory) *Kind {
 	})
 
 	f.Turns.Register(
-		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Outcome: true, Recap: recapImplementation, Prepare: k.prepareImplement},
-		turns.Type{Name: "check-unit", Role: "builder", Writable: true, Execute: true, Outcome: true, Prepare: k.prepareCheck},
-		turns.Type{Name: "review-unit", Role: "reviewer", Outcome: true, Recap: recapVerdict, Prepare: k.prepareReview},
+		turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true, Git: true, Outcome: true, Recap: recapImplementation, Prepare: k.prepareImplement},
+		turns.Type{Name: "review-unit", Role: "reviewer", Commands: true, Outcome: true, Recap: recapVerdict, Prepare: k.prepareReview},
 	)
 	f.WhenTurnEnds("implement", k.implemented)
-	f.WhenTurnEnds("check-unit", k.reported)
 	f.WhenTurnEnds("review-unit", k.reviewed)
-	f.Act("unit-checks", k.check, k.checked)
 	f.Act("land", k.land, k.landed)
 	f.AddKind(k)
 	return k
+}
+
+func isDirect(r *store.Reader, s store.Subject) (bool, error) {
+	ws, err := r.Subject(s.Workstream)
+	if err != nil {
+		return false, err
+	}
+	data, err := flow.Workstream(ws)
+	return data.Direct, err
+}
+
+func shapeUnitMoves(r *store.Reader, s store.Subject, ask *core.Ask) error {
+	if s.Kind != string(Unit) {
+		return nil
+	}
+	data, err := unit(s)
+	if err != nil {
+		return err
+	}
+	if data.Candidate == "" {
+		ask.Omit = append(ask.Omit, "move:reviewing", "move:approved")
+		return nil
+	}
+	direct, err := isDirect(r, s)
+	if err != nil {
+		return err
+	}
+	if !direct {
+		ask.Omit = append(ask.Omit, "move:reviewing")
+	}
+	return nil
+}
+
+func refreshUnitMoves(tx *store.Tx, u store.Subject) error {
+	open, err := tx.Reader().OpenDecisionsOn(u.ID)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	ask := core.Ask{Omit: []string{"move:checking"}}
+	if err := shapeUnitMoves(tx.Reader(), u, &ask); err != nil {
+		return err
+	}
+	for _, d := range open {
+		before := len(d.Options)
+		d.Options = slices.DeleteFunc(d.Options, func(o store.Option) bool { return slices.Contains(ask.Omit, o.Name) })
+		if len(d.Options) == before {
+			continue
+		}
+		if slices.Contains(ask.Omit, d.Recommended) {
+			d.Recommended, d.Recommendation, d.RecommendationBy = "", "", ""
+		}
+		if err := tx.SaveDecision(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Resume routes pending candidates and updates open unit decisions before
+// the scheduler recovers interrupted work.
+func (k *Kind) Resume(tx *store.Tx) error {
+	units, err := tx.Reader().ByKind(string(Unit))
+	if err != nil {
+		return err
+	}
+	for _, u := range units {
+		if err := k.resumeUnit(tx, u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (k *Kind) resumeUnit(tx *store.Tx, u store.Subject) error {
+	if !inFlight(u.State) {
+		return nil
+	}
+	if u.State == string(Checking) || u.State == string(Reviewing) {
+		if err := k.advanceCandidate(tx, u); err != nil {
+			return err
+		}
+	}
+	return refreshUnitMoves(tx, u)
+}
+
+func (k *Kind) advanceCandidate(tx *store.Tx, u store.Subject) error {
+	direct, err := isDirect(tx.Reader(), u)
+	if err != nil {
+		return err
+	}
+	next := Approved
+	if direct {
+		next = Reviewing
+	}
+	if u.State == string(next) {
+		return nil
+	}
+	_, err = k.f.Core.Transition(tx, u.ID, next, core.ServiceActor("feature"), "")
+	return err
 }
 
 func unit(s store.Subject) (UnitData, error) {
@@ -433,6 +517,8 @@ func (k *Kind) Revised(tx *store.Tx, ws store.Subject) error {
 			if _, err := k.f.Core.Transition(tx, u.ID, Removed, service, "an applied revision dropped the unit"); err != nil {
 				return err
 			}
+		} else if err := k.resumeUnit(tx, u); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -456,7 +542,7 @@ func (k *Kind) Settled(r *store.Reader, ws store.Subject) (bool, string, error) 
 	return true, "", nil
 }
 
-// Summary maps merged units to criteria internally and discloses agent checks publicly.
+// Summary maps merged units to criteria internally and identifies the source of verification.
 func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, error) {
 	units, err := k.units(r, ws.ID)
 	if err != nil {
@@ -464,6 +550,7 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, er
 	}
 	var b strings.Builder
 	var summary flow.BuildSummary
+	var builders, agents, service bool
 	for _, u := range units {
 		if u.State != string(Merged) {
 			continue
@@ -477,10 +564,29 @@ func (k *Kind) Summary(r *store.Reader, ws store.Subject) (flow.BuildSummary, er
 			criteria = append(criteria, fmt.Sprint(n))
 		}
 		fmt.Fprintf(&b, "- %s (criteria %s)\n", data.Title, strings.Join(criteria, ", "))
-		if data.Checks != nil && data.Checks.Reported {
-			summary.Notice = "An agent session ran each unit's tests and reported the result. The service ran no check of its own."
+		builders = builders || data.hasBuilderReport()
+		if data.Checks == nil || data.CheckedCandidate != data.Candidate {
+			continue
+		}
+		if data.Checks.Reported {
+			agents = true
+		} else {
+			service = true
 		}
 	}
+	var notices []string
+	if builders && service {
+		notices = append(notices, "Builders reported their own verification. The service ran no new checks on those units.")
+	} else if builders {
+		notices = append(notices, "Builders reported their own verification. The service ran no checks on those units.")
+	}
+	if agents {
+		notices = append(notices, "An agent reported separate test results for earlier work.")
+	}
+	if service {
+		notices = append(notices, "The service ran checks on earlier work.")
+	}
+	summary.Notice = strings.Join(notices, " ")
 	if summary.Notice != "" {
 		b.WriteString("\n" + summary.Notice + "\n")
 	}
@@ -824,7 +930,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 	if err != nil {
 		return turns.Prepared{}, fmt.Errorf("bring the unit workspace onto the feature branch: %w", err)
 	}
-	view, capture, release, err := k.f.WritableView(turn, w)
+	view, capture, release, err := k.f.WritableGitView(ctx, c.git, turn, w, base)
 	if err != nil {
 		return turns.Prepared{}, err
 	}
@@ -836,7 +942,7 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 	if len(conflicts) != 0 {
 		fmt.Fprintf(&b, "## Conflicts to resolve first\n\nThe feature branch moved under this unit and these files hold conflict markers: %s. Resolve them so that both the landed work and yours stand, and remove every marker.\n\n", strings.Join(conflicts, ", "))
 	}
-	if checks := c.data.Checks; checks != nil && checks.State == "failed" && checks.Output != "" {
+	if checks := c.data.Checks; checks != nil && c.data.CheckedCandidate == c.data.Candidate && checks.State == "failed" && checks.Output != "" {
 		output, err := k.f.Store.Blob(checks.Output)
 		if err != nil {
 			release()
@@ -848,10 +954,16 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 		}
 		fmt.Fprintf(&b, "## Output of the checks that failed\n\n%s:\n\n```text\n%s\n```\n\n", who, checkreport.Failures(string(output), checkOutputLimit))
 	}
-	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Build the unit."))
+	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", cmp.Or(turn.Note, "Build the unit."))
+	fmt.Fprintf(&b, "\nThe replay base in your working tree is %s (%s). ", workspace.ViewBase, base)
+	if c.wsData.Direct {
+		b.WriteString("This unit is the whole brief. Its reviewer gives the final review before landing.\n")
+	} else {
+		b.WriteString("The service lands your candidate directly. A reviewer reads the assembled branch against the spec.\n")
+	}
 	done := turns.Tool{
 		Name:        "done",
-		Description: "End your work on the unit. summary says what you changed and how you checked each acceptance item. The service then records your changes, has the project's checks run on them and gives them to a reviewer.",
+		Description: "End the turn with a summary of changes and verification for each acceptance item. Include the targeted checks you chose, results, gaps and why any check failed or could not run. You can finish with gaps or failures. To review your edits against the task and acceptance, use git diff osmia-base -- and git status for new files. Self-review is optional. Leave the files in place and committing, rebasing and delivery to the service.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in struct{ Summary string }
@@ -897,15 +1009,6 @@ func (k *Kind) prepareImplement(ctx context.Context, turn store.Turn) (turns.Pre
 	}}, nil
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 func (k *Kind) implemented(tx *store.Tx, turn store.Turn) error {
 	if asked, err := k.f.Asked(tx, turn); asked || err != nil {
 		return err
@@ -921,14 +1024,14 @@ func (k *Kind) implemented(tx *store.Tx, turn store.Turn) error {
 	if err := json.Unmarshal(turn.Report, &data.Report); err != nil {
 		return err
 	}
+	data.ReportCandidate = data.Candidate
 	if _, err := tx.SetData(s, data); err != nil {
 		return err
 	}
-	_, err = k.f.Core.Transition(tx, s.ID, Checking, core.ServiceActor("feature"), "")
-	return err
+	return k.advanceCandidate(tx, s)
 }
 
-func (k *Kind) sendBack(tx *store.Tx, s store.Subject, data UnitData, why, note string) error {
+func (k *Kind) sendBack(tx *store.Tx, s store.Subject, data UnitData, note string) error {
 	data.SendBacks++
 	stuck := data.SendBacks > k.f.Config.Budget.SendBacks
 	if stuck {
@@ -938,190 +1041,15 @@ func (k *Kind) sendBack(tx *store.Tx, s store.Subject, data UnitData, why, note 
 		return err
 	}
 	if stuck {
-		question := fmt.Sprintf("Unit %s was sent back %d times, most recently because %s. What should happen to it?", s.Name, data.SendBacks, why)
+		question := fmt.Sprintf("Unit %s was sent back %d times, most recently because its reviewer had findings. What should happen to it?", s.Name, data.SendBacks)
 		if data.Stuck > 1 {
-			question = fmt.Sprintf("Unit %s is stuck again after %d send-backs, most recently because %s. It is the owner's to say whether it lands as it is, is built again or changes.", s.Name, data.SendBacks, why)
+			question = fmt.Sprintf("Unit %s is stuck again after %d send-backs, most recently because its reviewer had findings. It is the owner's to say whether it lands as it is, is built again or changes.", s.Name, data.SendBacks)
 		}
 		_, err := k.f.Core.Open(tx, core.Ask{Kind: UnitStuck, Subject: s.ID, Question: question, Detail: note, Owner: data.Stuck > 1})
 		return err
 	}
 	_, err := k.f.Core.Transition(tx, s.ID, Implementing, core.ServiceActor("feature"), note)
 	return err
-}
-
-func (k *Kind) check(ctx context.Context, op store.Operation) (any, error) {
-	c, err := k.context(ctx, op.Subject)
-	if err != nil {
-		return nil, err
-	}
-	if c.data.Candidate == "" {
-		return nil, errors.New("the unit has no candidate to check")
-	}
-	runner, ok := k.f.ChecksOf(c.project)
-	if !ok {
-		return nil, fmt.Errorf("this service has no runner for the project's checks, %q; set the project's checks and move the unit to checking again", c.project.Checks)
-	}
-	dir, err := os.MkdirTemp("", "osmia-checks-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	if err := c.git.Export(ctx, c.data.Candidate, dir); err != nil {
-		return nil, err
-	}
-	diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
-	if err != nil {
-		return nil, err
-	}
-	started := k.f.Now()
-	result, output, err := runner.Run(ctx, dir, flow.CheckInput{Diff: diff, Notice: k.f.CheckNotice(ctx, c.unit), Unit: &flow.UnitChecks{
-		Charter: c.charter, Spec: c.spec, CI: c.project.CI != flow.NoCI,
-	}})
-	if err != nil {
-		return nil, err
-	}
-	if output != "" {
-		if result.Output, err = k.f.Store.PutBlob(c.ws.ID, []byte(output)); err != nil {
-			return nil, err
-		}
-	}
-	return checkRun{Candidate: c.data.Candidate, Started: started, Result: result}, nil
-}
-
-type checkRun struct {
-	Candidate string           `json:"candidate"`
-	Started   time.Time        `json:"started,omitzero"`
-	Result    flow.CheckResult `json:"result"`
-}
-
-func (k *Kind) checked(tx *store.Tx, op store.Operation) error {
-	var run checkRun
-	if err := json.Unmarshal(op.Result, &run); err != nil {
-		return err
-	}
-	return k.recordChecks(tx, op.Subject, run, op.Attempts, op.Started)
-}
-
-func (k *Kind) recordChecks(tx *store.Tx, id string, run checkRun, attempt int, started time.Time) error {
-	s, err := tx.Reader().Subject(id)
-	if err != nil {
-		return err
-	}
-	if s.State != string(Checking) {
-		return nil
-	}
-	data, err := unit(s)
-	if err != nil {
-		return err
-	}
-	data.Checks, data.CheckedCandidate = &run.Result, run.Candidate
-	if err := run.Result.Record(tx, s, attempt, started); err != nil {
-		return err
-	}
-	if run.Result.State == "passed" {
-		if _, err := tx.SetData(s, data); err != nil {
-			return err
-		}
-		if len(run.Result.Flaky) != 0 {
-			ws, err := tx.Reader().Subject(s.Workstream)
-			if err != nil {
-				return err
-			}
-			if err := tx.RecordFlake(ws, s.Name, run.Result.Selection, run.Result.Output, run.Started); err != nil {
-				return err
-			}
-		}
-		_, err = k.f.Core.Transition(tx, s.ID, Reviewing, core.ServiceActor("feature"), "")
-		return err
-	}
-	note := fmt.Sprintf("The project's checks failed on your candidate: %s. Their output is given with your task.", strings.Join(run.Result.Failed, ", "))
-	return k.sendBack(tx, s, data, "its checks failed", note)
-}
-
-type command struct {
-	Command  string `json:"command"`
-	ExitCode int    `json:"exit_code"`
-}
-
-type checkReport struct {
-	State    string    `json:"state"`
-	Commands []command `json:"commands"`
-	Output   string    `json:"output,omitempty"`
-}
-
-func (k *Kind) prepareCheck(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
-	c, err := k.context(ctx, turn.Subject)
-	if err != nil {
-		return turns.Prepared{}, err
-	}
-	if c.data.Candidate == "" {
-		return turns.Prepared{}, errors.New("the unit has no candidate to check")
-	}
-	diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
-	if err != nil {
-		return turns.Prepared{}, err
-	}
-	view, release, err := k.f.ExportView(ctx, c.git, turn, c.data.Candidate, map[string]string{"diff.patch": diff})
-	if err != nil {
-		return turns.Prepared{}, err
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "## The unit: %s\n\n%s\n\n## The builder's summary\n\n%s\n\n", c.data.Title, c.data.Task, c.data.Report)
-	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", firstNonEmpty(turn.Note, "Run the project's tests on this candidate and report the result."))
-	candidate := c.data.Candidate
-	report := turns.Tool{
-		Name:        "check_result",
-		Description: "Report the check run on the exact candidate of this turn. commands lists every command you ran to check the candidate, each with the exit code you read. state is passed when every one exited 0 and failed otherwise. output holds what the failing commands printed, which the builder is given; leave it out when the checks passed.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"state":{"type":"string","enum":["passed","failed"]},"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"},"exit_code":{"type":"integer"}},"required":["command","exit_code"]}},"output":{"type":"string"}},"required":["state","commands"]}`),
-		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
-			var in checkReport
-			if err := json.Unmarshal(input, &in); err != nil {
-				return "", &core.Refused{Reason: "check_result needs state and commands"}
-			}
-			failing := slices.ContainsFunc(in.Commands, func(ran command) bool { return ran.ExitCode != 0 })
-			switch {
-			case in.State != "passed" && in.State != "failed":
-				return "", &core.Refused{Reason: "state is passed or failed"}
-			case len(in.Commands) == 0 || slices.ContainsFunc(in.Commands, func(ran command) bool { return strings.TrimSpace(ran.Command) == "" }):
-				return "", &core.Refused{Reason: "commands lists every command you ran, each with its exit code; when the project has nothing you can run, call ask"}
-			case in.State == "passed" && failing:
-				return "", &core.Refused{Reason: "a command you list exited with a code other than 0, so the state is failed"}
-			case in.State == "failed" && !failing:
-				return "", &core.Refused{Reason: "every command you list exited 0; list the command that failed with its exit code, or report passed"}
-			case in.State == "failed" && strings.TrimSpace(in.Output) == "":
-				return "", &core.Refused{Reason: "output holds what the failing commands printed; the builder fixes the failure from it"}
-			}
-			result := flow.CheckResult{State: in.State, Reported: true}
-			var listing strings.Builder
-			for _, ran := range in.Commands {
-				fmt.Fprintf(&listing, "$ %s\nexit status %d\n", ran.Command, ran.ExitCode)
-				if ran.ExitCode != 0 {
-					result.Failed = append(result.Failed, ran.Command)
-				}
-			}
-			if result.Output, err = k.f.Store.PutBlob(turn.Workstream, []byte(listing.String()+"\n"+in.Output)); err != nil {
-				return "", err
-			}
-			if err := k.f.Store.Update(ctx, func(tx *store.Tx) error {
-				return turns.Record(tx, turn.ID, "checked", checkRun{Candidate: candidate, Result: result})
-			}); err != nil {
-				return "", err
-			}
-			return "Recorded. End your turn now.", nil
-		},
-	}
-	return turns.Prepared{Prompt: b.String(), View: view, Release: release, Tools: []turns.Tool{report, k.f.AskTool(turn)}}, nil
-}
-
-func (k *Kind) reported(tx *store.Tx, turn store.Turn) error {
-	if asked, err := k.f.Asked(tx, turn); asked || err != nil {
-		return err
-	}
-	var run checkRun
-	if err := json.Unmarshal(turn.Report, &run); err != nil {
-		return err
-	}
-	return k.recordChecks(tx, turn.Subject, run, turn.Attempt, turn.Started)
 }
 
 func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
@@ -1132,11 +1060,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 	if c.data.Candidate == "" {
 		return turns.Prepared{}, errors.New("the unit has no candidate to review")
 	}
-	diff, err := c.git.Diff(ctx, c.data.Base, c.data.Candidate)
-	if err != nil {
-		return turns.Prepared{}, err
-	}
-	files := map[string]string{"diff.patch": diff}
+	var previous string
 	var earlier []flow.Finding
 	var changed []string
 	if last := c.data.Verdict; last != nil && len(last.Findings) != 0 && last.Candidate != c.data.Candidate {
@@ -1144,15 +1068,13 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		from := c.data.Base
 		if last.Base == c.data.Base {
 			from = last.Candidate
-			if files[sinceLastReview], err = c.git.Diff(ctx, from, c.data.Candidate); err != nil {
-				return turns.Prepared{}, err
-			}
+			previous = last.Candidate
 		}
 		if changed, err = c.git.ChangedPaths(ctx, from, c.data.Candidate); err != nil {
 			return turns.Prepared{}, err
 		}
 	}
-	view, release, err := k.f.ExportView(ctx, c.git, turn, c.data.Candidate, files)
+	view, release, err := k.f.ReviewGitView(ctx, c.git, turn, c.data.Base, c.data.Candidate, previous)
 	if err != nil {
 		return turns.Prepared{}, err
 	}
@@ -1161,24 +1083,13 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		release()
 		return turns.Prepared{}, err
 	}
-	fmt.Fprintf(&b, "## The builder's summary\n\n%s\n\n", c.data.Report)
-	if c.data.Checks != nil {
-		ran := "The service ran the project's checks on this exact candidate"
-		if c.data.Checks.Reported {
-			ran = "An agent session ran the project's tests on this exact candidate and reported the result; the service ran nothing itself"
-		}
-		fmt.Fprintf(&b, "## Check result\n\n%s: %s.", ran, c.data.Checks.State)
-		if c.data.Checks.Selection != "" {
-			fmt.Fprintf(&b, " %s A selection is not a finding.", c.data.Checks.Selection)
-		}
-		if c.data.Checks.SelectionDetails != "" {
-			fmt.Fprintf(&b, " %s", c.data.Checks.SelectionDetails)
-		}
-		if len(c.data.Checks.Flaky) != 0 {
-			fmt.Fprintf(&b, " These failed once and passed their rerun: %s.", strings.Join(c.data.Checks.Flaky, ", "))
-		}
-		b.WriteString("\n\n")
+	b.WriteString("## Builder verification for this candidate\n\n")
+	if c.data.hasBuilderReport() {
+		fmt.Fprintf(&b, "%s\n\n", c.data.Report)
+	} else {
+		b.WriteString("No builder verification report for this candidate. Earlier summaries do not establish what was checked on it.\n\n")
 	}
+	fmt.Fprintf(&b, "In the read-only repository compare the recorded base %s (%s) to the checked-out candidate %s (%s) with `git diff %s %s --`.\n\n", workspace.ViewBase, c.data.Base, workspace.ViewReviewed, c.data.Candidate, workspace.ViewBase, workspace.ViewReviewed)
 	fmt.Fprintf(&b, "Unit review %d.\n\n", c.data.Reviewed+1)
 	purpose := "This is the first review of the unit, and its only full one. Review the candidate."
 	if len(earlier) != 0 {
@@ -1188,30 +1099,26 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 		}
 		b.WriteString("\n")
 		purpose = "This is a follow-up review. Judge whether each earlier finding is resolved, and whether what the builder changed since broke anything."
-		if _, ok := files[sinceLastReview]; ok {
-			purpose += " `" + sinceLastReview + "` in your view holds what changed since your last review."
+		if previous != "" {
+			purpose += fmt.Sprintf(" The previous candidate is %s (%s). Inspect the changes since then with `git diff %s %s --`.", workspace.ViewPrevious, previous, workspace.ViewPrevious, workspace.ViewReviewed)
 		} else {
-			purpose += " The feature branch moved under the unit since your last review, so no separate diff of the builder's changes exists; judge from `diff.patch`."
+			purpose += " The base moved since the last review. Use the full base-to-candidate comparison above."
 		}
 	}
 	left := max(k.f.Config.Budget.Reviews, 1) - c.data.Reviewed
 	if left <= 1 {
-		purpose += " This is the unit's last review: it lands after it whatever you decide, and findings you raise are recorded as open for the owner, not sent to the builder. Raise only what the owner should weigh before delivering."
+		purpose += " This is the unit's last review. The unit lands after your verdict. Raise only findings the owner should weigh before delivery. Those findings stay open for the owner."
 	} else {
 		purpose += fmt.Sprintf(" The unit has %d reviews left, this one included.", left)
 	}
-	direct := c.wsData.Direct
-	prepared := turns.Prepared{View: view, Release: release}
-	if direct {
-		prepared.SkillsFrom = "review-final"
-		purpose += " This workstream is built straight from the owner's brief, so yours is the only review the whole change gets, and you write the pull request's title and description in `title` and `body`."
-	}
+	prepared := turns.Prepared{View: view, Release: release, SkillsFrom: "review-final"}
+	purpose += " This workstream is built straight from the owner's brief, so yours is the only review the whole change gets. Write the pull request's title and description in title and body."
 	fmt.Fprintf(&b, "## What this turn is for\n\n%s\n", strings.TrimSpace(purpose+"\n\n"+turn.Note))
 	candidate, base := c.data.Candidate, c.data.Base
 	verdict := turns.Tool{
 		Name:        "verdict",
 		Description: "Record your decision on the exact candidate of this turn. decision is satisfactory when the unit can land, findings otherwise. summary says how you verified each acceptance item. Each finding says what is wrong, where, and what must be true once it is fixed; on a follow-up it gives the number of the earlier finding it continues, or concerns a file changed since your last review. notes holds what is worth recording and does not send the unit back.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"earlier":{"type":"integer"}},"required":["what","action"]}},"notes":{"type":"array","items":{"type":"string"}},"title":{"type":"string","description":"The pull request's title, on a workstream built straight from its brief."},"body":{"type":"string","description":"The pull request's description, on a workstream built straight from its brief."}},"required":["decision","summary"]}`),
+		Schema:      json.RawMessage(`{"type":"object","properties":{"decision":{"type":"string","enum":["satisfactory","findings"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"earlier":{"type":"integer"}},"required":["what","action"]}},"notes":{"type":"array","items":{"type":"string"}},"title":{"type":"string","description":"The pull request's title."},"body":{"type":"string","description":"The pull request's description."}},"required":["decision","summary","title","body"]}`),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in Verdict
 			if err := json.Unmarshal(input, &in); err != nil {
@@ -1226,7 +1133,7 @@ func (k *Kind) prepareReview(ctx context.Context, turn store.Turn) (turns.Prepar
 				return "", &core.Refused{Reason: "a satisfactory verdict has no findings; put a remark that blocks nothing in notes"}
 			case in.Decision == "findings" && len(in.Findings) == 0:
 				return "", &core.Refused{Reason: "a findings verdict lists at least one finding"}
-			case direct && (strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == ""):
+			case strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == "":
 				return "", &core.Refused{Reason: "this workstream is built straight from its brief, so the verdict carries the pull request's title and body"}
 			}
 			for _, finding := range in.Findings {
@@ -1310,7 +1217,7 @@ func (k *Kind) reviewed(tx *store.Tx, turn store.Turn) error {
 		}
 		fmt.Fprintf(&note, " Asked: %s\n", finding.Action)
 	}
-	return k.sendBack(tx, s, data, "its reviewer had findings", note.String())
+	return k.sendBack(tx, s, data, note.String())
 }
 
 type landResult struct {
@@ -1376,7 +1283,7 @@ func (k *Kind) landed(tx *store.Tx, op store.Operation) error {
 	}
 	service := core.ServiceActor("feature")
 	if len(result.Conflicts) != 0 {
-		_, err := k.f.Core.Transition(tx, s.ID, Implementing, service, "Your approved work conflicts with work that landed on the feature branch since, in "+strings.Join(result.Conflicts, ", ")+".")
+		_, err := k.f.Core.Transition(tx, s.ID, Implementing, service, "Your work conflicts with work that landed on the feature branch since, in "+strings.Join(result.Conflicts, ", ")+".")
 		return err
 	}
 	data, err := unit(s)

@@ -492,11 +492,8 @@ type HealthReply struct {
 // Components names what provides each part of the factory. A part the
 // service runs without is "off".
 type Components struct {
-	// Checks is what checks a unit's candidate, which each project chooses:
-	// "agent" for an agent session that runs the project's tests and
-	// reports the result, or the name of a check runner. It lists every
-	// choice the registered projects make, and with no project the one a
-	// new project gets.
+	// Checks lists the registered projects' Hill Climb runner settings.
+	// The default "agent" selects no runner.
 	Checks string `json:"checks"`
 	// CI is the service whose statuses a final review waits for, which each
 	// project chooses. It lists every one the registered projects name, and

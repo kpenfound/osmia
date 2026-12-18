@@ -69,9 +69,8 @@ type Listen struct {
 	Tailnet string `toml:"tailnet" json:"tailnet,omitempty"`
 }
 
-// Capacity bounds what runs at once across every project. Turns is the
-// number of agent sessions, Checks the number of check runs and
-// PerWorkstream the number of sessions one workstream may hold.
+// Capacity limits concurrent sessions globally and per workstream.
+// Checks is accepted for configuration compatibility and has no effect.
 type Capacity struct {
 	Turns         int `toml:"turns" json:"turns"`
 	Checks        int `toml:"checks" json:"checks"`
@@ -95,7 +94,7 @@ type Budget struct {
 	Retries    int      `toml:"retries" json:"retries"`
 	SendBacks  int      `toml:"send_backs" json:"send_backs"`
 	StallAfter Duration `toml:"stall_after" json:"stall_after"`
-	// Reviews is how many reviews a unit gets: a full one and the
+	// Reviews is how many reviews a direct unit gets: a full one and the
 	// follow-ups after a send-back. A unit whose last review still has
 	// findings lands with them recorded as open.
 	Reviews int `toml:"reviews" json:"reviews"`

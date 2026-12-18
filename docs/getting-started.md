@@ -16,7 +16,7 @@ others.
 | Part | It starts on | You can choose instead | Chosen |
 | --- | --- | --- | --- |
 | Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
-| Checks: what checks each unit | `agent`, a session that runs the project's own tests and reports | `dagger`, the project's [Dagger](https://dagger.io) checks, run by the service | per project |
+| Hill Climb checks guardrail | `agent`, no service runner | `dagger`, the project's [Dagger](https://dagger.io) checks, run by the service | per project |
 | CI: what the final review waits for | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
 | Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
@@ -114,7 +114,7 @@ osmia serve
 
 Open `http://127.0.0.1:8080`. The Projects view ends with a panel, "This
 factory", that shows what each part runs on. With this guide so far it reads
-`confined` for the sandbox, `agent` for checks and for web access, `github`
+`confined` for the sandbox, `agent` for Hill Climb checks and for web access, `github`
 for delivery, and `off` for the rest.
 
 To run the service in the background, see
@@ -129,7 +129,7 @@ osmia project add widgets acme/widgets
 Give the project a name and the GitHub repository as `owner/repository`.
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
 branch other than `main`. You can also register the project in the Projects
-view. The project starts with `agent` checks and no CI. Use `--checks` and
+view. The project starts without a Hill Climb runner or observed CI. Use `--checks` and
 `--ci` to choose others, or change them later with `osmia project set`
 ([Checks and CI](#checks-and-ci)).
 
@@ -195,29 +195,35 @@ recommendation.
 
 ### What to expect while it builds
 
-Each unit is built by one session, checked, and read by a reviewer. With
-`agent` checks the check is a session of its own: it runs the project's tests
-on the builder's exact work and reports each command with its exit code. A
-failure goes back to the builder with the output. The reviewer and the pull
-request are told that the result is an agent's report and that the service
-ran nothing itself.
+A builder chooses and runs targeted checks while implementing each unit.
+The builder may review and fix their edits in the same session. Their summary
+reports how they verified each acceptance item, including failures and gaps.
+The pull request identifies this as builder-reported verification. The service
+runs no checks on those units.
+
+Planned units go from implementation to landing. Direct work goes to its
+reviewer first. A landing conflict sends the unit back to its builder.
+The manager can send a unit back, request review of a direct candidate or
+retry a landing. You can approve a recorded candidate in place of a verdict.
+
+At startup Osmia routes a unit in `checking` to landing for planned work or
+review for direct work. A planned unit in `reviewing` goes to landing.
+[Unit moves](transitions.md#unit-kind-feature) lists the available moves.
 
 ### What to expect at the end
 
 When the units have landed, the service pushes the branch and opens a draft
-pull request. With no CI the final review starts at once, and its reviewer is
-told that nothing checked the pushed commit. You are then asked to mark the
-pull request ready.
-
-## Choosing providers
+pull request. It waits for configured CI on the pushed commit. Planned work
+gets a final review of the assembled branch. Direct work uses its existing
+review. You decide whether to mark the pull request ready.
 
 ### Sandbox
 
 | Provider | Use it when | Set it up |
 | --- | --- | --- |
-| `confined` | You want a boundary with nothing to install. A session reads and writes only its view, the agent's own files and the paths you add, and cannot run Git. It does reach the network, and it can read the agent's login. | Nothing. Add toolchain and cache paths under `[sandbox]`. |
-| `sbx` | You want the session to hold no credential and no network path of its own. Each session runs in a Docker Sandbox, and the sandbox's proxy adds the agent's login to its requests. | Install `sbx` and run `sbx login`. Store a login for each agent with `sbx secret set anthropic` or `sbx secret set openai`. Set `sandbox.provider = "sbx"`, then run `osmia sandbox build`, which needs the `dagger` CLI and takes a few minutes. Build the template again after you upgrade the Dagger CLI or an agent, because the template holds its own copy of each. |
-| `none` | The agents are already trusted with everything on the machine, such as a throwaway virtual machine. A session can read every file the service's user can, use its Git credentials and push. | Set `sandbox.provider = "none"`. |
+| `confined` | You want a boundary with nothing to install. A session reads and writes only its view, the agent's own files and the paths you add, and can use Git in disposable repositories for feature implementation and final review. It does reach the network, and it can read the agent's login. | Nothing. Add toolchain and cache paths under `[sandbox]`. |
+| `sbx` | Each session runs in a Docker Sandbox. Neither Osmia nor agentcore can withhold credentials an operator configures its proxy to inject. | Install `sbx` and run `sbx login`. Store a login for each agent with `sbx secret set anthropic` or `sbx secret set openai`. Set `sandbox.provider = "sbx"`, then run `osmia sandbox build`, which needs the `dagger` CLI and takes a few minutes. Build the template again after you upgrade the Dagger CLI or an agent, because the template holds its own copy of each. |
+| `none` | You trust agents with the entire machine. This provider enforces nothing. A session can read every file the service's user can, use its Git credentials and push. | Set `sandbox.provider = "none"`. |
 
 The service does not start on a machine that cannot provide the sandbox its
 configuration names, and nothing falls back to a weaker one.
@@ -229,36 +235,33 @@ bar of the page shows "No sandbox".
 
 ### Checks and CI
 
+Only Hill Climb uses `--checks`. A climb that requires a checks guardrail
+needs a service runner. Feature builders select their own checks under
+either setting. Set `--ci` to the provider Osmia can read for pushed commits.
+
 ```sh
 osmia project set widgets --checks dagger --ci dagger-cloud
 ```
 
 | Setting | Provider | What it means for you |
 | --- | --- | --- |
-| `--checks` | `agent` | Nothing to set up. The check result is what an agent reported, and is marked so. |
-| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it focuses unit checks on the change when Osmia observes CI and asks for every affected check otherwise. |
+| `--checks` | `agent` | No service runner. This is the default. |
+| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it asks for every affected check. |
 | `--ci` | `none` | The final review does not wait. |
 | | `dagger-cloud` | The service reads the statuses Dagger Cloud posts on the pushed commit and gives the result to the final reviewer. When none arrives within `poll.checks_grace` you get a card that asks whether to keep waiting or continue without check results. |
 
-For faster unit feedback, set `ci` to the CI Osmia can read. With any setting
-other than `none`, Jev selects the smallest useful set of directly relevant
-checks. A regression may then take until pull-request CI to show up. Leave
-`ci = "none"` when Osmia cannot read your CI. The Hill Climb `checks`
-guardrail always asks for every check the change can affect.
-
-Jev gets changed paths and line counts without patch text, plus Dagger's links,
-hierarchy and descriptions. Feature units also supply the current charter if
-present and the sealed spec. Osmia batches questions to fit token limits.
+For a Hill Climb guardrail, Jev gets changed paths and line counts without
+patch text, plus Dagger's links, hierarchy and descriptions. Osmia batches
+questions to fit token limits.
 Enable `jev.check_long_context` only for a provider that supports larger
-requests. If needed, Osmia drops descriptions, then the spec, then the charter.
+requests. If needed, Osmia drops descriptions.
 A failed breadth or depth step keeps the preceding candidates. With Jev off,
 a failed listing or no usable ranking, every check runs. The result, event and
 reviewer show omissions and reasons separately from any subset selected.
 [Check selection](configuration.md#check-selection) explains the limits.
 
 [Projects](configuration.md#projects) covers the settings and the API, and
-[Checks](design.md#74-checks) says how an agent's report is trusted and what
-only the `dagger` runner does. **On:** each project's panel in the Projects view shows its checks and its CI,
+[Checks](design.md#74-checks) distinguishes builder reports, guardrails and CI. **On:** each project's panel in the Projects view shows its checks and its CI,
 and `checks` and `ci` in "This factory" list what the registered projects use.
 
 ### Web
@@ -277,14 +280,14 @@ Each part is off until you configure it. `GET /v1/health` lists them under
 
 | Part | What it gives you | Without it | Turn it on |
 | --- | --- | --- | --- |
-| Jev | Answers decisions that have set options, and selects Dagger checks for a change | The manager or you answer every decision, and every unit runs every check | `[jev]` and its API key |
+| Jev | Answers decisions that have set options, and selects Dagger checks for a change | The manager or you answer every decision, and Hill Climb guardrails run every check | `[jev]` and its API key |
 | Memory | Planning roles read your earlier decisions; your answers and approved documents are kept | No memory between pieces of work beyond each project's charter | `[hearsay]`, a running [Hearsay](https://github.com/kpenfound/hearsay) |
 | Telemetry | The history as OpenTelemetry spans: turns, checks, decisions, cost | No export. The page and the API still show everything | `telemetry.endpoint`, any OTLP/HTTP collector |
 | Dictation | Speak a message on the page | Type it | `[transcribe]`, an OpenAI-compatible transcription service |
 | Notifications | A webhook call when a decision waits on you | Watch the page | `notify.webhook` |
 | The page on other devices | The page and API on your tailnet, over HTTPS | The page on this machine only | `listen.tailnet` |
 | More machines | Sessions run on other machines too | Sessions run on the service's machine | `osmia client` on each |
-| Dagger for builders | A builder in an `sbx` sandbox runs the project's Dagger checks while it works | A builder cannot run `dagger check`; only the service's run after it finishes counts | `dagger.builders = true`, with `sandbox.provider = "sbx"` |
+| Dagger for builders | A builder in an `sbx` sandbox runs the project's Dagger checks while it works | Osmia does not forward a Dagger engine to the sandbox | `dagger.builders = true`, with `sandbox.provider = "sbx"` |
 
 ### Jev
 

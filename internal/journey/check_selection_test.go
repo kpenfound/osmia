@@ -14,13 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/kpenfound/agentcore/jev/systemone"
 	daggerchecks "github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
-	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -50,11 +48,11 @@ type selectionRequest struct {
 }
 
 type selectionCase struct {
-	long, noCI, bare, retry bool
-	extraPackages           int
-	refuse                  string
-	picks                   []string
-	failRuns                []int
+	long, noCI, bare, retry, largeDescriptions bool
+	extraPackages                              int
+	refuse                                     string
+	picks                                      []string
+	failRuns                                   []int
 }
 
 type checkProbe struct {
@@ -159,6 +157,9 @@ func (p *checkProbe) dagger(scenario selectionCase) string {
 	p.t.Helper()
 	var items []string
 	add := func(pkg, test, description string) {
+		if scenario.largeDescriptions {
+			description += strings.Repeat(" details", 5000)
+		}
 		if scenario.bare {
 			description = ""
 		}
@@ -211,17 +212,11 @@ esac
 	return bin
 }
 
-func (p *checkProbe) build(path, content, document string, extraFiles int) flow.CheckResult {
+var guardrailSpec = strings.Replace(climbSpec, `"stop":{"max_attempts":4}`, `"guardrails":{"checks":true},"stop":{"max_attempts":1}`, 1)
+
+func (p *checkProbe) build(path, content string, extraFiles int) flow.CheckResult {
 	p.t.Helper()
-	unit := unitPlan("change", 1, "**")
-	unit["criteria"] = []int{1, 2}
-	p.builders(plan(unit))
-	p.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
-		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": document, "plan.json": plan(unit)}})
-		return "Drafted.", nil
-	})
-	p.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
-		p.request(http.MethodPut, "/documents/"+req.Turn.Workstream+"/spec.md", server.DocumentRequest{Content: "unratified replacement", Revision: 1}, http.StatusOK)
+	p.startClimb(guardrailSpec, func(t *testing.T, req turns.Request) (string, error) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(req.View, path)), 0700); err != nil {
 			return "", err
 		}
@@ -234,33 +229,25 @@ func (p *checkProbe) build(path, content, document string, extraFiles int) flow.
 				return "", err
 			}
 		}
-		call(t, req, "done", map[string]string{"summary": "Implemented."})
-		return "Done.", nil
+		return climbScore("90")(t, req)
 	})
-	p.agents.on("review-unit", func(t *testing.T, req turns.Request) (string, error) {
-		diff, err := os.ReadFile(filepath.Join(req.View, "diff.patch"))
-		if err != nil || !bytes.Contains(diff, []byte(patchMarker)) {
-			t.Errorf("reviewer missing patch: %v", err)
-		}
-		call(t, req, "verdict", map[string]any{"decision": "satisfactory", "summary": "Ready."})
-		return "Reviewed.", nil
-	})
-	p.handIn("selection")
-	p.answer(p.card("ratify"), "ratify", "")
 	p.card("deliver")
-	s, _ := subject(p.board(), "unit", "change")
-	var data feature.UnitData
-	if err := s.Decode(&data); err != nil || data.Checks == nil {
-		p.t.Fatalf("missing check result: %s, %v", s.Data, err)
+	climb, _ := subject(p.board(), "climb", "climb")
+	var data hillclimb.Data
+	if err := climb.Decode(&data); err != nil || len(data.Attempts) != 1 || data.Attempts[0].Checks == nil {
+		p.t.Fatalf("missing guardrail result: %s, %v", climb.Data, err)
 	}
-	result := *data.Checks
-	event := string(p.request(http.MethodGet, "/history/"+s.ID+"?kind=check", nil, http.StatusOK))
-	if !strings.Contains(event, fmt.Sprintf(`"selected":%t`, result.Selection != "")) || !strings.Contains(event, `"selection_details":`+fmt.Sprintf("%q", result.SelectionDetails)) {
-		p.t.Errorf("check event disagrees with %+v: %s", result, event)
+	result := *data.Attempts[0].Checks
+	history := string(p.request(http.MethodGet, "/history/"+climb.ID+"?kind=check", nil, http.StatusOK))
+	if !strings.Contains(history, fmt.Sprintf(`"selected":%t`, result.Selection != "")) {
+		p.t.Errorf("guardrail selection missing from event: %s", history)
 	}
-	prompt := p.agents.turnsOf("review-unit")[0].Prompt
-	if !strings.Contains(prompt, result.Selection) || !strings.Contains(prompt, result.SelectionDetails) {
-		p.t.Errorf("reviewer missing check notes: %.600s", prompt)
+	prompt := p.agents.turnsOf("review-final")[0].Prompt
+	for key, value := range map[string]string{"selection": result.Selection, "selection_details": result.SelectionDetails} {
+		encoded, _ := json.Marshal(value)
+		if !strings.Contains(history, `"`+key+`":`+string(encoded)) || !strings.Contains(prompt, value) {
+			p.t.Errorf("guardrail %s missing from check event or final review: %s", key, value)
+		}
 	}
 	return result
 }
@@ -298,11 +285,11 @@ func (p *checkProbe) requests(wantListings int, wantRuns ...string) []selectionR
 	return slices.Clone(p.calls)
 }
 
-func TestCheckSelectionUsesTheSealedSpecAndCurrentCharterForCLIFeedback(t *testing.T) {
+func TestGuardrailSelectionUsesChangedPathsAndCheckDescriptionsAtEveryStage(t *testing.T) {
 	p := selectionFactory(t, selectionCase{long: true, retry: true, picks: []string{cliLink}})
 	p.reviseCharter(firstCharter, charter)
 	p.request(http.MethodPut, "/documents/"+p.gadgets()+"/charter.md", server.DocumentRequest{Content: "unrelated charter"}, http.StatusOK)
-	result := p.build("cli/flags.go", patchMarker+"\n", spec, 0)
+	result := p.build("cli/flags.go", patchMarker+"\n", 0)
 	if !strings.Contains(result.Selection, "selected for this change") || !strings.Contains(result.Selection, cliLink) || result.SelectionDetails != "" {
 		t.Fatalf("CLI selection %+v", result)
 	}
@@ -310,13 +297,11 @@ func TestCheckSelectionUsesTheSealedSpecAndCurrentCharterForCLIFeedback(t *testi
 	var stages []string
 	for _, r := range calls {
 		stages = append(stages, r.stage)
-		if r.long != "" || r.State["changed_files"] != "- cli/flags.go (+1 -0)\n" || r.State["spec"] != spec || r.State["charter"] != charter {
+		if r.long != "" || r.State["changed_files"] != "- cli/flags.go (+1 -0)\n- score.txt (+1 -1)\n" || r.State["spec"] != "" || r.State["charter"] != "" {
 			t.Fatalf("%s: wrong change or documents %+v", r.stage, r.State)
 		}
-		for _, phrase := range []string{"smallest useful set", "directly exercise", "cost", "cannot run", "engine checks", "even when expensive"} {
-			if !strings.Contains(r.State["policy"], phrase) {
-				t.Errorf("%s policy missing %q", r.stage, phrase)
-			}
+		if !strings.Contains(r.State["policy"], "every check the change can affect") {
+			t.Errorf("%s policy: %s", r.stage, r.State["policy"])
 		}
 		for _, q := range r.Questions {
 			link := q.Instructions.Link
@@ -345,15 +330,14 @@ func TestCheckSelectionUsesTheSealedSpecAndCurrentCharterForCLIFeedback(t *testi
 
 func TestEngineChecksUseLongContextWithoutSendingTheLargePatch(t *testing.T) {
 	p := selectionFactory(t, selectionCase{long: true, retry: true, picks: []string{engineLink}})
-	document := spec + strings.Repeat("engine details ", 2600)
-	p.build("engine/cache.go", strings.Repeat(patchMarker+"\n", 5000), document, 180)
+	p.build("engine/cache.go", strings.Repeat(patchMarker+"\n", 5000), 180)
 	calls := p.requests(4, engineLink)
 	if len(calls) != 4 {
 		t.Fatalf("got %d requests", len(calls))
 	}
 	for _, r := range calls {
 		files := r.State["changed_files"]
-		if r.long != "true" || r.State["spec"] != document || !strings.Contains(files, "engine/cache.go (+5000 -0)") || strings.Count(files, "(+1 -0)") != 180 {
+		if r.long != "true" || r.State["spec"] != "" || !strings.Contains(files, "engine/cache.go (+5000 -0)") || strings.Count(files, "(+1 -0)") != 180 {
 			t.Errorf("%s request: header %q, spec %d bytes, files %.100s", r.stage, r.long, len(r.State["spec"]), files)
 		}
 	}
@@ -361,12 +345,12 @@ func TestEngineChecksUseLongContextWithoutSendingTheLargePatch(t *testing.T) {
 
 func TestCheckSelectionCombinesBatchesWithoutDescriptionsOrObservedCI(t *testing.T) {
 	p := selectionFactory(t, selectionCase{long: true, noCI: true, bare: true, extraPackages: 250, picks: []string{cliLink, suite + "?package=lib097"}})
-	p.build("README", strings.Repeat(patchMarker+"\n", 5000), spec, 0)
+	p.build("README", strings.Repeat(patchMarker+"\n", 5000), 0)
 	calls := p.requests(4, cliLink+"&package=lib097")
 	ranks := 0
 	ranked := map[string]bool{}
 	for _, r := range calls {
-		if _, ok := r.State["charter"]; ok || r.long != "" || r.State["spec"] != spec || r.State["changed_files"] != "- README (+5000 -1)\n" || !strings.Contains(r.State["policy"], "observes no CI") || !strings.Contains(r.State["policy"], "every check the change can affect") {
+		if _, ok := r.State["charter"]; ok || r.long != "" || r.State["spec"] != "" || r.State["changed_files"] != "- README (+5000 -1)\n- score.txt (+1 -1)\n" || !strings.Contains(r.State["policy"], "every check the change can affect") {
 			t.Fatalf("wrong state on %s: %+v", r.stage, r.State)
 		}
 		if r.stage == "check" {
@@ -392,14 +376,14 @@ func TestCheckSelectionCombinesBatchesWithoutDescriptionsOrObservedCI(t *testing
 func TestCheckSelectionDropsSupplementaryContextBeforeFallingBack(t *testing.T) {
 	for _, n := range []int{0, 180} {
 		t.Run(fmt.Sprintf("extra files %d", n), func(t *testing.T) {
-			p := selectionFactory(t, selectionCase{picks: []string{cliLink}})
+			p := selectionFactory(t, selectionCase{picks: []string{cliLink}, largeDescriptions: true})
 			p.reviseCharter(charter)
-			result := p.build("cli/help.go", patchMarker, spec+strings.Repeat("long spec ", 4000), n)
-			if !strings.Contains(result.SelectionDetails, "descriptions, spec") {
+			result := p.build("cli/help.go", patchMarker, n)
+			if !strings.Contains(result.SelectionDetails, "descriptions") {
 				t.Fatalf("missing omissions: %+v", result)
 			}
 			if n > 0 {
-				if len(p.requests(4, "")) != 0 || result.Selection != "" || !strings.Contains(result.SelectionDetails, "descriptions, spec, charter") || !strings.Contains(result.SelectionDetails, "content too large") {
+				if len(p.requests(4, "")) != 0 || result.Selection != "" || !strings.Contains(result.SelectionDetails, "content too large") {
 					t.Fatalf("oversized change: %+v", result)
 				}
 				return
@@ -409,7 +393,7 @@ func TestCheckSelectionDropsSupplementaryContextBeforeFallingBack(t *testing.T) 
 				t.Fatalf("%d requests: %+v", len(calls), result)
 			}
 			for _, r := range calls {
-				if r.long != "" || r.State["spec"] != "" || r.State["charter"] != charter || r.State["changed_files"] != "- cli/help.go (+1 -0)\n" || bytes.Contains(r.body, []byte("Print help")) {
+				if r.long != "" || r.State["spec"] != "" || r.State["charter"] != "" || r.State["changed_files"] != "- cli/help.go (+1 -0)\n- score.txt (+1 -1)\n" || bytes.Contains(r.body, []byte("Print help")) {
 					t.Errorf("unexpected %s content: %.500s", r.stage, r.body)
 				}
 			}
@@ -419,13 +403,13 @@ func TestCheckSelectionDropsSupplementaryContextBeforeFallingBack(t *testing.T) 
 
 func TestARefusedRankingBatchRunsEveryCheckAndRecordsTheFlakeWithoutSelection(t *testing.T) {
 	p := selectionFactory(t, selectionCase{extraPackages: 250, bare: true, refuse: "batch", failRuns: []int{1}, picks: []string{cliLink}})
-	result := p.build("cli/help.go", patchMarker, spec, 0)
+	result := p.build("cli/help.go", patchMarker, 0)
 	calls := p.requests(4, "", "")
 	if len(calls) != 4 || result.Selection != "" || !strings.Contains(result.SelectionDetails, "ran every check") || !strings.Contains(result.SelectionDetails, "rejected") {
 		t.Fatalf("%d requests: %+v", len(calls), result)
 	}
-	if flakes := p.flakes(p.project, time.Time{}); len(flakes) != 1 || flakes[0].Selection != "" {
-		t.Fatalf("flakes %+v", flakes)
+	if !slices.Equal(result.Flaky, []string{"dagger check"}) {
+		t.Fatalf("guardrail lost the flake: %+v", result)
 	}
 }
 
@@ -434,7 +418,7 @@ func TestARefusedPrefilterLeavesItsInputForRanking(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			pick := cliLink + "&test=Help"
 			p := selectionFactory(t, selectionCase{refuse: stage, picks: []string{pick}})
-			result := p.build("cli/help.go", patchMarker, spec, 0)
+			result := p.build("cli/help.go", patchMarker, 0)
 			calls := p.requests(4, pick)
 			rank := calls[len(calls)-1]
 			want := 3
@@ -449,59 +433,20 @@ func TestARefusedPrefilterLeavesItsInputForRanking(t *testing.T) {
 }
 
 func (p *checkProbe) guardrail() flow.CheckResult {
-	p.t.Helper()
-	p.builders(plan())
-	p.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
-		document := strings.Replace(climbSpec, `"stop":{"max_attempts":4}`, `"guardrails":{"checks":true},"stop":{"max_attempts":1}`, 1)
-		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"climb-spec.json": document}})
-		return "Drafted.", nil
-	})
-	for turn, score := range map[string]string{"climb-evaluator": "100\n", "climb-attempt": "90\n"} {
-		p.agents.on(turn, func(t *testing.T, req turns.Request) (string, error) {
-			if err := os.WriteFile(filepath.Join(req.View, "score.txt"), []byte(score), 0600); err != nil {
-				return "", err
-			}
-			if turn == "climb-attempt" {
-				if err := os.WriteFile(filepath.Join(req.View, "engine.txt"), []byte(patchMarker), 0600); err != nil {
-					return "", err
-				}
-			}
-			call(t, req, "done", map[string]string{"summary": "Updated latency."})
-			return "Done.", nil
-		})
-	}
-	p.post("/handin", flow.HandIn{Key: "guardrail", Projects: []string{p.project}, Brief: "# Faster uploads", Kind: "hill-climb"}, http.StatusAccepted)
-	p.answer(p.card("ratify"), "ratify", "")
-	p.answer(p.card("climb-approval"), "approve", "")
-	p.card("deliver")
-	climb, _ := subject(p.board(), "climb", "climb")
-	var data hillclimb.Data
-	if err := climb.Decode(&data); err != nil || len(data.Attempts) != 1 || data.Attempts[0].Checks == nil {
-		p.t.Fatalf("missing guardrail result: %s, %v", climb.Data, err)
-	}
-	result := *data.Attempts[0].Checks
-	history := string(p.request(http.MethodGet, "/history/"+climb.ID+"?kind=check", nil, http.StatusOK))
-	prompt := p.agents.turnsOf("review-final")[0].Prompt
-	for key, value := range map[string]string{"selection": result.Selection, "selection_details": result.SelectionDetails} {
-		encoded, _ := json.Marshal(value)
-		if !strings.Contains(history, `"`+key+`":`+string(encoded)) || !strings.Contains(prompt, value) {
-			p.t.Errorf("guardrail %s missing from check event or final review: %s", key, value)
-		}
-	}
-	return result
+	return p.build("engine.txt", patchMarker, 0)
 }
 
 func TestAFlakeIncludesChecksReachedOnlyOnRetry(t *testing.T) {
 	const lint = "dag+check://lint"
 	const cache = engineLink + "&test=Cache"
 	p := selectionFactory(t, selectionCase{refuse: "breadth", picks: []string{lint, cache}, failRuns: []int{1}})
-	result := p.build("engine/cache.go", patchMarker, spec, 0)
+	result := p.build("engine/cache.go", patchMarker, 0)
 	p.requests(4, lint, lint, cache)
 	if result.State != "passed" || !strings.Contains(result.Selection, "2 of 4 listed checks, "+lint+", "+cache) || strings.Contains(result.Selection, "did not reach") {
 		t.Fatalf("selection on retry: %+v", result)
 	}
-	if flakes := p.flakes(p.project, time.Time{}); len(flakes) != 1 || flakes[0].Selection != result.Selection {
-		t.Fatalf("recorded flakes: %+v", flakes)
+	if !slices.Equal(result.Flaky, []string{"dagger check"}) {
+		t.Fatalf("guardrail lost the flake: %+v", result)
 	}
 }
 
@@ -569,7 +514,7 @@ func TestAllChecksRunWhenSelectionIsUnavailable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result := p.build("cli/help.go", patchMarker, spec, 0)
+			result := p.build("cli/help.go", patchMarker, 0)
 			if result.Selection != "" || !strings.Contains(result.SelectionDetails, tc.reason) || !strings.Contains(result.SelectionDetails, "ran every check") {
 				t.Fatalf("fallback result %+v", result)
 			}

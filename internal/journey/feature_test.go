@@ -15,6 +15,8 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
+const builderNotice = "\n\nBuilders reported their own verification. The service ran no checks on those units."
+
 func reviewSkills(c *config.Config) {
 	c.Roles["reviewer"] = config.Role{Profile: "default", Skills: []string{"review"}}
 	c.Turns = map[string]config.Turn{
@@ -29,7 +31,7 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	const body = "An interrupted upload resumes from its last acknowledged chunk.\n\nCloses #123\n\n1. Send a chunk twice.\n2. Check that only **1** copy was stored.\n"
 	f.agents.on("review-final", func(t *testing.T, req turns.Request) (string, error) {
 		draft := f.host.pull(1)
-		if draft.Title != "Resumable uploads" || draft.Body != `This branch contains 2 commits for "Resumable uploads".` {
+		if draft.Title != "Resumable uploads" || draft.Body != `This branch contains 2 commits for "Resumable uploads".`+builderNotice {
 			t.Errorf("first draft %q:\n%s", draft.Title, draft.Body)
 		}
 		if !slices.Equal(req.Skills, []string{"review", "writing", "prose"}) {
@@ -75,7 +77,7 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 	if pr.Number != 1 || !pr.Draft || pr.Base != "main" {
 		t.Fatalf("draft pull request %+v", pr)
 	}
-	if pr.Body != body {
+	if pr.Body != body+builderNotice {
 		t.Fatalf("pull request body %q", pr.Body)
 	}
 	if final := f.agents.turnsOf("review-final"); len(final) != 1 || final[0].Turn.Role != "reviewer" {
@@ -90,20 +92,12 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 			t.Fatalf("%s on the pushed branch: %q", file, out)
 		}
 	}
-	if f.checks.runs != 2 {
-		t.Fatalf("%d check runs for two units", f.checks.runs)
+	if f.checks.runs != 0 || len(f.agents.turnsOf("review-unit")) != 0 {
+		t.Fatalf("planned work had %d check runs and %d unit reviews", f.checks.runs, len(f.agents.turnsOf("review-unit")))
 	}
-	reviews := f.agents.turnsOf("review-unit")
-	if len(reviews) != 2 {
-		t.Fatalf("%d unit reviews", len(reviews))
-	}
-	for _, review := range reviews {
-		if !slices.Equal(review.Skills, []string{"review", "unit"}) {
-			t.Errorf("unit review skills %v", review.Skills)
-		}
-	}
-	if diff, err := os.ReadFile(filepath.Join(reviews[0].View, "diff.patch")); err == nil {
-		t.Fatalf("a reviewer's view outlived its turn: %s", diff)
+	reviews := f.agents.turnsOf("review-final")
+	if _, err := os.Stat(reviews[0].View); !os.IsNotExist(err) {
+		t.Fatalf("the review view survived its turn: %v", err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(f.root, "sessions", reviews[0].Turn.ID+"-1"), 0700); err != nil {

@@ -36,7 +36,7 @@ transaction, and their results come back as further transactions.
 | [traces](../internal/traces) | Read-only queries for application spans in ClickHouse, scoped to a project's mapped services. |
 | [core](../internal/core) | The only code that changes a subject's state. It applies the table to the store: `Transition`, `Open`, `Answer`, `Pass`, what blocks a subject and the stuck-policy sweep. |
 | [flow](../internal/flow) | The spine: hand-in, drafting, debate, sealing, publication, final review, delivery, deletion, the manager's turn and tools, design sessions and the factory queue. It calls a kind through the `Kind` interface. |
-| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builders, checks by a runner or by an agent's `check-unit` turn, reviewers and landing. |
+| [kinds/feature](../internal/kinds/feature) | The feature kind: the plan format, the unit rows of the table, builder-reported verification, direct review and landing. At startup the kind moves pending candidates through the same table before scheduling resumes. |
 | [kinds/hillclimb](../internal/kinds/hillclimb) | The Hill Climb kind: the climb spec, the climb rows of the table, running the evaluator's command, calibration and measured attempts. |
 | [turns](../internal/turns) | Turn types, their protocol prompts, the one request builder, retries and the `Sessions` boundary to the machine that runs the model. |
 | [sessions](../internal/sessions) | Sessions through agentcore, in the sandbox the machine's configuration names: grants, the MCP endpoint that serves a turn's tools, and the policy check before a session runs. `confined`, `sbx` and `none` each implement one small interface there. |
@@ -95,7 +95,7 @@ provider.
 | Part | Chosen by | Interface | Providers | Where the choice is made |
 | --- | --- | --- | --- | --- |
 | Sandbox | `sandbox.provider`, per machine | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
-| Unit checks | the project's `checks` | `flow.Checks`, or the `check-unit` turn for `agent` | `agent`, `dagger` | `flow.Factory.ChecksOf` |
+| Hill Climb checks guardrail | the project's `checks` | `flow.Checks` | `agent` (no runner), `dagger` | `flow.Factory.ChecksOf` |
 | CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud` | `flow.Factory.Statuses` |
 | Web | `research.provider` | `turns.Research` | `agent`, `exa` | `research.New` |
 
@@ -145,7 +145,7 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 | Opting a single Jev request into long context | [decide](../internal/decide) supplies a System One HTTP transport through the shared judge's provider hook. It adds the opt-in header only for selection requests marked in their request context, including retries. |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
 | The token usage of a session that agentcore ends without a result, such as one stopped by its context: the counts it reported before that end are lost | None. [sessions](../internal/sessions) counts the session as one whose usage is unknown, and telemetry exports it under `osmia.tokens_unreported`. |
-| Running a plain command, not an agent, under a sandbox: agentcore's confiners and its Docker Sandbox runner start agents only | None. A Hill Climb evaluator runs on the service's machine outside every sandbox, and an agent's check run is taken on its report because the service cannot run the project's tests in the session's sandbox and read their exit status itself. |
+| Running a plain command, not an agent, under a sandbox: agentcore's confiners and its Docker Sandbox runner start agents only | None. A Hill Climb evaluator runs on the service's machine outside every sandbox, and a feature builder reports verification in its implementation summary. The service cannot read the exit status of commands inside that session. |
 | Holding a confined host session's network: Landlock and Seatbelt confinement cover files and executables | None. A `confined` session reaches the network. |
 | The recorded Git replay tip in `ReplayStatus` and verification of picks before `Continue` | [workspace](../internal/workspace) reads `core-replay.json` before upgrade or resume. It checks the branch and replay tip, then verifies each pick's parent, author, author date and message against Git, including a pick committed before progress was saved. |
 | Reporting a Git conflict interrupted before its paths were saved and checking markers before staging | [workspace](../internal/workspace) combines the recorded paths with unmerged index entries, saves them for the stopped pick and checks those files before calling `Continue`. |

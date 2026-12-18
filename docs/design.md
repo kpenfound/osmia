@@ -1,6 +1,6 @@
 # Osmia design
 
-A personal software factory for feature work on repositories you own or contribute to. You hand it a feature. It plans the work, builds it in reviewed pieces and gives you one branch and one pull request under your name. It asks you when a decision is yours and otherwise leaves you alone.
+A personal software factory for feature work on repositories you own or contribute to. You hand it a feature. It plans the work, builds and reviews it and gives you one branch and one pull request under your name. It asks you when a decision is yours and otherwise leaves you alone.
 
 This document is the source of truth for product behaviour. An issue describes an outcome and never overrides it.
 
@@ -17,8 +17,8 @@ design -> handed -> sketched -> in-shed -> ratified -> building -> assembled -> 
 3. **Sketch.** The architect drafts a spec (what must be true, as numbered criteria) and a plan (units of work with acceptance, dependencies and footprints).
 4. **Shed.** The committee argues against the spec and plan. The architect answers. Rounds are capped. When debate ends, the manager recommends ratification, a redraft or another round.
 5. **Ratify.** You approve the intent. The service records the seal and creates the feature branch.
-6. **Build.** Each unit goes through builder, checks, reviewer and landing, in dependency order and in parallel where footprints allow.
-7. **Assemble.** The service rebases the branch, signs it, pushes it and opens a draft pull request. One reviewer reads the whole branch against the spec.
+6. **Build.** Builders work in dependency order and in parallel where footprints allow. Each builder runs targeted checks and reports verification. Planned units go straight to landing. Direct work gets its sole review before landing.
+7. **Assemble.** The service rebases the branch, signs it, pushes it and opens a draft pull request. For planned work, one reviewer reads the whole branch against the spec.
 8. **Deliver.** You mark the pull request ready. The workstream stays live while the pull request is open so it can take review feedback, check failures and upstream drift.
 9. **Gone.** When the pull request merges or closes, or you abandon the work, the workstream is deleted (section 8).
 
@@ -26,10 +26,11 @@ Everything else in this document exists to keep work moving along that path or t
 
 ### 1.1 Proportion
 
-The whole path is for work that is large: several components, or several projects. Most work is not, and giving it the whole path costs hours of planning and many reviews for a change one session could make. Four rules keep the cost of a piece of work in proportion to its size.
+The whole path is for work that is large: several components, or several projects. Most work is not, and giving it the whole path costs hours of planning and many reviews for a change one session could make. These rules keep the cost of a piece of work in proportion to its size.
 
 - **Work is built straight from its brief when the brief is already a spec.** A design session's brief is one: the designer read the code, the owner settled the open questions, and what is wanted is written as numbered behaviours. So work a design session starts for one project goes from the brief to building: the brief is the spec, one unit does all of it, and that unit's review is the only review. It also writes the pull request's text, and the service takes it as the final review. An architect and a committee would go over what the owner has already decided. A brief handed in without a session has had none of that, so an architect drafts a spec and a plan from it and the owner ratifies them: it is the first time anyone turns the request into something that can be checked. Either default can be turned: the designer or the owner asks for a plan when one builder could not hold the work in one session, and a hand-in can ask to be built directly. Work in several projects is always planned. A revision that changes a direct workstream's plan makes it a planned one from then on.
-- **A unit gets a set number of reviews**, two unless configured: one full review and a follow-up. After the last, the unit lands whatever the verdict, and the findings of that review are recorded as open. A final reviewer reads them, or on a direct workstream the delivery decision lists them. A review loop that can always go one more round never ends, and the owner's decision to deliver is the place to weigh what is left.
+- **Planned work gets one review of the assembled branch.** Each builder may review their own edits while implementing. Self-review is optional and consumes no review or send-back allowance.
+- **Direct work has a review limit.** The default is two reviews, one full review and a follow-up. After the last, the unit lands whatever the verdict. The delivery decision lists any open findings for the owner to weigh.
 - **Each workstream has its own dollar and run-hour limits.** Configuration supplies separate defaults for planned and direct work. Cost includes planning. When building starts, the workstream keeps any limits you set or removed and takes the defaults for the rest. Run hours start then. Each session and operation counts in full even when several run at once. Waiting for a slot, an answer or a pull request's checks costs no hours. The shed and ratify cards show the effective limits for the remaining workstreams, listing each project when limits differ. Reaching either limit holds the work and opens a decision only the owner answers. You can raise, pause or abandon there.
 - **Keeping on working needs work to do.** A workstream whose plan is all built cannot be sent back to building: it would leave at once and be published and reviewed again as it stands. The move is refused with that reason. After a final review the answers are to deliver, to revise the plan, which adds the work, or to review again; the last two take words, so Jev gives neither. After a workstream's second final review, what happens next is the owner's decision alone.
 - **A debate cuts and sharpens a draft and does not enlarge it.** The service refuses an architect's reply to the committee that has more numbered criteria, more units or more acceptance items than the draft the committee read. Something the work needs that the brief did not ask for is said in the reply, for the owner to ask for.
@@ -109,14 +110,14 @@ The activity feed groups the latest 500 events by activation, even when its star
 | queue | The one factory-wide order of designs waiting to start, each `proposed` or `ready` (section 1.2). |
 | spec | What must be true when the work is done, with numbered criteria. |
 | plan | Units of work that realise the spec. The factory may revise it. |
-| unit | One whole component of the work: a part of the system with one job, reached through a boundary of its own, that a maintainer would point to as one thing. It has a task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it, one reviewer reviews it and it lands as one commit. A unit is never a layer or a step of a component, and a plan has no target size or number of units. Where it is unclear whether something is one component or two, it is one unit. |
+| unit | One whole component of the work: a part of the system with one job, reached through a boundary of its own, that a maintainer would point to as one thing. It has a task with acceptance, the criteria it serves, the units it depends on and a footprint. One builder builds it and it lands as one commit. A unit is never a layer or a step of a component, and a plan has no target size or number of units. Where it is unclear whether something is one component or two, it is one unit. |
 | footprint | The code a unit expects to touch. Overlapping footprints do not build at once. A footprint never limits what a builder may change. |
 | seal | The upstream commit and spec revision recorded at ratification. |
 | charter | Your standing guidance for a project. |
 | subject | Anything with a state: a workgroup, a workstream, a unit, a revision, an operation. |
 | decision | A durable record that a subject is blocked until someone answers (section 4.2). |
 | turn | One agent session run for one purpose. Each turn has a turn type (section 6). |
-| operation | A side effect the service carries out and reconciles: a check run, a landing, a rebase, a push. |
+| operation | A side effect the service carries out and reconciles: a measurement, a landing, a rebase, a push. |
 | kind | The code that runs a workstream's building state (section 9). |
 
 Roles: **owner** (you), **advocate**, **designer**, **manager**, **architect**, **committee**, **builder**, **reviewer** and **integrator**. The integrator is mostly code and holds a session only to resolve conflicts.
@@ -196,16 +197,21 @@ Failures feed the same policy. A turn has a retry budget. A unit has a send-back
 
 An acceptance item states what must be true of the finished work, and the builder chooses how to prove it. The service refuses a plan whose acceptance item is written as a test. A spec is enforced to the letter, so the architect writes each requirement only as strongly as the brief needs, and a builder or a reviewer who finds that an item costs more than it protects, or asks for something a written rule forbids, asks whether it is wanted instead of meeting it.
 
-A builder works alone, so the plan's boundaries decide whether the result is one coherent build. Each unit builds everything that exists only for its component: code, tests, wiring and the package's own documentation. Every package, file and type a plan adds is created by exactly one unit. A builder and a reviewer are shown the plan's other units, so each knows what belongs to someone else.
+A builder works alone, so the plan's boundaries decide whether the result is one coherent build. Each unit builds everything that exists only for its component: code, tests, wiring and the package's own documentation. Every package, file and type a plan adds is created by exactly one unit. Each builder sees the plan's other units to know what belongs to someone else.
 
 ```
-planned -> ready -> implementing -> checking -> reviewing -> approved -> merged
+planned work    planned -> ready -> implementing -> approved -> merged
+direct work     planned -> ready -> implementing -> reviewing -> approved -> merged
 ```
 
-- **implementing.** Osmia replays the unit's commits onto the feature head before giving the builder a writable copy of the workspace. If a replay stops at a conflict, the builder gets the conflicting paths and any resolution already in the files. The candidate's base is the feature commit the unit replayed onto. The builder ends with `done`.
-- **checking.** The project's checks run on the exact candidate commit (section 7.4). Failures send the unit back to implementing with the output.
-- **reviewing.** The reviewer reads the task, the acceptance, the diff and the check result, which says whether the service or an agent ran the checks, and records a verdict. Findings send the unit back. The first review of a unit is its only full one. A review after a send-back is a follow-up: it says whether each earlier finding is resolved and reads what the builder changed since, and the service refuses a new finding about a file that did not change. What a reviewer notices and does not send back, it records as a note, and the final reviewer reads the notes.
-- **approved, merged.** The integrator squashes the candidate onto the feature branch and rebases units still in flight. Each feature commit takes its subject from the unit title. The mapping from units to numbered criteria stays in the records used for review and revision.
+- **Implementing.** Osmia replays the unit onto the feature head. The builder gets a writable disposable repository, the replay base and any conflict paths with the resolutions already in the files. The builder chooses and runs targeted checks following the project's instructions. Before `done` the builder may review the cumulative edits against the task and acceptance, decide what to fix, fix it and review again. The summary reports verification per acceptance item, including checks, results, gaps and reasons for failures. Any nonempty summary suffices, even without passing checks or self-review. Osmia records the candidate.
+- **Reviewing.** Only direct work goes here. The reviewer compares the recorded base and candidate, reads the task, acceptance and any builder report for that candidate, records a verdict and writes the pull request text. If the builder left edits without a report, the reviewer sees that gap. Findings can send the unit back. A follow-up checks earlier findings and reads the changes since the previous candidate. If the base moved, the reviewer uses the full current comparison. The service refuses new findings outside the changed paths. Notes stay on the unit.
+- **Approved.** The candidate is ready for landing. Planned units enter this state directly from implementation. On direct work a satisfactory verdict, the review limit or owner approval allows landing. A landing conflict returns either kind of work to its builder with the paths. The next candidate follows the same route.
+- **Merged.** The service squashes the unit onto the feature branch with the unit title as the commit subject. The mapping to numbered criteria stays in the records used for review and revision.
+
+The manager can ready a unit whose dependencies merged, return a ready unit to planned, send a started unit back to implementing, request review of a direct candidate or retry an approved landing. These moves wait for any running landing to finish. The owner can also approve a recorded candidate in place of a verdict.
+
+At startup a unit in `checking` goes to landing for planned work or to review for direct work. A planned unit in `reviewing` goes to landing. These moves cancel pending and interrupted work on the unit and discard its unfinished results. Completed evidence remains on record.
 
 Send-backs count against the unit's budget (section 4.5). A unit that runs out of them is the manager's decision. A unit the manager sends back from that decision gets one more round, and its next send-back is the owner's: every option of that decision is the owner's, and the manager passes it up with a recommendation. A unit the owner sends back has its budget again. The manager judges a stuck unit by the brief: a finding that is true and outside what the brief asked for does not send the unit back. A question from a builder or reviewer opens a decision for the manager and ends the turn.
 
@@ -262,7 +268,7 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
-The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement`, `check-unit` and `review-unit`, and Hill Climb adds `climb-evaluator` and `climb-attempt`.
+The spine's turn types are `design`, `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` for building and verification and `review-unit` for direct final review. Hill Climb adds `climb-evaluator` and `climb-attempt`.
 
 The `advocate` runs the `initiative` turn on the initiative's schedule, independently of hand-in (section 1.3).
 
@@ -308,7 +314,7 @@ A role on a workstream is one durable conversation. Every session starts fresh, 
 
 ### 7.1 Sandboxes and backends
 
-Four parts of the factory have providers you choose: the sandbox, a project's checks, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
+Four parts of the factory have providers you choose: the sandbox, a project's Hill Climb checks, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
 
 A session receives its view, its skills, its scoped MCP endpoint and an environment that names what it may hold. What else it can reach is the sandbox's to say. Each machine that runs sessions chooses one in `sandbox.provider`:
 
@@ -358,30 +364,23 @@ The Projects view, `osmia project list` and project data show whether storage is
 
 ### 7.4 Checks
 
-Each project chooses what checks a unit's candidate and which CI its final review waits for. Both are set when the project is registered and can be changed afterwards.
+**Feature verification.** Builders choose and run relevant checks during implementation (section 5.1). The service records their account without issuing a verdict or running checks on those units. The pull request discloses builder verification for the candidates that landed. Historical check results identify the candidate and whether the service ran the checks or an agent reported them. When a builder verifies the same candidate again, the pull request credits both sources and makes clear that the service ran no new checks.
 
-**Unit checks** are one of:
-
-- **`agent`, the default.** A builder-role session, `check-unit`, is given a copy of the exact candidate in the environment a builder works in. It runs the project's own tests and reports each command with the exit code it read. The report is the check result. The service runs nothing and reads no exit status itself, so the result is marked as reported by an agent wherever it is shown: to the reviewer, on the page and in the pull request. The session cannot change the candidate, and a report that says passed beside a failed command is refused. A check turn counts against the limit on sessions.
-- **A check runner of the service.** `dagger` runs the project's Dagger checks on the service's engine against the exact candidate, and the service decides pass or fail from the exit code. By default the service stops at the first failing command and retries the run once from the start. A run that passes its local retry is a flake and counts as a pass. A check run counts against the limit on check runs.
+**Hill Climb guardrails.** Only Hill Climb uses the project's `checks` setting. The default, `agent`, selects no service runner, so a climb requiring checks needs a runner such as `dagger`. The service runs Dagger on the exported attempt and reads the exit status. It stops at the first failing command and retries once from the start. A pass on local retry counts as a flaky pass.
 
 With [Cloud fallback](configuration.md#dagger-for-builders) enabled, a likely local infrastructure failure uses the retry for that command on Dagger Cloud instead. Osmia posts the reason and outcome in Conversation and keeps each engine's output separately. A Cloud pass is not a flake. Remaining commands run locally, and a local retry starts after the last Cloud pass. A failed Cloud check fails verification. If infrastructure also prevents Cloud verification, the service opens `work-stuck` instead of asking a builder to fix the runner. An uncertain diagnosis or unavailable Jev leaves the ordinary check failure policy in place.
 
-With Jev on, the Dagger runner selects checks for fast unit feedback. When the project's `ci` is anything other than `none`, it asks for the smallest useful set that directly exercises the change. Cost and runner compatibility matter, but a directly relevant check stays in even when expensive. Broader integration checks can catch a regression later on the pull request, at the cost of another round trip. With `ci = "none"`, Osmia observes no CI, even if the repository runs some. It asks for every check the change can affect. The Hill Climb `checks` guardrail always uses that policy.
+With Jev on, the Dagger runner asks for every check the experiment can affect, regardless of CI. Jev sees changed paths and line counts, listed links, their hierarchy and Dagger's descriptions. The patch stays local. Only listed links and collection items derived from them can run.
 
-For each stage Jev gets changed paths with added and removed line counts from the local diff, never the patch. It sees the listed check links, their hierarchy and Dagger's descriptions. For a feature unit it also gets the current project charter when present and the workstream's sealed spec. These are evidence for applying the policy. Only listed links and collection items derived from them can run.
+[Check selection](configuration.md#check-selection) batches questions within token and body limits. Long context is optional. The runner drops descriptions if needed. Failed breadth or depth keeps the preceding candidates. With Jev off, a failed listing or unusable ranking, every check runs. The check result, event and reviewer receive omissions and reasons separately from the selection note. That note names the subset reached across both attempts and any selected links never reached. The attempt keeps its check result for final review.
 
-[Check selection](configuration.md#check-selection) batches questions within token and body limits. Only a request that needs more room can use long context, with `jev.check_long_context` enabled. The runner drops descriptions, then the spec, then the charter if necessary. Failed breadth or depth keeps the preceding candidates. With Jev off, a failed listing or an unusable ranking, the runner runs every check. The result, check event and reviewer record omissions and reasons separately from the selection note, which appears only for a subset. The note counts each check reached on either attempt once. It separately lists any selected links that never ran. A Hill Climb keeps the result with the attempt for final review.
+Projects retain historical flaky runs, their timestamps, workstream and unit names, selection notes and failure evidence. Stored output can include both attempts in full or a compact excerpt of the failure.
 
-Selection and reruns belong to the runner. An agent's check run has neither. The reviewer sees when a run passed on rerun. For each flaky run the project keeps the start time, workstream and unit names, the selection note (empty when all checks ran) and the failure evidence. The run opens no decision and starts no work.
-
-For each new flake the runner keeps up to 4 KiB (4,096 bytes) of UTF-8 from the failed invocation, including a marker if truncated. It keeps named failures and nearby diagnostics, omitting passing checks, rerun instructions and the successful retry. If the report lacks structured failures, it keeps an excerpt of the failed invocation. If that invocation was silent, the output is empty. The workstream and project store the same evidence. Older records retain their original output, which can include both attempts and exceed 4 KiB.
-
-**Final checks** are the statuses the project's CI posts on the pushed commit. `dagger-cloud` reads Dagger Cloud's. With `none`, the default, the final review starts as soon as the branch is pushed.
+**Pushed-commit CI.** The project's `ci` setting controls the wait for statuses on the pushed commit before final review or reuse of the direct verdict. `dagger-cloud` reads Dagger Cloud's statuses. The default, `none`, skips the wait.
 
 ### 7.5 Scheduling
 
-One scheduler serves every project from one pool of capacity. It starts queued work oldest first, within the limit on sessions, the limit per workstream, the limit on check runs and each client's slots. A thread runs one turn at a time, and a workstream runs one Git operation at a time. Pause is one switch for the whole factory: it starts nothing new and lets running work finish.
+One scheduler serves every project from one pool of capacity. It starts queued work oldest first, within the limit on sessions, the limit per workstream and each client's slots. A thread runs one turn at a time, and a workstream runs one Git operation at a time. Pause is one switch for the whole factory: it starts nothing new and lets running work finish.
 
 The scheduler also keeps a minimum of workgroups active, `capacity.min_active_workgroups`, which is 0 unless set. A workgroup is active while any member is in a state before `delivered` now, whether it is building, held by its budget or waiting on a decision; a member sent back from `delivered` to an earlier state makes it active again. It counts once however many projects it spans, and a workgroup whose members are all `delivered` or `gone` does not count, even while a pull request is still open. Whenever the factory is not paused and fewer workgroups than the minimum are active, the scheduler's pass starts the first `ready` design in the queue (section 1.2) as the service, from the brief revision it holds, and repeats until the minimum is active or no ready design is left. The pass reads the pause and counts the active workgroups in the same transaction as each start, so a pause stops the next start, and when it starts a design you start or redesign at the same moment, one of the two takes effect. The pass runs after every change, on its tick and when the service starts, so a newly ready design, a delivered workgroup, a resume and a restart all start work without a step of their own. The minimum only decides when the service starts queued work by itself: it limits no start of yours and no running work.
 

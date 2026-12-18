@@ -19,16 +19,16 @@ tailnet = ""               # optional hostname to join the tailnet as and serve 
 
 [capacity]
 turns = 4                  # agent sessions at once, across every project
-checks = 2                 # unit check runs at once
+checks = 2                 # must be positive for compatibility, has no effect
 per_workstream = 3         # sessions one workstream may hold
 # local_slots = 0          # sessions on the service's own machine; unset is up to turns
 min_active_workgroups = 0  # workgroups kept active by starting ready designs from the queue; 0 starts none
 
 [budget]
 retries = 3                # times a failed turn or operation runs again
-send_backs = 3             # times a unit returns to its builder
+send_backs = 3             # send-backs for direct review or conflict resolution
 stall_after = "45m"        # how long a decision waits on the manager
-reviews = 2                # reviews a unit gets; it lands after the last with its findings open
+reviews = 2                # reviews before a direct unit lands with open findings
 per_workstream_usd = 60    # what a planned workstream may cost before you are asked; 0 is no limit
 per_workstream_hours = 8   # how long its sessions and operations may run before you are asked; 0 is no limit
 direct_usd = 20            # the same for work built straight from its brief
@@ -205,7 +205,8 @@ on it. Nothing selects it for you. While any machine runs it, the page shows
 
 ### Dagger for builders
 
-A project whose checks are `dagger` is checked on the engine the `dagger` CLI on the service's PATH manages:
+For Hill Climb guardrails with `checks = "dagger"`, the service runs checks
+on the engine its `dagger` CLI manages,
 a container named `dagger-engine-<release>` on the Docker endpoint in
 `DOCKER_HOST`, which `dagger.docker_host` sets. Upgrading that CLI moves the
 checks to the new release's engine with no configuration change.
@@ -219,14 +220,14 @@ Leave engine selectors and Dagger session variables unset. The service treats
 an explicit engine or an existing session as outside its local engine.
 `dagger.docker_host` can still point at another machine.
 
-After a nonzero check exit, Jev sees the check address, engine, up to 16 KiB
-of failure output and, for units, the project charter. Only a high-confidence
+After a nonzero check exit, Jev sees the check address, engine and up to 16 KiB
+of failure output. Only a high-confidence
 infrastructure diagnosis (at least 0.9 for a host capability, resource or
 engine failure) sends the failed command to Cloud. A command can cover a
 collection or the entire suite. Conversation reports the retry and its result,
 with a trace link when the CLI prints a Dagger Cloud trace URL.
 The workgroup's `check-notice` events hold separate output references for
-each engine. This setting does not change builders, agent checks or PR CI.
+each engine. This setting does not change builders or PR CI.
 
 With `dagger.builders = true`, which needs `sandbox.provider = "sbx"`, each
 session that implements a unit gets the same engine. The service starts the engine if it is down and forwards one
@@ -242,17 +243,18 @@ engine from its own machine, as [Clients](#clients) describes.
 
 ## What each budget does
 
-A unit gets `reviews` reviews: a full one, and a follow-up after each
-send-back. After the last it lands whatever the verdict, with that review's
-findings recorded as open for the final reviewer, or for you at delivery on
-work built straight from its brief.
+On direct work, `reviews` limits the full review and any follow-ups.
+After the last review the unit lands with outstanding findings recorded
+for you at delivery. Planned work gets a final review of the assembled
+branch. A builder's checks and optional self-review use session time and
+cost, but spend no reviews or send-backs.
 
 A workstream's sessions and operations may run for `per_workstream_hours` and
 it may cost `per_workstream_usd`, or `direct_hours` and `direct_usd` when it is
 built straight from its brief. Zero means unlimited. The dollar limit applies
 during planning too. When building starts, each limit you haven't set or
 removed takes its configured value. Run hours start then. Each session and
-operation, such as a check run, adds how long it ran. Two sessions that run
+operation, such as a landing, adds how long it ran. Two sessions that run
 for an hour at once add two hours. Waiting for a slot, an answer or a pull
 request's checks adds nothing. Reaching either limit holds the work and asks
 you to raise the budget, pause or abandon. Give the new totals in dollars,
@@ -286,8 +288,8 @@ Osmia never fetches prices at runtime. Rates can lag behind provider prices.
 To refresh them, update the `charm.land/catwalk/v3` dependency, rebuild Osmia
 and redeploy the service and every fleet client that runs sessions.
 
-A failed turn or operation runs again until `retries` is spent. A unit whose
-checks fail or whose reviewer has findings returns to its builder until
+A failed turn or operation runs again until `retries` is spent. Before the review limit,
+findings on direct work return the unit to its builder until
 `send_backs` is spent. Either one then opens a decision for the manager, and a
 decision the manager leaves for `stall_after` moves to you
 ([design](design.md#45-one-stuck-policy)). A unit the manager sends back
@@ -297,31 +299,18 @@ whose every option is yours. Sending the unit back yourself gives it its
 
 ## Check selection
 
-With Jev on, the `dagger` runner asks which top-level checks to keep
-(breadth), how finely to divide each collection (depth) and which remaining
-links to run (ranking). The project's `ci` setting decides the policy for a
-feature unit at all three stages.
-
-- With any value other than `none`, ask for the smallest useful set that
-  directly exercises the change. Weigh the charter's advice on cost and
-  runner compatibility. Prefer focused checks over expensive or incompatible
-  ones that overlap incidentally. Keep directly relevant checks even when
-  expensive, including engine checks for an engine change. This gives faster
-  feedback, but an integration regression may surface only after publication,
-  when the pull request runs CI.
-- With `none` (the default), ask for every check the change can affect.
-  Osmia observes no CI for that project, even if GitHub Actions or Dagger
-  Cloud runs on its pull requests. A Hill Climb's `checks` guardrail always
-  asks for every affected check.
+Feature builders choose targeted checks during implementation. Only the
+Hill Climb `checks` guardrail uses the project's runner. With Jev on, the
+`dagger` runner asks which top-level checks to keep (breadth), how finely
+to divide each collection (depth) and which remaining links to run (ranking).
+All three stages ask for every check the change can affect, regardless of CI.
 
 Osmia computes the diff locally. Jev receives only each changed path and its
 added and removed line counts from that diff. The patch stays out of selection.
 Each question describes a listed link or collection, with its filters and
 the module and check descriptions Dagger reports. A link can stand for several
-listed items. Missing descriptions leave the link to judge. A feature unit
-also supplies the project's current charter if present and the workstream's
-ratified spec at its sealed revision. A Hill Climb supplies neither. These
-materials inform the judgment and cannot change the policy.
+listed items. Missing descriptions leave the link to judge. The climb
+supplies neither a project charter nor a spec for selection.
 
 Osmia limits a stage to 1,024 questions. It can group listed items under
 their existing parent filters to fit the ranking. It estimates an upper bound
@@ -336,8 +325,8 @@ Set `check_long_context = true` under `[jev]` only when the configured provider
 supports it. Questions that exceed the ordinary limit with their state can
 then use 262,000 tokens for both limits. Only those selection requests and
 their retries send `TypeSafe-Danger-Zone-Long-Context: true`. Every body must
-fit 32 MiB. If a stage still cannot fit, Osmia removes descriptions, then the
-spec, then the charter, stopping as soon as it fits. Paths, counts, links and
+fit 32 MiB. If a stage still cannot fit, Osmia drops the descriptions
+and tries again. Paths, counts, links and
 guidance stay.
 
 A failed batch fails its stage. Failed breadth keeps the full listing. Failed
@@ -404,7 +393,7 @@ only the final review loads the additions from `[turns.review-final]`.
 
 The turn types are `initiative`, `design`,
 `manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
-`debate-revision`, `implement`, `check-unit`, `review-unit`, `resolve-conflict`,
+`debate-revision`, `implement`, `review-unit`, `resolve-conflict`,
 `review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
 
 ## Environment
@@ -484,14 +473,15 @@ base branch other than `main`. The Projects view also defaults to `main`.
 `delivery` to `"jev"` to let a workstream land on the base branch of a
 project without a fork.
 
-Each project chooses its checks and CI:
+Only Hill Climb uses the project's `checks` setting. Feature builders run
+their own targeted checks. The `ci` setting applies to every pushed branch.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
-| `checks` | `agent`, the default | An agent session runs the project's own tests on each unit's candidate and reports the commands it ran with their exit codes. The service takes the report as the check result and marks it as an agent's. It needs nothing installed beyond what the project's tests need. |
+| `checks` | `agent`, the default | No service runner. A Hill Climb requiring the checks guardrail needs a runner such as `dagger`. |
 | | `dagger` | The service runs the project's Dagger checks itself and reads their exit status. The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs the `dagger` CLI. |
-| `ci` | `none`, the default | Nothing is waited on after the push: the final review starts at once and is told that nothing checked the pushed commit. |
-| | `dagger-cloud` | The final review waits for the statuses Dagger Cloud posts on the pushed commit. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
+| `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
+| | `dagger-cloud` | The service waits for Dagger Cloud statuses before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
 
 Set them when you register a project, or change them afterwards. A change
 applies to the next check run and the next push:
@@ -570,7 +560,7 @@ for the engine: a client whose file leaves `dagger.builders` false gives its
 builders no engine, whatever the service's file says. With it true, the
 client needs the Dagger and Docker CLIs, and its builders use the engine on
 the client's Docker endpoint, which is a different engine and cache from the
-one the service runs unit checks on. `osmia doctor` on the client reports
+one the service uses for Hill Climb checks. `osmia doctor` on the client reports
 whether that engine is reachable.
 
 `osmia client` reads the environment it is started in and no environment

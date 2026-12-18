@@ -285,14 +285,11 @@ func (s *Scheduler) pass(ctx context.Context) error {
 			threads[lane(turn)] = true
 		}
 	}
-	checksRunning, busy := 0, map[string]bool{}
+	busy := map[string]bool{}
 	for _, op := range operations {
 		live[op.ID] = true
 		if op.State != store.OperationRunning {
 			continue
-		}
-		if op.Action == "unit-checks" {
-			checksRunning++
 		}
 		if !watch(op.Action) {
 			busy[op.Workstream] = true
@@ -372,12 +369,6 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		}
 		if !watch(op.Action) && busy[op.Workstream] {
 			continue
-		}
-		if op.Action == "unit-checks" {
-			if checksRunning >= s.Config.Capacity.Checks {
-				continue
-			}
-			checksRunning++
 		}
 		if !watch(op.Action) {
 			busy[op.Workstream] = true

@@ -38,13 +38,6 @@ func TestARegisteredProjectGoesFromDesignToADraftPullRequestFromItsFork(t *testi
 		call(t, req, "draft_brief", map[string]string{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nResume uploads without duplicating chunks."})
 		return "Drafted the brief.", nil
 	})
-	f.agents.on("check-unit", func(t *testing.T, req turns.Request) (string, error) {
-		if _, err := os.Stat(filepath.Join(req.View, "resume.txt")); err != nil {
-			t.Error(err)
-		}
-		call(t, req, "check_result", map[string]any{"state": "passed", "commands": []map[string]any{{"command": "test -f resume.txt", "exit_code": 0}}})
-		return "Checked.", nil
-	})
 	session := f.post("/design", map[string]any{"project": project["id"]}, http.StatusCreated)["id"].(string)
 	f.post("/design/"+session+"/message", map[string]string{"text": "Uploads keep failing."}, http.StatusAccepted)
 	f.eventually("the designer's brief", func(server.Board) bool {
@@ -63,8 +56,8 @@ func TestARegisteredProjectGoesFromDesignToADraftPullRequestFromItsFork(t *testi
 	if files := git(t, "-C", fork, "ls-tree", "-r", "--name-only", pr.Head); files != "README\ndedupe.txt\nresume.txt" {
 		t.Errorf("files pushed to the fork: %s", files)
 	}
-	if checks := len(f.agents.turnsOf("check-unit")); checks != 2 {
-		t.Errorf("got %d checks for two units", checks)
+	if len(f.agents.turnsOf("implement")) != 2 || len(f.agents.turnsOf("review-unit")) != 0 || !strings.HasSuffix(pr.Body, builderNotice) {
+		t.Fatalf("expected two builders and a branch review with verification disclosure: %s", pr.Body)
 	}
 	f.answer(deliver, "ready", "")
 	f.eventually("the pull request marked ready", func(server.Board) bool { return !f.host.pull(1).Draft })
