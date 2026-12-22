@@ -925,6 +925,22 @@ const confirmDialog = document.getElementById("confirm");
 document.getElementById("confirm-cancel").addEventListener("click", () => confirmDialog.close("cancel"));
 document.getElementById("confirm-action").addEventListener("click", () => confirmDialog.close("confirm"));
 
+function iconButton(action, label, variant = "default") {
+  const paths = {
+    edit: "M4 16 16 4l4 4L8 20H4z M13 7l4 4",
+    save: "M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6",
+    cancel: "M5 5l14 14M19 5 5 19",
+    delete: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[action]);
+  svg.append(path);
+  return el("ftl-button", { class: "icon-action", variant, size: "sm", title: label, "aria-label": label, "data-action": action }, svg);
+}
+
 function confirmDanger(title, consequence, action) {
   confirmDialog.heading = title;
   document.getElementById("confirm-consequence").textContent = consequence;
@@ -1581,10 +1597,30 @@ function designView(r) {
     }
   }
   readBrief();
+  const deleteError = el("p", { class: "field-error", role: "alert" });
   const head = region(() => {
     const current = byID(session.id) || session;
-    return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current)));
-  });
+    const remove = iconButton("delete", "Delete design session", "danger");
+    remove.addEventListener("click", async () => {
+      if (busy || !(await confirmDanger(`Delete ${shortTitle(current.name)}?`, "This permanently deletes the design session, its brief and its conversation.", "Delete session"))) return;
+      if (route().id !== session.id || busy) return;
+      busy = true;
+      offer();
+      remove.disabled = true;
+      try {
+        await call("POST", "/transition", { subject: session.id, from: "open", to: "gone" });
+        if (route().id === session.id) go({ view: "home" });
+      } catch (e) {
+        deleteError.textContent = e.message;
+      } finally {
+        busy = false;
+        remove.disabled = false;
+        offer();
+        refresh();
+      }
+    });
+    return el("div", { class: "view-head" }, el("h2", { text: current.name }), el("div", { class: "meta" }, statePill(current), current.state === "open" && remove), deleteError);
+  }, () => JSON.stringify([byID(session.id)?.name, byID(session.id)?.state]));
   const talk = conversation({ path: `/design/${session.id}/conversation`, sendPath: `/design/${session.id}/message`, to: "designer", above: brief });
   return {
     node: el("div", { class: "view" }, el("div", { class: "overview" }, head.node), el("ftl-panel", { heading: "Conversation" }, talk.node)),
@@ -1937,8 +1973,9 @@ function queueDetail(id) {
     error.textContent = "";
     update();
     try {
-      const out = await call("POST", `/queue/${id}/${action}`, body);
+      const out = await call("POST", action === "delete" ? "/transition" : `/queue/${id}/${action}`, body);
       busy = false;
+      if (action === "delete") go({ view: "queue" });
       if (action === "ready") known.ready.add(id);
       else known.left.add(id);
       if (action === "redesign") {
@@ -1966,13 +2003,16 @@ function queueDetail(id) {
     update();
     focusOn(action);
   }
-  async function redesign(item) {
+  async function confirmAction(item, action) {
     if (busy || confirming) return;
     confirming = true;
-    const confirmed = await confirmDanger(`Redesign ${shortTitle(item.title)}?`, redesignConsequence, "Redesign");
+    const deleting = action === "delete";
+    const confirmed = deleting
+      ? await confirmDanger(`Delete ${shortTitle(item.title)}?`, "This removes the item from the queue and permanently deletes its brief and conversation.", "Delete item")
+      : await confirmDanger(`Redesign ${shortTitle(item.title)}?`, redesignConsequence, "Redesign");
     confirming = false;
-    if (confirmed && present() && node.isConnected) return run("redesign");
-    summary.querySelector('[data-action="redesign"]')?.focus();
+    if (confirmed && present() && node.isConnected) return run(action, deleting ? { subject: item.id, from: item.status, to: "gone" } : null);
+    focusOn(action);
   }
   function close() {
     if (confirming) confirmDialog.close("cancel");
@@ -2014,7 +2054,10 @@ function queueDetail(id) {
     const lost = !document.activeElement || document.activeElement === document.body;
     const focused = (summary.contains(document.activeElement) && document.activeElement.dataset.action) || (lost && wanted);
     const back = el("ftl-button", { "data-action": "redesign", text: "Redesign", disabled: locked });
-    back.addEventListener("click", () => redesign(item));
+    back.addEventListener("click", () => confirmAction(item, "redesign"));
+    const remove = iconButton("delete", "Delete queued item", "danger");
+    remove.disabled = locked;
+    remove.addEventListener("click", () => confirmAction(item, "delete"));
     const ready = item.status === "ready";
     const forward = el("ftl-button", { "data-action": ready ? "start" : "ready", variant: "primary", text: ready ? "Start" : "Mark ready", disabled: locked || (ready && revision === null) });
     forward.addEventListener("click", () => run(forward.dataset.action, ready ? { revision } : null));
@@ -2023,7 +2066,7 @@ function queueDetail(id) {
         "div",
         { class: "queue-summary", "data-queued": item.id },
         el("div", { class: "queue-facts" }, el("h3", { text: item.title }), el("ul", { class: "queue-projects", "aria-label": "Projects" }, projectNames(item.projects).map((name) => el("li", { text: name }))), queueBadge(item)),
-        el("div", { class: "queue-actions" }, back, forward),
+        el("div", { class: "queue-actions" }, remove, back, forward),
         placeIn(ids, locked),
       ),
     );
@@ -2297,60 +2340,153 @@ function projectStorage(storage) {
   );
 }
 
-function projectsView() {
+function hostLabel(host) {
+  return host.worker + " — " + (host.environment.startsWith("darwin/") ? "Seatbelt" : "Landlock") + " (" + host.environment + ")";
+}
+
+function projectHosts(data) {
+  return Object.values(board.builder_hosts || {}).filter((host) => {
+    if (host.upstream && host.upstream !== data.upstream) return false;
+    if (!data.builder_hosts) return Boolean(host.upstream);
+    return data.builder_hosts.some((h) => h.worker === host.worker && h.environment === host.environment && h.upstream === host.upstream);
+  });
+}
+
+function projectForm(project, close) {
+  const data = project?.data || {};
+  const active = project && subjects("workstream").some((ws) => ws.project === project.id);
+  const id = project?.id || "project";
+  const field = (key, label, placeholder, value = "") => {
+    const input = el("ftl-input", { id: id + "-" + key, name: key, label, placeholder, autocomplete: "off", multiline: key === "telemetry_services" });
+    input.value = value;
+    return input;
+  };
+  const name = field("name", "Name", "widgets…");
+  const upstream = field("upstream", "Upstream repository", "owner/repo…", data.upstream);
+  const fork = field("fork", "Fork, when you deliver through one", "you/repo…", data.fork);
+  const base = field("base", "Base branch", "main…", data.base_branch);
+  const telemetry = field("telemetry_services", "Telemetry services, one per line", "checkout…", data.telemetry_services?.join("\n"));
+  const setting = (key, options, value) => el("select", { name: key, autocomplete: "off", "aria-describedby": id + "-" + key + "-hint" },
+    options.map(([v, text]) => el("option", { value: v, text, selected: value === v, translate: "no" })));
+  const ci = setting("ci", [["none", "none"], ["dagger-cloud", "dagger-cloud"]], data.ci);
+  const delivery = setting("delivery", [["", "Pull request"], ["jev", "Jev"]], data.delivery);
+  if (active) {
+    fork.setAttribute("disabled", "");
+    base.setAttribute("disabled", "");
+    delivery.disabled = true;
+  }
+  const row = (label, control, hint) => el("div", { class: "project-setting" }, el("label", {}, label, control),
+    el("p", { class: "hint", id: control.getAttribute("aria-describedby"), text: hint }));
+  const hosts = el("div", { class: "project-setting", role: "group", "aria-label": "Builder environments" });
+  const choices = [];
+  const granted = projectHosts(data);
+  for (const [key, host] of Object.entries(board.builder_hosts || {})) {
+    const connected = (fleet.clients || []).some((c) => c.name === host.worker && c.builder_host === host.environment);
+    const box = el("ftl-checkbox", { name: key, text: hostLabel(host) });
+    const status = !connected && el("span", { class: "hint", text: "Offline" });
+    box.checked = granted.includes(host);
+    choices.push({ box, host, status });
+  }
+  const limitHosts = () => {
+    for (const { box, host } of choices) {
+      box.disabled = !!host.upstream && host.upstream !== upstream.value.trim();
+      if (box.disabled) box.checked = false;
+    }
+  };
+  upstream.addEventListener("input", limitHosts);
+  limitHosts();
+  hosts.append(el("span", { class: "label", text: "Builder environments" }),
+    el("span", { class: "hint", text: "Default: " + (board.sandbox || "configured sandbox") + ". " + (choices.length ? "Selected hosts allow native builders without SBX network isolation or Dagger forwarding." : "No native environments configured.") }),
+    ...choices.map(({ box, status }) => el("div", { class: "meta" }, box, status)));
   const error = el("p", { class: "field-error", role: "alert" });
-  const field = (id, label, hint) => el("ftl-input", { id, name: id, label, placeholder: hint, autocomplete: "off" });
-  const name = field("project-name", "Name", "widgets…");
-  const upstream = field("project-upstream", "Upstream repository", "owner/repo…");
-  const fork = field("project-fork", "Fork, when you deliver through one", "you/repo…");
-  const base = field("project-base", "Base branch", "main…");
-  const setting = (key, values) => el("select", { name: key, autocomplete: "off", "aria-describedby": `project-${key}-hint` },
-    values.map((value) => el("option", { value, text: value, translate: "no" })));
-  const ci = setting("ci", ["none", "dagger-cloud"]);
-  const add = el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
-  add.addEventListener("click", async () => {
-    if (add.disabled) return;
-    add.disabled = true;
-    add.textContent = "Registering…";
+  const cancel = project && iconButton("cancel", "Cancel editing " + project.name, "ghost");
+  const save = project ? iconButton("save", "Save " + project.name, "primary") : el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
+  if (project) {
+    save.slot = cancel.slot = "actions";
+    cancel.addEventListener("click", () => close(project));
+  }
+  save.addEventListener("click", async () => {
+    if (save.disabled) return;
+    save.disabled = true;
+    if (cancel) cancel.disabled = true;
+    else save.textContent = "Registering…";
     error.textContent = "";
+    const settings = {
+      ci: ci.value,
+      telemetry_services: telemetry.value.split("\n").map((v) => v.trim()).filter(Boolean),
+      builder_hosts: choices.filter(({ box }) => box.checked && !box.disabled).map(({ host }) => host),
+    };
     try {
-      await call("POST", "/projects", {
-        name: name.value.trim(),
-        upstream: upstream.value.trim(),
-        fork: fork.value.trim(),
-        base_branch: base.value.trim() || "main",
-        ci: ci.value,
-      });
-      for (const input of [name, upstream, fork, base]) input.value = "";
-      ci.selectedIndex = 0;
+      if (!active) {
+        settings.fork = fork.value.trim();
+        settings.base_branch = base.value.trim() || "main";
+        settings.delivery = delivery.value;
+      }
+      if (project) {
+        const saved = await call("PATCH", "/projects/" + id, { ...settings, if_updated: project.updated });
+        close(saved);
+      } else {
+        await call("POST", "/projects", { name: name.value.trim(), upstream: upstream.value.trim(), ...settings });
+        for (const input of [name, upstream, fork, base, telemetry]) input.value = "";
+        ci.selectedIndex = delivery.selectedIndex = 0;
+        for (const { box } of choices) box.checked = false;
+        limitHosts();
+      }
+      await refresh();
     } catch (e) {
       error.textContent = e.message;
     } finally {
-      add.textContent = "Register project";
-      add.disabled = false;
+      if (cancel) cancel.disabled = false;
+      else save.textContent = "Register project";
+      save.disabled = false;
     }
   });
-  const form = el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" },
-    name, upstream, fork, base,
-    el("div", { class: "project-setting" }, el("label", {}, "CI on push", ci),
-      el("p", { class: "hint", id: "project-ci-hint", text: "With none (default), Osmia skips the CI wait. With dagger-cloud, Osmia waits for Dagger Cloud statuses on the pushed commit." })),
-    error, add);
-  const list = region(
-    () => {
-      const projects = subjects("project");
-      if (!projects.length) return el("p", { class: "hint", text: "No project is registered yet. Register one below." });
-      return projects.map((p) =>
-        el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" },
-          projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
-          pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"),
-          pair("CI on push", p.data.ci === "none" ? "none (no wait for CI)" : p.data.ci),
-          pair("Telemetry services", p.data.telemetry_services?.join(", ") || "none", true)
-        )))
-      );
-    },
-    () => JSON.stringify(subjects("project"))
-  );
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, form, factoryPanel()), update: list.update };
+  return el("ftl-panel", { class: "form", heading: project?.name || "Register a project", variant: "sunken" },
+    project ? el("div", { class: "pairs" }, pair("Identifier", id, true), pair("Upstream", data.upstream, true)) : [name, upstream],
+    active && el("p", { class: "hint", text: "Finish active work before changing the fork, base branch or delivery." }),
+    fork, base, row("CI on push", ci, "Wait for Dagger Cloud statuses on the pushed commit, or skip the wait with none."),
+    row("Delivery", delivery, "Jev may land on the base branch without a fork. Forks always use pull requests."),
+    hosts, telemetry, error, cancel, save);
+}
+
+function projectsView() {
+  const cards = new Map();
+  const list = el("div", { class: "region" });
+  const empty = el("p", { class: "hint", text: "No project is registered yet. Register one below." });
+  function show(section, p, focus) {
+    const edit = iconButton("edit", "Edit " + p.name);
+    edit.slot = "actions";
+    section.dataset.updated = p.updated || "";
+    edit.addEventListener("click", () => {
+      const form = projectForm(p, (saved) => show(section, saved === p ? byID(p.id) || p : saved, true));
+      section.replaceChildren(form);
+      focusDrawn(form.querySelector("ftl-input:not([disabled]), select"));
+    });
+    section.replaceChildren(el("ftl-panel", { heading: p.name }, edit, el("div", { class: "pairs" },
+      projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
+      pair("Delivery", p.data.delivery === "jev" && !p.data.fork ? "Jev may land on the base branch" : "pull request"),
+      pair("CI on push", p.data.ci === "none" ? "none (no wait for CI)" : p.data.ci),
+      pair("Builder environments", [board.sandbox || "Default sandbox", ...projectHosts(p.data).map(hostLabel)].join(", ")),
+      pair("Telemetry services", p.data.telemetry_services?.join(", ") || "none", true)
+    )));
+    if (focus) focusDrawn(edit);
+  }
+  function update() {
+    const projects = subjects("project");
+    if (!projects.length) list.replaceChildren(empty);
+    else empty.remove();
+    for (const p of projects) {
+      let section = cards.get(p.id);
+      if (!section) {
+        section = el("section", { class: "workstream" });
+        cards.set(p.id, section);
+        list.append(section);
+      } else if (section.querySelector(".form") || section.dataset.updated === p.updated) continue;
+      show(section, p);
+    }
+  }
+  update();
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list, projectForm(), factoryPanel()), update };
 }
 
 function queueCounts() {

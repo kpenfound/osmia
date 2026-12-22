@@ -81,6 +81,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "builder_hosts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BuilderHost"
+            },
+            "type": "object"
+          },
           "decisions": {
             "items": {
               "$ref": "#/components/schemas/Decision"
@@ -110,6 +116,9 @@
               "array",
               "null"
             ]
+          },
+          "sandbox": {
+            "type": "string"
           },
           "subjects": {
             "items": {
@@ -151,6 +160,40 @@
         "required": [
           "as_of"
         ],
+        "type": "object"
+      },
+      "BuilderHost": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker",
+          "upstream",
+          "environment"
+        ],
+        "type": "object"
+      },
+      "BuilderHostInput": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Clients": {
@@ -1212,6 +1255,12 @@
           "base_branch": {
             "type": "string"
           },
+          "builder_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/BuilderHost"
+            },
+            "type": "array"
+          },
           "ci": {
             "type": "string"
           },
@@ -1302,6 +1351,12 @@
           "base_branch": {
             "type": "string"
           },
+          "builder_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/BuilderHostInput"
+            },
+            "type": "array"
+          },
           "ci": {
             "type": "string"
           },
@@ -1337,7 +1392,26 @@
       "ProjectSettingsInput": {
         "additionalProperties": false,
         "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "builder_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/BuilderHostInput"
+            },
+            "type": "array"
+          },
           "ci": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "fork": {
+            "type": "string"
+          },
+          "if_updated": {
+            "format": "date-time",
             "type": "string"
           },
           "telemetry_services": {
@@ -1706,6 +1780,9 @@
       "TransitionRequestInput": {
         "additionalProperties": false,
         "properties": {
+          "from": {
+            "type": "string"
+          },
           "note": {
             "type": "string"
           },
@@ -3021,7 +3098,7 @@
               }
             }
           },
-          "description": "A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping. The body is at most 4 MiB.",
+          "description": "A setting left out keeps its value. Set fork or delivery to an empty string to clear it. builder_hosts lists exact environments from the board; an empty list disables native placement. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {
@@ -3039,7 +3116,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Change a project's CI or telemetry services"
+        "summary": "Change project settings and builder permissions"
       }
     },
     "/v1/projects/{id}/flakes": {
@@ -3384,7 +3461,7 @@
               }
             }
           },
-          "description": "The subject and the state to move it to. The body is at most 4 MiB.",
+          "description": "The subject and the state to move it to. If from is supplied, the subject must still be in that state. The body is at most 4 MiB.",
           "required": true
         },
         "responses": {

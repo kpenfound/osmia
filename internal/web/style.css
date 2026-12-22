@@ -1519,6 +1519,20 @@ li[data-dragging] > .queue-row {
   max-width: 40rem;
 }
 
+.icon-action::part(control) {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem;
+}
+
+.icon-action svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+}
+
 .project-setting {
   display: grid;
   gap: 0.5rem;

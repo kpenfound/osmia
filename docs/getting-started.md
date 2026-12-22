@@ -136,7 +136,7 @@ osmia project add widgets acme/widgets
 
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
 branch other than `main`. Use `--ci` to select CI
-at registration. Use `osmia project set` to change it later. See
+at registration. Use the pencil in Projects or `osmia project set` to change it later. See
 [Checks and CI](#checks-and-ci).
 
 On first use, Osmia creates a bare Git repository at

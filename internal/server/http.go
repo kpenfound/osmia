@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -84,9 +86,9 @@ var Routes = []Route{
 		Responses: responses{http.StatusCreated: jsonReply[ProjectReply]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
-		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's CI or telemetry services", ID: "setProject",
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change project settings and builder permissions", ID: "setProject",
 		PathParams: projectParams,
-		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
+		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. Set fork or delivery to an empty string to clear it. builder_hosts lists exact environments from the board; an empty list disables native placement. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[ProjectReply]("The project with its settings as they now stand.")},
 	}, (*Server).setProject},
 	{openapi.Operation{
@@ -150,7 +152,7 @@ var Routes = []Route{
 	}, (*Server).answer},
 	{openapi.Operation{
 		Method: http.MethodPost, Path: "/transition", Summary: "Move a subject to another state as the owner", ID: "transitionSubject",
-		Request:   jsonBody[TransitionRequest]("The subject and the state to move it to.", "subject", "to"),
+		Request:   jsonBody[TransitionRequest]("The subject and the state to move it to. If from is supplied, the subject must still be in that state.", "subject", "to"),
 		Responses: responses{http.StatusOK: jsonReply[store.Subject]("The moved subject.")},
 	}, (*Server).transition},
 	{openapi.Operation{
@@ -656,6 +658,16 @@ func validRepository(name string) bool {
 	return repositoryName.MatchString(name) && !strings.HasSuffix(name, "/.") && !strings.HasSuffix(name, "/..")
 }
 
+func checkDestination(ctx context.Context, fork, base string) error {
+	if fork != "" && !validRepository(fork) {
+		return &badInput{"fork must be an owner/repository name"}
+	}
+	if strings.HasPrefix(base, "-") || base == "HEAD" || exec.CommandContext(ctx, "git", "check-ref-format", "refs/heads/"+base).Run() != nil {
+		return &badInput{"base_branch must be a valid branch name"}
+	}
+	return nil
+}
+
 func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		ProjectRequest
@@ -674,8 +686,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	if !validRepository(in.Upstream) {
 		return &badInput{"upstream must be an owner/repository name"}
 	}
-	if in.Fork != "" && !validRepository(in.Fork) {
-		return &badInput{"fork must be an owner/repository name"}
+	if err := checkDestination(r.Context(), in.Fork, in.BaseBranch); err != nil {
+		return err
 	}
 	if in.ID != "" && !projectID.MatchString(in.ID) {
 		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
@@ -711,11 +723,15 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 // ProjectSettings changes what a project chose. A setting left out keeps its
-// value.
-// CI is "none" or the name of a CI service it reads.
+// value. CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	CI                string   `json:"ci,omitempty"`
-	TelemetryServices []string `json:"telemetry_services,omitzero"`
+	IfUpdated         time.Time            `json:"if_updated,omitzero"`
+	Fork              *string              `json:"fork,omitempty"`
+	BaseBranch        *string              `json:"base_branch,omitempty"`
+	Delivery          *string              `json:"delivery,omitempty"`
+	BuilderHosts      []config.BuilderHost `json:"builder_hosts,omitzero"`
+	CI                string               `json:"ci,omitempty"`
+	TelemetryServices []string             `json:"telemetry_services,omitzero"`
 }
 
 func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
@@ -732,6 +748,36 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		var data flow.ProjectData
 		if err := registered.Decode(&data); err != nil {
 			return err
+		}
+		if !in.IfUpdated.IsZero() && !registered.Updated.Equal(in.IfUpdated) {
+			return &core.Refused{Reason: "project settings changed; cancel and reopen the editor"}
+		}
+		fork, base, delivery := data.Fork, data.BaseBranch, data.Delivery
+		if in.Fork != nil {
+			data.Fork = *in.Fork
+		}
+		if in.BaseBranch != nil {
+			data.BaseBranch = *in.BaseBranch
+		}
+		if in.Delivery != nil {
+			data.Delivery = *in.Delivery
+		}
+		if fork != data.Fork || base != data.BaseBranch || delivery != data.Delivery {
+			if err := checkDestination(r.Context(), data.Fork, data.BaseBranch); err != nil {
+				return err
+			}
+			streams, err := tx.Reader().ByKind(string(machine.Workstream))
+			if err != nil {
+				return err
+			}
+			for _, ws := range streams {
+				if ws.Project == registered.ID {
+					return &core.Refused{Reason: "finish active work before changing fork, base branch or delivery"}
+				}
+			}
+		}
+		if in.BuilderHosts != nil {
+			data.BuilderHosts = in.BuilderHosts
 		}
 		if in.CI != "" {
 			data.CI = in.CI
@@ -813,6 +859,7 @@ type DecisionAck struct {
 
 // TransitionRequest moves a subject.
 type TransitionRequest struct {
+	From    string `json:"from,omitempty"`
 	Subject string `json:"subject"`
 	To      string `json:"to"`
 	Note    string `json:"note,omitempty"`
@@ -825,6 +872,15 @@ func (s *Server) transition(w http.ResponseWriter, r *http.Request) error {
 	}
 	var moved store.Subject
 	err := s.write(r, func(tx *store.Tx) (err error) {
+		if in.From != "" {
+			current, err := tx.Reader().Subject(in.Subject)
+			if err != nil {
+				return err
+			}
+			if current.State != in.From {
+				return &core.Refused{Reason: "state changed; refresh before trying again"}
+			}
+		}
 		moved, err = s.Core.Transition(tx, in.Subject, machine.State(in.To), core.OwnerActor, in.Note)
 		return err
 	})

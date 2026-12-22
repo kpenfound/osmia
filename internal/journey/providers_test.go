@@ -80,6 +80,31 @@ func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 	}
 }
 
+func TestProjectSettingsBindAnEnvironmentAndPreserveUneditedFields(t *testing.T) {
+	host := config.BuilderHost{Worker: "mac", Environment: "darwin/native"}
+	f := newFactory(t, func(c *config.Config) { c.BuilderHosts = map[string]config.BuilderHost{"native": host} })
+	id := f.post("/projects", server.ProjectRequest{Name: "tools", ProjectData: flow.ProjectData{Upstream: "acme/tools", BaseBranch: "main", BuilderHosts: []config.BuilderHost{host}, Delivery: "jev"}}, http.StatusCreated)["id"].(string)
+	before, _ := byID(f.board(), id)
+	patch := func(values map[string]any, status int) { f.request(http.MethodPatch, "/projects/"+id, values, status) }
+	patch(map[string]any{"base_branch": "-unsafe"}, http.StatusBadRequest)
+	patch(map[string]any{"fork": "bad"}, http.StatusBadRequest)
+	patch(map[string]any{"delivery": "unknown"}, http.StatusConflict)
+	patch(map[string]any{"builder_hosts": []config.BuilderHost{{Worker: "other", Environment: host.Environment}}}, http.StatusConflict)
+	patch(map[string]any{"if_updated": before.Updated, "base_branch": "stable/v1", "delivery": "", "fork": "owner/tools", "telemetry_services": []string{"queue, batch"}}, http.StatusOK)
+	patch(map[string]any{"if_updated": before.Updated, "delivery": "jev"}, http.StatusConflict)
+	saved, _ := byID(f.board(), id)
+	p := projectData(t, saved)
+	if p.BaseBranch != "stable/v1" || p.Delivery != "" || p.Fork != "owner/tools" || len(p.BuilderHosts) != 1 || p.BuilderHosts[0] != host {
+		t.Fatalf("saved: %+v", p)
+	}
+	patch(map[string]any{"fork": "", "builder_hosts": []string{}}, http.StatusOK)
+	cleared, _ := byID(f.board(), id)
+	p = projectData(t, cleared)
+	if p.Fork != "" || len(p.BuilderHosts) != 0 || len(p.TelemetryServices) != 1 || p.TelemetryServices[0] != "queue, batch" {
+		t.Fatalf("cleared: %+v", p)
+	}
+}
+
 func TestAProjectChoosesItsCIWhenRegisteredAndAfterwards(t *testing.T) {
 	f := newFactory(t, nil)
 	created := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main"}}, http.StatusCreated)

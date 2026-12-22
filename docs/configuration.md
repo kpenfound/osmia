@@ -429,16 +429,24 @@ osmia project add widgets acme/widgets --ci dagger-cloud
 `delivery` to `"jev"` to let a workstream land on the base branch of a
 project without a fork.
 
-The Projects view displays the saved choices after registration. To change
-an existing project's settings, use `osmia project set`. Changes apply to
-the next push.
+Use the pencil on a project to edit the same settings you choose at
+registration. The disk saves and the × cancels. The identifier and upstream
+are fixed. While a workstream exists, its fork, base branch and delivery
+policy are locked so an edit cannot redirect a push or authorize a landing.
+Choose **Pull request** or **Jev** for delivery. A fork always uses a pull
+request. Enter one telemetry service per line. Select native environments
+only for projects you trust on those hosts.
+
+CI changes apply to the next push. You can also set CI from the CLI:
 
 ```sh
 osmia project set widgets --ci none
 ```
 
-`PATCH /v1/projects/{id}` does the same with `ci`, and takes
-the project's identifier or its name.
+`PATCH /v1/projects/{id}` takes a project identifier or name. Omitted
+fields keep their values. Set `fork` or `delivery` to an empty string to
+clear it. The editor sends the project's `updated` timestamp as `if_updated`
+to avoid overwriting another edit.
 
 `osmia serve` gives a stored project without a CI setting `dagger-cloud`.
 Registration always records a CI setting.
@@ -478,14 +486,24 @@ provider = "sbx"
 builder_host = "ios"
 ```
 
-On the service, authorize a worker, environment and project together:
+On the service, list the trusted worker and environment:
 
 ```toml
 [builder_hosts.simulator]
 worker = "mac"
 environment = "darwin/ios"
-upstream = "acme/widgets"
 ```
+
+This makes the environment selectable, even offline. It grants no project
+access by itself. Enable it in **Projects** under **Builder environments**.
+The API accepts `builder_hosts` as a list of exact host records from the
+board's `builder_hosts` catalog. An empty list revokes all native placements.
+A worker or environment change requires a matching grant. Osmia checks
+the grant again at claim time. Running sessions keep their sandbox.
+
+An optional `upstream = "acme/widgets"` restricts an entry to that
+repository and authorizes it by default only when the project has no
+explicit list. An explicit list cannot override this restriction.
 
 Use the connected client's name or `local` for the service. Worker names
 are trusted identities on the private fleet. The host prefix is `darwin/`

@@ -90,6 +90,25 @@ func designData(t *testing.T, s store.Subject) flow.DesignData {
 	return data
 }
 
+func TestDeleteOpenAndQueuedDesigns(t *testing.T) {
+	f := newFactory(t, nil)
+	for _, state := range []string{"open", "proposed", "ready"} {
+		var id string
+		if state == "open" {
+			id = f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
+		} else {
+			id = f.propose(flow.Proposal{Title: "Uploads", Brief: "Resume uploads.", Projects: []string{f.project}})
+			if state == "ready" {
+				f.post("/queue/"+id+"/ready", nil, http.StatusOK)
+			}
+		}
+		f.post("/transition", server.TransitionRequest{Subject: id, From: state, To: "gone"}, http.StatusOK)
+		if _, ok := byID(f.board(), id); ok || len(f.queue()) != 0 {
+			t.Fatalf("%s design still present", state)
+		}
+	}
+}
+
 func TestADesignSessionsBriefWaitsInTheQueueAndStartsWithItsTranscript(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
@@ -172,6 +191,7 @@ func TestADesignSessionsBriefWaitsInTheQueueAndStartsWithItsTranscript(t *testin
 		t.Fatalf("starting from a brief the owner did not see: %s", stale)
 	}
 	group := f.post("/queue/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
+	f.post("/transition", server.TransitionRequest{Subject: session, From: "ready", To: "gone"}, http.StatusConflict)
 
 	b = f.board()
 	if got := order(b.Queue); !slices.Equal(got, []string{front}) {

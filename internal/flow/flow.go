@@ -35,7 +35,8 @@ type ProjectData struct {
 	Delivery string `json:"delivery,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
-	CI string `json:"ci,omitempty"`
+	CI           string               `json:"ci,omitempty"`
+	BuilderHosts []config.BuilderHost `json:"builder_hosts,omitzero"`
 	// TelemetryServices lists the service.name values this project may read.
 	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
@@ -469,6 +470,15 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 
 // Settle validates project settings and defaults CI to none.
 func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
+	if p.Delivery != "" && p.Delivery != "jev" {
+		return p, &core.Refused{Reason: "delivery must be empty for a pull request or jev"}
+	}
+	allowed := slices.Collect(maps.Values(f.authorizedHosts(p)))
+	for i, h := range p.BuilderHosts {
+		if slices.Contains(p.BuilderHosts[:i], h) || !slices.Contains(allowed, h) {
+			return p, &core.Refused{Reason: "choose distinct configured builder environments for this project"}
+		}
+	}
 	if p.CI == "" {
 		p.CI = NoCI
 	}
@@ -501,6 +511,8 @@ func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Su
 	if err != nil {
 		return store.Subject{}, err
 	}
+	delete(record, "fork")
+	delete(record, "delivery")
 	if err := json.Unmarshal(public, &record); err != nil {
 		return store.Subject{}, err
 	}
