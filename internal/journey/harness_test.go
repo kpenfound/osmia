@@ -194,58 +194,6 @@ func (h *host) merge(number int) {
 	h.pulls[number].State, h.pulls[number].Merged = "closed", true
 }
 
-type checks struct {
-	mu              sync.Mutex
-	fail            int
-	runs            int
-	onRun           func()
-	flakySelections []string
-}
-
-func (c *checks) Run(_ context.Context, dir string, _ flow.CheckInput) (flow.CheckResult, string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.runs++
-	if c.onRun != nil {
-		c.onRun()
-	}
-	if _, err := os.Stat(filepath.Join(dir, "README")); err != nil {
-		return flow.CheckResult{}, "", fmt.Errorf("the checks ran on a directory that is not the candidate: %w", err)
-	}
-	if c.fail > 0 {
-		c.fail--
-		return flow.CheckResult{State: "failed", Failed: []string{"go:test"}}, "FAIL: TestResume", nil
-	}
-	if c.runs <= len(c.flakySelections) {
-		return flow.CheckResult{State: "passed", Flaky: []string{"dagger check"}, Selection: c.flakySelections[c.runs-1]}, "FAIL: TestResume", nil
-	}
-	return flow.CheckResult{State: "passed"}, "ok", nil
-}
-
-// scoreFile is an evaluator: it reads score.txt of the measured commit and
-// returns a schema 1 result that reports the number as the metric latency.
-// A score.txt that holds no number is a wrong candidate, reported as not
-// valid. It remembers every run value it was called with.
-type scoreFile struct {
-	mu   sync.Mutex
-	runs []string
-}
-
-func (s *scoreFile) Measure(_ context.Context, _ flow.ProjectData, dir, _, run string) (string, error) {
-	s.mu.Lock()
-	s.runs = append(s.runs, run)
-	s.mu.Unlock()
-	data, err := os.ReadFile(filepath.Join(dir, "score.txt"))
-	if err != nil {
-		return "", err
-	}
-	var score float64
-	if _, err := fmt.Sscan(string(data), &score); err != nil {
-		return `{"schema":1,"valid":false,"reason":"the output does not match the oracle","metrics":{"latency":{"value":0,"unit":"ms","direction":"lower"}}}`, nil
-	}
-	return fmt.Sprintf(`{"schema":1,"valid":true,"reason":"measured","metrics":{"latency":{"value":%g,"unit":"ms","direction":"lower"}}}`, score), nil
-}
-
 const provider = "scripted"
 
 type statuses struct{}
@@ -286,26 +234,24 @@ func (j *jev) Evaluate(_ context.Context, r systemone.Request) (systemone.Respon
 }
 
 type factory struct {
-	jev       *jev
-	t         *testing.T
-	root      string
-	upstream  string
-	remotes   string
-	gitHost   workspace.Host
-	sign      flow.Signer
-	url       string
-	server    *server.Server
-	agents    *agents
-	host      *host
-	issues    issues.GitHub
-	checks    *checks
-	project   string
-	stop      func()
-	evaluator *scoreFile
-	scratch   string
-	http      *http.Client
-	now       func() time.Time
-	ahead     atomic.Int64
+	jev      *jev
+	t        *testing.T
+	root     string
+	upstream string
+	remotes  string
+	gitHost  workspace.Host
+	sign     flow.Signer
+	url      string
+	server   *server.Server
+	agents   *agents
+	host     *host
+	issues   issues.GitHub
+	project  string
+	stop     func()
+	scratch  string
+	http     *http.Client
+	now      func() time.Time
+	ahead    atomic.Int64
 	// sweep is how often the service removes the files of deleted work;
 	// zero is every 60 milliseconds.
 	sweep time.Duration
@@ -377,7 +323,7 @@ func emptyFactory(t *testing.T) *factory {
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	f := &factory{t: t, root: filepath.Join(home, "root"), upstream: filepath.Join(home, "remotes", "acme", "widgets.git"), remotes: filepath.Join(home, "remotes"),
-		evaluator: &scoreFile{}, agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}}
+		agents: &agents{t: t, scripts: map[string]script{}, usages: map[string]usage{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}}
 	f.gitHost.BaseURL = f.remotes
 	f.sign = func(_ context.Context, _ *workspace.Git, _, _, head string, _ []workspace.DeliveryMessage) (string, error) {
 		return head, nil
@@ -407,7 +353,7 @@ func newFactoryWith(t *testing.T, scripted *jev, tune func(*config.Config)) *fac
 	git(t, "-C", scratch, "remote", "add", "origin", f.upstream)
 
 	f.start(journeyConfig(tune))
-	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", BaseBranch: "main", Checks: provider, CI: provider}}, http.StatusCreated)["id"].(string)
+	f.project = f.post("/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Upstream: "acme/widgets", BaseBranch: "main", CI: provider}}, http.StatusCreated)["id"].(string)
 	return f
 }
 
@@ -424,7 +370,7 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Checks: map[string]flow.Checks{provider: f.checks}, Statuses: map[string]flow.Statuses{provider: statuses{}},
+	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Statuses: map[string]flow.Statuses{provider: statuses{}},
 		Sign: f.sign,
 		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
@@ -433,7 +379,6 @@ func (f *factory) start(cfg *config.Config) {
 	options.HTTP = f.http
 	options.Issues = f.issues
 	options.Now = f.now
-	options.Measure = f.evaluator
 	srv, err := server.New(ctx, options)
 	if err != nil {
 		cancel()

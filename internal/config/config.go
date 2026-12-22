@@ -58,7 +58,6 @@ type Config struct {
 	Telemetry     Telemetry              `toml:"telemetry" json:"telemetry"`
 	TelemetryRead *TelemetryRead         `toml:"telemetry_read" json:"telemetry_read,omitempty"`
 	Transcribe    Transcribe             `toml:"transcribe" json:"transcribe"`
-	Kinds         Kinds                  `toml:"kinds" json:"kinds"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -193,13 +192,10 @@ type Sandbox struct {
 	Env []string `toml:"env" json:"env,omitempty"`
 }
 
-// Dagger configures the engine Dagger checks run on, which is the one the
-// Dagger CLI on the service's PATH manages.
+// Dagger configures builder engine access and CI trace reads.
 type Dagger struct {
 	TraceReads bool `toml:"trace_reads" json:"trace_reads,omitempty"`
-	// CloudFallback permits a Cloud retry on a local infrastructure failure.
-	CloudFallback bool `toml:"cloud_fallback" json:"cloud_fallback,omitempty"`
-	// Builders gives a builder's sandbox that same engine, so it can run the
+	// Builders gives a builder's sandbox the local Dagger engine, so it can run the
 	// project's checks while it builds. The sandbox reaches the engine's
 	// container alone, through a port the service forwards for the session.
 	// Only the sbx sandbox can be given it.
@@ -219,13 +215,6 @@ type Jev struct {
 	APIKeyEnv      string  `toml:"api_key_env" json:"api_key_env,omitempty"`
 	Threshold      float64 `toml:"threshold" json:"threshold"`
 	OwnerThreshold float64 `toml:"owner_threshold" json:"owner_threshold"`
-	// CheckLongContext enables the provider's long context for oversized selection requests.
-	CheckLongContext bool `toml:"check_long_context" json:"check_long_context,omitempty"`
-	// CheckThreshold is the probability a check needs to be selected for a
-	// change, and CheckFallbackPicks how many of the likeliest checks run
-	// when none reaches it; zero then runs every check.
-	CheckThreshold     float64 `toml:"check_threshold" json:"check_threshold"`
-	CheckFallbackPicks int     `toml:"check_fallback_picks" json:"check_fallback_picks,omitempty"`
 }
 
 // The providers of a session's web access.
@@ -274,21 +263,6 @@ type TelemetryRead struct {
 	PasswordEnv string `toml:"password_env" json:"password_env"`
 }
 
-// Kinds holds the settings each workstream kind owns.
-type Kinds struct {
-	HillClimb HillClimb `toml:"hill-climb" json:"hill-climb"`
-}
-
-// HillClimb holds the Hill Climb kind's settings. CalibrationRuns is how many
-// times the evaluator is measured to set the baseline, Repeats how many times
-// an attempt is measured when its climb spec does not say, and
-// MeasurementTimeout how long one run of the evaluator may take.
-type HillClimb struct {
-	CalibrationRuns    int      `toml:"calibration_runs" json:"calibration_runs"`
-	Repeats            int      `toml:"repeats" json:"repeats"`
-	MeasurementTimeout Duration `toml:"measurement_timeout" json:"measurement_timeout"`
-}
-
 // Transcribe configures dictation: a Whisper-compatible transcription
 // endpoint the page's microphone sends recordings to. An empty URL turns it
 // off.
@@ -325,8 +299,7 @@ func Default() *Config {
 		Roles:    map[string]Role{},
 		Sandbox:  Sandbox{Provider: SandboxConfined},
 		Research: Research{Provider: ResearchAgent},
-		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9, CheckThreshold: 0.5},
-		Kinds:    Kinds{HillClimb: HillClimb{CalibrationRuns: 3, Repeats: 1, MeasurementTimeout: Duration(15 * time.Minute)}},
+		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9},
 	}
 	for _, role := range Roles {
 		c.Roles[role] = Role{Profile: "default"}
@@ -400,19 +373,10 @@ func (c *Config) validate(path string) error {
 			return fail(name, "must be at least 1")
 		}
 	}
-	for name, value := range map[string]int{"capacity.min_active_workgroups": c.Capacity.MinActiveWorkgroups, "budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds, "jev.check_fallback_picks": c.Jev.CheckFallbackPicks} {
+	for name, value := range map[string]int{"capacity.min_active_workgroups": c.Capacity.MinActiveWorkgroups, "budget.retries": c.Budget.Retries, "budget.send_backs": c.Budget.SendBacks, "shed.max_rounds": c.Shed.MaxRounds} {
 		if value < 0 {
 			return fail(name, "must not be negative")
 		}
-	}
-	climb := c.Kinds.HillClimb
-	switch {
-	case climb.CalibrationRuns < 2 || climb.CalibrationRuns > 25:
-		return fail("kinds.hill-climb.calibration_runs", "must be from 2 to 25")
-	case climb.Repeats < 1 || climb.Repeats > 25:
-		return fail("kinds.hill-climb.repeats", "must be from 1 to 25")
-	case climb.MeasurementTimeout.D() < time.Minute || climb.MeasurementTimeout.D() > 24*time.Hour:
-		return fail("kinds.hill-climb.measurement_timeout", "must be from 1m to 24h")
 	}
 	for name, value := range map[string]float64{"budget.per_workstream_hours": c.Budget.PerWorkstreamHours, "budget.direct_usd": c.Budget.DirectUSD, "budget.direct_hours": c.Budget.DirectHours} {
 		if value < 0 {
@@ -422,7 +386,7 @@ func (c *Config) validate(path string) error {
 	if c.Budget.PerWorkstreamUSD < 0 {
 		return fail("budget.per_workstream_usd", "must not be negative")
 	}
-	for name, value := range map[string]float64{"jev.threshold": c.Jev.Threshold, "jev.owner_threshold": c.Jev.OwnerThreshold, "jev.check_threshold": c.Jev.CheckThreshold} {
+	for name, value := range map[string]float64{"jev.threshold": c.Jev.Threshold, "jev.owner_threshold": c.Jev.OwnerThreshold} {
 		if value <= 0 || value > 1 {
 			return fail(name, "must be above 0 and at most 1")
 		}

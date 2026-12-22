@@ -248,42 +248,6 @@ func TestWorkInSeveralProjectsIsQueuedOnlyAsPlannedWork(t *testing.T) {
 	}
 }
 
-func TestAKindThatIsAlwaysPlannedIsQueuedAndStartedOnlyAsPlannedWork(t *testing.T) {
-	f := newFactory(t, nil)
-	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
-		call(t, req, "draft_brief", map[string]any{"title": "Faster uploads", "brief": "# Faster uploads\n\nLower upload latency.", "kind": "hill-climb"})
-		return "A climb on upload latency.", nil
-	})
-	session := f.post("/design", map[string]string{"project": f.project}, http.StatusCreated)["id"].(string)
-	f.post("/design/"+session+"/message", map[string]string{"text": "Uploads are slow."}, http.StatusAccepted)
-	f.eventually("the designer's reply", func(server.Board) bool {
-		return strings.Contains(string(f.request(http.MethodGet, "/design/"+session+"/conversation", nil, http.StatusOK)), "A climb on upload latency.")
-	})
-
-	if refused := string(f.request(http.MethodPost, "/design/"+session+"/queue", map[string]any{"revision": 1, "plan": false}, http.StatusConflict)); !strings.Contains(refused, "hill-climb work cannot be built straight from this brief, so it is always planned") {
-		t.Fatalf("queueing a climb with no plan: %s", refused)
-	}
-	b := f.board()
-	if s, _ := byID(b, session); s.State != "open" || designData(t, s).Plan || len(b.Queue) != 0 {
-		t.Fatalf("after the refusal the session is %s with %+v and the queue holds %+v", s.State, designData(t, s), b.Queue)
-	}
-
-	if queued := f.post("/design/"+session+"/queue", map[string]any{"revision": 1, "plan": true}, http.StatusOK); queued["plan"] != true || queued["kind"] != "hill-climb" {
-		t.Fatalf("queueing the climb as planned answered %v", queued)
-	}
-	group := f.post("/queue/"+session+"/start", map[string]int{"revision": 1}, http.StatusAccepted)["workgroup"].(string)
-	var members []store.Subject
-	for _, s := range f.board().Subjects {
-		if s.Kind == "workstream" && s.Workgroup == group {
-			members = append(members, s)
-		}
-	}
-	var data flow.WorkstreamData
-	if len(members) != 1 || members[0].Decode(&data) != nil || data.Direct || data.Kind != "hill-climb" || members[0].State != "handed" {
-		t.Fatalf("the started climb's members are %+v with %+v, want one planned climb", members, data)
-	}
-}
-
 func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 	f := newFactory(t, nil)
 	gadgets := f.gadgets()
@@ -301,9 +265,7 @@ func TestProposalsJoinTheBackOfOneQueueThatTheOwnerOrders(t *testing.T) {
 		{flow.Proposal{Title: "Unknown", Brief: "# Brief", Projects: []string{f.project, "p_unknown"}}, `p_unknown\" is not a registered project`},
 		{flow.Proposal{Title: "Twice", Brief: "# Brief", Projects: []string{f.project, gadgets, f.project}}, "listed twice"},
 		{flow.Proposal{Title: "Odd kind", Brief: "# Brief", Projects: []string{f.project}, Kind: "odd"}, `odd\" is not registered`},
-		{flow.Proposal{Title: "Climb two projects", Brief: "# Climb", Projects: []string{f.project, gadgets}, Kind: "hill-climb"}, "exactly one project"},
 		{flow.Proposal{Title: "Unplanned", Brief: "# Brief", Projects: []string{f.project, gadgets}, Plan: &no}, "work in several projects is always planned"},
-		{flow.Proposal{Title: "Unplanned climb", Brief: "# Climb", Projects: []string{f.project}, Kind: "hill-climb", Plan: &no}, "hill-climb work cannot be built straight from this brief"},
 	}
 	for _, refusal := range refusals {
 		if reply := string(f.request(http.MethodPost, "/queue", refusal.proposal, http.StatusConflict)); !strings.Contains(reply, refusal.reason) {

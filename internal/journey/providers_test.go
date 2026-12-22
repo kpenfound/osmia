@@ -29,7 +29,7 @@ func projectData(t *testing.T, s store.Subject) flow.ProjectData {
 func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{Checks: flow.AgentChecks, CI: flow.NoCI}, http.StatusOK)
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)
 
 	const report = "make test failed with exit 2 for a missing dependency. Integration checks unavailable. Skipped self-review."
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
@@ -50,7 +50,7 @@ func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
 
-	if f.checks.runs != 0 || len(f.agents.turnsOf("implement")) != 2 || len(f.agents.turnsOf("review-unit")) != 0 {
+	if len(f.agents.turnsOf("implement")) != 2 || len(f.agents.turnsOf("review-unit")) != 0 {
 		t.Fatalf("unexpected work for two planned candidates: %s", f.describe())
 	}
 	final := f.agents.turnsOf("review-final")
@@ -75,34 +75,31 @@ func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 			t.Fatalf("unit %s: %s (%v)", s.Name, s.Data, err)
 		}
 	}
-	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"checks":"agent"`) || !strings.Contains(health, `"ci":"off"`) {
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"ci":"off"`) {
 		t.Fatalf("the health of a factory whose one project has agent checks and no CI: %s", health)
 	}
 }
 
-func TestAProjectChoosesItsChecksAndItsCIWhenRegisteredAndAfterwards(t *testing.T) {
+func TestAProjectChoosesItsCIWhenRegisteredAndAfterwards(t *testing.T) {
 	f := newFactory(t, nil)
 	created := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main"}}, http.StatusCreated)
 	var gadgets store.Subject
 	if err := json.Unmarshal(created, &gadgets); err != nil {
 		t.Fatal(err)
 	}
-	if data := projectData(t, gadgets); data.Checks != flow.AgentChecks || data.CI != flow.NoCI {
-		t.Fatalf("a project registered without saying got checks %q and ci %q, not agent and none", data.Checks, data.CI)
+	if data := projectData(t, gadgets); data.CI != flow.NoCI {
+		t.Fatalf("default CI = %q, want none", data.CI)
 	}
-	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"checks":"agent, scripted"`) || !strings.Contains(health, `"ci":"scripted"`) {
+	if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"ci":"scripted"`) {
 		t.Fatalf("the health of a factory with one project of each choice: %s", health)
 	}
 
 	var changed store.Subject
-	if err := json.Unmarshal(f.request(http.MethodPatch, "/projects/"+gadgets.ID, server.ProjectSettings{Checks: provider}, http.StatusOK), &changed); err != nil {
+	if err := json.Unmarshal(f.request(http.MethodPatch, "/projects/"+gadgets.ID, server.ProjectSettings{CI: provider}, http.StatusOK), &changed); err != nil {
 		t.Fatal(err)
 	}
-	if data := projectData(t, changed); data.Checks != provider || data.CI != flow.NoCI || data.Upstream != "acme/gadgets" {
-		t.Fatalf("changing a project's checks left it as %+v", data)
-	}
-	if refused := string(f.request(http.MethodPatch, "/projects/gadgets", server.ProjectSettings{Checks: "jenkins"}, http.StatusConflict)); !strings.Contains(refused, "checks is agent or scripted") {
-		t.Fatalf("a check runner the service does not have: %s", refused)
+	if data := projectData(t, changed); data.CI != provider || data.Upstream != "acme/gadgets" {
+		t.Fatalf("changing a project's CI left it as %+v", data)
 	}
 	if refused := string(f.request(http.MethodPatch, "/projects/gadgets", server.ProjectSettings{CI: "jenkins"}, http.StatusConflict)); !strings.Contains(refused, "ci is none or scripted") {
 		t.Fatalf("a CI the service does not read: %s", refused)
@@ -111,7 +108,7 @@ func TestAProjectChoosesItsChecksAndItsCIWhenRegisteredAndAfterwards(t *testing.
 	f.request(http.MethodPatch, "/projects/nothing", server.ProjectSettings{CI: provider}, http.StatusNotFound)
 }
 
-func TestAProjectThatNamesNoChecksAndNoCIIsGivenTheOnesTheServiceAdopts(t *testing.T) {
+func TestAProjectThatNamesNoCIIsGivenTheOneTheServiceAdopts(t *testing.T) {
 	f := newFactory(t, nil)
 	err := f.server.Store.Update(context.Background(), func(tx *store.Tx) error {
 		s, err := tx.Reader().Subject(f.project)
@@ -124,13 +121,13 @@ func TestAProjectThatNamesNoChecksAndNoCIIsGivenTheOnesTheServiceAdopts(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.server.Flow.Adopt(context.Background(), provider, provider); err != nil {
+	if err := f.server.Flow.Adopt(context.Background(), provider); err != nil {
 		t.Fatal(err)
 	}
-	board := f.eventually("the project with the adopted checks and CI", func(b server.Board) bool {
+	board := f.eventually("the project with the adopted CI", func(b server.Board) bool {
 		s, _ := subject(b, "project", "widgets")
 		data := projectData(t, s)
-		return data.Checks == provider && data.CI == provider && data.Upstream == "acme/widgets"
+		return data.CI == provider && data.Upstream == "acme/widgets"
 	})
 	project, _ := byID(board, f.project)
 	changed := f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)

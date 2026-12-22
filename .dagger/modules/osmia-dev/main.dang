@@ -35,9 +35,7 @@ type OsmiaDev {
   }
 
   """
-  Run Osmia's check runner against the Dagger CLI of this engine's release, on
-  a small workspace: its listings, a passing and a failing run, a selection,
-  an evaluator call and the engine lookup.
+  Check builder engine discovery against the Dagger CLI of this engine’s release.
   """
   pub daggerCliContract(ws: Workspace!): Void @check {
     let result = container

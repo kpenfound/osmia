@@ -57,7 +57,7 @@ func TestSessionsRunOnAConnectedClientAndTheirWorkComesBack(t *testing.T) {
 func TestRemoteCandidatePreservesTrackedLinksAndDeliberateLinkChanges(t *testing.T) {
 	none := 0
 	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots = &none })
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{Checks: flow.AgentChecks, CI: flow.NoCI}, http.StatusOK)
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)
 	for name, target := range map[string]string{
 		".claude/skills": "../skills/",
 		".codex/skills":  "../skills",

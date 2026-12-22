@@ -19,7 +19,7 @@ import (
 func TestTheEventStreamNamesTheBoardCurrentOnConnectingAndALaterBoardAfterAChange(t *testing.T) {
 	var mu sync.Mutex
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	f := &factory{t: t, root: filepath.Join(t.TempDir(), "root"), agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}}, checks: &checks{}, evaluator: &scoreFile{},
+	f := &factory{t: t, root: filepath.Join(t.TempDir(), "root"), agents: &agents{t: t, scripts: map[string]script{}}, host: &host{pulls: map[int]*pulls.PullRequest{}},
 		now: func() time.Time {
 			mu.Lock()
 			defer mu.Unlock()

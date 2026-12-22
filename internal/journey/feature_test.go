@@ -92,8 +92,8 @@ func TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind(t *tes
 			t.Fatalf("%s on the pushed branch: %q", file, out)
 		}
 	}
-	if f.checks.runs != 0 || len(f.agents.turnsOf("review-unit")) != 0 {
-		t.Fatalf("planned work had %d check runs and %d unit reviews", f.checks.runs, len(f.agents.turnsOf("review-unit")))
+	if len(f.agents.turnsOf("review-unit")) != 0 {
+		t.Fatalf("planned work had %d unit reviews", len(f.agents.turnsOf("review-unit")))
 	}
 	reviews := f.agents.turnsOf("review-final")
 	if _, err := os.Stat(reviews[0].View); !os.IsNotExist(err) {

@@ -11,7 +11,6 @@
         "upstream": "example/widgets",
         "fork": "example-fork/widgets",
         "base_branch": "release",
-        "checks": "agent",
         "ci": "dagger-cloud"
       }
     },
@@ -23,7 +22,6 @@
       "data": {
         "upstream": "example/gadgets",
         "base_branch": "main",
-        "checks": "dagger",
         "ci": "none"
       }
     }

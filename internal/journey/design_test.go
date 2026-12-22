@@ -260,7 +260,6 @@ func TestAnImmediateStartWithNoPlanIsPlannedWhenItCannotBeBuiltStraightFromTheBr
 		brief   map[string]any
 		direct  bool
 	}{
-		{"a kind that is always planned", false, map[string]any{"title": "Faster uploads", "brief": "# Faster uploads\n\nLower upload latency.", "kind": "hill-climb"}, false},
 		{"work in several projects", true, map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nBoth projects store chunks.", "projects": []string{"widgets", "gadgets"}}, false},
 		{"a kind with a direct form", false, map[string]any{"title": "Resumable uploads", "brief": "# Resumable uploads\n\nUploads should survive a dropped connection."}, true},
 	}

@@ -453,15 +453,7 @@ function hintOnce(kept, text) {
 }
 
 const planPath = "plan.json";
-const hillClimb = (workstream) => workstream.data?.kind === "hill-climb";
-
-function tabPaths(workstream) {
-  return hillClimb(workstream) ? ["spec.md", "climb-spec.json"] : ["spec.md", planPath];
-}
-
-function sealedPaths(workstream) {
-  return hillClimb(workstream) ? ["climb-spec.json"] : ["spec.md", planPath];
-}
+const documentPaths = ["spec.md", planPath];
 
 function projectName(workstream) {
   return byID(workstream.project)?.name || workstream.name;
@@ -805,10 +797,10 @@ function ratifyDocuments(d) {
   };
   return followDocuments(
     "decision-documents",
-    () => members().flatMap((ws) => sealedPaths(ws).map((path) => ({ scope: ws.id, path }))),
+    () => members().flatMap((ws) => documentPaths.map((path) => ({ scope: ws.id, path }))),
     (kept) => {
       const folds = (ws) =>
-        sealedPaths(ws).map((path) => {
+        documentPaths.map((path) => {
           const doc = knownDocument(ws.id, path);
           if (doc === null) return hintOnce(kept, `${path} of ${projectName(ws)} is not drafted yet.`);
           if (!doc) return null;
@@ -890,12 +882,12 @@ function documentsTab(group, members) {
   });
   const view = followDocuments(
     "documents-tab",
-    () => [...["brief.md", "engineering.md", ...evidence()].map((path) => ({ scope: group.id, path })), ...members().flatMap((ws) => tabPaths(ws).map((path) => ({ scope: ws.id, path })))],
+    () => [...["brief.md", "engineering.md", ...evidence()].map((path) => ({ scope: group.id, path })), ...members().flatMap((ws) => documentPaths.map((path) => ({ scope: ws.id, path })))],
     (kept) => [
       documentGroup(kept, group.id, "Brief", [documentEntry(kept, group.id, "brief.md")]),
       knownDocument(group.id, "engineering.md") && documentGroup(kept, "engineering", "Shared design", [documentEntry(kept, group.id, "engineering.md")]),
       evidence().length > 0 && documentGroup(kept, "evidence", "Investigations", reports(kept)),
-      ...members().map((ws) => documentGroup(kept, ws.id, projectName(ws), tabPaths(ws).map((path) => documentEntry(kept, ws.id, path)))),
+      ...members().map((ws) => documentGroup(kept, ws.id, projectName(ws), documentPaths.map((path) => documentEntry(kept, ws.id, path)))),
     ],
   );
   return { node: view.node, update: view.refresh };
@@ -2134,11 +2126,10 @@ function newView() {
 
 const factoryParts = [
   ["sandbox", "Sandbox", "What holds an agent session on the service's machine. With none, a session reaches everything the service's user can."],
-  ["checks", "Checks", "Each project chooses a runner for the Hill Climb guardrail. “agent” means no service runner. Feature builders choose and run their own checks."],
-  ["ci", "CI", "When configured, Osmia waits for CI on the pushed commit. For planned work and Hill Climb, the shared final reviewer gets the result. For direct work, Osmia then reuses the earlier verdict or your approval and shows the result at delivery."],
+  ["ci", "CI", "When configured, Osmia waits for CI on the pushed commit. For planned work, the shared final reviewer gets the result. For direct work, Osmia then reuses the earlier verdict or your approval and shows the result at delivery."],
   ["delivery", "Delivery", "Pushes feature branches and opens pull requests. While it is off nothing is pushed."],
   ["web", "Web", "Where sessions search and read the web: the service's own tools, or the agent's."],
-  ["jev", "Jev", "Answers decisions that have set options and selects checks for the Hill Climb guardrail. With Jev off, you or the manager decide, and the guardrail runs every check."],
+  ["jev", "Jev", "Answers decisions that have set options. With Jev off, you or the manager decide."],
   ["memory", "Memory", "What planning roles read of earlier decisions, and where yours are kept."],
   ["telemetry", "Telemetry", "Exports the history as spans."],
   ["dictation", "Dictation", "Lets you speak a message."],
@@ -2315,7 +2306,6 @@ function projectsView() {
   const base = field("project-base", "Base branch", "main…");
   const setting = (key, values) => el("select", { name: key, autocomplete: "off", "aria-describedby": `project-${key}-hint` },
     values.map((value) => el("option", { value, text: value, translate: "no" })));
-  const checks = setting("checks", ["agent", "dagger"]);
   const ci = setting("ci", ["none", "dagger-cloud"]);
   const add = el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
   add.addEventListener("click", async () => {
@@ -2329,11 +2319,9 @@ function projectsView() {
         upstream: upstream.value.trim(),
         fork: fork.value.trim(),
         base_branch: base.value.trim() || "main",
-        checks: checks.value,
         ci: ci.value,
       });
       for (const input of [name, upstream, fork, base]) input.value = "";
-      checks.selectedIndex = 0;
       ci.selectedIndex = 0;
     } catch (e) {
       error.textContent = e.message;
@@ -2344,8 +2332,6 @@ function projectsView() {
   });
   const form = el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" },
     name, upstream, fork, base,
-    el("div", { class: "project-setting" }, el("label", {}, "Hill Climb checks", checks),
-      el("p", { class: "hint", id: "project-checks-hint", text: "With agent (default), Osmia uses no service runner. With dagger, Osmia runs Dagger checks for the Hill Climb guardrail. Feature builders choose their own targeted checks either way." })),
     el("div", { class: "project-setting" }, el("label", {}, "CI on push", ci),
       el("p", { class: "hint", id: "project-ci-hint", text: "With none (default), Osmia skips the CI wait. With dagger-cloud, Osmia waits for Dagger Cloud statuses on the pushed commit." })),
     error, add);
@@ -2357,7 +2343,6 @@ function projectsView() {
         el("section", { class: "workstream" }, el("ftl-panel", { heading: p.name }, el("div", { class: "pairs" },
           projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
           pair("Delivery", p.data.delivery === "jev" ? "may land on the base branch" : "pull request"),
-          pair("Hill Climb checks", p.data.checks === "agent" ? "agent (no service runner)" : p.data.checks),
           pair("CI on push", p.data.ci === "none" ? "none (no wait for CI)" : p.data.ci),
           pair("Telemetry services", p.data.telemetry_services?.join(", ") || "none", true)
         )))

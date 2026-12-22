@@ -33,8 +33,6 @@ type ProjectData struct {
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
-	// Checks selects a service runner for Hill Climb guardrails, or AgentChecks.
-	Checks string `json:"checks,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
 	CI string `json:"ci,omitempty"`
@@ -43,8 +41,6 @@ type ProjectData struct {
 }
 
 const (
-	// AgentChecks leaves the project without a service check runner.
-	AgentChecks = "agent"
 	// NoCI is the CI of a project nothing checks after the push.
 	NoCI = "none"
 )
@@ -103,18 +99,6 @@ type CheckResult struct {
 	// Reported is true when an agent session ran the checks and reported
 	// the result. The service read no exit status of its own.
 	Reported bool `json:"reported,omitempty"`
-}
-
-// Record appends the check event for the subject that ran the checks.
-func (c CheckResult) Record(tx *store.Tx, s store.Subject, attempt int, started time.Time) error {
-	body, err := json.Marshal(map[string]any{s.Kind: s.Name, "state": c.State, "selected": c.Selection != "", "selection": c.Selection,
-		"selection_details": c.SelectionDetails, "failed": len(c.Failed), "flaky": len(c.Flaky), "reported": c.Reported,
-		"attempt": attempt, "started": started})
-	if err != nil {
-		return err
-	}
-	return tx.Append(store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check", Actor: "service",
-		Summary: fmt.Sprintf("checks %s for %s %s", c.State, s.Kind, s.Name), Body: body})
 }
 
 // Objection is one objection a committee member raised in debate. Brief
@@ -305,42 +289,6 @@ type Kind interface {
 	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
-// CheckInput describes the change from the base to the exported commit.
-type CheckInput struct {
-	Diff   string
-	Notice func(message, output string) error
-}
-
-// CheckNotice records a runner's message in the conversation and its evidence in activity.
-func (f *Factory) CheckNotice(ctx context.Context, s store.Subject) func(string, string) error {
-	return func(message, output string) error {
-		event := store.Event{Project: s.Project, Workgroup: s.Workgroup, Workstream: s.Workstream, Subject: s.ID, Kind: "check-notice", Actor: "service", Summary: s.Name + ": " + message}
-		if output != "" {
-			ref, err := f.Store.PutBlob(s.Workstream, []byte(output))
-			if err != nil {
-				return err
-			}
-			event.Blob = ref
-		}
-		return f.Store.Update(context.WithoutCancel(ctx), func(tx *store.Tx) error {
-			if _, err := tx.Reader().Subject(s.ID); err != nil {
-				return err
-			}
-			return tx.Append(event)
-		})
-	}
-}
-
-// CheckBlocked means the runner could not verify the candidate and exhausted its retry.
-type CheckBlocked struct{ Reason string }
-
-func (e *CheckBlocked) Error() string { return e.Reason }
-
-// Checks runs a project's checks on an exported commit.
-type Checks interface {
-	Run(ctx context.Context, dir string, input CheckInput) (CheckResult, string, error)
-}
-
 // Statuses reads the check statuses a repository host holds for a commit.
 type Statuses interface {
 	Statuses(ctx context.Context, repository, commit string) (CheckResult, error)
@@ -373,9 +321,7 @@ type Factory struct {
 	Config  *config.Config
 	Turns   *turns.Runner
 	Pulls   pulls.Client
-	// Checks are the check runners the service has and Statuses the CI
-	// services it reads, each by the name a project chooses it with.
-	Checks   map[string]Checks
+	// Statuses lists CI providers by project setting.
 	Statuses map[string]Statuses
 	Sign     Signer
 	Rerun    Rerunner
@@ -521,23 +467,10 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 	return s, p, err
 }
 
-// ChecksOf looks up the project's Hill Climb guardrail runner.
-func (f *Factory) ChecksOf(p ProjectData) (Checks, bool) {
-	runner, ok := f.Checks[p.Checks]
-	return runner, ok
-}
-
-// Settle fills in the choices a project being registered leaves out and
-// checks the ones it makes: no service runner and no CI unless it says otherwise.
+// Settle validates project settings and defaults CI to none.
 func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
-	if p.Checks == "" {
-		p.Checks = AgentChecks
-	}
 	if p.CI == "" {
 		p.CI = NoCI
-	}
-	if _, ok := f.Checks[p.Checks]; !ok && p.Checks != AgentChecks {
-		return p, &core.Refused{Reason: fmt.Sprintf("checks is %s", choices(AgentChecks, f.Checks))}
 	}
 	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
 		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
@@ -579,9 +512,8 @@ func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Su
 	return updated, nil
 }
 
-// Adopt gives every project that names no check provider the given one, and
-// every project that names no CI the given one.
-func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
+// Adopt assigns a CI provider to projects without a recorded choice.
+func (f *Factory) Adopt(ctx context.Context, ci string) error {
 	return f.Store.Update(ctx, func(tx *store.Tx) error {
 		projects, err := tx.Reader().ByKind(string(machine.Project))
 		if err != nil {
@@ -592,15 +524,10 @@ func (f *Factory) Adopt(ctx context.Context, checks, ci string) error {
 			if err != nil {
 				return err
 			}
-			if p.Checks != "" && p.CI != "" {
+			if p.CI != "" {
 				continue
 			}
-			if p.Checks == "" {
-				p.Checks = checks
-			}
-			if p.CI == "" {
-				p.CI = ci
-			}
+			p.CI = ci
 			if _, err := p.SaveSettings(tx, s); err != nil {
 				return err
 			}

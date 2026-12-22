@@ -43,8 +43,8 @@ const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
   osmia project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...]
-                                            [--checks agent|dagger] [--ci none|dagger-cloud]
-  osmia project set <project> [--checks agent|dagger] [--ci none|dagger-cloud]
+                                            [--ci none|dagger-cloud]
+  osmia project set <project> [--ci none|dagger-cloud]
                               [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
   osmia handin <project>... --brief <file> | --issue <url> [--direct] [--skip-debate] [--kind feature]
@@ -99,7 +99,6 @@ func run(args []string, out io.Writer) error {
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
-	projectChecks := flags.String("checks", "", "Hill Climb check runner (dagger, or agent for no runner)")
 	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
 	var telemetryServices []string
 	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
@@ -204,7 +203,7 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  base %s  checks %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.Checks, data.CI)
+				line := fmt.Sprintf("%s  %s  %s  base %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
@@ -218,24 +217,24 @@ func run(args []string, out io.Writer) error {
 			return nil
 		}
 		if len(positional) == 2 && positional[0] == "set" {
-			settings := server.ProjectSettings{Checks: *projectChecks, CI: *projectCI, TelemetryServices: telemetryServices}
+			settings := server.ProjectSettings{CI: *projectCI, TelemetryServices: telemetryServices}
 			var changed store.Subject
 			if err := c.call(ctx, http.MethodPatch, "/projects/"+positional[1], settings, &changed); err != nil {
 				return err
 			}
 			var data flow.ProjectData
 			json.Unmarshal(changed.Data, &data)
-			fmt.Fprintf(out, "Project %s: checks %s, ci %s, telemetry services %s.\n", changed.Name, data.Checks, data.CI, serviceNames(data.TelemetryServices))
+			fmt.Fprintf(out, "Project %s: ci %s, telemetry services %s.\n", changed.Name, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--checks agent|dagger] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
+		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
 			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
 		}
 		if len(positional) > 3 {
 			return server.ErrProjectCheckout
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, Checks: *projectChecks, CI: *projectCI}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
@@ -343,7 +342,7 @@ func newSessions(ctx context.Context, root string, cfg *config.Config, log *slog
 	}
 	var engine sessions.Engine
 	if cfg.Dagger.Builders {
-		engine = checks.Dagger{}.Engine
+		engine = checks.Engine
 	}
 	sandboxes, err := sessions.New(root, cfg.Sandbox, engine)
 	if err != nil {
@@ -387,8 +386,6 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	judge := decide.NewJudge(cfg.Jev, nil)
-	dagger := checks.Dagger{Judge: judge, LongContext: cfg.Jev.CheckLongContext, Threshold: cfg.Jev.CheckThreshold, FallbackPicks: cfg.Jev.CheckFallbackPicks}
 	ci := checks.PullStatuses{Reader: github}
 	token := os.Getenv("DAGGER_CLOUD_TOKEN")
 	if cfg.Dagger.TraceReads {
@@ -396,12 +393,6 @@ func serve(ctx context.Context, root string) error {
 			return errors.New("dagger.trace_reads needs DAGGER_CLOUD_TOKEN")
 		}
 		ci.TraceToken = token
-	}
-	if cfg.Dagger.CloudFallback {
-		dagger.CloudToken = token
-		if dagger.CloudToken == "" || judge == nil {
-			return errors.New("dagger.cloud_fallback needs DAGGER_CLOUD_TOKEN and a configured Jev API key")
-		}
 	}
 	if token != "" {
 		redact.Register(token)
@@ -413,16 +404,15 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Judge: judge, Log: log,
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Log: log,
 		GitHost:  workspace.Host{Token: github.Token},
 		Issues:   issues.GitHub{Token: github.Token},
-		Checks:   map[string]flow.Checks{checks.Provider: dagger},
 		Statuses: map[string]flow.Statuses{checks.CI: ci}})
 	if err != nil {
 		return err
 	}
 	defer srv.Close()
-	if err := srv.Flow.Adopt(ctx, checks.Provider, checks.CI); err != nil {
+	if err := srv.Flow.Adopt(ctx, checks.CI); err != nil {
 		return err
 	}
 	socket := filepath.Join(root, cfg.Listen.Socket)
@@ -621,7 +611,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
 	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
-	optional(found("dagger"), "dagger on PATH", "Hill Climb cannot run Dagger guardrails")
+	optional(found("dagger"), "dagger on PATH", "builder engine access and trace reads need Dagger")
 	if cfg != nil {
 		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")
 		_, err := research.New(cfg.Research, nil)
@@ -644,7 +634,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 		}
 		if cfg.Dagger.Builders {
 			report(found("docker"), "docker on PATH", "install a Docker CLI; a builder's sandbox reaches the Dagger engine through docker exec")
-			address, _, err := checks.Dagger{}.Engine(ctx)
+			address, _, err := checks.Engine(ctx)
 			report(err == nil, "Dagger engine for builders", fmt.Sprint(err))
 			if err == nil {
 				name := strings.TrimPrefix(address, "docker-container://")

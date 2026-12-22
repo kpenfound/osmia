@@ -231,7 +231,7 @@ func (f *Factory) Propose(tx *store.Tx, p Proposal) (QueueItem, error) {
 	if err := registered(tx.Reader(), p.Projects); err != nil {
 		return QueueItem{}, err
 	}
-	if err := f.fits(cmp.Or(p.Kind, "feature"), p.Projects, ""); err != nil {
+	if err := f.fits(cmp.Or(p.Kind, "feature"), p.Projects); err != nil {
 		return QueueItem{}, err
 	}
 	plan := true
@@ -392,7 +392,7 @@ func (f *Factory) QueuedStartRefusal(r *store.Reader, item string) (string, erro
 }
 
 func (f *Factory) handInFits(r *store.Reader, data DesignData) error {
-	if err := f.fits(cmp.Or(data.Kind, "feature"), data.Projects, ""); err != nil {
+	if err := f.fits(cmp.Or(data.Kind, "feature"), data.Projects); err != nil {
 		return err
 	}
 	return registered(r, data.Projects)

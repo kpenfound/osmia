@@ -84,7 +84,7 @@ var Routes = []Route{
 		Responses: responses{http.StatusCreated: jsonReply[ProjectReply]("The registered project.")},
 	}, (*Server).addProject},
 	{openapi.Operation{
-		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's checks, CI or telemetry services", ID: "setProject",
+		Method: http.MethodPatch, Path: "/projects/{id}", Summary: "Change a project's CI or telemetry services", ID: "setProject",
 		PathParams: projectParams,
 		Request:    jsonBody[ProjectSettings]("A setting left out keeps its value. telemetry_services lists distinct, non-blank, single-line service names. An empty list clears the mapping."),
 		Responses:  responses{http.StatusOK: jsonReply[ProjectReply]("The project with its settings as they now stand.")},
@@ -497,9 +497,6 @@ type HealthReply struct {
 // Components names what provides each part of the factory. A part the
 // service runs without is "off".
 type Components struct {
-	// Checks lists the registered projects' Hill Climb runner settings.
-	// The default "agent" selects no runner.
-	Checks string `json:"checks"`
 	// CI is the service whose statuses a final review waits for, which each
 	// project chooses. It lists every one the registered projects name, and
 	// is "off" when none names one.
@@ -509,7 +506,7 @@ type Components struct {
 	Delivery string `json:"delivery"`
 	// Dictation is "on" when a transcription service is configured.
 	Dictation string `json:"dictation"`
-	// Jev is "on" when Jev answers decisions and selects checks.
+	// Jev is "on" when Jev answers decisions.
 	Jev string `json:"jev"`
 	// Memory is "hearsay" when planning roles read and the service posts to
 	// project memory.
@@ -536,7 +533,7 @@ func provided(on bool, by string) string {
 
 func (s *Server) components() Components {
 	c := s.Config
-	checks, ci := map[string]bool{}, map[string]bool{}
+	ci := map[string]bool{}
 	for _, subject := range s.Current().Subjects {
 		if subject.Kind != string(machine.Project) {
 			continue
@@ -545,17 +542,12 @@ func (s *Server) components() Components {
 		if subject.Decode(&project) != nil {
 			continue
 		}
-		checks[project.Checks] = true
 		if project.CI != flow.NoCI {
 			ci[project.CI] = true
 		}
 	}
-	if len(checks) == 0 {
-		checks[flow.AgentChecks] = true
-	}
 	list := func(names map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(names)), ", ") }
 	return Components{
-		Checks:    list(checks),
 		CI:        provided(len(ci) != 0, list(ci)),
 		Delivery:  provided(pulls.Credentialed(s.Flow.Pulls), "github"),
 		Dictation: provided(c.Transcribe.URL != "", "on"),
@@ -719,10 +711,9 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 // ProjectSettings changes what a project chose. A setting left out keeps its
-// value. Checks is "agent" or the name of a check runner the service has, and
+// value.
 // CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	Checks            string   `json:"checks,omitempty"`
 	CI                string   `json:"ci,omitempty"`
 	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
@@ -741,9 +732,6 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 		var data flow.ProjectData
 		if err := registered.Decode(&data); err != nil {
 			return err
-		}
-		if in.Checks != "" {
-			data.Checks = in.Checks
 		}
 		if in.CI != "" {
 			data.CI = in.CI

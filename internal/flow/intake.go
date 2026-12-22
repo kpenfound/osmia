@@ -88,7 +88,7 @@ func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject,
 	if in.Kind == "" {
 		in.Kind = "feature"
 	}
-	if err := f.fits(in.Kind, in.Projects, in.Base); err != nil {
+	if err := f.fits(in.Kind, in.Projects); err != nil {
 		return store.Subject{}, nil, err
 	}
 	r := tx.Reader()
@@ -160,7 +160,7 @@ func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject,
 	return group, members, nil
 }
 
-func (f *Factory) fits(kind string, projects []string, base string) error {
+func (f *Factory) fits(kind string, projects []string) error {
 	if _, ok := f.kinds[kind]; !ok {
 		names := f.Kinds()
 		sort.Strings(names)
@@ -168,9 +168,6 @@ func (f *Factory) fits(kind string, projects []string, base string) error {
 	}
 	if len(projects) == 0 {
 		return &core.Refused{Reason: "a hand-in names at least one project"}
-	}
-	if single, ok := f.kinds[kind].(interface{ SingleProject() bool }); ok && single.SingleProject() && (len(projects) != 1 || base != "") {
-		return &core.Refused{Reason: fmt.Sprintf("a %s workstream works in exactly one project and builds on no other workstream", kind)}
 	}
 	return nil
 }
