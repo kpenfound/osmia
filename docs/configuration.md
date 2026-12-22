@@ -7,7 +7,7 @@ the service runs with the defaults below. `osmia config validate --config
 <file>` checks a file without starting anything. A key the file sets that the service does
 not read is an error, so a typing mistake never passes silently.
 
-The factory stores registered projects and their checks, CI and telemetry
+The factory stores registered projects and their CI and telemetry
 settings with its state. Register a project in the web Projects view or
 with `osmia project add` ([Projects](#projects)).
 
@@ -50,7 +50,6 @@ write = []                 # confined: further paths a session may write, such a
 env = []                   # confined and none: further variables a session is started with
 
 [dagger]
-cloud_fallback = false     # retry likely local infrastructure failures on Dagger Cloud
 trace_reads = false        # let the team read test logs for verified CI statuses
 builders = false           # give a builder's sbx sandbox the engine Dagger checks run on
 docker_host = ""           # the service's DOCKER_HOST, so the Dagger
@@ -79,9 +78,6 @@ api_key_env = ""           # the variable holding the key; empty is the provider
                            # Jev is off while that variable is unset
 threshold = 0.9            # confidence a pick needs to decide
 owner_threshold = 0.9      # the same for the owner's own decisions
-check_long_context = false # enable only if the provider supports long context for selection
-check_threshold = 0.5      # probability a check needs to be selected for a change
-check_fallback_picks = 0   # likeliest checks to run when none reaches it; 0 runs all
 
 [research]
 provider = "agent"         # where sessions get the web: agent, their own web tools,
@@ -94,11 +90,6 @@ api_key_env = ""           # exa: the variable holding the key; empty is EXA_API
 url = ""
 token_env = ""             # the factory's own Hearsay token; required with url
 source = ""                # the Hearsay source records are posted to and read from
-
-[kinds.hill-climb]
-calibration_runs = 3       # evaluator runs that set the baseline, 2 to 25
-repeats = 1                # measurements per attempt when the climb spec sets none
-measurement_timeout = "15m" # how long one evaluator run may take
 
 [transcribe]
 url = ""                   # a Whisper-compatible transcription endpoint; empty turns dictation off
@@ -206,39 +197,15 @@ on it. Nothing selects it for you. While any machine runs it, the page shows
 
 ### Dagger for builders
 
-For Hill Climb guardrails with `checks = "dagger"`, the service runs checks
-on the engine its `dagger` CLI manages,
-a container named `dagger-engine-<release>` on the Docker endpoint in
-`DOCKER_HOST`, which `dagger.docker_host` sets. Upgrading that CLI moves the
-checks to the new release's engine with no configuration change.
-
-Set `dagger.cloud_fallback = true` only if **all** projects checked by the
-service with Dagger may send code to Dagger Cloud and incur charges. The
-service needs `DAGGER_CLOUD_TOKEN` and the configured Jev API key at startup.
-It removes the token from its environment before starting sessions and
-supplies it only to the retrying CLI. Use a CLI that supports `--engine=cloud`.
-Leave engine selectors and Dagger session variables unset. The service treats
-an explicit engine or an existing session as outside its local engine.
-`dagger.docker_host` can still point at another machine.
-
-After a nonzero check exit, Jev sees the check address, engine and up to 16 KiB
-of failure output. Only a high-confidence
-infrastructure diagnosis (at least 0.9 for a host capability, resource or
-engine failure) sends the failed command to Cloud. A command can cover a
-collection or the entire suite. Conversation reports the retry and its result,
-with a trace link when the CLI prints a Dagger Cloud trace URL.
-The workgroup's `check-notice` events hold separate output references for
-each engine. This setting does not change builders or PR CI.
-
 With `dagger.builders = true`, which needs `sandbox.provider = "sbx"`, each
-session that implements a unit gets the same engine. The service starts the engine if it is down and forwards one
+session that implements a unit gets access to the local Dagger engine. The service starts the engine if it is down and forwards one
 loopback port to it for that session, through `docker exec` on the engine's
 container, so the service's machine needs a Docker CLI. The sandbox can reach
 that port and nothing else of Docker. The sandbox's Dagger CLI is the
 service's release; `osmia sandbox build` puts it in the template.
 
-The engine's container is privileged and its cache is shared with the
-service's checks, so a builder that has it is trusted with both. `osmia
+The engine's container is privileged. Only grant access to builders trusted
+with the engine and its shared cache. `osmia
 doctor` reports whether the engine is reachable. A remote client forwards the
 engine from its own machine, as [Clients](#clients) describes.
 
@@ -247,7 +214,7 @@ engine from its own machine, as [Clients](#clients) describes.
 `check_evidence` lists CI statuses for pushes recorded on a member of the
 requesting team. Set `dagger.trace_reads = true` on the service to allow
 a named test's log from a Dagger Cloud check. This requires
-`DAGGER_CLOUD_TOKEN` independently of Cloud fallback. The service verifies
+`DAGGER_CLOUD_TOKEN`. The service verifies
 the GitHub status author and repository, runs `dagger trace` itself and
 returns a redacted excerpt of at most 64 KiB. Only enable it where the
 team may read CI logs. Secret filtering cannot identify all private data.
@@ -308,56 +275,6 @@ decision the manager leaves for `stall_after` moves to you
 from that decision gets one more round: its next send-back opens a decision
 whose every option is yours. Sending the unit back yourself gives it its
 `send_backs` again.
-
-## Check selection
-
-Feature builders choose targeted checks during implementation. Only the
-Hill Climb `checks` guardrail uses the project's runner. With Jev on, the
-`dagger` runner asks which top-level checks to keep (breadth), how finely
-to divide each collection (depth) and which remaining links to run (ranking).
-All three stages ask for every check the change can affect, regardless of CI.
-
-Osmia computes the diff locally. Jev receives only each changed path and its
-added and removed line counts from that diff. The patch stays out of selection.
-Each question describes a listed link or collection, with its filters and
-the module and check descriptions Dagger reports. A link can stand for several
-listed items. Missing descriptions leave the link to judge. The climb
-supplies neither a project charter nor a spec for selection.
-
-Osmia limits a stage to 1,024 questions. It can group listed items under
-their existing parent filters to fit the ranking. It estimates an upper bound
-of one token per UTF-8 byte of JSON for the state and each question, including
-its ID, instructions, criteria and enclosing braces. This deliberately
-overcounts text where one token represents several bytes. An ordinary request
-allows 64,000 tokens total and 32,000 for the state with any one question.
-When only the total would overflow, Osmia splits the questions across
-requests with identical state and combines their answers.
-
-Set `check_long_context = true` under `[jev]` only when the configured provider
-supports it. Questions that exceed the ordinary limit with their state can
-then use 262,000 tokens for both limits. Only those selection requests and
-their retries send `TypeSafe-Danger-Zone-Long-Context: true`. Every body must
-fit 32 MiB. If a stage still cannot fit, Osmia drops the descriptions
-and tries again. Paths, counts, links and
-guidance stay.
-
-A failed batch fails its stage. Failed breadth keeps the full listing. Failed
-depth keeps the finest links left by breadth. Jev off, a failed initial
-listing, an oversized ranking, a refused request at ranking or an unusable
-ranking answer means every check runs. When no check reaches
-`check_threshold`, `check_fallback_picks` chooses that many of the likeliest
-checks, or all checks at zero.
-
-The result's `selection_details` records omissions and fallback reasons. The
-check event and reviewer see them too. Only a subset sets the event's
-`selected` flag and gets a `selection` note, including on a flake. A subset
-says nothing about whether other checks pass or CI runs them.
-
-When selected links require separate Dagger commands, each attempt stops at
-the first failing command. Osmia retries once from the start. Passing that
-retry counts as a flaky pass. The note names the links reached on either
-attempt, including those in a failing command, and counts each listed check
-once. It separately lists any selected links that neither attempt reached.
 
 ## Keeping workgroups active
 
@@ -420,7 +337,7 @@ only the final review loads the additions from `[turns.review-final]`.
 The turn types are `initiative`, `design`,
 `manage`, `consult`, `investigate`, `draft`, `debate`, `debate-reply`, `draft-revision`,
 `debate-revision`, `implement`, `review-unit`, `resolve-conflict`,
-`review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
+`review-conflict` and `review-final`.
 
 ## Environment
 
@@ -478,7 +395,6 @@ the service runs without is `off`.
 | Part | Values | Set by |
 | --- | --- | --- |
 | `sandbox` | `confined`, `sbx`, `none` | `sandbox.provider` of the service's machine. `GET /v1/clients` gives each connected client's. |
-| `checks` | `agent`, `dagger`, or both | Each project's `checks`. With no project, what a new one gets. |
 | `ci` | `dagger-cloud`, `off` | Each project's `ci`. `off` when no project names one. |
 | `delivery` | `github`, `off` | `GITHUB_TOKEN`. |
 | `web` | `agent`, `exa` | `research.provider`. |
@@ -491,29 +407,21 @@ the service runs without is `off`.
 ## Projects
 
 In the web Projects view, use the **Register a project** form. Choose
-**Hill Climb checks** to set `checks` and **CI on push** to set `ci`.
-The choices are independent. To wait for Dagger Cloud without a service
-runner for Hill Climb, leave **Hill Climb checks** at `agent` and select
-`dagger-cloud` for **CI on push**. A blank base branch uses `main`.
-
-The `checks` setting selects the service runner for the Hill Climb checks
-guardrail. Feature builders choose and run their own targeted checks with
-either setting. The `ci` setting controls the wait after a push.
+`dagger-cloud` for **CI on push** to wait for statuses on the pushed commit.
+The default is `none`. A blank base branch uses `main`. Builders choose and
+run targeted checks independently of CI.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
-| `checks` | `agent`, the default | No service runner. A Hill Climb requiring the checks guardrail needs a runner such as `dagger`. |
-| | `dagger` | The service runs the project's Dagger checks itself and reads their exit status. The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs the `dagger` CLI. |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
 
 `osmia project add <name> <owner/repo>` registers a GitHub repository.
 Add `--fork owner/repo` when you deliver through a fork and `--base` for a
-base branch other than `main`. Use `--checks` and `--ci` to set the same
-values from the command line.
+base branch other than `main`. Use `--ci` to set CI on push.
 
 ```sh
-osmia project add widgets acme/widgets --checks agent --ci dagger-cloud
+osmia project add widgets acme/widgets --ci dagger-cloud
 ```
 
 `POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
@@ -523,17 +431,17 @@ project without a fork.
 
 The Projects view displays the saved choices after registration. To change
 an existing project's settings, use `osmia project set`. Changes apply to
-the next check run and the next push.
+the next push.
 
 ```sh
-osmia project set widgets --checks agent --ci none
+osmia project set widgets --ci none
 ```
 
-`PATCH /v1/projects/{id}` does the same with `checks` and `ci`, and takes
+`PATCH /v1/projects/{id}` does the same with `ci`, and takes
 the project's identifier or its name.
 
-`osmia serve` gives a project whose stored record names no checks `dagger`,
-and one that names no CI `dagger-cloud`. Registration stores both settings.
+`osmia serve` gives a stored project without a CI setting `dagger-cloud`.
+Registration always records a CI setting.
 
 The telemetry mapping limits reads to spans whose `ServiceName` matches
 one of the project's `service.name` values. Names must be distinct, non-blank
@@ -551,7 +459,7 @@ clears the mapping. Omitting the field keeps it. A project without a mapping
 cannot read any spans.
 
 `osmia project list` and the Projects view show every project's identifier,
-upstream, fork, base branch, checks, CI and telemetry services.
+upstream, fork, base branch, CI and telemetry services.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again
@@ -642,8 +550,7 @@ the default sandbox beside the machine. A client whose file names no sandbox run
 for the engine: a client whose file leaves `dagger.builders` false gives its
 builders no engine, whatever the service's file says. With it true, the
 client needs the Dagger and Docker CLIs, and its builders use the engine on
-the client's Docker endpoint, which is a different engine and cache from the
-one the service uses for Hill Climb checks. `osmia doctor` on the client reports
+the client's Docker endpoint. `osmia doctor` on the client reports
 whether that engine is reachable.
 
 `osmia client` reads the environment it is started in and no environment

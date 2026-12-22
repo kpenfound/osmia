@@ -15,7 +15,6 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
-	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -136,7 +135,7 @@ func (f *checkoutFactory) waitForUpgrade() {
 			if (upgraded && !strings.Contains(p.Storage.Message, "may be removed")) || strings.Contains(string(s.Data), f.checkout) {
 				t.Fatalf("upgrade status: %s", s.Data)
 			}
-			if s.ID == f.project && (p.Checks != provider || p.CI != provider || strings.Join(p.TelemetryServices, ",") != "uploads") {
+			if s.ID == f.project && (p.CI != provider || strings.Join(p.TelemetryServices, ",") != "uploads") {
 				t.Fatalf("settings: %s", s.Data)
 			}
 		}
@@ -850,51 +849,6 @@ func TestUpgradeRetryReleasesAbandonedWork(t *testing.T) {
 	}
 }
 
-func TestUpgradeContinuesAHillClimbFromTheBestAttempt(t *testing.T) {
-	f := checkoutProject(t)
-	putFile(t, filepath.Join(f.work, "score.txt"), "90\n")
-	git(t, "-C", f.work, "add", "score.txt")
-	git(t, "-C", f.work, "commit", "-qm", "attempt")
-	previous := git(t, "-C", f.work, "commit-tree", "HEAD^{tree}", "-m", "earlier attempt")
-	f.seed("building", func(tx *store.Tx, ws *flow.WorkstreamData) error {
-		ws.Kind = "hill-climb"
-		ws.Seal.Pins = map[string]int{"climb-spec.json": 1}
-		if _, err := tx.PutDocument("w_widgets", "climb-spec.json", strings.Replace(climbSpec, "max_attempts\":4", "max_attempts\":3", 1), "architect", 0); err != nil {
-			return err
-		}
-		data := hillclimb.Data{BestAt: ws.Head, Baseline: 110, Best: 90, Units: map[string]string{"latency": "ms"}, Attempts: []hillclimb.Attempt{{Number: 1, Commit: previous, Kept: true}, {Number: 2, Commit: ws.Head, Kept: true}}}
-		if _, err := tx.Create(store.Subject{ID: "c_widgets", Name: "climb", Kind: "climb", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", State: "climbing"}, data); err != nil {
-			return err
-		}
-		_, err := tx.QueueTurn(store.Turn{ID: "t_climb", Subject: "c_widgets", Project: f.project, Workgroup: "g_widgets", Workstream: "w_widgets", Type: "climb-attempt", Role: "builder", Thread: "w_widgets/builder/climb"})
-		return err
-	})
-	f.start(journeyConfig(nil))
-	f.removeCheckout()
-	git(t, "-C", f.repo, "gc", "--prune=now")
-	git(t, "-C", f.repo, "cat-file", "-e", previous+"^{commit}")
-	f.agents.on("climb-attempt", func(t *testing.T, r turns.Request) (string, error) {
-		file := filepath.Join(r.View, "score.txt")
-		if data, err := os.ReadFile(file); err != nil || string(data) != "90\n" {
-			t.Errorf("climb resumed at %q %v: %s", data, err, r.Prompt)
-		}
-		if err := os.WriteFile(file, []byte("70\n"), 0600); err != nil {
-			return "", err
-		}
-		call(t, r, "done", map[string]string{"summary": "Lowered latency."})
-		return "Done", nil
-	})
-	f.start(journeyConfig(nil))
-	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
-	f.card("deliver")
-	if body := f.host.pull(1).Body; !strings.Contains(body, "best 70 after 3 attempts") {
-		t.Fatal(body)
-	}
-	if got := git(t, "-C", f.upstream, "show", oldBranch+":score.txt"); got != "70" {
-		t.Fatal(got)
-	}
-}
-
 func forbidPush(t *testing.T) {
 	bin := t.TempDir()
 	real, err := exec.LookPath("git")
@@ -1548,7 +1502,7 @@ func TestStartupRoutesPendingCandidatesAndRetainsCompletedEvidence(t *testing.T)
 			}
 			f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
 			f.card("deliver")
-			if f.checks.runs != 0 || len(f.agents.turnsOf("check-unit")) != 0 || (len(f.agents.turnsOf("review-unit")) > 0) != tc.direct || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" {
+			if len(f.agents.turnsOf("check-unit")) != 0 || (len(f.agents.turnsOf("review-unit")) > 0) != tc.direct || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" {
 				t.Fatalf("unexpected work after recovery: %s", f.describe())
 			}
 			body := f.host.pull(1).Body
@@ -1684,7 +1638,7 @@ func TestManagerRetriesAPlannedLandingWithoutChecksOrReview(t *testing.T) {
 	})
 	f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
 	f.card("deliver")
-	if _, err := os.Stat(lock); !os.IsNotExist(err) || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" || f.checks.runs != 0 || len(f.agents.turnsOf("review-unit")) != 0 || len(f.agents.turnsOf("implement")) != 0 {
+	if _, err := os.Stat(lock); !os.IsNotExist(err) || git(t, "-C", f.upstream, "show", oldBranch+":README") != "resume uploads" || len(f.agents.turnsOf("review-unit")) != 0 || len(f.agents.turnsOf("implement")) != 0 {
 		t.Fatalf("expected the manager to retry landing the same candidate: %s", f.describe())
 	}
 }
@@ -1710,7 +1664,7 @@ func TestBuilderVerificationAndEarlierChecksOnTheSameCandidateReachThePullReques
 			if source == "agent" {
 				disclosure = "Builders reported their own verification. The service ran no checks on those units. An agent reported separate test results for earlier work."
 			}
-			if f.checks.runs != 0 || !strings.Contains(body, disclosure) {
+			if !strings.Contains(body, disclosure) {
 				t.Errorf("verification with earlier %s checks: %s", source, body)
 			}
 		})

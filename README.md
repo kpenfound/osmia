@@ -11,7 +11,7 @@ works on. Agents receive scoped files and tools; the service owns version
 control and delivery credentials.
 
 It needs Git, Claude Code or Codex, and a GitHub token. The sandbox that holds
-an agent, the Hill Climb check runner, pull request CI and web search
+an agent, pull request CI and web search
 each have a provider you choose, and each starts on one that needs no outside
 service.
 

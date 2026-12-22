@@ -31,7 +31,7 @@ All moves require that no operation of the workstream is running, except the mov
 | ratified | ratified | manager | | Start the seal operation again. |
 | ratified | building | service | Every member's seal operation succeeded. | Hand the workstream to its kind's step function. |
 | building | building | manager | | Hand the workstream to its kind's step function again. |
-| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for configured CI. Reuse the approval for direct work, even without a verdict. For planned work and Hill Climb, queue `review-final`. |
+| building | assembled | service | The kind reports the build complete. | Rebase, sign, push, open or update the draft pull request. Wait for configured CI. Reuse the approval for direct work, even without a verdict. For planned work, queue `review-final`. |
 | building | assembled | manager | The kind reports nothing left in flight. | As above. |
 | assembled | assembled | manager | | Republish the current branch with the same CI wait and the same rule for direct approval or final review. |
 | assembled | assembled | service | A rebase finished. | Run the assembled entry again. |
@@ -175,35 +175,11 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | `stalled` | A subject meets none of the conditions in design section 4.5. Withdrawn when it meets one again. | The subject | manager, then owner after `stall_after` | Any legal move of the subject, each labelled with what it starts. |
 | `final-outcome` | The branch review or direct approval is recorded. Direct work shows a satisfactory verdict, findings at the review limit, or owner approval over findings or without a verdict. The card lists open findings on the landed candidate. | Workstream | Jev, then manager. Only the owner decides after two rounds. Direct rounds reuse the approval and add no review. The two-round limit carries across plan revisions. | Deliver: opens `deliver` with the manager's brief. Revise: opens a revision. Republish the branch (`review`) returns to assembled. |
 | `deliver` | `final-outcome` answered deliver. | Workstream | Jev at owner threshold, then owner | Mark ready: delivered. Land, offered on a project with `delivery = "jev"` while no edge of the workstream is waiting: fast-forward the base branch. Revise: opens a revision of the plan. |
-| `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting or request a rerun if the service supports it. Only the owner can continue without results. Continuing reuses the approval for direct work and starts final review for planned work and Hill Climb. |
+| `checks-missing` | No check status arrived for the current push of a project that names a CI. | Workstream | manager, then owner | Keep waiting or request a rerun if the service supports it. Only the owner can continue without results. Continuing reuses the approval for direct work and starts final review for planned work. |
 | `budget` | A workstream reaches its budget of hours or of money. | Workstream | owner | Raise the budget, in dollars, hours or both. Pause. Abandon. |
 | `edge-ended` | An upstream workstream ended without merging. | Edge | Jev, then manager | Drop the edge. Keep waiting for a new upstream. Pass to the owner. |
 | `queue-blocked` | Refill's start of the first `ready` design in the queue is refused. Withdrawn when the design starts, leaves the queue, or its start no longer fails. While the design is the first `ready` one, a new reason withdraws it and opens one for that reason, also while the factory is paused or at its minimum. | The queued design | owner | Pause the factory: the factory pauses as the pause switch does, and the design stays queued, `ready` and in its place. |
 | kind decisions | A kind opens its own. | Workstream | As the kind declares | As the kind declares. |
-
-## Rows a kind adds: `hill-climb`
-
-The kind replaces the unit table with one inner subject, `climb`.
-
-| From | To | Who | Requires | On entry |
-|---|---|---|---|---|
-| (none) | evaluator | service | The workstream entered building. | Queue a `climb-evaluator` turn. |
-| evaluator, calibrating, awaiting-approval | evaluator | manager | | Queue a `climb-evaluator` turn with the note. |
-| evaluator | calibrating | service | The evaluator turn ended. | Measure the baseline at least twice. |
-| calibrating | calibrating | manager | | Measure again. |
-| calibrating | awaiting-approval | service | Repeated measurements differ by less than the improvement an attempt must reach. | Open `climb-approval`. |
-| awaiting-approval | climbing | owner | `climb-approval` answered approve. | Queue a `climb-attempt` turn. |
-| climbing | climbing | service | An attempt was measured and no stop rule fired. | Queue the next `climb-attempt` turn. |
-| climbing | climbing | manager | | Queue a `climb-attempt` turn with the note. |
-| climbing | concluded | service | The attempt limit, the target or the plateau was reached. | The workstream moves to assembled. |
-| climbing | concluded | manager | | As above. |
-
-`concluded` is terminal.
-
-| Decision | Opened when | Answerers | Options and effect |
-|---|---|---|---|
-| `climb-approval` | Calibration finished. | owner | Approve: climbing. Rework: evaluator. |
-| `climb-metric` | Repeated measurements differ too much to climb on. | manager, then owner | Any manager move of the climb. |
 
 ## Where today's states go
 
@@ -228,7 +204,6 @@ Every state or holding mechanism in the current factory maps to a row above.
 | Loop guard pause, recovery card, stall exit, follow-up watch | `stalled`, `work-stuck` and `budget`. |
 | Dependency waiver | Edge `dropped`. |
 | Base workstream (`--base`) | An edge inside one project. |
-| Climb `held-broken-metric`, `held-too-noisy` | `climb-metric`. |
 | Entity map and resolved footprints | A unit's footprint is a list of path globs. |
 | Exploratory sessions, previews, the verification lever, the error reporter | Not part of the factory. |
 | Checks choice | `checks-missing`. |

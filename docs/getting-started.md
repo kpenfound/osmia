@@ -9,14 +9,13 @@ what it gives you, what you run without, and how to tell it is on.
 The factory needs Git, one agent (Claude Code or Codex, with an account for
 it) and a GitHub token. Nothing else has to be installed or signed up for.
 
-Four parts have a provider you choose. Each default works without an outside
+Three parts have a provider you choose. Each default works without an outside
 service. For setup instructions, see [Sandbox](#sandbox),
 [Checks and CI](#checks-and-ci) and [Web](#web).
 
 | Part | It starts on | You can choose instead | Chosen |
 | --- | --- | --- | --- |
 | Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
-| Hill Climb checks guardrail | `agent`, no service runner | `dagger`, the project's [Dagger](https://dagger.io) checks, run by the service | per project |
 | CI on the pushed commit | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
 | Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
@@ -114,7 +113,7 @@ osmia serve
 
 Open `http://127.0.0.1:8080`. The Projects view ends with a panel, "This
 factory", that shows what each part runs on. With this guide so far it reads
-`confined` for the sandbox, `agent` for Hill Climb checks and for web access, `github`
+`confined` for the sandbox, `agent` for web access, `github`
 for delivery, and `off` for the rest.
 
 To run the service in the background, see
@@ -123,12 +122,9 @@ To run the service in the background, see
 ## 7. Register a project and hand in work
 
 In the **Projects** view, fill out **Register a project**. Choose
-**Hill Climb checks** and **CI on push** independently before selecting
-**Register project**.
+**CI on push** before selecting **Register project**.
 
-- **Hill Climb checks** defaults to `agent`, which gives Hill Climb no
-  service runner. Choose `dagger` to use Dagger for the checks guardrail.
-- **CI on push** defaults to `none`, which skips the wait for CI. Choose
+**CI on push** defaults to `none`, which skips the wait for CI. Choose
   `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit.
 
 To register from the command line, give the project a name and the GitHub
@@ -139,8 +135,8 @@ osmia project add widgets acme/widgets
 ```
 
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
-branch other than `main`. Use `--checks` and `--ci` to select the same settings
-at registration. Use `osmia project set` to change them later. See
+branch other than `main`. Use `--ci` to select CI
+at registration. Use `osmia project set` to change it later. See
 [Checks and CI](#checks-and-ci).
 
 On first use, Osmia creates a bare Git repository at
@@ -226,7 +222,7 @@ Osmia pushes the assembled branch and opens a draft pull request. If you
 configured CI, Osmia waits for results on the pushed commit before taking
 the next step.
 
-- For planned work and Hill Climb, the shared final reviewer gets the CI
+- For planned work, the shared final reviewer gets the CI
   results and reviews the assembled branch.
 - Direct work goes to review before the push. After the CI wait, Osmia
   reuses the reviewer's verdict or your approval and shows the CI results
@@ -252,34 +248,19 @@ bar of the page shows "No sandbox".
 
 ### Checks and CI
 
-Only Hill Climb uses `--checks`. A climb that requires a checks guardrail
-needs a service runner. Feature builders select their own checks under
-either setting. Set `--ci` to the provider Osmia can read for pushed commits.
+Builders choose and run targeted checks. Set `--ci` to wait for CI on pushed commits.
 
 ```sh
-osmia project set widgets --checks dagger --ci dagger-cloud
+osmia project set widgets --ci dagger-cloud
 ```
 
 | Setting | Provider | What it means for you |
 | --- | --- | --- |
-| `--checks` | `agent` | No service runner. This is the default. |
-| | `dagger` | The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs `dagger` and a Docker endpoint it can start its engine on. The service runs the checks and decides pass or fail from their exit status. With Jev on, it asks for every affected check. |
 | `--ci` | `none` | Osmia skips the wait for CI. |
 | | `dagger-cloud` | Osmia reads the statuses Dagger Cloud posts on the pushed commit. [What to expect at the end](#what-to-expect-at-the-end) explains how each kind of work uses the results. If no status arrives within `poll.checks_grace`, a card asks whether to keep waiting or continue without results. |
 
-For a Hill Climb guardrail, Jev gets changed paths and line counts without
-patch text, plus Dagger's links, hierarchy and descriptions. Osmia batches
-questions to fit token limits.
-Enable `jev.check_long_context` only for a provider that supports larger
-requests. If needed, Osmia drops descriptions.
-A failed breadth or depth step keeps the preceding candidates. With Jev off,
-a failed listing or no usable ranking, every check runs. The result, event and
-reviewer show omissions and reasons separately from any subset selected.
-[Check selection](configuration.md#check-selection) explains the limits.
-
 [Projects](configuration.md#projects) covers the settings and the API, and
-[Checks](design.md#74-checks) distinguishes builder reports, guardrails and CI. **On:** each project's panel in the Projects view shows its checks and its CI,
-and `checks` and `ci` in "This factory" list what the registered projects use.
+[Checks](design.md#74-checks) distinguishes builder reports from push CI.
 
 ### Web
 
@@ -297,7 +278,7 @@ Each part is off until you configure it. `GET /v1/health` lists them under
 
 | Part | What it gives you | Without it | Turn it on |
 | --- | --- | --- | --- |
-| Jev | Answers decisions that have set options and selects Dagger checks for Hill Climb guardrails | The manager or you answer every decision, and Hill Climb guardrails run every check | `[jev]` and its API key |
+| Jev | Answers decisions that have set options | The manager or you answer every decision | `[jev]` and its API key |
 | Memory | Planning roles read your earlier decisions; your answers and approved documents are kept | No memory between pieces of work beyond each project's charter | `[hearsay]`, a running [Hearsay](https://github.com/kpenfound/hearsay) |
 | Telemetry | The history as OpenTelemetry spans: turns, checks, decisions, cost | No export. The page and the API still show everything | `telemetry.endpoint`, any OTLP/HTTP collector |
 | Dictation | Speak a message on the page | Type it | `[transcribe]`, an OpenAI-compatible transcription service |

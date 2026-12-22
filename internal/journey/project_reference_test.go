@@ -34,15 +34,15 @@ func TestProjectReferencesPreferIDsToNames(test *testing.T) {
 				factory.post("/projects", project, http.StatusCreated)
 			}
 
-			settings := server.ProjectSettings{Checks: provider, CI: provider, TelemetryServices: []string{"checkout"}}
+			settings := server.ProjectSettings{CI: provider, TelemetryServices: []string{"checkout"}}
 			factory.request(http.MethodPatch, "/projects/"+scenario.ref, settings, http.StatusOK)
 			board := factory.board()
 			shop, _ := subject(board, "project", "shop")
 			other, _ := subject(board, "project", "p_shop")
-			if data := projectData(test, shop); !slices.Equal(data.TelemetryServices, settings.TelemetryServices) || data.Checks != provider || data.CI != provider {
+			if data := projectData(test, shop); !slices.Equal(data.TelemetryServices, settings.TelemetryServices) || data.CI != provider {
 				test.Errorf("shop settings: %+v", data)
 			}
-			if data := projectData(test, other); !slices.Equal(data.TelemetryServices, []string{"other"}) || data.Checks != flow.AgentChecks || data.CI != flow.NoCI {
+			if data := projectData(test, other); !slices.Equal(data.TelemetryServices, []string{"other"}) || data.CI != flow.NoCI {
 				test.Errorf("other project's settings changed: %+v", data)
 			}
 

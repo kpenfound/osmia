@@ -1,7 +1,6 @@
 package journey
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kpenfound/agentcore/jev/systemone"
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
@@ -31,16 +28,6 @@ func (f *factory) flakes(project string, since time.Time) []store.Flake {
 		f.t.Fatal(err)
 	}
 	return runs
-}
-
-type selectTwoChecks struct{}
-
-func (selectTwoChecks) Evaluate(context.Context, systemone.Request) (systemone.Response, error) {
-	return systemone.Response{Answers: map[string]systemone.Answer{
-		"check-0": {Kind: systemone.KindNoul, Noul: 1},
-		"check-1": {Kind: systemone.KindNoul, Noul: 1},
-		"check-2": {Kind: systemone.KindNoul, Noul: 0},
-	}}, nil
 }
 
 func TestHistoricalFlakesStayWithTheProjectAfterWorkstreamDeletion(t *testing.T) {
@@ -135,22 +122,6 @@ func TestAnInitiativeReadsAndCitesCompactAndHistoricalFlakesTogether(t *testing.
 	}
 }
 
-func TestGuardrailFlakesAreReportedOnTheAttempt(t *testing.T) {
-	collector := newOutside(t)
-	f := newFactory(t, func(cfg *config.Config) { cfg.Telemetry.Endpoint = collector.server.URL + "/otel" })
-	f.checks.flakySelections = []string{"check uploads"}
-	f.startClimb(guardrailSpec, climbScore("90"))
-	f.card("deliver")
-	f.eventually("the flaky guardrail pass exported with its attempt", func(server.Board) bool {
-		for _, span := range collector.spans() {
-			if span.name == "osmia.check" && span.attrs["osmia.state"] == "passed" && span.attrs["osmia.flaky"] == "1" && span.attrs["osmia.attempt"] == "1" && span.attrs["osmia.selection"] == "check uploads" {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 func TestStartingWithAnOpenFlakeDecisionReleasesTheWorkstreamWithoutHandingInWork(t *testing.T) {
 	f := newFactory(t, nil)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
@@ -182,7 +153,7 @@ func TestStartingWithAnOpenFlakeDecisionReleasesTheWorkstreamWithoutHandingInWor
 		t.Fatalf("the workstream did not record the decision's withdrawal: %s", void)
 	}
 	project, ok := byID(board, f.project)
-	if !ok || projectData(t, project).Checks != provider || strings.Contains(string(project.Data), "flake_fixes") {
+	if !ok || projectData(t, project).CI != provider || strings.Contains(string(project.Data), "flake_fixes") {
 		t.Fatalf("project after restart: %s", project.Data)
 	}
 	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)

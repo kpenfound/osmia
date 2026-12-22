@@ -31,7 +31,7 @@ Chefs use ordinary local Claude or Codex CLIs, full tools, unsandboxed execution
 These retained defaults keep their status:
 
 - One actively cooking order per kitchen, owner-adjustable. Quiet chefs use no active slot. Wakes queue when occupied. No automatic stuck verdict, replacement or migration.
-- Stale-brief protection; kitchen-only new-repository creation through existing creation semantics; no Both for a new repository. A compared hill-climb reaches the chef as an ordinary goal.
+- Stale-brief protection; kitchen-only new-repository creation through existing creation semantics; no Both for a new repository.
 - One shared curated skills set per kitchen, synchronized before each new chef. Automatic Claude memory is off and MCP servers are absent by default. Quiet chefs can encounter refreshed content on resume.
 - Optional order cap is off. Kitchen spend counts toward the daily budget. Daily exhaustion and soft pause hold new work while active chefs continue. Hard pause, explicit interruption and an enabled order cap stop sessions with resumability preserved. Provider usage limits rest the order.
 - Opening a PR does not retire the chef. Relevant CI, conflicts, owner messages and authorized reviews can wake it. All associated PRs must resolve before workspace retention starts; no-PR orders remain until dismissed.
@@ -188,7 +188,7 @@ Available supplier evidence is the four pinned source records S1-S4 and the shar
 | --- | --- | --- |
 | Inputs and provenance | Specify explicit target-home input, catalog/source assumptions and a catalog-to-destination mapping | Prepare the designated home, acquire an approved source revision, retain its provenance; exact command and acquisition/update policy remain proposals |
 | Fresh installation | Complete independent copies of the full curated content, local supporting resources, licences/attribution and short indices for both agents | Invoke before a new chef; validate effective discovery by lead and helper CLIs. Candidate locations above await supplier/version confirmation |
-| Neutral content | Exclude factory, hill-climb evaluation and spoken-reply guidance; adapt verification; make PR work ordinary authorized work with owner-only merge | Supply neutral brief and repository context, without design transcript or service mechanics; retain repository instruction authority |
+| Neutral content | Exclude factory and spoken-reply guidance; adapt verification; make PR work ordinary authorized work with owner-only merge | Supply neutral brief and repository context, without design transcript or service mechanics; retain repository instruction authority |
 | Managed ownership | Identify installed resources and distinguish them from unmanaged content | Reserve supplier-managed destinations without treating the entire home as disposable; ownership-record format remains open |
 | Repeat/refresh/drop | Repetition converges; refresh managed copies and remove dropped managed skills; install has no runtime dependency on the source checkout | Synchronize before each new chef, including an approved learning update. Shared-home refresh can affect quiet chefs on resume |
 | Preservation | Preserve notes, credentials, caches, sessions, unrelated configuration, unmanaged content and other homes | Prevent inherited redirects or parent discovery from defeating separation; describe bundled, administrator and repository sources honestly |

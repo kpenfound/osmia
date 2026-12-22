@@ -32,7 +32,7 @@ The whole path is for work that is large: several components, or several project
 - **Planned work gets one review of the assembled branch.** Each builder may review their own edits while implementing. Self-review is optional and consumes no review or send-back allowance.
 - **Direct work has a review limit.** The default is two reviews, one full review and a follow-up. A satisfactory verdict lets the candidate land. At the limit it lands even with findings. The owner can also approve it over findings before the limit. Both routes leave those findings open on the delivery decision.
 - **Each workstream has its own dollar and run-hour limits.** Configuration supplies separate defaults for planned and direct work. Cost includes planning. When building starts, the workstream keeps any limits you set or removed and takes the defaults for the rest. Run hours start then. Each session and operation counts in full even when several run at once. Waiting for a slot, an answer or a pull request's checks costs no hours. The shed and ratify cards show the effective limits for the remaining workstreams, listing each project when limits differ. Reaching either limit holds the work and opens a decision only the owner answers. You can raise, pause or abandon there.
-- **Keeping on working needs work to do.** A workstream whose plan is all built cannot go back to building because it would immediately publish the same branch again. After a final review or direct approval the choices are to deliver, revise the plan to add work, or republish the branch (`review`). Republishing reuses the approval for direct work and starts another final review for planned work and Hill Climb. Revising and republishing require an explanation, so Jev can choose neither. After two rounds the decision is the owner's alone. Every delivery round counts toward this limit, including a repeated direct approval or an approval without a verdict. A plan revision carries those rounds forward.
+- **Keeping on working needs work to do.** A workstream whose plan is all built cannot go back to building because it would immediately publish the same branch again. After a final review or direct approval the choices are to deliver, revise the plan to add work, or republish the branch (`review`). Republishing reuses the approval for direct work and starts another final review for planned work. Revising and republishing require an explanation, so Jev can choose neither. After two rounds the decision is the owner's alone. Every delivery round counts toward this limit, including a repeated direct approval or an approval without a verdict. A plan revision carries those rounds forward.
 - **A debate cuts and sharpens a draft and does not enlarge it.** The service refuses an architect's reply to the committee that has more numbered criteria, more units or more acceptance items than the draft the committee read. Something the work needs that the brief did not ask for is said in the reply, for the owner to ask for.
 
 ### 1.2 The queue
@@ -42,7 +42,7 @@ The factory holds one queue of designs waiting to start, across every project. A
 - you queue a design session's brief at the revision you read, with a plan choice, and it enters `ready`; the session leaves the open sessions, and its conversation is kept with the item as the design transcript its workgroup gets when it starts;
 - the service accepts a design proposed from outside or by an initiative, and it enters `proposed`. A proposal is a one-line title, a Markdown brief, the projects it touches with the primary project first, and optionally a kind and a plan choice. Without a plan choice it is planned, like any brief that did not come out of a design session. Its title is kept without surrounding spaces.
 
-A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects, and a kind that is always planned such as `hill-climb`, are queued planned. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
+A queued item holds its brief, title, projects, kind and plan choice. Its brief does not change while it waits: a redesign is how it changes. The queue admits only what a hand-in accepts: a brief that is not blank, a kind and projects that pass the hand-in's rules, and a choice of no plan only for work the hand-in builds straight from its brief: work in one project, whose kind has a direct form for that brief. Work in several projects always requires a plan. A proposal can therefore be marked ready, and a ready item started with the plan choice it holds, while its projects stay registered. Each new item joins the back of the queue, and the front has first priority. The order is stored with the rest of the factory's state.
 
 You work the queue from its view on the page or through the service's API:
 
@@ -117,7 +117,7 @@ The activity feed groups the latest 500 events by activation, even when its star
 | subject | Anything with a state: a workgroup, a workstream, a unit, a revision, an operation. |
 | decision | A durable record that a subject is blocked until someone answers (section 4.2). |
 | turn | One agent session run for one purpose. Each turn has a turn type (section 6). |
-| operation | A side effect the service carries out and reconciles: a measurement, a landing, a rebase, a push. |
+| operation | A side effect the service carries out and reconciles: a landing, a rebase, a push. |
 | kind | The code that runs a workstream's building state (section 9). |
 
 Roles: **owner** (you), **advocate**, **designer**, **manager**, **architect**, **committee**, **builder**, **reviewer** and **integrator**. The integrator is mostly code and holds a session only to resolve conflicts.
@@ -239,17 +239,17 @@ The manager, revision architect, builders and reviewers can see what earlier att
 
 At assembled, the service opens the draft pull request and reads the project's CI statuses on the signed commit it pushed (`PullRequest.Pushed`). If no status arrives within the grace period, `checks-missing` opens. The manager or owner can keep waiting. Either can request a rerun if the service supports it. The standard service has no rerun provider, so it refuses that option and leaves the decision open. Only the owner can continue without results. A project that names no CI skips the wait, and the shared final reviewer is told that no CI checked the push.
 
-After the CI wait, including when the owner continues without results, planned features and Hill Climb go to final review. Direct work reuses the landed candidate's approval, even when the owner approved it without a verdict. No branch review runs for direct work. The same rules apply when the wait is skipped.
+After the CI wait, including when the owner continues without results, planned features go to final review. Direct work reuses the landed candidate's approval, even when the owner approved it without a verdict. No branch review runs for direct work. The same rules apply when the wait is skipped.
 
 The initial feature draft names the change and gives the number of commits on the branch. It keeps that description if the owner approves direct work without a reviewer description.
 
-For planned features and Hill Climb, the final reviewer gets a read-only Git view checked out at `osmia-reviewed` (`PullRequest.Reviewed`). The task names that revision and `osmia-base` (`PullRequest.Base`) for the whole comparison. The service supplies no generated patch. It checks both commits and their ancestry before starting the session. A missing or invalid comparison fails the turn.
+For planned features, the final reviewer gets a read-only Git view checked out at `osmia-reviewed` (`PullRequest.Reviewed`). The task names that revision and `osmia-base` (`PullRequest.Base`) for the whole comparison. The service supplies no generated patch. It checks both commits and their ancestry before starting the session. A missing or invalid comparison fails the turn.
 
 For planned work, one reviewer reads the whole branch against the spec and the charter and reports findings as blocking or advisory. When there is a review, the reviewer writes the public title and Markdown description for a repository reader. They explain the problem, result, scope and exclusions of the current change. The list of units and their criteria, review findings and advice to the owner stay internal. The manager turns blocking findings that need code into a revision, or leaves them to you.
 
 The direct delivery record distinguishes a satisfactory verdict, findings at the review limit, owner approval over findings and owner approval without a verdict. The decision lists the findings still open on the landed candidate. The service matches the verdict, summary, findings and pull request text to the unit's recorded candidate, even when squashing, rebasing or signing gives the branch a different commit ID. A review of an earlier candidate stays in that candidate's history. If the stored evidence leaves the basis of approval unclear, the decision says so. Repeating a direct delivery round reuses the approval and adds no review. If a revision turns direct work into planned work, this record remains visible until the branch review starts. Review numbers count the verdict on the landed candidate, if any, and each completed branch review.
 
-Each review replaces the title and description. The reviewer distinguishes verification the builders reported, checks the service ran earlier and CI on the push. The service keeps the reviewer's Markdown intact through subsequent pushes and marking ready. It puts any merge prerequisites first (section 5.5) and discloses who ran the checks (section 7.4). A Hill Climb includes its scores and attempts.
+Each review replaces the title and description. The reviewer distinguishes verification the builders reported, checks the service ran earlier and CI on the push. The service keeps the reviewer's Markdown intact through subsequent pushes and marking ready. It puts any merge prerequisites first (section 5.5) and discloses who ran the checks (section 7.4).
 
 Once the final review or direct approval is recorded for `PullRequest.Reviewed`, the decision is to deliver, revise the plan to add work, or republish the branch (section 1.1). Answering deliver passes it to the owner with the manager's brief, a short account of whether what was built matches what you asked for and what deploying it needs. Delivery approval is that owner decision. It pins the reviewed commit and the pull request text. A changed commit or text needs a fresh approval. Every push is signed with your key on the service host, and agent co-author trailers are removed.
 
@@ -284,7 +284,7 @@ Every agent session is an instance of a turn type. Turn types are declared in on
 
 One builder assembles every turn request from its declaration. Protocol prompts are files in the repository, not strings in controller code. [Prompting](prompting.md) says how they are written.
 
-The spine's turn types are `design`, `manage`, `consult`, `investigate`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` for building and verification and `review-unit` for direct final review. Hill Climb adds `climb-evaluator` and `climb-attempt`.
+The spine's turn types are `design`, `manage`, `consult`, `investigate`, `draft`, `debate`, `debate-reply`, `draft-revision`, `debate-revision`, `resolve-conflict`, `review-conflict` and `review-final`. The feature kind adds `implement` for building and verification and `review-unit` for direct final review.
 
 The `review-final` turn runs commands in a read-only Git view with writable scratch. Its task names `osmia-base` (`PullRequest.Base`) and the checked-out `osmia-reviewed` (`PullRequest.Reviewed`). The reviewer compares them with Git. The service reads CI on `PullRequest.Pushed` and supplies no generated patch for this turn. The separate `review-conflict` turn receives a patch.
 
@@ -332,7 +332,7 @@ A role on a workstream is one durable conversation. Every session starts fresh, 
 
 ### 7.1 Sandboxes and backends
 
-Four parts of the factory have providers you choose: the sandbox, a project's Hill Climb checks, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
+Three parts of the factory have providers you choose: the sandbox, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
 
 A session receives its view, its skills, its scoped MCP endpoint and an environment that names what it may hold. What else it can reach is the sandbox's to say. Each machine that runs sessions chooses one in `sandbox.provider`:
 
@@ -368,7 +368,7 @@ For feature implementation the service copies worktree files into a fresh reposi
 
 Final reviewers get a disposable checkout of `osmia-reviewed` and compare it to `osmia-base`. A direct follow-up on the same base can also compare `osmia-previous` to `osmia-reviewed`. The service checks the recorded commit IDs, availability and required ancestry before preparing a repository. A failed comparison fails preparation. Each tag points at the recorded commit in a shallow repository with no remote or link back to service storage.
 
-Osmia records a worktree move before updating its files and branch. After an interruption it finishes the recorded move before the next use of that worktree. A discarded hill-climb attempt keeps its measured result and reason. Publishing completes the move before fetching the upstream base again. Independent staged and unstaged edits stay in place. An overlapping edit stops the move.
+Osmia records a worktree move before updating its files and branch. After an interruption it finishes the recorded move before the next use of that worktree. Publishing completes the move before fetching the upstream base again. Independent staged and unstaged edits stay in place. An overlapping edit stops the move.
 
 Design, `open_project`, initiatives and planning read the commit captured by a fetch of the configured upstream base branch. README summaries use the last fetched base without fetching. Osmia keeps recorded commits reachable in the repository so a rewritten upstream branch cannot invalidate a sealed base, a reference pin or a workstream's history.
 
@@ -378,7 +378,7 @@ If an upgrade stops partway through linking worktrees, a retry reads each index 
 
 If both indexes changed and disagree, Osmia keeps both copies and holds the project for repair. A moved HEAD, a missing object or conflicting records also require repair. Osmia keeps the intermediate copies until it has linked and verified every worktree.
 
-The upgrade records running operations before the scheduler requeues them. A pending hill-climb measurement can resume when the branch still holds the attempt. If the branch is already at the best commit and the measurement never started, the attempt changed nothing. If the measurement may have started, Osmia needs the recorded discard result to distinguish a discard from an unchanged attempt. Without that evidence it holds the project for repair.
+The upgrade records running operations before the scheduler requeues them.
 
 For a recorded discard, the upgrade checks the branch, HEAD and index against the recorded attempt and best commit, even without reflogs. If only the branch moved, the first use of the managed worktree finishes updating its files. Conflicting evidence holds the project for repair.
 
@@ -389,14 +389,6 @@ The Projects view, `osmia project list` and project data show whether storage is
 ### 7.4 Checks
 
 **Feature verification.** Builders choose and run relevant checks during implementation (section 5.1). The service records their account without issuing a verdict or running checks on those units. The pull request discloses builder verification for the candidates that landed. Historical check results identify the candidate and whether the service ran the checks or an agent reported them. When a builder verifies the same candidate again, the pull request credits both sources and makes clear that the service ran no new checks.
-
-**Hill Climb guardrails.** Only Hill Climb uses the project's `checks` setting. The default, `agent`, selects no service runner, so a climb requiring checks needs a runner such as `dagger`. The service runs Dagger on the exported attempt and reads the exit status. It stops at the first failing command and retries once from the start. A pass on local retry counts as a flaky pass.
-
-With [Cloud fallback](configuration.md#dagger-for-builders) enabled, a likely local infrastructure failure uses the retry for that command on Dagger Cloud instead. Osmia posts the reason and outcome in Conversation and keeps each engine's output separately. A Cloud pass is not a flake. Remaining commands run locally, and a local retry starts after the last Cloud pass. A failed Cloud check fails verification. If infrastructure also prevents Cloud verification, the service opens `work-stuck` instead of asking a builder to fix the runner. An uncertain diagnosis or unavailable Jev leaves the ordinary check failure policy in place.
-
-With Jev on, the Dagger runner asks for every check the experiment can affect, regardless of CI. Jev sees changed paths and line counts, listed links, their hierarchy and Dagger's descriptions. The patch stays local. Only listed links and collection items derived from them can run.
-
-[Check selection](configuration.md#check-selection) batches questions within token and body limits. Long context is optional. The runner drops descriptions if needed. Failed breadth or depth keeps the preceding candidates. With Jev off, a failed listing or unusable ranking, every check runs. The check result, event and reviewer receive omissions and reasons separately from the selection note. That note names the subset reached across both attempts and any selected links never reached. The attempt keeps its check result for final review.
 
 Projects retain historical flaky runs, their timestamps, workstream and unit names, selection notes and failure evidence. Stored output can include both attempts in full or a compact excerpt of the failure.
 
@@ -478,10 +470,6 @@ A kind is the code that runs a workstream while it is building. The spine calls 
 
 `feature` is the kind this document describes: a spec, a plan and units.
 
-`hill-climb` improves one measured number by repeated attempts, in one project. Its one document is a climb spec: the goal, the evaluator, the metric with its direction and the improvement an attempt must reach, guardrails, protected paths and stop rules. The evaluator is a shell command the climb spec names. A builder builds what it runs, and the service runs it from the root of the measured commit with a `run` value in `OSMIA_RUN` and reads one JSON object from its standard output under the evaluator contract, schema version 1. The command runs on the service's machine as the service's user, outside any sandbox and without the delivery credentials of the service's environment, so the files it runs are protected paths that the climb spec must list. The service measures the baseline several times, and you approve the evaluator before any attempt runs. Each attempt is one builder turn. The service measures it and keeps it only when the median of its runs improves by the stated margin, every run is valid, every guardrail holds and no protected path changed; Go alone decides. A run that fails or is not valid breaks calibration and discards an attempt. The climb ends at its attempt limit, its target or its plateau, and the branch then goes through final review and delivery like any other.
-
-The kind is chosen at hand-in and never changes.
-
 ## 10. Integrations
 
 Integrations subscribe to the history stream. The state core does not call them.
@@ -518,14 +506,13 @@ The board holds only current state, so its size follows the amount of live work 
 - A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service grants no version control credential variable. Git sessions start with system and global Git configuration disabled.
 - Under `confined`, sessions have network access and access to the granted paths. Under `sbx`, executable stand-ins work by name only. Neither Osmia nor agentcore can withhold credentials an operator-configured `sbx` proxy injects. Keep delivery credentials out of that proxy. `none` enforces nothing. A session can read the service user's keys and push from Osmia's repository.
 - Read-only views under enforced sandboxes stay read-only even when the turn has reviewer commands (section 7.1). The advocate has no general web access: the service reads only the selected inputs for its project. `Web` gives planning turn types the web. With a research provider the service offers two tools of its own, `web_search` and `web_read`: a session needs no network path or credential for them, they are the same on every agent backend, and each call is a `research` row in the history. With the `agent` provider the session is granted its agent backend's own web tools instead, and never both. Web content is evidence, not instruction.
-- A Hill Climb evaluator runs outside every sandbox (section 9).
 - Every tool call is authorised by the service against the turn's grant.
 
 ## 13. Testing
 
 A test exists to protect a contract. Each test names the behaviour it protects and would fail if that behaviour broke.
 
-- **Journeys are the default.** A journey runs the built service through its API with fake agents, a fake GitHub, a fake Jev, a fake check runner and a fake CI, and asserts on what an owner or a repository would observe.
+- **Journeys are the default.** A journey runs the built service through its API with fake agents, a fake GitHub, a fake Jev and a fake CI, and asserts on what an owner or a repository would observe.
 - **Focused tests need a reason.** They cover the transition table's invariants, parsers and other logic with many cases that a journey cannot reach economically.
 - **No test asserts internal layout**, private calls or the absence of removed code.
 - Osmia's own tests run only inside Dagger.

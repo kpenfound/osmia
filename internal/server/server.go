@@ -21,7 +21,6 @@ import (
 	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
-	"github.com/kpenfound/osmia/internal/kinds/hillclimb"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/outbox"
@@ -39,7 +38,7 @@ import (
 
 // Options is what a service is built from. Sessions, Pulls, Checks and
 // Statuses are the boundaries to the outside: the machines that run agents,
-// the repository host, the check runners and the CI services.
+// the repository host and the CI services.
 type Options struct {
 	Root     string
 	GitHost  workspace.Host
@@ -47,20 +46,11 @@ type Options struct {
 	Sessions turns.Sessions
 	Pulls    pulls.Client
 	Issues   issues.GitHub
-	// Checks are the check runners a project may choose and Statuses the
-	// CI services, each by the name a project chooses it with.
-	Checks   map[string]flow.Checks
 	Statuses map[string]flow.Statuses
 	Sign     flow.Signer
 	// Jev, when not nil, answers Jev's questions in place of the
 	// configured API.
 	Jev corejev.Provider
-	// Judge is the judge the service shares with whoever built its check
-	// runner; nil makes one from the configuration.
-	Judge *corejev.Judge
-	// Measure runs a Hill Climb's evaluator; nil runs it as a command on
-	// this machine.
-	Measure hillclimb.Measurer
 	// Rerun asks the check service to run a pull request's checks again.
 	Rerun flow.Rerunner
 	// HTTP sends notifications and Hearsay posts; nil uses the default
@@ -143,9 +133,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
-	f := flow.New(&flow.Factory{Workers: func() any { return placement.Clients() }, Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
+	f := flow.New(&flow.Factory{Workers: func() any { return placement.Clients() }, Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	features := feature.Register(f)
-	hillclimb.Register(f, o.Measure)
 	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
 	if err != nil {
 		st.Close()
@@ -160,10 +149,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s.retryGit = retryGit
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
 	initiative.Register(f, s.Traces, o.Issues)
-	judge := o.Judge
-	if judge == nil {
-		judge = decide.NewJudge(o.Config.Jev, o.Jev)
-	}
+	judge := decide.NewJudge(o.Config.Jev, o.Jev)
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}

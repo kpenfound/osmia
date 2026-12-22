@@ -176,9 +176,6 @@
       },
       "Components": {
         "properties": {
-          "checks": {
-            "type": "string"
-          },
           "ci": {
             "type": "string"
           },
@@ -208,7 +205,6 @@
           }
         },
         "required": [
-          "checks",
           "ci",
           "delivery",
           "dictation",
@@ -1216,9 +1212,6 @@
           "base_branch": {
             "type": "string"
           },
-          "checks": {
-            "type": "string"
-          },
           "ci": {
             "type": "string"
           },
@@ -1309,9 +1302,6 @@
           "base_branch": {
             "type": "string"
           },
-          "checks": {
-            "type": "string"
-          },
           "ci": {
             "type": "string"
           },
@@ -1347,9 +1337,6 @@
       "ProjectSettingsInput": {
         "additionalProperties": false,
         "properties": {
-          "checks": {
-            "type": "string"
-          },
           "ci": {
             "type": "string"
           },
@@ -3052,7 +3039,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Change a project's checks, CI or telemetry services"
+        "summary": "Change a project's CI or telemetry services"
       }
     },
     "/v1/projects/{id}/flakes": {

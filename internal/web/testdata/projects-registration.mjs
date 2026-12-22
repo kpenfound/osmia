@@ -25,7 +25,7 @@ function json(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
 }
 
-test("Projects registers independent choices and keeps failed entries for retry", { timeout: 30000 }, async () => {
+test("Projects registers CI choices and keeps failed entries for retry", { timeout: 30000 }, async () => {
   const requests = [];
   const streams = new Set();
   const refused = { arrived: Promise.withResolvers(), respond: Promise.withResolvers() };
@@ -34,7 +34,7 @@ test("Projects registers independent choices and keeps failed entries for retry"
     const route = `${request.method} ${request.url}`;
     if (route === "GET /v1/board") return json(response, 200, board);
     if (route === "GET /v1/clients") return json(response, 200, { clients: [] });
-    if (route === "GET /v1/health") return json(response, 200, { components: { checks: "agent", ci: "off" } });
+    if (route === "GET /v1/health") return json(response, 200, { components: { ci: "off" } });
     if (route === "GET /v1/events") {
       response.writeHead(200, { "Content-Type": "text/event-stream" }).flushHeaders();
       streams.add(response);
@@ -46,12 +46,12 @@ test("Projects registers independent choices and keeps failed entries for retry"
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
       requests.push(body);
-      if (requests.length === 4) {
+      if (requests.length === 3) {
         refused.arrived.resolve();
         await refused.respond.promise;
         return json(response, 400, { error: { message: "upstream must be an owner/repository name" } });
       }
-      if (requests.length === 5) {
+      if (requests.length === 4) {
         retry.arrived.resolve();
         await retry.respond.promise;
       }
@@ -77,7 +77,6 @@ test("Projects registers independent choices and keeps failed entries for retry"
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.route("**/*", (route) => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
     const online = page.locator('body[data-connection="live"]');
-    const checks = page.getByRole("combobox", { name: "Hill Climb checks" });
     const ci = page.getByRole("combobox", { name: "CI on push" });
     const name = page.getByRole("textbox", { name: "Name", exact: true });
     const upstream = page.getByRole("textbox", { name: "Upstream repository" });
@@ -86,7 +85,7 @@ test("Projects registers independent choices and keeps failed entries for retry"
     const register = page.getByRole("button", { name: "Register project", exact: true });
     const error = page.getByRole("alert").filter({ hasText: "upstream must be an owner/repository name" });
     const registered = (name) => page.locator("ftl-panel").filter({ has: page.getByRole("heading", { name, exact: true }) });
-    const values = async () => Promise.all([name, upstream, fork, base, checks, ci].map((field) => field.inputValue()));
+    const values = async () => Promise.all([name, upstream, fork, base, ci].map((field) => field.inputValue()));
 
     async function startRegistration() {
       const request = page.waitForRequest((request) => request.method() === "POST" && request.url() === `${origin}/v1/projects`);
@@ -100,13 +99,12 @@ test("Projects registers independent choices and keeps failed entries for retry"
       await registered(project).waitFor();
       await register.waitFor();
       assert.equal(requests.length, count + 1);
-      assert.deepEqual(await values(), ["", "", "", "", "agent", "none"]);
+      assert.deepEqual(await values(), ["", "", "", "", "none"]);
     }
 
-    async function checkPanel(project, expectedChecks, expectedCI) {
+    async function checkPanel(project, expectedCI) {
       const panel = registered(project);
       const setting = (label) => panel.getByText(label, { exact: true }).locator("..").locator("span").last();
-      assert.equal(await setting("Hill Climb checks").textContent(), expectedChecks);
       assert.equal(await setting("CI on push").textContent(), expectedCI);
     }
 
@@ -114,7 +112,7 @@ test("Projects registers independent choices and keeps failed entries for retry"
     await page.goto(`${origin}/#view=projects`);
     await online.waitFor();
     await events;
-    assert.deepEqual(await values(), ["", "", "", "", "agent", "none"]);
+    assert.deepEqual(await values(), ["", "", "", "", "none"]);
     await name.fill("  Defaults  ");
     await upstream.fill("  example/defaults  ");
     await base.fill("  ");
@@ -123,28 +121,17 @@ test("Projects registers independent choices and keeps failed entries for retry"
     await name.fill("Cloud");
     await upstream.fill("example/cloud");
     await base.focus();
-    for (const choice of [checks, ci]) {
-      await page.keyboard.press("Tab");
-      assert.equal(await choice.evaluate((control) => control.matches(":focus-visible") && getComputedStyle(control).outlineStyle === "solid"), true);
-      await page.keyboard.press("ArrowDown");
-      assert.equal(await choice.inputValue(), choice === checks ? "dagger" : "dagger-cloud");
-      if (choice === checks) await page.keyboard.press("ArrowUp");
-    }
-    assert.equal(await checks.inputValue(), "agent");
+    await page.keyboard.press("Tab");
+    assert.equal(await ci.evaluate((control) => control.matches(":focus-visible") && getComputedStyle(control).outlineStyle === "solid"), true);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await ci.inputValue(), "dagger-cloud");
     await submit("Cloud");
 
-    await name.fill("Runner");
-    await upstream.fill("example/runner");
-    await checks.selectOption("dagger");
-    assert.equal(await ci.inputValue(), "none");
-    await submit("Runner");
-
-    await name.fill("  Both  ");
+    await name.fill("  Forked  ");
     await upstream.fill("  widgets  ");
-    await fork.fill("  example-fork/both  ");
+    await fork.fill("  example-fork/forked  ");
     await base.fill("  release  ");
     await ci.selectOption("dagger-cloud");
-    await checks.selectOption("dagger");
     assert.equal(await ci.inputValue(), "dagger-cloud");
     await startRegistration();
     const pending = page.getByRole("button", { name: "Registering…" });
@@ -154,16 +141,16 @@ test("Projects registers independent choices and keeps failed entries for retry"
     await pending.click({ force: true });
     refused.respond.resolve();
     await error.waitFor();
-    assert.equal(requests.length, 4);
-    assert.deepEqual(await values(), ["  Both  ", "  widgets  ", "  example-fork/both  ", "  release  ", "dagger", "dagger-cloud"]);
-    await upstream.fill("  example/both  ");
+    assert.equal(requests.length, 3);
+    assert.deepEqual(await values(), ["  Forked  ", "  widgets  ", "  example-fork/forked  ", "  release  ", "dagger-cloud"]);
+    await upstream.fill("  example/forked  ");
     await startRegistration();
     await retry.arrived.promise;
     assert.equal(await error.isVisible(), false);
     retry.respond.resolve();
-    await registered("Both").waitFor();
+    await registered("Forked").waitFor();
     await register.waitFor();
-    assert.deepEqual(await values(), ["", "", "", "", "agent", "none"]);
+    assert.deepEqual(await values(), ["", "", "", "", "none"]);
 
     await page.setViewportSize({ width: 400, height: 800 });
     await name.fill("Next");
@@ -171,23 +158,21 @@ test("Projects registers independent choices and keeps failed entries for retry"
     await submit("Next");
 
     assert.deepEqual(requests, [
-      { name: "Defaults", upstream: "example/defaults", fork: "", base_branch: "main", checks: "agent", ci: "none" },
-      { name: "Cloud", upstream: "example/cloud", fork: "", base_branch: "main", checks: "agent", ci: "dagger-cloud" },
-      { name: "Runner", upstream: "example/runner", fork: "", base_branch: "main", checks: "dagger", ci: "none" },
-      { name: "Both", upstream: "widgets", fork: "example-fork/both", base_branch: "release", checks: "dagger", ci: "dagger-cloud" },
-      { name: "Both", upstream: "example/both", fork: "example-fork/both", base_branch: "release", checks: "dagger", ci: "dagger-cloud" },
-      { name: "Next", upstream: "example/next", fork: "", base_branch: "main", checks: "agent", ci: "none" },
+      { name: "Defaults", upstream: "example/defaults", fork: "", base_branch: "main", ci: "none" },
+      { name: "Cloud", upstream: "example/cloud", fork: "", base_branch: "main", ci: "dagger-cloud" },
+      { name: "Forked", upstream: "widgets", fork: "example-fork/forked", base_branch: "release", ci: "dagger-cloud" },
+      { name: "Forked", upstream: "example/forked", fork: "example-fork/forked", base_branch: "release", ci: "dagger-cloud" },
+      { name: "Next", upstream: "example/next", fork: "", base_branch: "main", ci: "none" },
     ]);
     await page.reload();
     await online.waitFor();
-    await checkPanel("Defaults", "agent (no service runner)", "none (no wait for CI)");
-    await checkPanel("Cloud", "agent (no service runner)", "dagger-cloud");
-    await checkPanel("Runner", "dagger", "none (no wait for CI)");
-    await checkPanel("Both", "dagger", "dagger-cloud");
-    await checkPanel("Next", "agent (no service runner)", "none (no wait for CI)");
-    assert.equal(await registered("Both").getByText("example-fork/both", { exact: true }).count(), 1);
-    assert.equal(await registered("Both").getByText("release", { exact: true }).count(), 1);
-    assert.deepEqual(await values(), ["", "", "", "", "agent", "none"]);
+    await checkPanel("Defaults", "none (no wait for CI)");
+    await checkPanel("Cloud", "dagger-cloud");
+    await checkPanel("Forked", "dagger-cloud");
+    await checkPanel("Next", "none (no wait for CI)");
+    assert.equal(await registered("Forked").getByText("example-fork/forked", { exact: true }).count(), 1);
+    assert.equal(await registered("Forked").getByText("release", { exact: true }).count(), 1);
+    assert.deepEqual(await values(), ["", "", "", "", "none"]);
 
     for (const [width, height] of [[1300, 900], [400, 800]]) {
       await page.setViewportSize({ width, height });

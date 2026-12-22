@@ -171,7 +171,7 @@ func TestADesignSessionsBriefIsBuiltStraightFromItWithOneReview(t *testing.T) {
 		t.Fatalf("deliver card %+v", deliver)
 	}
 	pr := f.host.pull(1)
-	if pr.Title != "Resume interrupted uploads" || pr.Body != body+builderNotice || f.checks.runs != 0 {
+	if pr.Title != "Resume interrupted uploads" || pr.Body != body+builderNotice {
 		t.Fatalf("the pull request carries %q:\n%s", pr.Title, pr.Body)
 	}
 	if message := git(t, "-C", f.upstream, "show", "-s", "--format=%B", pr.Head); message != "Resumable uploads" {
@@ -723,7 +723,7 @@ func TestManagerCanRetryDirectReviewWithoutRebuilding(t *testing.T) {
 	}))
 	f.handInDirect("retry-review")
 	f.card("deliver")
-	if reviews.Load() != 2 || len(f.agents.turnsOf("implement")) != 1 || f.checks.runs != 0 {
+	if reviews.Load() != 2 || len(f.agents.turnsOf("implement")) != 1 {
 		t.Fatalf("unexpected work for a review retry: %s", f.describe())
 	}
 }
@@ -763,7 +763,7 @@ func TestManagerRequestedReviewDistinguishesAnEarlierReport(t *testing.T) {
 	}))
 	f.handInDirect("interrupted-build")
 	f.card("deliver")
-	if reviews.Load() != 2 || f.checks.runs != 0 || strings.Contains(f.host.pull(1).Body, "Builders reported") {
+	if reviews.Load() != 2 || strings.Contains(f.host.pull(1).Body, "Builders reported") {
 		t.Fatalf("unexpected review or verification: %s", f.describe())
 	}
 }

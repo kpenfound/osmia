@@ -40,9 +40,9 @@ provider = "confined"
 provider = "agent"
 # api_key_env = "EXA_API_KEY"
 
-# Register a GitHub repository without a checkout, then choose its Hill Climb runner and CI.
+# Register a GitHub repository without a checkout, then choose its CI.
 #   osmia project add <name> <owner/repo>
-#   osmia project set <name> --checks dagger --ci dagger-cloud
+#   osmia project set <name> --ci dagger-cloud
 #
 # Osmia keeps the bare repository at <root>/repositories/<project ID>.git
 # and worktrees under <root>/workspaces/<project ID>/. The default root
@@ -92,7 +92,7 @@ agent = "claude"
 # run without that part. GET /v1/health and the page's Projects view show
 # which parts are on.
 
-# [jev]              # answers decisions and selects checks; needs an API key
+# [jev]              # answers decisions; needs an API key
 # [hearsay]          # project memory
 # [telemetry]        # export of history as OpenTelemetry spans
 # [transcribe]       # dictation on the page

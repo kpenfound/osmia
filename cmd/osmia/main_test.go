@@ -26,7 +26,6 @@ func projectService(t *testing.T) (string, func(...string) string) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	service, err := server.New(t.Context(), server.Options{
 		Root:     root,
-		Checks:   map[string]flow.Checks{checks.Provider: checks.Dagger{}},
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{}},
 	})
 	if err != nil {
@@ -61,12 +60,12 @@ func TestProjectRegistration(t *testing.T) {
 		t.Fatalf("refused registration left %s", list)
 	}
 	project("add", "widgets", "acme/widgets")
-	project("add", "gadgets", "acme/gadgets", "--base", "release", "--fork", "owner/gadgets", "--id", "p_gadgets", "--checks", "dagger", "--ci", "dagger-cloud")
+	project("add", "gadgets", "acme/gadgets", "--base", "release", "--fork", "owner/gadgets", "--id", "p_gadgets", "--ci", "dagger-cloud")
 	list := project("list")
 	if strings.Count(list, "On Osmia’s storage") != 2 {
 		t.Errorf("expected storage status for both projects: %s", list)
 	}
-	for _, want := range []string{"widgets  acme/widgets", "base main", "p_gadgets  gadgets  acme/gadgets", "base release", "checks dagger", "ci dagger-cloud", "fork owner/gadgets"} {
+	for _, want := range []string{"widgets  acme/widgets", "base main", "p_gadgets  gadgets  acme/gadgets", "base release", "ci dagger-cloud", "fork owner/gadgets"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("project list missing %q: %s", want, list)
 		}
@@ -77,7 +76,6 @@ func TestProjectTelemetryMapping(t *testing.T) {
 	root, project := projectService(t)
 	project("add", "widgets", "acme/widgets", "--id", "p_widgets")
 	project("set", "widgets", "--telemetry-services", "checkout,jobs")
-	project("set", "widgets", "--checks", "agent")
 	owner := client{root: root}
 	for _, invalid := range [][]string{{"checkout", "checkout"}, {"  "}, {"jobs\ncheckout"}, {"jobs\r"}} {
 		err := owner.call(t.Context(), http.MethodPatch, "/projects/p_widgets", map[string][]string{"telemetry_services": invalid}, nil)
