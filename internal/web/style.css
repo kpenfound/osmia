@@ -1519,6 +1519,12 @@ li[data-dragging] > .queue-row {
   max-width: 40rem;
 }
 
+.project-setting {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 0.75rem;
+}
+
 .initiatives {
   overflow-wrap: anywhere;
 }
@@ -1669,6 +1675,11 @@ li[data-dragging] > .queue-row {
 }
 
 @media (max-width: 720px), (pointer: coarse) {
+  .project-setting select {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+
   .brief-bar summary {
     min-height: 2.75rem;
     padding-block: 0.75rem;
