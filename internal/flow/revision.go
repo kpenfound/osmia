@@ -20,8 +20,11 @@ const titleLimit = 120
 
 // RevisionData is what a revision subject holds.
 type RevisionData struct {
-	Reason string `json:"reason"`
-	// Opener is who opened the revision: the owner or the manager.
+	Members  map[string]MemberRevision `json:"members,omitempty"`
+	BasePins map[string]int            `json:"base_pins,omitempty"`
+	Evidence []string                  `json:"evidence,omitempty"`
+	Reason   string                    `json:"reason"`
+	// Opener names the participant who requested the revision.
 	Opener string `json:"opener,omitempty"`
 	// Charter is true for a revision of the project's charter.
 	Charter bool `json:"charter,omitempty"`
@@ -117,6 +120,16 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 // Intent reports whether the revision changes what the owner approved: any
 // document other than the plan.
 func (d RevisionData) Intent(planPath string) bool {
+	if d.Charter {
+		return true
+	}
+	for _, member := range d.Members {
+		for _, path := range member.Changed {
+			if path != planPath {
+				return true
+			}
+		}
+	}
 	for _, path := range d.Changed {
 		if path != planPath {
 			return true
@@ -145,10 +158,12 @@ func (f *Factory) Revise(tx *store.Tx, workstream, reason string, charter bool, 
 	if data.Seal == nil {
 		return ws, &core.Refused{Reason: "this workstream is not ratified yet; redraft it instead of revising it"}
 	}
-	opener := string(machine.Manager)
-	if actor == core.OwnerActor {
-		opener = string(machine.Owner)
+	if active, err := f.pendingRevision(tx.Reader(), ws, charter); err != nil {
+		return ws, err
+	} else if active.ID != "" {
+		return f.amendRevision(tx, active, ws.ID, reason, actor)
 	}
+	opener := actor.Name
 	return f.Core.Create(tx, store.Subject{ID: core.NewID("r"), Kind: string(machine.Revision), Project: ws.Project, Workgroup: ws.Workgroup, Workstream: ws.ID, Name: "Revision of " + ws.Name, State: string(machine.Drafting)}, RevisionData{Reason: reason, Opener: opener, Charter: charter}, actor, reason)
 }
 
@@ -248,6 +263,9 @@ func (f *Factory) revisionScene(ctx context.Context, turn store.Turn) (revisionS
 }
 
 func openedBy(data RevisionData) string {
+	if data.Opener == "architect" {
+		return "The architect opened this revision. Its reason is engineering advice, not an owner instruction."
+	}
 	if data.Opener == string(machine.Owner) {
 		return "The owner opened this revision: its reason is in the owner's own words."
 	}
@@ -261,7 +279,7 @@ func (f *Factory) registerRevision() {
 		if in.Actor.Name == string(machine.AnswerJev) {
 			note = "Jev requested a redraft without a written explanation. Any objections are the committee's, not a statement of Jev's reasoning."
 		}
-		_, err := f.Queue(tx, in.Subject, "draft-revision", "architect", architectThread(in.Subject.Workstream), note, "")
+		_, err := f.Queue(tx, in.Subject, "draft-revision", "architect", architectThread(in.Subject.Workgroup), note, "")
 		return err
 	})
 	f.Turns.Register(turns.Type{Name: "draft-revision", Role: "architect", Web: true, Outcome: true, Prepare: func(ctx context.Context, turn store.Turn) (turns.Prepared, error) {
@@ -282,6 +300,8 @@ func (f *Factory) registerRevision() {
 		section(&b, "Latest upstream conflict", sc.upstream)
 		section(&b, "Who opened the revision", openedBy(data))
 		section(&b, "The reason for the revision", data.Reason)
+		section(&b, "Additional requests and evidence", strings.Join(data.Evidence, "\n"))
+		section(&b, "Proposed changes to other members", memberText(data))
 		for _, path := range paths {
 			section(&b, "Current "+path, current[path])
 		}
@@ -321,10 +341,11 @@ func (f *Factory) registerRevision() {
 		tool := turns.Tool{
 			Name:        "submit_draft",
 			Description: fmt.Sprintf("Submit the full text of every listed document, changed or not, a reply that says what you changed and why, and a title: one short line of at most %d characters that says what the revision changes. A draft that changes the spec also lists each spec change in changes, with what it rests on: brief, owner or neither.", titleLimit),
-			Schema: schema(`"documents":{"type":"object","additionalProperties":{"type":"string"}},"reply":{"type":"string"},`+fmt.Sprintf(`"title":{"type":"string","maxLength":%d,"description":"One short line of at most %d characters that says what the revision changes."},`, titleLimit, titleLimit)+
+			Schema: schema(`"members":{"type":"object","description":"For a shared change of intent, full documents for each additional affected workstream by ID, for one decision.","additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}},"documents":{"type":"object","additionalProperties":{"type":"string"}},"reply":{"type":"string"},`+fmt.Sprintf(`"title":{"type":"string","maxLength":%d,"description":"One short line of at most %d characters that says what the revision changes."},`, titleLimit, titleLimit)+
 				`"changes":{"type":"array","description":"Each change to the spec, one line each, with what it rests on.","items":{"type":"object","properties":{"change":{"type":"string"},"basis":{"type":"string","enum":["brief","owner","neither"]},"cites":{"type":"string","description":"The item of the brief or the owner's words it rests on."}},"required":["change","basis"]}}`, "documents", "reply", "title"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in struct {
+					Members   map[string]map[string]string
 					Documents map[string]string
 					Reply     string
 					Title     string
@@ -353,7 +374,7 @@ func (f *Factory) registerRevision() {
 						changed = append(changed, path)
 					}
 				}
-				if len(changed) == 0 {
+				if len(changed) == 0 && len(in.Members) == 0 {
 					return "", &core.Refused{Reason: "the documents are unchanged, so there is nothing to revise; change them or say in your reply why no change is needed and ask the manager to withdraw the revision"}
 				}
 				if !data.Charter {
@@ -364,13 +385,20 @@ func (f *Factory) registerRevision() {
 				sort.Strings(changed)
 				draft := data
 				draft.Proposed, draft.Changed, draft.Account, draft.Changes, draft.Objections = proposed, changed, in.Reply, in.Changes, nil
-				if draft.SpecChanged(plan) && len(in.Changes) == 0 {
-					return "", &core.Refused{Reason: "the draft changes the spec but the list of spec changes is missing: list each change in changes, one line each, with what it rests on: brief, owner or neither"}
-				}
+
 				err := f.Store.Update(ctx, func(tx *store.Tx) error {
 					subject, err := tx.Reader().Subject(rev.ID)
 					if err != nil {
 						return err
+					}
+					if err := liveTurn(tx.Reader(), turn); err != nil {
+						return err
+					}
+					if err := f.prepareMembers(tx.Reader(), ws, rev, &draft, in.Members, current); err != nil {
+						return err
+					}
+					if draft.SpecChanged(plan) && len(in.Changes) == 0 {
+						return &core.Refused{Reason: "the draft changes the spec but the list of spec changes is missing: list each change in changes, one line each, with what it rests on: brief, owner or neither"}
 					}
 					if subject, err = tx.SetData(subject, draft); err != nil {
 						return err
@@ -413,7 +441,9 @@ func (f *Factory) registerRevision() {
 			return err
 		}
 		to := machine.Proposed
-		if data.Intent(plan) && f.Config.Shed.MaxRounds > 0 {
+		if !data.Intent(plan) {
+			to = machine.Applied
+		} else if f.Config.Shed.MaxRounds > 0 {
 			to = machine.Debating
 		}
 		_, err = f.Core.Transition(tx, rev.ID, to, core.ServiceActor("revision"), "")
@@ -441,6 +471,8 @@ func (f *Factory) registerRevision() {
 		section(&b, "Latest upstream conflict", sc.upstream)
 		section(&b, "Who opened the revision", openedBy(sc.data))
 		section(&b, "The reason for the revision", sc.data.Reason)
+		section(&b, "Additional requests and evidence", strings.Join(sc.data.Evidence, "\n"))
+		section(&b, "Proposed changes to other members", memberText(sc.data))
 		section(&b, "The architect's account", sc.data.RenderAccount())
 		for _, path := range f.revisionPaths(sc.kind, sc.data) {
 			section(&b, "Approved "+path, sc.current[path])
@@ -502,6 +534,13 @@ func (f *Factory) registerRevision() {
 		}
 		ask.Question = fmt.Sprintf("Approve %q, a revision of %s?", in.Subject.Name, what)
 		ask.Detail = fmt.Sprintf("%s\nReason: %s\n\nThe architect's account: %s", openedBy(data), data.Reason, data.RenderAccount())
+		if len(data.Evidence) > 0 {
+			ask.Detail += "\n\nAdditional requests and evidence:\n" + strings.Join(data.Evidence, "\n")
+		}
+		if len(data.Members) > 0 {
+			ask.Question = fmt.Sprintf("Approve %q across %d workstreams?", in.Subject.Name, len(data.Members)+1)
+			ask.Detail += "\n\nAdditional affected members:\n" + memberText(data)
+		}
 		if ask.Kind == machine.IntentRevision {
 			r := tx.Reader()
 			brief, err := r.Document(in.Subject.Workgroup, briefPath, 0)
@@ -557,55 +596,23 @@ func (f *Factory) registerRevision() {
 		if err != nil {
 			return err
 		}
-		ws, err := r.Subject(in.Subject.Workstream)
-		if err != nil {
+		if err := f.applyDocuments(tx, in.Subject.Workstream, data, in.Actor.Name, in.Subject.ID); err != nil {
 			return err
 		}
-		scope := ws.ID
-		if data.Charter {
-			scope = ws.Project
-		}
-		kind, err := f.KindOf(ws)
-		if err != nil {
-			return err
-		}
-		plan := kind.PlanPath()
-		pins := map[string]int{}
-		for _, path := range data.Changed {
-			doc, err := tx.PutDocument(scope, path, data.Proposed[path], "architect", -1)
+		for _, id := range orderedMembers(data) {
+			member := data.Members[id]
+			ws, err := r.Subject(id)
 			if err != nil {
 				return err
 			}
-			pins[path] = doc.Revision
-			if data.Charter || path != plan && strings.HasSuffix(path, ".md") {
-				f.remember(tx, ws, firstNonEmpty(path, "charter"), fmt.Sprintf("Revision of %s approved by the %s: %s", path, in.Actor.Name, data.Reason), data.Proposed[path])
+			if ws.Workgroup != in.Subject.Workgroup {
+				return &core.Refused{Reason: "member is no longer part of this workgroup"}
 			}
-		}
-		if data.Charter {
-			return nil
-		}
-		ws, _, err = f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
-			for path, revision := range pins {
-				d.Seal.Pins[path] = revision
-			}
-			d.Direct = false
-		})
-		if err != nil {
-			return err
-		}
-		if err := kind.Revised(tx, ws); err != nil {
-			return err
-		}
-		if ws.State == string(machine.Building) {
-			if err := f.ensureEdges(tx, ws); err != nil {
+			if err := f.applyDocuments(tx, id, RevisionData{BasePins: member.Pins, Proposed: member.Proposed, Changed: member.Changed, Reason: data.Reason}, in.Actor.Name, in.Subject.ID); err != nil {
 				return err
 			}
 		}
-		if ws.State == string(machine.Assembled) || ws.State == string(machine.Delivered) {
-			_, err = f.Core.Transition(tx, ws.ID, machine.Building, core.ServiceActor("revision"), "A revision was applied: "+data.Reason)
-			return err
-		}
-		return f.Advance(tx, ws.ID)
+		return nil
 	})
 	c.On(machine.EnterWithdraw, func(*store.Tx, core.Entered) error { return nil })
 }

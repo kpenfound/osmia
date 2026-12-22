@@ -143,7 +143,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
-	f := flow.New(&flow.Factory{Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
+	f := flow.New(&flow.Factory{Workers: func() any { return placement.Clients() }, Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Checks: o.Checks, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	features := feature.Register(f)
 	hillclimb.Register(f, o.Measure)
 	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)

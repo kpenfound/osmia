@@ -58,6 +58,29 @@ type githubCombinedStatus struct {
 	Statuses   []CommitStatus `json:"statuses"`
 }
 
+// StatusAuthor verifies who posted a particular status on the given commit.
+func (g GitHub) StatusAuthor(ctx context.Context, repository, commit string, id int64) (int64, error) {
+	for page := 1; page <= maxStatusPages; page++ {
+		var statuses []struct {
+			ID      int64
+			Creator struct{ ID int64 }
+		}
+		path := "/repos/" + repository + "/commits/" + url.PathEscape(commit) + "/statuses?per_page=100&page=" + strconv.Itoa(page)
+		if err := g.doRead(ctx, "commits.statuses", repository, path, &statuses); err != nil {
+			return 0, err
+		}
+		for _, s := range statuses {
+			if s.ID == id {
+				return s.Creator.ID, nil
+			}
+		}
+		if len(statuses) < statusPageSize {
+			break
+		}
+	}
+	return 0, fmt.Errorf("status %d is unavailable", id)
+}
+
 // CommitStatuses reads GET /repos/{repository}/commits/{commit}/status page by
 // page until every status is held. When a context appears twice, the status
 // with the later update time (then the larger id) is kept.

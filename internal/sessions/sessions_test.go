@@ -275,6 +275,27 @@ func TestAConfinedSessionIsHeldToItsViewTheAgentsFilesAndTheConfiguredPaths(t *t
 	}
 }
 
+func TestNativePlacementIsBoundToABuilderAndHeldToItsView(t *testing.T) {
+	h := newFixture(t, config.Sandbox{Provider: config.SandboxSbx, BuilderHost: "native"}, "codex", agenttest.Turn{ResultText: "Built."})
+	held := &confiner{}
+	h.runner.native.Confiner = held
+	req := h.request("codex", turns.Type{Name: "implement", Role: "builder", Writable: true, Execute: true})
+	req.BuilderHost = h.runner.BuilderHost()
+	for _, bad := range []turns.Type{{Name: "review-final", Role: "reviewer"}, {Name: "implement", Role: "architect"}} {
+		attempt := req
+		attempt.Type = bad
+		if _, err := h.runner.Run(t.Context(), attempt); err == nil {
+			t.Fatalf("accepted placement for %s", bad.Role)
+		}
+	}
+	if _, err := h.runner.Run(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(held.held) == 0 || access(held.held[len(held.held)-1].Mounts, h.view) != agent.ReadWrite {
+		t.Fatalf("unconfined native assignment: %+v", held.held)
+	}
+}
+
 func TestAConfinedBuilderWritesItsView(t *testing.T) {
 	h := newFixture(t, config.Sandbox{Provider: config.SandboxConfined}, "claude", agenttest.Turn{ResultText: "Built.", Files: map[string]string{"built.txt": "done\n"}})
 	held := &confiner{}

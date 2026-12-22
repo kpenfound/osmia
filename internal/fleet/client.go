@@ -119,7 +119,7 @@ func (w *Worker) connect(ctx context.Context, git, limited bool) (string, error)
 	var connected struct {
 		Client string `json:"client"`
 	}
-	in := ConnectRequest{Name: w.Name, Slots: w.Slots, Sandbox: w.Sandbox, Git: git, GitLimited: limited}
+	in := ConnectRequest{Identity: identity(), BuilderHost: builderHost(w.Sessions), Name: w.Name, Slots: w.Slots, Sandbox: w.Sandbox, Git: git, GitLimited: limited}
 	err := w.post(ctx, "/connect", in, &connected)
 	return connected.Client, err
 }
@@ -198,6 +198,9 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 		none := 0
 		return Outcome{Error: err.Error(), Sessions: &none}
 	}
+	if offer.BuilderHost != "" && (!turns.BuilderPlacement(offer.Type, offer.Role) || offer.BuilderHost != builderHost(w.Sessions)) {
+		return fail(fmt.Errorf("unavailable builder environment %s", offer.BuilderHost))
+	}
 	view := filepath.Join(w.Root, "views", offer.Turn)
 	defer os.RemoveAll(view)
 	resp, err := w.do(ctx, http.MethodGet, fmt.Sprintf("/%s/turns/%s/view", client, offer.Turn), nil, nil)
@@ -211,9 +214,10 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 		return fail(fmt.Errorf("unpack the view: %w", err))
 	}
 	req := turns.Request{
-		Turn:   store.Turn{ID: offer.Turn, Thread: offer.Thread, Attempt: offer.Attempt, Type: offer.Type, Role: offer.Role},
-		Type:   kind,
-		System: offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, History: offer.History,
+		BuilderHost: offer.BuilderHost,
+		Turn:        store.Turn{ID: offer.Turn, Thread: offer.Thread, Attempt: offer.Attempt, Type: offer.Type, Role: offer.Role},
+		Type:        kind,
+		System:      offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, History: offer.History,
 	}
 	for _, tool := range offer.Tools {
 		req.Tools = append(req.Tools, turns.Tool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema, Call: func(ctx context.Context, input json.RawMessage) (string, error) {

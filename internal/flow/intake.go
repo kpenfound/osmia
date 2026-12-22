@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -216,7 +217,7 @@ func firstLine(text string) string {
 	return "untitled"
 }
 
-func architectThread(workstream string) string { return workstream + "/architect" }
+func architectThread(group string) string { return group + "/architect" }
 
 func committeeThread(workstream string, member int) string {
 	return fmt.Sprintf("%s/committee-%d", workstream, member)
@@ -273,8 +274,9 @@ func BranchName(s store.Subject) string {
 }
 
 type draftReport struct {
-	Reply    string `json:"reply,omitempty"`
-	Question string `json:"question,omitempty"`
+	Reply     string `json:"reply,omitempty"`
+	Question  string `json:"question,omitempty"`
+	Technical bool   `json:"technical,omitempty"`
 }
 
 type debateReport struct {
@@ -290,7 +292,7 @@ type sealResult struct {
 }
 
 func schema(properties string, required ...string) json.RawMessage {
-	list, _ := json.Marshal(required)
+	list, _ := json.Marshal(append([]string{}, required...))
 	return json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s},"required":%s}`, properties, list))
 }
 
@@ -299,15 +301,18 @@ func schema(properties string, required ...string) json.RawMessage {
 func (f *Factory) AskTool(turn store.Turn) turns.Tool {
 	return turns.Tool{
 		Name:        "ask",
-		Description: "Raise a question you cannot settle from what you were given. It goes to the manager, who answers it or takes it to the owner. Your turn ends here and the answer arrives on a later turn. Ask one self-contained question and say what it blocks.",
-		Schema:      schema(`"question":{"type":"string"}`, "question"),
+		Description: "Raise a question you cannot settle from what you were given. Set technical=true for an engineering question for the architect. Other questions go to the manager. Your turn ends here and the answer arrives on a later turn. Ask one self-contained question and say what it blocks.",
+		Schema:      schema(`"question":{"type":"string"},"technical":{"type":"boolean"}`, "question"),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
-			var in struct{ Question string }
+			var in struct {
+				Question  string
+				Technical bool
+			}
 			if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Question) == "" {
 				return "", &core.Refused{Reason: "ask needs a question"}
 			}
 			err := f.Store.Update(ctx, func(tx *store.Tx) error {
-				return turns.Record(tx, turn.ID, "asked", draftReport{Question: in.Question})
+				return turns.Record(tx, turn.ID, "asked", draftReport{Question: in.Question, Technical: in.Technical && turn.Role != "architect"})
 			})
 			if err != nil {
 				return "", err
@@ -327,7 +332,7 @@ func (f *Factory) Asked(tx *store.Tx, turn store.Turn) (bool, error) {
 	if err := json.Unmarshal(turn.Report, &report); err != nil {
 		return true, err
 	}
-	_, err := f.Core.Open(tx, core.Ask{Kind: machine.Question, Subject: turn.Subject, Question: report.Question, Asker: turn.Thread,
+	_, err := f.Core.Open(tx, core.Ask{Kind: machine.Question, Technical: report.Technical, Subject: turn.Subject, Question: report.Question, Asker: turn.Thread,
 		Detail: fmt.Sprintf("Asked by the %s in its %s turn.", turn.Role, turn.Type)})
 	return true, err
 }
@@ -402,12 +407,66 @@ func currentDocuments(b *strings.Builder, kind Kind, docs map[string]store.Docum
 	}
 }
 
+func recordDocuments(tx *store.Tx, ws store.Subject, kind Kind, documents map[string]string) error {
+	for _, path := range kind.Documents() {
+		current, err := tx.Reader().Document(ws.ID, path, 0)
+		if err == nil && current.Content == documents[path] {
+			continue
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if _, err := tx.PutDocument(ws.ID, path, documents[path], "architect", -1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) draftMembers(tx *store.Tx, primary store.Subject, members map[string]map[string]string) error {
+	r := tx.Reader()
+	for _, id := range slices.Sorted(maps.Keys(members)) {
+		ws, err := r.Subject(id)
+		if err != nil || ws.Workgroup != primary.Workgroup || ws.Kind != string(machine.Workstream) || ws.State != string(machine.Handed) || ws.ID == primary.ID {
+			return &core.Refused{Reason: "members must name other undrafted workstreams in this group"}
+		}
+		if why, err := f.Core.Blocked(r, ws); err != nil {
+			return err
+		} else if why != "" {
+			return &core.Refused{Reason: ws.ID + " " + why}
+		}
+		active, err := r.ActiveTurnsOn(ws.ID)
+		if err != nil {
+			return err
+		}
+		if len(active) != 1 || active[0].State != store.TurnQueued || active[0].Type != "draft" || active[0].Note != "" {
+			return &core.Refused{Reason: ws.ID + " has a separate drafting task"}
+		}
+		kind, err := f.KindOf(ws)
+		if err != nil {
+			return err
+		}
+		if err := kind.Validate(members[id]); err != nil {
+			return &core.Refused{Reason: ws.ID + ": " + err.Error()}
+		}
+		if err := recordDocuments(tx, ws, kind, members[id]); err != nil {
+			return err
+		}
+		if _, err := f.Core.Transition(tx, id, machine.Sketched, core.ServiceActor("intake"), "Drafted with "+primary.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (f *Factory) submitDraft(turn store.Turn, ws store.Subject, kind Kind, reply bool) turns.Tool {
 	properties := `"documents":{"type":"object","additionalProperties":{"type":"string"},"description":"Each document's full text, by path."}`
 	required := []string{"documents"}
 	if reply {
 		properties += `,"reply":{"type":"string","description":"Your answer to each objection, in turn."}`
 		required = append(required, "reply")
+	} else {
+		properties += `,"members":{"type":"object","description":"Submit other undrafted members in the same transaction, keyed by workstream ID, with each member's full document set.","additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}}`
 	}
 	return turns.Tool{
 		Name:        "submit_draft",
@@ -415,6 +474,7 @@ func (f *Factory) submitDraft(turn store.Turn, ws store.Subject, kind Kind, repl
 		Schema:      schema(properties, required...),
 		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var in struct {
+				Members   map[string]map[string]string
 				Documents map[string]string
 				Reply     string
 			}
@@ -450,14 +510,17 @@ func (f *Factory) submitDraft(turn store.Turn, ws store.Subject, kind Kind, repl
 				}
 			}
 			err := f.Store.Update(ctx, func(tx *store.Tx) error {
-				for _, path := range kind.Documents() {
-					current, err := tx.Reader().Document(ws.ID, path, 0)
-					if err == nil && current.Content == in.Documents[path] {
-						continue
-					}
-					if _, err := tx.PutDocument(ws.ID, path, in.Documents[path], "architect", -1); err != nil {
-						return err
-					}
+				if err := liveTurn(tx.Reader(), turn); err != nil {
+					return err
+				}
+				if reply && len(in.Members) != 0 {
+					return &core.Refused{Reason: "a debate reply concerns the member under discussion"}
+				}
+				if err := f.draftMembers(tx, ws, in.Members); err != nil {
+					return err
+				}
+				if err := recordDocuments(tx, ws, kind, in.Documents); err != nil {
+					return err
 				}
 				return turns.Record(tx, turn.ID, "drafted", draftReport{Reply: in.Reply})
 			})
@@ -476,7 +539,7 @@ func (f *Factory) registerIntake() {
 		if _, _, err := f.saveWorkstream(tx, in.Subject.ID, func(d *WorkstreamData) { d.Round, d.Debated, d.Objections, d.Reply = 0, false, nil, "" }); err != nil {
 			return err
 		}
-		_, err := f.Queue(tx, in.Subject, "draft", "architect", architectThread(in.Subject.ID), in.Note, "")
+		_, err := f.Queue(tx, in.Subject, "draft", "architect", architectThread(in.Subject.Workgroup), in.Note, "")
 		return err
 	})
 
@@ -628,7 +691,7 @@ func (f *Factory) registerIntake() {
 		if len(objections) == 0 {
 			return f.debated(tx, ws.ID)
 		}
-		_, err = f.Queue(tx, ws, "debate-reply", "architect", architectThread(ws.ID), "", roundCause(data))
+		_, err = f.Queue(tx, ws, "debate-reply", "architect", architectThread(ws.Workgroup), "", roundCause(data))
 		return err
 	})
 
@@ -829,7 +892,14 @@ func (f *Factory) registerIntake() {
 		if err != nil || len(thread) == 0 {
 			return err
 		}
-		last := thread[len(thread)-1]
+		slices.Reverse(thread)
+		at := slices.IndexFunc(thread, func(t store.Turn) bool {
+			return d.Kind == string(machine.OwnerQuestion) || t.Subject == d.Subject && t.Outcome == "asked"
+		})
+		if at < 0 {
+			return fmt.Errorf("question %s has no asking turn on %s", d.ID, d.Subject)
+		}
+		last := thread[at]
 		subject, err := tx.Reader().Subject(last.Subject)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil

@@ -364,14 +364,13 @@ func reviseDirectApproval(t *testing.T, count int32) (*factory, string) {
 		if !strings.Contains(req.Prompt, "The owner approved the landed candidate without a review") || strings.Contains(req.Prompt, "last final review") || strings.Contains(req.Prompt, "It has no findings") {
 			t.Errorf("revision after owner approval: %s", req.Prompt)
 		}
+		f.request(http.MethodPut, "/pause", nil, http.StatusOK)
 		revised := plan(unitPlan("work", 1, "work.txt"), unitPlan("progress", 1, "progress.txt", "work"))
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": brief, "plan.json": revised}, "reply": "Added progress.", "title": "Report progress"})
 		return "Revised.", nil
 	})
 	f.answer(outcome, "revise", "Report progress.")
-	revision := f.card("revision")
-	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
-	f.answer(revision, "approve", "Add progress reporting.")
+	f.eventually("revision applied", func(b server.Board) bool { r, _ := subject(b, "revision", ""); return r.State == "applied" })
 	return f, ws
 }
 

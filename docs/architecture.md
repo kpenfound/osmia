@@ -26,6 +26,26 @@ runs the move's entry effect. An entry effect only queues turns, starts
 operations and opens decisions. The scheduler runs those outside the
 transaction, and their results come back as further transactions.
 
+## Team records and recovery
+
+A workgroup is the scope for the architect's thread, the versioned
+`engineering.md` document and the correspondence in `team_messages`.
+The manager and code turns read the same team records. The service
+assembles `intent.md` from authoritative records rather than maintaining
+another editable copy. One revision can compare and update multiple
+members' document pins in a single store transaction. A plan-only draft
+moves directly to applied through the transition table.
+
+The store creates the mail table and indexes when it opens. Existing
+documents, decisions and running work retain their authority. The
+scheduler serializes architect turns by workgroup, including recovered
+turns whose conversation name belongs to a member. It rechecks builder
+placement at claim time. Consultations and their wakeups commit together.
+A sender's key identifies one message, and only the recipient may record
+its one answer. Investigations use stable assignment IDs and disposable
+snapshots. Their reports identify the supplied commits separately from
+what the builder says it tested.
+
 ## Packages
 
 | Package | Owns |
@@ -94,7 +114,7 @@ provider.
 
 | Part | Chosen by | Interface | Providers | Where the choice is made |
 | --- | --- | --- | --- | --- |
-| Sandbox | `sandbox.provider`, per machine | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
+| Sandbox | `sandbox.provider` per machine, plus an optional `sandbox.builder_host` for authorized builder assignments | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
 | Hill Climb checks guardrail | the project's `checks` | `flow.Checks` | `agent` (no runner), `dagger` | `flow.Factory.ChecksOf` |
 | CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud` | `flow.Factory.Statuses` |
 | Web | `research.provider` | `turns.Research` | `agent`, `exa` | `research.New` |
@@ -118,6 +138,10 @@ types. The service snapshots only project files. When a Git session can fall
 back to another profile, it gets a copy of the prepared view. Only builder
 file edits carry over to the next session.
 Final reviewers get a checkout at `osmia-reviewed` and the recorded base.
+The team can also run an investigation in an exported directory whose
+edits never enter capture. Git views for integration include sibling heads
+in the excluded reference directory. Final reports distinguish the input
+commits supplied by Osmia from integration claims made by the reviewer.
 A direct follow-up can also have `osmia-previous`.
 
 The turn type declares Git for implementation or command access for final
@@ -141,6 +165,7 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 
 | Capability | Stand-in |
 | --- | --- |
+| Delivering an unsolicited team message into a running session through a provider-independent session API | The MCP endpoint signals new mail on tool responses. Participants read their durable inbox. The service checks affected results before acceptance. |
 | Recognising registry pull limits in the output of a standalone `sbx create` | Agentcore exposes `ErrRegistryRateLimited` for its own creates. [sandbox](../internal/sandbox) checks the probe's output for HTTP 429 and registry pull limit messages before shortening diagnostics. |
 | Counting a Jev request's tokens before sending it | [checkselect](../internal/checkselect) budgets one token per JSON byte of state and questions, batches the questions and checks the encoded body size. |
 | Opting a single Jev request into long context | [decide](../internal/decide) supplies a System One HTTP transport through the shared judge's provider hook. It adds the opt-in header only for selection requests marked in their request context, including retries. |

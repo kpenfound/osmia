@@ -75,14 +75,15 @@ At startup the service routes units in `checking` as it would a completed implem
 
 ## Revision
 
-A revision changes one workstream's plan or spec, or its project's charter.
+A revision can change the plans or specs of several members together. A charter revision concerns one project.
 
 | From | To | Who | Requires | On entry |
 |---|---|---|---|---|
-| (none) | drafting | manager | The manager or the owner calls `revise` with the reason. The workstream is ratified. | Record whether the owner or the manager opened it. Name the revision "Revision of" its workstream. Queue a `draft-revision` turn with the brief and who opened the revision. |
+| drafting | applied | service | The validated draft changes only plans. | Apply all affected plans and reconcile units atomically. |
+| (none) | drafting | manager or service | The owner, manager or consulting architect calls `revise` with the reason. The workstream is ratified. | Record who opened it. Name the revision "Revision of" its workstream. Queue a `draft-revision` turn with the brief and who opened the revision. |
 | drafting | debating | service | The architect's draft validates and is recorded: it carries a title of one line of at most 120 characters, which renames the revision, and, when it changes the spec, a list of each spec change with what it rests on. The draft changes the spec or the charter, and `shed.max_rounds` is above zero. | Queue one `debate-revision` round with the brief. |
-| drafting, debating | proposed | service | The architect's draft validates and is recorded, with its title and, when it changes the spec, its list of spec changes. Debate, if any, ended. | Open `intent-revision` when the draft changes the spec or the charter, and `revision` when it changes only the plan. |
-| drafting, debating | drafting | manager | | Queue the `draft-revision` turn again with the note. |
+| drafting, debating | proposed | service | The architect's draft validates and is recorded, with its title and, when it changes the spec, its list of spec changes. Debate, if any, ended. | Open `intent-revision` for a spec or charter change. |
+| drafting, debating | drafting | manager or service | | Queue the `draft-revision` turn again with the note. |
 | proposed | drafting | owner | `revision` or `intent-revision` answered redraft. Jev may request this on `intent-revision` at the owner threshold. | Queue the `draft-revision` turn again with the brief, any owner note or attribution to Jev, the proposed draft and its standing objections. Version nothing. |
 | proposed | applied | manager | `revision` answered approve. The revision changes only plans. | Version the documents. Add, change and remove units. |
 | proposed | applied | owner | `revision` or `intent-revision` answered approve. | As above. |
@@ -163,11 +164,11 @@ Jev is asked first only where the options are fixed. "Owner threshold" means Jev
 | Decision | Opened when | Subject | Answerers | Options and effect |
 |---|---|---|---|---|
 | `storage-repair` | A project's storage upgrade cannot copy or verify required Git state. | Project | owner | Retry upgrade. Startup retries automatically. Work that needs the repository stays held until verification succeeds. |
-| `question` | A worker calls `ask`. | The asker's unit or workstream | manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
+| `question` | A worker calls `ask`. | The asker's unit or workstream | architect for technical questions, then manager, then owner | A written answer: the asker gets a turn with it. Or pass to the owner. |
 | `owner-question` | The manager calls `ask`. | Workgroup or member | owner | A written answer: the manager gets a turn with it. |
 | `shed-outcome` | Debate ended or was skipped. | Workgroup | manager | Recommend ratification, with the manager's summary for the owner as its text: opens `ratify` with the standing objections and what ratifying spends. Redraft: handed. Another round: in-shed. A pass to the owner carries the manager's summary. |
 | `ratify` | `shed-outcome` recommended ratification. It carries the standing objections and what ratifying spends whoever recommended it. Its recommendation is the recommending answer's text: the manager's summary when the manager recommended ratification, the owner's words or none when the owner did, never the summary of a pass. | Workgroup | Jev at owner threshold, then owner | Ratify: every member still in planning to ratified. Redraft: those members to handed. Another round: those members to in-shed. |
-| `revision` | A plan-only revision reached `proposed`. | Revision | Jev, then manager, whose pass to the owner carries its summary | Approve: applied. Reject: rejected. Redraft, owner only, with optional text: drafting. |
+| `revision` | A plan-only decision is already open at startup. | Revision | Jev, then manager, whose pass to the owner carries its summary | Approve: applied. Reject: rejected. Redraft, owner only, with optional text: drafting. |
 | `intent-revision` | A revision of a spec or a charter reached `proposed`. It carries as departures each spec change the architect's account labels as resting on neither the brief nor the owner, and each objection on the brief's grounds. | Revision | Jev at owner threshold unless Jev already requested a redraft on this revision, then manager for a summary only, then owner | Approve: applied. Reject, owner only: rejected. Redraft, Jev without text or owner with optional text: drafting. |
 | `unit-stuck` | A unit's send-back budget is spent. | Unit | Jev, then manager | Any manager move of the unit, a revision, or pass to the owner. |
 | `work-stuck` | A turn's or operation's retry budget is spent. | The turn's or operation's subject | manager | Retry, any manager move of the subject, or pass to the owner. |

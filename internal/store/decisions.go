@@ -34,7 +34,7 @@ type Option struct {
 type Answer struct {
 	Option string `json:"option"`
 	Text   string `json:"text,omitempty"`
-	// By is the answerer: jev, manager or owner.
+	// By is the answerer: architect, jev, manager or owner.
 	By string `json:"by"`
 	// Confidence is Jev's confidence in its pick.
 	Confidence float64 `json:"confidence,omitempty"`
@@ -198,6 +198,11 @@ func (r *Reader) decisions(where string, args ...any) ([]Decision, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// GroupAnswers lists the workgroup's answered decisions for the team's records.
+func (r *Reader) GroupAnswers(group string) ([]Decision, error) {
+	return r.decisions(`workgroup = ? AND state = 'answered'`, group)
 }
 
 // AnsweredDecisionsOn lists the answers on a subject in decision order.

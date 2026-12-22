@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,126 +250,30 @@ func TestTheOwnerRedraftsASpecRevisionAgainstTheCommitteesObjectionsAndApprovesT
 	f.laterCardOfKind("deliver", firstDeliver)
 }
 
-func TestTheOwnerAloneRedraftsAPlanRevisionThatJevAndTheManagerCannot(t *testing.T) {
-	scripted := &jev{picks: map[string]pick{"revision": {"redraft", 0.99}}}
-	f := newFactoryWith(t, scripted, nil)
+func TestEngineeringReplanBuildsAndReviewsWithoutADecision(t *testing.T) {
+	f := newFactory(t, nil)
 	units := []map[string]any{unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")}
 	f.builders(plan(units...))
-	withCleanup := plan(append(units, unitPlan("cleanup", 2, "cleanup.txt"))...)
-	withProgress := plan(append(units, unitPlan("progress", 1, "progress.txt"))...)
-	release := make(chan struct{})
-	var drafts atomic.Int32
+	changed := plan(append(units, unitPlan("progress", 1, "progress.txt"))...)
 	f.agents.on("draft-revision", func(t *testing.T, req turns.Request) (string, error) {
-		documents := map[string]string{"spec.md": spec, "plan.json": withCleanup}
-		reply := "Added a cleanup unit."
-		if drafts.Add(1) > 1 {
-			<-release
-			documents["plan.json"], reply = withProgress, "Added a progress unit instead."
-		}
-		call(t, req, "submit_draft", map[string]any{"documents": documents, "reply": reply, "title": "Add a unit for the remaining work"})
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": changed}, "reply": "Added progress.", "title": "Add progress"})
 		return "Drafted.", nil
 	})
-	var revisions atomic.Int32
-	seen := make(chan struct{})
-	var mu sync.Mutex
-	var refusals []string
-	f.agents.on("manage", func(t *testing.T, req turns.Request) (string, error) {
-		for _, m := range waitingDecision.FindAllStringSubmatch(req.Prompt, -1) {
-			switch m[2] {
-			case "shed-outcome":
-				call(t, req, "answer", map[string]string{"decision": m[1], "option": "recommend", "text": "Ready."})
-			case "final-outcome":
-				call(t, req, "answer", map[string]string{"decision": m[1], "option": "deliver", "text": "Uploads resume."})
-			case "revision":
-				if revisions.Add(1) > 1 {
-					<-seen
-					call(t, req, "answer", map[string]string{"decision": m[1], "option": "approve", "text": "It adds one unit."})
-					continue
-				}
-				revision := regexp.MustCompile("### Decision `" + m[1] + "` \\(revision\\) on revision `(r_[a-z0-9]+)`").FindStringSubmatch(req.Prompt)[1]
-				answered := call(t, req, "answer", map[string]string{"decision": m[1], "option": "redraft", "text": "Rename the unit."})
-				moved := call(t, req, "transition", map[string]string{"subject": revision, "to": "drafting", "note": "Rename the unit."})
-				mu.Lock()
-				refusals = append(refusals, answered, moved)
-				mu.Unlock()
-				call(t, req, "answer", map[string]any{"decision": m[1], "pass": map[string]string{"why": "The unit is misnamed.", "recommendation": "Redraft it as a progress unit.", "option": "redraft"}})
-			}
-		}
-		return "Handled.", nil
-	})
-	f.reviseCharter(firstCharter, charter)
-	_, ws := f.handIn("uploads-plan-redraft")
+	_, ws := f.handIn("uploads-plan")
 	f.answer(f.card("ratify"), "ratify", "")
-	firstDeliver := f.card("deliver")
-	revision := f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Add a unit for the remaining work."}, http.StatusAccepted)["id"].(string)
-
-	proposed := f.card("revision")
-	if !offersRedraftWithOwnerAuthority(proposed) || proposed.Recommended != "redraft" {
-		t.Fatalf("the revision card offers %+v and recommends %q, want Redraft for the owner alone, recommended", proposed.Options, proposed.Recommended)
-	}
-	if len(proposed.Passed) != 2 || proposed.Passed[0].By != "jev" || proposed.Passed[1].By != "manager" {
-		t.Fatalf("the revision card reached the owner passed by %+v, want Jev then the manager", proposed.Passed)
-	}
-	if looked := string(f.request(http.MethodGet, "/history/"+revision+"?kind=jev", nil, http.StatusOK)); !strings.Contains(looked, `"outcome":"unoffered"`) {
-		t.Fatalf("Jev's pick of Redraft on the plan revision was not refused as an option it is not offered:\n%s", looked)
-	}
-	mu.Lock()
-	refused := slices.Clone(refusals)
-	mu.Unlock()
-	if len(refused) != 2 || !strings.Contains(refused[0], `option "redraft" of the revision decision is the owner's to pick`) || !strings.Contains(refused[1], "moving a revision from proposed to drafting is not open to the manager") {
-		t.Fatalf("the manager's redraft and move to drafting were answered %q", refused)
-	}
-
-	before := f.snapshot(ws)
-	if before.Documents[f.project+"/charter.md"] != 2 {
-		t.Fatalf("the snapshot before the redraft holds documents %v, want the project's charter at revision 2", before.Documents)
-	}
-	f.answer(proposed, "redraft", "Call the new unit progress.")
-	f.eventually("the redraft turn running", func(b server.Board) bool {
-		r, _ := subjectByID(b, revision)
-		return r.State == "drafting" && drafts.Load() == 2
-	})
-	if after := f.snapshot(ws); !after.same(before) {
-		t.Fatalf("a redraft changed the workstream:\nbefore %+v\nafter  %+v", before, after)
-	}
-	close(release)
-
-	var replacement store.Decision
-	f.eventually("the redrafted revision proposed", func(b server.Board) bool {
-		for _, d := range b.Decisions {
-			if d.Kind == "revision" && d.ID != proposed.ID {
-				replacement = d
-				return true
-			}
-		}
-		return false
-	})
-	close(seen)
-	if strings.Contains(replacement.Detail, "The committee objected") || strings.Contains(replacement.Detail, "(committee-") || !strings.Contains(replacement.Detail, "Added a progress unit instead.") {
-		t.Fatalf("the revision card after the redraft shows committee objections or lacks the new account:\n%s", replacement.Detail)
-	}
-	f.laterCardOfKind("deliver", firstDeliver)
-	if revisions.Load() != 2 {
-		t.Fatalf("the manager saw %d revision decisions, want the redraft proposed again", revisions.Load())
-	}
-	if debated := len(f.agents.turnsOf("debate-revision")); debated != 0 {
-		t.Fatalf("%d committee turns on a plan-only revision", debated)
-	}
-	redrafts := f.agents.turnsOf("draft-revision")
-	prompt := redrafts[len(redrafts)-1].Prompt
-	for _, want := range []string{"## What this turn is for\n\nCall the new unit progress.", "## Proposed plan.json\n\n" + withCleanup, "Added a cleanup unit."} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the redraft prompt lacks %q:\n%s", want, prompt)
-		}
-	}
-	if got := f.document(ws, "plan.json"); got != withProgress {
-		t.Fatalf("the approved plan is %q, want the redrafted one", got)
-	}
-	if _, ok := unitOf(f.board(), ws, "cleanup"); ok {
-		t.Fatal("the unit of the draft that was sent back was added")
+	before := f.card("deliver")
+	id := f.post("/workstreams/"+ws+"/revise", server.ReviseRequest{Reason: "Add a progress unit."}, http.StatusAccepted)["id"].(string)
+	f.laterCardOfKind("deliver", before)
+	if state(f.board(), id) != "applied" || f.document(ws, "plan.json") != changed || len(f.agents.turnsOf("review-final")) != 2 {
+		t.Fatal("updated plan not independently reviewed")
 	}
 	if built, _ := unitOf(f.board(), ws, "progress"); built.State != "merged" {
-		t.Fatalf("the redrafted plan's unit is %q, want merged", built.State)
+		t.Fatalf("progress unit: %s", built.State)
+	}
+	for _, req := range f.agents.turnsOf("manage") {
+		if strings.Contains(req.Prompt, "(revision) on revision") {
+			t.Error("engineering change needed manager approval")
+		}
 	}
 }
 

@@ -93,20 +93,26 @@ type Type struct {
 	Prepare func(ctx context.Context, turn store.Turn) (Prepared, error)
 }
 
+// BuilderPlacement reports whether a turn can run under an assignment-specific policy.
+func BuilderPlacement(name, role string) bool {
+	return role == "builder" && (name == "implement" || name == "investigate")
+}
+
 // UsesGit reports whether the session needs a disposable repository.
 func (t Type) UsesGit() bool { return t.Git || t.Commands }
 
 // Request is everything a session is given.
 type Request struct {
-	Turn    store.Turn
-	Type    Type
-	System  string
-	Prompt  string
-	Skills  []string
-	View    string
-	Tools   []Tool
-	Profile config.Profile
-	Role    config.Role
+	BuilderHost string
+	Turn        store.Turn
+	Type        Type
+	System      string
+	Prompt      string
+	Skills      []string
+	View        string
+	Tools       []Tool
+	Profile     config.Profile
+	Role        config.Role
 	// History is the thread's earlier turns as text. Every session starts
 	// fresh in a sandbox of its own, so the service's record is the only
 	// memory a later turn of a thread has.

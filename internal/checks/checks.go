@@ -345,7 +345,8 @@ const (
 
 // PullStatuses reads a commit's check result from its GitHub statuses.
 type PullStatuses struct {
-	Reader pulls.StatusReader
+	TraceToken string
+	Reader     pulls.StatusReader
 }
 
 func failing(state string) bool { return state == "failure" || state == "error" }

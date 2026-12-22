@@ -71,7 +71,7 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 	if turn.Workstream == "" || prepared.View == "" {
 		return nil
 	}
-	var references, unopened []reference
+	var references, unopened, peers []reference
 	err := f.Store.View(ctx, func(r *store.Reader) error {
 		ws, err := r.Subject(turn.Workstream)
 		if err != nil {
@@ -83,6 +83,25 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 		members, err := r.Members(ws.Workgroup)
 		if err != nil {
 			return err
+		}
+		if f.Turns.Types[turn.Type].UsesGit() {
+			for _, m := range members {
+				if m.ID == ws.ID {
+					continue
+				}
+				d, err := Workstream(m)
+				if err != nil {
+					return err
+				}
+				if d.Head == "" {
+					continue
+				}
+				project, p, err := f.Project(r, m.Project)
+				if err != nil {
+					return err
+				}
+				peers = append(peers, reference{id: m.Project, name: project.Name, project: p, commit: d.Head})
+			}
 		}
 		projects, err := r.ByKind(string(machine.Project))
 		if err != nil {
@@ -104,6 +123,31 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 		return err
 	}
 	var b strings.Builder
+	if len(peers) > 0 {
+		var listed strings.Builder
+		listed.WriteString("These are disposable snapshots of sibling branch heads for integration checks, not proof of a merge. Report which combinations you verified and what remains unverified.\n")
+		for _, peer := range peers {
+			if err := f.Git(peer.id, peer.project).Export(ctx, peer.commit, filepath.Join(prepared.View, ReferencesDir, peer.name)); err != nil {
+				return fmt.Errorf("export sibling %s at %s: %w", peer.name, peer.commit, err)
+			}
+			fmt.Fprintf(&listed, "- %s/%s/ %s at %s\n", ReferencesDir, peer.name, peer.project.Upstream, peer.commit)
+		}
+		section(&b, "Integration candidates", listed.String())
+		snapshots := map[string]string{}
+		for _, peer := range peers {
+			snapshots[peer.id] = peer.commit
+		}
+		if err := f.Store.Update(ctx, func(tx *store.Tx) error {
+			current, err := tx.Reader().Turn(turn.ID)
+			if err != nil {
+				return err
+			}
+			current.Assignment, _ = json.Marshal(snapshots)
+			return tx.SaveTurn(current, store.TurnRunning)
+		}); err != nil {
+			return err
+		}
+	}
 	if len(references) != 0 {
 		var listed strings.Builder
 		fmt.Fprintf(&listed, "This work reads these projects and does not change them. Your view holds each one's code under `%s/`, in a directory named for it:\n\n", ReferencesDir)

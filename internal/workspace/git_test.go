@@ -1343,8 +1343,7 @@ func TestReplayInFromResumesAfterSquashedDependencyConflict(t *testing.T) {
 			}
 			switch p := g.(type) {
 			case *Git:
-				copy := *p
-				g = &copy
+				g = &Git{Repository: p.Repository, Directory: p.Directory, host: p.host, upstream: p.upstream, fork: p.fork}
 			}
 			_, paths, running, err := g.Replaying(ctx, w)
 			if err != nil || !running || !slices.Equal(paths, conflicts) {

@@ -313,6 +313,7 @@ func (t *Tx) Forget(scope string) error {
 		`DELETE FROM operations WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
 		`DELETE FROM history WHERE workstream = ?1 OR subject = ?1 OR (workgroup = ?1 AND workstream = '')`,
 		`DELETE FROM documents WHERE scope = ?1`,
+		`DELETE FROM team_messages WHERE workgroup = ?1`,
 		`DELETE FROM subjects WHERE workstream = ?1 OR id = ?1`,
 	} {
 		if _, err := t.tx.ExecContext(t.ctx, statement, scope); err != nil {
