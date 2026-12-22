@@ -373,10 +373,8 @@ remain unclassified. Within a wait category count overlapping evidence once.
   withdrawal, void or end of applicability. An owner override or an option
   reserved for the owner supplies no evidence of a prior wait.
 - Scheduler wait requires an observed eligible queued role waiting for
-  capacity or a compatible slot. Claim, cancellation or loss of eligibility
-  ends that observation. Pause, provider delay, a pending decision, dependency
-  and storage holds supply no scheduler evidence on their own. Recovery cannot
-  infer a wait across an unobserved outage.
+  capacity or a compatible slot. Use the bounded portions of
+  `osmia.scheduler-wait`, including intervals with partial coverage.
 
 Sum elapsed allocations across eligible complete member timelines. Divide
 each category by the combined elapsed time for its share. Members can overlap
@@ -491,6 +489,49 @@ at 12:10. The two round IDs contribute six minutes of check wait before
 the workstream overlap rule. The four minutes between rounds belong
 elsewhere in the timeline. Final review can start after 12:10. A direct
 workstream reuses its unit approval and contributes no final-review turn.
+
+#### Scheduler capacity waits
+
+`osmia.scheduler-wait` carries `turn`, `type`, `role`, and the turn's
+project, workgroup, workstream and subject when present. The scheduler uses
+the same readiness and placement pass that orders and dispatches turns.
+Each pass also observes eligible turns later in the queue after it reaches
+the global limit.
+
+| `cause` | What the scheduler observed |
+| --- | --- |
+| `global-capacity` | The factory's turn limit was reached. The limit is capped by the slots supplied by the fleet. |
+| `workstream-capacity` | The eligible turn was subject to its workstream limit and that limit was reached. |
+| `compatible-slot` | The fleet could reserve no compatible slot, including when all usable Git slots were busy or unavailable. |
+
+The interval starts at the first observation of the capacity constraint.
+Repeated passes extend the observation while the same cause applies.
+Readiness and capacity changes that occur entirely between passes may be
+unobserved.
+`outcome=dispatched` has complete bounds and ends when the scheduler
+reserves a slot and dispatches the turn. For `cause-changed`, `ineligible`,
+`cancelled`, `paused`, `observation-ended` or `shutdown`, the interval
+ends at the last supporting pass and carries partial coverage. This can
+produce a bounded zero if there was only one supporting observation.
+A new cause starts a new observation.
+
+Pause, a busy lane, a blocking decision or dependency, a storage hold and
+a future `NotBefore` supply no capacity evidence. A newly eligible turn
+starts a fresh observation. Running time, retry or provider delay, queue
+time before the first observation, and gaps without evidence go elsewhere
+in the workstream allocation. Graceful shutdown closes waits at their last
+observed boundary. If the process stops abruptly, unfinished observations
+may be lost. Recovery only uses fresh observations and cannot extend an
+interval over the outage. A missing span, including for historical data,
+does not establish zero scheduler time.
+
+For example, a builder is queued at 12:00:00. The scheduler first observes
+it ready and at its workstream limit at 12:00:02, then dispatches it at
+12:00:10. The observed wait is eight seconds. If the attempt's provider
+holds the turn until 12:02:00 and the next eligible pass finds all compatible
+slots busy at 12:02:02, the next wait starts at 12:02:02. If the factory
+pauses before the following pass, this second observation has a bounded zero.
+Any otherwise unsupported part of the gap remains unclassified.
 
 #### Workstream example
 

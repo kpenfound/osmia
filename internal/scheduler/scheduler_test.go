@@ -35,7 +35,7 @@ func TestTurnsWaitForACompatibleSlotBeforeStartingAnAttempt(t *testing.T) {
 			prepare := func(context.Context, store.Turn) (turns.Prepared, error) { return turns.Prepared{}, nil }
 			runner.Register(turns.Type{Name: "design", Role: "designer", Commands: true, Prepare: prepare}, turns.Type{Name: "manage", Role: "manager", Prepare: prepare})
 			s := &Scheduler{Store: st, Config: cfg, Turns: runner, Flow: &flow.Factory{Store: st}, Fleet: machines}
-			s.Init(nil)
+			s.Init()
 			ctx, cancel := context.WithCancel(ctx)
 			defer s.done.Wait()
 			defer cancel()
