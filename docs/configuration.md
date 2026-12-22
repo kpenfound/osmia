@@ -7,9 +7,9 @@ the service runs with the defaults below. `osmia config validate --config
 <file>` checks a file without starting anything. A key the file sets that the service does
 not read is an error, so a typing mistake never passes silently.
 
-Projects are not in the file. Register one with `osmia project add`. The
-factory stores the project, its checks, CI and telemetry mapping with its
-state ([Projects](#projects)).
+The factory stores registered projects and their checks, CI and telemetry
+settings with its state. Register a project in the web Projects view or
+with `osmia project add` ([Projects](#projects)).
 
 ```toml
 [listen]
@@ -490,30 +490,42 @@ the service runs without is `off`.
 
 ## Projects
 
-`osmia project add <name> <owner/repo>` registers a GitHub repository.
-Add `--fork owner/repo` when you deliver through a fork and `--base` for a
-base branch other than `main`. The Projects view also defaults to `main`.
+In the web Projects view, use the **Register a project** form. Choose
+**Hill Climb checks** to set `checks` and **CI on push** to set `ci`.
+The choices are independent. To wait for Dagger Cloud without a service
+runner for Hill Climb, leave **Hill Climb checks** at `agent` and select
+`dagger-cloud` for **CI on push**. A blank base branch uses `main`.
 
-`POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
-`owner/repository` names for `upstream` and the optional `fork`. Set
-`delivery` to `"jev"` to let a workstream land on the base branch of a
-project without a fork.
-
-Only Hill Climb uses the project's `checks` setting. Feature builders run
-their own targeted checks. The `ci` setting applies to every pushed branch.
+The `checks` setting selects the service runner for the Hill Climb checks
+guardrail. Feature builders choose and run their own targeted checks with
+either setting. The `ci` setting controls the wait after a push.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `checks` | `agent`, the default | No service runner. A Hill Climb requiring the checks guardrail needs a runner such as `dagger`. |
 | | `dagger` | The service runs the project's Dagger checks itself and reads their exit status. The project needs a Dagger module whose `dagger check` passes at the root of the repository, and the service's machine needs the `dagger` CLI. |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
-| | `dagger-cloud` | The service waits for Dagger Cloud statuses before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
+| | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
 
-Set them when you register a project, or change them afterwards. A change
-applies to the next check run and the next push:
+`osmia project add <name> <owner/repo>` registers a GitHub repository.
+Add `--fork owner/repo` when you deliver through a fork and `--base` for a
+base branch other than `main`. Use `--checks` and `--ci` to set the same
+values from the command line.
 
 ```sh
-osmia project add widgets acme/widgets --checks dagger --ci dagger-cloud
+osmia project add widgets acme/widgets --checks agent --ci dagger-cloud
+```
+
+`POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
+`owner/repository` names for `upstream` and the optional `fork`. Set
+`delivery` to `"jev"` to let a workstream land on the base branch of a
+project without a fork.
+
+The Projects view displays the saved choices after registration. To change
+an existing project's settings, use `osmia project set`. Changes apply to
+the next check run and the next push.
+
+```sh
 osmia project set widgets --checks agent --ci none
 ```
 
@@ -521,8 +533,7 @@ osmia project set widgets --checks agent --ci none
 the project's identifier or its name.
 
 `osmia serve` gives a project whose stored record names no checks `dagger`,
-and one that names no CI `dagger-cloud`. Every project registered through
-the command line or the API names both.
+and one that names no CI `dagger-cloud`. Registration stores both settings.
 
 The telemetry mapping limits reads to spans whose `ServiceName` matches
 one of the project's `service.name` values. Names must be distinct, non-blank

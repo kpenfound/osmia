@@ -2313,18 +2313,42 @@ function projectsView() {
   const upstream = field("project-upstream", "Upstream repository", "owner/repo…");
   const fork = field("project-fork", "Fork, when you deliver through one", "you/repo…");
   const base = field("project-base", "Base branch", "main…");
+  const setting = (key, values) => el("select", { name: key, autocomplete: "off", "aria-describedby": `project-${key}-hint` },
+    values.map((value) => el("option", { value, text: value, translate: "no" })));
+  const checks = setting("checks", ["agent", "dagger"]);
+  const ci = setting("ci", ["none", "dagger-cloud"]);
   const add = el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
   add.addEventListener("click", async () => {
+    if (add.disabled) return;
     add.disabled = true;
+    add.textContent = "Registering…";
     error.textContent = "";
     try {
-      await call("POST", "/projects", { name: name.value.trim(), upstream: upstream.value.trim(), fork: fork.value.trim(), base_branch: base.value.trim() || "main" });
+      await call("POST", "/projects", {
+        name: name.value.trim(),
+        upstream: upstream.value.trim(),
+        fork: fork.value.trim(),
+        base_branch: base.value.trim() || "main",
+        checks: checks.value,
+        ci: ci.value,
+      });
       for (const input of [name, upstream, fork, base]) input.value = "";
+      checks.selectedIndex = 0;
+      ci.selectedIndex = 0;
     } catch (e) {
       error.textContent = e.message;
+    } finally {
+      add.textContent = "Register project";
+      add.disabled = false;
     }
-    add.disabled = false;
   });
+  const form = el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" },
+    name, upstream, fork, base,
+    el("div", { class: "project-setting" }, el("label", {}, "Hill Climb checks", checks),
+      el("p", { class: "hint", id: "project-checks-hint", text: "With agent (default), Osmia uses no service runner. With dagger, Osmia runs Dagger checks for the Hill Climb guardrail. Feature builders choose their own targeted checks either way." })),
+    el("div", { class: "project-setting" }, el("label", {}, "CI on push", ci),
+      el("p", { class: "hint", id: "project-ci-hint", text: "With none (default), Osmia skips the CI wait. With dagger-cloud, Osmia waits for Dagger Cloud statuses on the pushed commit." })),
+    error, add);
   const list = region(
     () => {
       const projects = subjects("project");
@@ -2341,7 +2365,7 @@ function projectsView() {
     },
     () => JSON.stringify(subjects("project"))
   );
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, el("ftl-panel", { class: "form", heading: "Register a project", variant: "sunken" }, name, upstream, fork, base, error, add), factoryPanel()), update: list.update };
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list.node, form, factoryPanel()), update: list.update };
 }
 
 function queueCounts() {
