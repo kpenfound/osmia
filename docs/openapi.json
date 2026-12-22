@@ -164,10 +164,13 @@
       },
       "BuilderHost": {
         "properties": {
+          "builder_id": {
+            "type": "string"
+          },
           "environment": {
             "type": "string"
           },
-          "upstream": {
+          "platform": {
             "type": "string"
           },
           "worker": {
@@ -176,18 +179,22 @@
         },
         "required": [
           "worker",
-          "upstream",
-          "environment"
+          "platform",
+          "environment",
+          "builder_id"
         ],
         "type": "object"
       },
       "BuilderHostInput": {
         "additionalProperties": false,
         "properties": {
+          "builder_id": {
+            "type": "string"
+          },
           "environment": {
             "type": "string"
           },
-          "upstream": {
+          "platform": {
             "type": "string"
           },
           "worker": {
@@ -741,6 +748,9 @@
       },
       "Identity": {
         "properties": {
+          "builder_id": {
+            "type": "string"
+          },
           "commit": {
             "type": "string"
           },
@@ -761,6 +771,9 @@
       "IdentityInput": {
         "additionalProperties": false,
         "properties": {
+          "builder_id": {
+            "type": "string"
+          },
           "commit": {
             "type": "string"
           },
@@ -977,6 +990,9 @@
             "type": "integer"
           },
           "builder_host": {
+            "type": "string"
+          },
+          "builder_id": {
             "type": "string"
           },
           "commands": {

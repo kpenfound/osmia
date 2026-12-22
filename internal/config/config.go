@@ -40,24 +40,23 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config is the loaded configuration file.
 type Config struct {
-	BuilderHosts  map[string]BuilderHost `toml:"builder_hosts" json:"builder_hosts,omitempty"`
-	Listen        Listen                 `toml:"listen" json:"listen"`
-	Capacity      Capacity               `toml:"capacity" json:"capacity"`
-	Budget        Budget                 `toml:"budget" json:"budget"`
-	Shed          Shed                   `toml:"shed" json:"shed"`
-	Poll          Poll                   `toml:"poll" json:"poll"`
-	Profiles      map[string]Profile     `toml:"profiles" json:"profiles"`
-	Roles         map[string]Role        `toml:"roles" json:"roles"`
-	Turns         map[string]Turn        `toml:"turns" json:"turns,omitempty"`
-	Sandbox       Sandbox                `toml:"sandbox" json:"sandbox"`
-	Dagger        Dagger                 `toml:"dagger" json:"dagger"`
-	Jev           Jev                    `toml:"jev" json:"jev"`
-	Hearsay       Hearsay                `toml:"hearsay" json:"hearsay"`
-	Research      Research               `toml:"research" json:"research"`
-	Notify        Notify                 `toml:"notify" json:"notify"`
-	Telemetry     Telemetry              `toml:"telemetry" json:"telemetry"`
-	TelemetryRead *TelemetryRead         `toml:"telemetry_read" json:"telemetry_read,omitempty"`
-	Transcribe    Transcribe             `toml:"transcribe" json:"transcribe"`
+	Listen        Listen             `toml:"listen" json:"listen"`
+	Capacity      Capacity           `toml:"capacity" json:"capacity"`
+	Budget        Budget             `toml:"budget" json:"budget"`
+	Shed          Shed               `toml:"shed" json:"shed"`
+	Poll          Poll               `toml:"poll" json:"poll"`
+	Profiles      map[string]Profile `toml:"profiles" json:"profiles"`
+	Roles         map[string]Role    `toml:"roles" json:"roles"`
+	Turns         map[string]Turn    `toml:"turns" json:"turns,omitempty"`
+	Sandbox       Sandbox            `toml:"sandbox" json:"sandbox"`
+	Dagger        Dagger             `toml:"dagger" json:"dagger"`
+	Jev           Jev                `toml:"jev" json:"jev"`
+	Hearsay       Hearsay            `toml:"hearsay" json:"hearsay"`
+	Research      Research           `toml:"research" json:"research"`
+	Notify        Notify             `toml:"notify" json:"notify"`
+	Telemetry     Telemetry          `toml:"telemetry" json:"telemetry"`
+	TelemetryRead *TelemetryRead     `toml:"telemetry_read" json:"telemetry_read,omitempty"`
+	Transcribe    Transcribe         `toml:"transcribe" json:"transcribe"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -167,13 +166,6 @@ const (
 
 // Sandboxes lists the values sandbox.provider takes.
 var Sandboxes = []string{SandboxConfined, SandboxSbx, SandboxNone}
-
-// BuilderHost identifies a confined worker environment, optionally restricted to one upstream.
-type BuilderHost struct {
-	Worker      string `toml:"worker" json:"worker"`
-	Upstream    string `toml:"upstream" json:"upstream"`
-	Environment string `toml:"environment" json:"environment"`
-}
 
 // Sandbox chooses what this machine's sessions run in. A machine that
 // cannot provide the sandbox it names runs no session: nothing falls back
@@ -396,12 +388,6 @@ func (c *Config) validate(path string) error {
 	}
 	if h := c.Sandbox.BuilderHost; h != "" && (c.Sandbox.Provider != SandboxSbx || strings.ContainsAny(h, "/ \t\r\n")) {
 		return fail("sandbox.builder_host", "needs an sbx default and a single host capability name")
-	}
-	for name, h := range c.BuilderHosts {
-		os, capability, _ := strings.Cut(h.Environment, "/")
-		if name == "" || strings.TrimSpace(h.Worker) == "" || (h.Upstream != "" && !strings.Contains(h.Upstream, "/")) || (os != "linux" && os != "darwin") || capability == "" || strings.ContainsAny(capability, "/ \t\r\n") {
-			return fail("builder_hosts."+name, "needs a worker, optional owner/repository upstream and linux/name or darwin/name environment")
-		}
 	}
 	if c.Dagger.Builders && c.Sandbox.Provider != SandboxSbx {
 		return fail("dagger.builders", "needs sandbox.provider to be sbx, the only sandbox that can be given the engine")

@@ -81,6 +81,7 @@ type Server struct {
 	http      *http.Client
 	log       *slog.Logger
 	board     atomic.Pointer[Board]
+	connectMu sync.Mutex
 	rebuildMu sync.Mutex
 	dirty     chan struct{}
 	paused    atomic.Bool
@@ -167,6 +168,11 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	if err := st.Update(ctx, f.RefreshBudgetQuotes); err != nil {
+		st.Close()
+		return nil, err
+	}
+	local := placement.Clients()[0]
+	if err := st.Update(ctx, func(tx *store.Tx) error { return tx.AdvertiseBuilder(local.Name, local.Native()) }); err != nil {
 		st.Close()
 		return nil, err
 	}
@@ -274,21 +280,21 @@ func (s *Server) Close() error { return s.Store.Close() }
 // decision, active turn and active operation, as of one commit. Queue lists
 // the designs waiting in the factory queue, front first.
 type Board struct {
-	Sandbox      string                        `json:"sandbox,omitempty"`
-	BuilderHosts map[string]config.BuilderHost `json:"builder_hosts,omitempty"`
-	AsOf         time.Time                     `json:"as_of"`
-	Paused       bool                          `json:"paused"`
-	Subjects     []store.Subject               `json:"subjects"`
-	Decisions    []store.Decision              `json:"decisions"`
-	Turns        []store.Turn                  `json:"turns"`
-	Operations   []store.Operation             `json:"operations"`
-	Queue        []flow.QueueItem              `json:"queue"`
+	Sandbox      string                       `json:"sandbox,omitempty"`
+	BuilderHosts map[string]store.BuilderHost `json:"builder_hosts,omitempty"`
+	AsOf         time.Time                    `json:"as_of"`
+	Paused       bool                         `json:"paused"`
+	Subjects     []store.Subject              `json:"subjects"`
+	Decisions    []store.Decision             `json:"decisions"`
+	Turns        []store.Turn                 `json:"turns"`
+	Operations   []store.Operation            `json:"operations"`
+	Queue        []flow.QueueItem             `json:"queue"`
 }
 
 func (s *Server) rebuild(ctx context.Context) error {
 	s.rebuildMu.Lock()
 	defer s.rebuildMu.Unlock()
-	b := &Board{AsOf: s.now().UTC(), BuilderHosts: s.Config.BuilderHosts, Sandbox: s.Config.Sandbox.Provider}
+	b := &Board{AsOf: s.now().UTC(), Sandbox: s.Config.Sandbox.Provider}
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
 		paused, err := r.Setting(flow.PausedSetting)
 		if err != nil {
@@ -296,6 +302,9 @@ func (s *Server) rebuild(ctx context.Context) error {
 		}
 		s.paused.Store(paused == "true")
 		b.Paused = paused == "true"
+		if b.BuilderHosts, err = r.BuilderHosts(); err != nil {
+			return err
+		}
 		if b.Subjects, err = r.All(); err != nil {
 			return err
 		}

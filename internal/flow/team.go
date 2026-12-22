@@ -308,13 +308,10 @@ func (f *Factory) teamContext(ctx context.Context, t store.Turn, p *turns.Prepar
 	p.Prompt += "\n" + b.String()
 	p.Tools = append(p.Tools, f.teamRead(group), f.inspectGit(group), f.checkEvidence(group), f.teamInbox(t, &seen), f.teamSend(t, group))
 	if t.Role == "architect" || t.Role == "manager" {
-		p.Tools = append(p.Tools, f.investigate(group, t))
+		p.Tools = append(p.Tools, f.investigate(group, t), f.placementTool(group, t))
 	}
 	if f.Workers != nil {
 		p.Tools = append(p.Tools, f.inventoryTool(group))
-	}
-	if (t.Role == "architect" || t.Role == "manager") && len(f.Config.BuilderHosts) > 0 {
-		p.Tools = append(p.Tools, f.placementTool(group, t))
 	}
 	if t.Role != "manager" {
 		p.Tools = append(p.Tools, f.codeTool(group))

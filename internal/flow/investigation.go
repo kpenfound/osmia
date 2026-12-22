@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/redact"
@@ -22,7 +21,7 @@ import (
 type investigation struct {
 	Requester       string
 	Unit, Placement string
-	Host            config.BuilderHost
+	Host            store.BuilderHost
 	Commits         map[string]string
 	Notify          string
 }
@@ -64,7 +63,11 @@ func (f *Factory) investigate(group store.Subject, t store.Turn) turns.Tool {
 				if err != nil {
 					return err
 				}
-				h, ok := f.authorizedHosts(p)[in.Placement]
+				hosts, err := p.authorizedHosts(r)
+				if err != nil {
+					return err
+				}
+				h, ok := hosts[in.Placement]
 				if !ok {
 					return &core.Refused{Reason: "placement is not authorized for this project"}
 				}

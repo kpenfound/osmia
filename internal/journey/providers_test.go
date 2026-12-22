@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/config"
+	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/server"
@@ -80,16 +81,62 @@ func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 	}
 }
 
+func (f *factory) advertiseMac(id string) store.BuilderHost {
+	f.t.Helper()
+	in := fleet.ConnectRequest{Name: "simulator", Sandbox: "sbx", Slots: 2, Identity: fleet.Identity{Platform: "darwin/arm64", BuilderID: id}, BuilderHost: "darwin/ios"}
+	f.post("/clients/connect", in, http.StatusOK)
+	got := f.board().BuilderHosts[in.Name]
+	if got.BuilderID != id || got.Environment != in.BuilderHost || got.Worker != in.Name || got.Platform != in.Identity.Platform {
+		f.t.Fatalf("advertisement: %+v", got)
+	}
+	return got
+}
+
+func TestNativeDiscoveryRequiresApprovalForEachInstallation(t *testing.T) {
+	f := newFactory(t, nil)
+	original := f.advertiseMac("first")
+	patch := func(h store.BuilderHost, status int) {
+		f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []store.BuilderHost{h}}, status)
+	}
+	patch(original, http.StatusOK)
+	replacement := f.advertiseMac("second")
+	patch(original, http.StatusConflict)
+	f.stop()
+	f.start(journeyConfig(nil))
+	if f.board().BuilderHosts[original.Worker] != replacement {
+		t.Fatal("lost replacement while offline")
+	}
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	f.agents.on("draft", func(t *testing.T, req turns.Request) (string, error) {
+		ask := map[string]string{"key": "native", "workstream": req.Turn.Workstream, "question": "Check the runtime.", "placement": replacement.Worker}
+		if got := call(t, req, "investigate", ask); !strings.Contains(got, "not authorized") {
+			t.Errorf("replacement inherited permission: %s", got)
+		}
+		patch(replacement, http.StatusOK)
+		if got := call(t, req, "investigate", ask); !strings.Contains(got, "Investigation t_") {
+			t.Errorf("explicit authorization: %s", got)
+		}
+		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume"))}})
+		return "Drafted.", nil
+	})
+	f.handIn("replacement")
+	f.card("ratify")
+	f.post("/clients/connect", fleet.ConnectRequest{Name: original.Worker, Sandbox: "sbx", Slots: 2}, http.StatusOK)
+	if _, ok := f.board().BuilderHosts[original.Worker]; ok {
+		t.Fatal("worker withdrew native support but is still offered")
+	}
+}
+
 func TestProjectSettingsBindAnEnvironmentAndPreserveUneditedFields(t *testing.T) {
-	host := config.BuilderHost{Worker: "mac", Environment: "darwin/native"}
-	f := newFactory(t, func(c *config.Config) { c.BuilderHosts = map[string]config.BuilderHost{"native": host} })
-	id := f.post("/projects", server.ProjectRequest{Name: "tools", ProjectData: flow.ProjectData{Upstream: "acme/tools", BaseBranch: "main", BuilderHosts: []config.BuilderHost{host}, Delivery: "jev"}}, http.StatusCreated)["id"].(string)
+	f := newFactory(t, nil)
+	host := f.advertiseMac("first")
+	id := f.post("/projects", server.ProjectRequest{Name: "tools", ProjectData: flow.ProjectData{Upstream: "acme/tools", BaseBranch: "main", BuilderHosts: []store.BuilderHost{host}, Delivery: "jev"}}, http.StatusCreated)["id"].(string)
 	before, _ := byID(f.board(), id)
 	patch := func(values map[string]any, status int) { f.request(http.MethodPatch, "/projects/"+id, values, status) }
 	patch(map[string]any{"base_branch": "-unsafe"}, http.StatusBadRequest)
 	patch(map[string]any{"fork": "bad"}, http.StatusBadRequest)
 	patch(map[string]any{"delivery": "unknown"}, http.StatusConflict)
-	patch(map[string]any{"builder_hosts": []config.BuilderHost{{Worker: "other", Environment: host.Environment}}}, http.StatusConflict)
+	patch(map[string]any{"builder_hosts": []store.BuilderHost{{Worker: "other", Environment: host.Environment}}}, http.StatusConflict)
 	patch(map[string]any{"if_updated": before.Updated, "base_branch": "stable/v1", "delivery": "", "fork": "owner/tools", "telemetry_services": []string{"queue, batch"}}, http.StatusOK)
 	patch(map[string]any{"if_updated": before.Updated, "delivery": "jev"}, http.StatusConflict)
 	saved, _ := byID(f.board(), id)

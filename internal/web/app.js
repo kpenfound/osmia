@@ -2341,15 +2341,16 @@ function projectStorage(storage) {
 }
 
 function hostLabel(host) {
-  return host.worker + " — " + (host.environment.startsWith("darwin/") ? "Seatbelt" : "Landlock") + " (" + host.environment + ")";
+  const sandbox = host.environment.startsWith("darwin/") ? "Seatbelt" : "Landlock";
+  return host.worker + " — " + sandbox + " (" + host.environment + ")";
+}
+
+function sameHost(a, b) {
+  return a.worker === b.worker && a.environment === b.environment && a.platform === b.platform && a.builder_id === b.builder_id;
 }
 
 function projectHosts(data) {
-  return Object.values(board.builder_hosts || {}).filter((host) => {
-    if (host.upstream && host.upstream !== data.upstream) return false;
-    if (!data.builder_hosts) return Boolean(host.upstream);
-    return data.builder_hosts.some((h) => h.worker === host.worker && h.environment === host.environment && h.upstream === host.upstream);
-  });
+  return Object.values(board.builder_hosts || {}).filter((host) => data.builder_hosts?.some((h) => sameHost(host, h)));
 }
 
 function projectForm(project, close) {
@@ -2378,26 +2379,30 @@ function projectForm(project, close) {
   const row = (label, control, hint) => el("div", { class: "project-setting" }, el("label", {}, label, control),
     el("p", { class: "hint", id: control.getAttribute("aria-describedby"), text: hint }));
   const hosts = el("div", { class: "project-setting", role: "group", "aria-label": "Builder environments" });
-  const choices = [];
-  const granted = projectHosts(data);
-  for (const [key, host] of Object.entries(board.builder_hosts || {})) {
-    const connected = (fleet.clients || []).some((c) => c.name === host.worker && c.builder_host === host.environment);
-    const box = el("ftl-checkbox", { name: key, text: hostLabel(host) });
-    const status = !connected && el("span", { class: "hint", text: "Offline" });
-    box.checked = granted.includes(host);
-    choices.push({ box, host, status });
+  let choices = [];
+  let displayed;
+  function updateHosts() {
+    const available = Object.values(board.builder_hosts || {}).map((host) => ({
+      host, online: (fleet.clients || []).some((c) => c.name === host.worker && c.identity?.builder_id === host.builder_id && c.builder_host === host.environment),
+    }));
+    const key = JSON.stringify(available);
+    if (key === displayed) return;
+    displayed = key;
+    const rows = [];
+    choices = available.map(({ host, online }) => {
+      const prior = choices.find((c) => sameHost(c.host, host));
+      const box = prior?.box || el("ftl-checkbox", { name: host.worker, text: hostLabel(host) });
+      if (!prior) box.checked = data.builder_hosts?.some((h) => sameHost(h, host)) || false;
+      rows.push(el("div", { class: "meta" }, box, el("span", { class: "hint", text: host.platform }),
+        el("span", { class: "mono", title: host.builder_id, text: host.builder_id.slice(0, 12) }),
+        !online && el("span", { class: "hint", text: "Offline" })));
+      return { box, host };
+    });
+    hosts.replaceChildren(el("span", { class: "label", text: "Builder environments" }),
+      el("span", { class: "hint", text: "Default: " + (board.sandbox || "configured sandbox") + ". " + (choices.length ? "Selected hosts allow native builders without SBX network isolation or Dagger forwarding." : "No native environments advertised.") }),
+      ...rows);
   }
-  const limitHosts = () => {
-    for (const { box, host } of choices) {
-      box.disabled = !!host.upstream && host.upstream !== upstream.value.trim();
-      if (box.disabled) box.checked = false;
-    }
-  };
-  upstream.addEventListener("input", limitHosts);
-  limitHosts();
-  hosts.append(el("span", { class: "label", text: "Builder environments" }),
-    el("span", { class: "hint", text: "Default: " + (board.sandbox || "configured sandbox") + ". " + (choices.length ? "Selected hosts allow native builders without SBX network isolation or Dagger forwarding." : "No native environments configured.") }),
-    ...choices.map(({ box, status }) => el("div", { class: "meta" }, box, status)));
+  updateHosts();
   const error = el("p", { class: "field-error", role: "alert" });
   const cancel = project && iconButton("cancel", "Cancel editing " + project.name, "ghost");
   const save = project ? iconButton("save", "Save " + project.name, "primary") : el("ftl-button", { slot: "footer", variant: "primary", text: "Register project" });
@@ -2414,7 +2419,7 @@ function projectForm(project, close) {
     const settings = {
       ci: ci.value,
       telemetry_services: telemetry.value.split("\n").map((v) => v.trim()).filter(Boolean),
-      builder_hosts: choices.filter(({ box }) => box.checked && !box.disabled).map(({ host }) => host),
+      builder_hosts: choices.filter(({ box }) => box.checked).map(({ host }) => host),
     };
     try {
       if (!active) {
@@ -2430,7 +2435,6 @@ function projectForm(project, close) {
         for (const input of [name, upstream, fork, base, telemetry]) input.value = "";
         ci.selectedIndex = delivery.selectedIndex = 0;
         for (const { box } of choices) box.checked = false;
-        limitHosts();
       }
       await refresh();
     } catch (e) {
@@ -2441,26 +2445,31 @@ function projectForm(project, close) {
       save.disabled = false;
     }
   });
-  return el("ftl-panel", { class: "form", heading: project?.name || "Register a project", variant: "sunken" },
+  const node = el("ftl-panel", { class: "form", heading: project?.name || "Register a project", variant: "sunken" },
     project ? el("div", { class: "pairs" }, pair("Identifier", id, true), pair("Upstream", data.upstream, true)) : [name, upstream],
     active && el("p", { class: "hint", text: "Finish active work before changing the fork, base branch or delivery." }),
     fork, base, row("CI on push", ci, "Wait for Dagger Cloud statuses on the pushed commit, or skip the wait with none."),
     row("Delivery", delivery, "Jev may land on the base branch without a fork. Forks always use pull requests."),
     hosts, telemetry, error, cancel, save);
+  return { node, updateHosts };
 }
 
 function projectsView() {
   const cards = new Map();
+  const editing = new Map();
+  const registration = projectForm();
   const list = el("div", { class: "region" });
   const empty = el("p", { class: "hint", text: "No project is registered yet. Register one below." });
   function show(section, p, focus) {
     const edit = iconButton("edit", "Edit " + p.name);
     edit.slot = "actions";
-    section.dataset.updated = p.updated || "";
+    editing.delete(p.id);
+    section.dataset.updated = JSON.stringify([p.updated, projectHosts(p.data)]);
     edit.addEventListener("click", () => {
       const form = projectForm(p, (saved) => show(section, saved === p ? byID(p.id) || p : saved, true));
-      section.replaceChildren(form);
-      focusDrawn(form.querySelector("ftl-input:not([disabled]), select"));
+      editing.set(p.id, form);
+      section.replaceChildren(form.node);
+      focusDrawn(form.node.querySelector("ftl-input:not([disabled]), select"));
     });
     section.replaceChildren(el("ftl-panel", { heading: p.name }, edit, el("div", { class: "pairs" },
       projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
@@ -2472,6 +2481,7 @@ function projectsView() {
     if (focus) focusDrawn(edit);
   }
   function update() {
+    registration.updateHosts();
     const projects = subjects("project");
     if (!projects.length) list.replaceChildren(empty);
     else empty.remove();
@@ -2481,12 +2491,15 @@ function projectsView() {
         section = el("section", { class: "workstream" });
         cards.set(p.id, section);
         list.append(section);
-      } else if (section.querySelector(".form") || section.dataset.updated === p.updated) continue;
+      } else if (editing.has(p.id)) {
+        editing.get(p.id).updateHosts();
+        continue;
+      } else if (section.dataset.updated === JSON.stringify([p.updated, projectHosts(p.data)])) continue;
       show(section, p);
     }
   }
   update();
-  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list, projectForm(), factoryPanel()), update };
+  return { node: el("div", { class: "view" }, el("h2", { text: "Projects" }), list, registration.node, factoryPanel()), update };
 }
 
 function queueCounts() {

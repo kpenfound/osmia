@@ -239,7 +239,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		due        []string
 		operations []store.Operation
 		blocked    = map[string]bool{}
-		hosts      = map[string]config.BuilderHost{}
+		hosts      = map[string]store.BuilderHost{}
 		denied     = map[string]bool{}
 		held       map[string]bool
 	)
@@ -465,7 +465,7 @@ func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(contex
 	return true
 }
 
-func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host config.BuilderHost) error {
+func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host store.BuilderHost) error {
 	var turn store.Turn
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
 		paused, err := tx.Reader().Setting(flow.PausedSetting)

@@ -41,6 +41,7 @@ const Lease = 2 * time.Minute
 // on the same client again.
 type Offer struct {
 	BuilderHost string         `json:"builder_host,omitempty"`
+	BuilderID   string         `json:"builder_id,omitempty"`
 	Turn        string         `json:"turn"`
 	Thread      string         `json:"thread"`
 	Attempt     int            `json:"attempt"`
@@ -117,6 +118,7 @@ func abandoned(p *placed, reason string) Outcome {
 }
 
 type placed struct {
+	host     store.BuilderHost
 	req      turns.Request
 	offer    Offer
 	client   string
@@ -173,7 +175,7 @@ func New(local turns.Sessions, slots int, sandbox string, git bool, now func() t
 		now = time.Now
 	}
 	return &Fleet{
-		local:    client{builderHost: builderHost(local), name: LocalClient, slots: slots, sandbox: sandbox, git: git},
+		local:    client{identity: identity(local), builderHost: builderHost(local), name: LocalClient, slots: slots, sandbox: sandbox, git: git},
 		sessions: local, now: now,
 		clients: map[string]*client{}, turns: map[string]*placed{}, changed: make(chan struct{}),
 	}
@@ -208,7 +210,7 @@ type Status struct {
 func (f *Fleet) Clients() []Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := []Status{{Identity: identity(), Git: f.local.git, BuilderHost: f.local.builderHost, Name: LocalClient, Sandbox: f.local.sandbox, Slots: f.local.slots, Running: f.local.running}}
+	out := []Status{{Identity: f.local.identity, Git: f.local.git, BuilderHost: f.local.builderHost, Name: LocalClient, Sandbox: f.local.sandbox, Slots: f.local.slots, Running: f.local.running}}
 	for _, c := range f.clients {
 		out = append(out, Status{Identity: c.identity, Git: c.git, BuilderHost: c.builderHost, Name: c.name, Sandbox: c.sandbox, Slots: c.slots, Running: c.running, Seen: c.seen})
 	}
@@ -248,7 +250,7 @@ func (f *Fleet) expire() {
 
 // Slot holds a place on one client for a turn and its fallback sessions.
 type Slot struct {
-	host   config.BuilderHost
+	host   store.BuilderHost
 	fleet  *Fleet
 	client *client
 }
@@ -256,20 +258,18 @@ type Slot struct {
 // Reserve takes a compatible slot before the scheduler claims the turn.
 // It returns nil when the turn must stay queued.
 func (f *Fleet) Reserve(prefer string, git bool) *Slot {
-	return f.ReserveFor(prefer, git, config.BuilderHost{})
+	return f.ReserveFor(prefer, git, store.BuilderHost{})
 }
 
 // ReserveFor selects only workers that enforce the requested builder placement.
-func (f *Fleet) ReserveFor(prefer string, git bool, host config.BuilderHost) *Slot {
+func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expire()
 	var available []*client
 	consider := func(c *client) {
-		if host.Environment != "" {
-			if c.name != host.Worker || c.builderHost != host.Environment || c.sandbox != config.SandboxSbx {
-				return
-			}
+		if host.Environment != "" && host != c.native() {
+			return
 		}
 		if c.running < c.slots && (host.Environment != "" || !git || c.git) {
 			available = append(available, c)
@@ -300,9 +300,9 @@ func (f *Fleet) ReserveFor(prefer string, git bool, host config.BuilderHost) *Sl
 }
 
 // Supports reports whether the requested native environment is present, even if busy.
-func (f *Fleet) Supports(host config.BuilderHost) bool {
+func (f *Fleet) Supports(host store.BuilderHost) bool {
 	for _, c := range f.Clients() {
-		if c.Name == host.Worker && c.Slots > 0 && c.Sandbox == config.SandboxSbx && c.BuilderHost == host.Environment {
+		if host.Environment != "" && c.Native() == host {
 			return true
 		}
 	}
@@ -330,8 +330,8 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		return result, err
 	}
 	where := s.client.name
-	p := &placed{req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
-		BuilderHost: req.BuilderHost, Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
+	p := &placed{host: s.host, req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
+		BuilderID: s.host.BuilderID, BuilderHost: req.BuilderHost, Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
 		Git: req.Type.Git, Commands: req.Type.Commands,
 		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
@@ -343,7 +343,7 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		f.mu.Unlock()
 		return turns.Result{}, fmt.Errorf("client %s became unavailable before the session started", where)
 	}
-	if req.BuilderHost != "" && (s.client.builderHost != req.BuilderHost || s.client.sandbox != config.SandboxSbx) {
+	if req.BuilderHost != "" && s.client.native() != s.host {
 		f.mu.Unlock()
 		return turns.Result{}, fmt.Errorf("client %s no longer supports %s", where, req.BuilderHost)
 	}
@@ -404,13 +404,32 @@ func (c *client) noGit(p *placed) Outcome {
 
 // Identity describes the worker binary and host, not the software inside a sandbox.
 type Identity struct {
-	Platform string `json:"platform"`
-	Version  string `json:"version"`
-	Commit   string `json:"commit"`
+	BuilderID string `json:"builder_id,omitempty"`
+	Platform  string `json:"platform"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
 }
 
-func identity() Identity {
-	return Identity{Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: buildinfo.Version, Commit: buildinfo.Commit}
+func identity(s turns.Sessions) Identity {
+	var id string
+	if h, ok := s.(interface{ BuilderID() string }); ok {
+		id = h.BuilderID()
+	}
+	return Identity{BuilderID: id, Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: buildinfo.Version, Commit: buildinfo.Commit}
+}
+
+// Native returns the worker's eligible native environment or the zero value.
+func (s Status) Native() store.BuilderHost {
+	os, arch, _ := strings.Cut(s.Identity.Platform, "/")
+	platform, capability, _ := strings.Cut(s.BuilderHost, "/")
+	if s.Slots < 1 || s.Sandbox != config.SandboxSbx || s.Identity.BuilderID == "" || arch == "" || (os != "darwin" && os != "linux") || os != platform || capability == "" || strings.ContainsAny(capability, "/ \t\r\n") {
+		return store.BuilderHost{}
+	}
+	return store.BuilderHost{Worker: s.Name, Platform: s.Identity.Platform, Environment: s.BuilderHost, BuilderID: s.Identity.BuilderID}
+}
+
+func (c *client) native() store.BuilderHost {
+	return Status{Name: c.name, Identity: c.identity, Slots: c.slots, Sandbox: c.sandbox, BuilderHost: c.builderHost}.Native()
 }
 
 // ConnectRequest advertises one machine's sandbox, slots and Git capability.
@@ -447,7 +466,7 @@ func (f *Fleet) Connect(in ConnectRequest) (string, error) {
 			continue
 		}
 		if p.req.BuilderHost != "" {
-			if p.req.BuilderHost != c.builderHost || c.sandbox != config.SandboxSbx {
+			if p.host != c.native() {
 				f.settle(p, abandoned(p, "the client reconnected without its requested builder environment"))
 			}
 		} else if !c.git && p.req.Type.UsesGit() {

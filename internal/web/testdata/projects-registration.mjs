@@ -215,6 +215,16 @@ test("Register and edit projects, then confirm or cancel design deletion", { tim
     await widgets.getByText("api, jobs", { exact: true }).waitFor();
     await widgets.getByText(/Jev may land/).waitFor();
     await widgets.getByText(/Mac.belt/).waitFor();
+    await edit.click();
+    const native = widgets.getByRole("checkbox", { name: /Mac.belt/ });
+    assert.equal(await native.isChecked(), true);
+    const replacement = { ...board.builder_hosts["Mac.belt"], builder_id: "9fadbca12345789a" };
+    board.builder_hosts["Mac.belt"] = replacement;
+    for (const stream of streams) stream.write("event: board\ndata: {}\n\n");
+    await widgets.getByText("9fadbca12345").waitFor();
+    assert.equal(await native.isChecked(), false);
+    assert.equal(await widgets.getByRole("textbox", { name: /Telemetry services/ }).inputValue(), "api\njobs");
+    await page.getByRole("button", { name: "Cancel editing Widgets" }).click();
     for (const [width, height] of [[1300, 900], [400, 800]]) {
       await page.setViewportSize({ width, height });
       await register.scrollIntoViewIfNeeded();

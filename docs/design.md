@@ -351,7 +351,7 @@ On every profile, if the session reaches a capacity limit after the service acce
 
 Feature implementation and final review (direct `review-unit` and shared `review-final`) use ordinary Git. Under `confined` and `sbx`, the builder can write its view. The reviewer starts in writable scratch with a separate read-only view. Claude gets Bash and Codex gets the shell with `apply_patch`, the pair its backend requires. The outer sandbox enforces the read-only mount. Other read-only turns have no shell.
 
-The service lists trusted native builder environments. Project registration and editing let the owner grant a subset, including workers currently offline. A catalog entry without an upstream grants no access by default. A repository-specific entry supplies a default only for its upstream until the owner saves an explicit list. Builders cannot grant themselves access. Assignment and claim must both match the configured worker and environment and the project's current permission. A running session keeps its containment.
+Workers advertise their native builder environment on connection. The service remembers the latest offer per worker across disconnections and restarts. Reconnecting without the capability withdraws the offer. Only the owner can authorize it for a project. The worker name, platform, environment and installation policy fingerprint must match at assignment and dispatch. Another worker under the same name has no grant. Running sessions keep their containment.
 
 The owner can edit project CI, telemetry services and builder permissions while work runs. Changes to fork, base branch or delivery are allowed only when the project has no workstreams. Identifier and upstream stay fixed.
 
