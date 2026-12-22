@@ -400,7 +400,23 @@ func (s *Scheduler) placeTurns(ctx context.Context, queued []store.Turn, held, b
 			cause = "workstream-capacity"
 		}
 		host := hosts[turn.ID]
-		if denied[turn.ID] || host.Environment != "" && !s.Fleet.Supports(host) {
+		available := !denied[turn.ID]
+		if available && cause == "" {
+			var slot *fleet.Slot
+			slot, available = s.Fleet.ReserveFor(turn.Client, s.Turns.Types[turn.Type].UsesGit(), host)
+			if slot != nil {
+				if s.launchTurn(ctx, turn, thread, slot, host, s.waits[turn.ID]) {
+					delete(s.waits, turn.ID)
+					running++
+					perWorkstream[turn.Workstream]++
+					threads[thread] = true
+				}
+				continue
+			}
+		} else if available && host.Environment != "" {
+			available = s.Fleet.Supports(host)
+		}
+		if !available {
 			if cause != "" {
 				continue
 			}
@@ -424,17 +440,7 @@ func (s *Scheduler) placeTurns(ctx context.Context, queued []store.Turn, held, b
 			continue
 		}
 		if cause == "" {
-			slot := s.Fleet.ReserveFor(turn.Client, s.Turns.Types[turn.Type].UsesGit(), host)
-			if slot == nil {
-				cause = "compatible-slot"
-			} else {
-				if !s.launchTurn(ctx, turn, thread, slot, host) {
-					continue
-				}
-				running++
-				perWorkstream[turn.Workstream]++
-				threads[thread] = true
-			}
+			cause = "compatible-slot"
 		}
 		observations = append(observations, store.Timing{
 			Kind: store.TimingSchedulerWait, Coverage: store.TimingComplete,
@@ -446,10 +452,10 @@ func (s *Scheduler) placeTurns(ctx context.Context, queued []store.Turn, held, b
 	return observations, nil
 }
 
-func (s *Scheduler) launchTurn(ctx context.Context, turn store.Turn, thread string, slot *fleet.Slot, host store.BuilderHost) bool {
+func (s *Scheduler) launchTurn(ctx context.Context, turn store.Turn, thread string, slot *fleet.Slot, host store.BuilderHost, wait store.Timing) bool {
 	started := s.launch(ctx, turn.ID, thread, func(ctx context.Context) {
 		defer slot.Release()
-		if err := s.runTurn(ctx, turn.ID, slot, host); err != nil && ctx.Err() == nil {
+		if err := s.runTurn(ctx, turn.ID, slot, host, wait); err != nil && ctx.Err() == nil {
 			s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
 		}
 	})
@@ -509,12 +515,17 @@ func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(contex
 	return true
 }
 
-func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host store.BuilderHost) error {
+func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host store.BuilderHost, wait store.Timing) error {
 	var turn store.Turn
+	outcome := "ineligible"
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
 		paused, err := tx.Reader().Setting(flow.PausedSetting)
-		if err != nil || paused == "true" {
+		if err != nil {
 			return err
+		}
+		if paused == "true" {
+			outcome = "paused"
+			return nil
 		}
 		queued, err := tx.Reader().Turn(id)
 		if err != nil || queued.State != store.TurnQueued {
@@ -543,7 +554,22 @@ func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, ho
 		}
 		return s.Turns.Claim(tx, &turn)
 	})
-	if err != nil || turn.State != store.TurnRunning {
+	claimed := err == nil && turn.State == store.TurnRunning
+	if wait.Turn != "" {
+		switch {
+		case claimed:
+			wait.End = turn.Started
+			outcome = "dispatched"
+		case err != nil:
+			outcome = "observation-ended"
+		}
+		if !claimed {
+			wait.Coverage = store.TimingPartial
+		}
+		wait.Fields["outcome"] = outcome
+		s.storeWaits(context.WithoutCancel(ctx), []store.Timing{wait})
+	}
+	if !claimed {
 		return err
 	}
 	return s.Turns.Run(ctx, turn, slot)

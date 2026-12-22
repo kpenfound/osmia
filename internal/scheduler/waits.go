@@ -14,17 +14,9 @@ func (s *Scheduler) recordWaits(ctx context.Context, observed []store.Timing, ou
 		id, cause := observation.Turn, observation.Fields["cause"]
 		wait, waiting := s.waits[id]
 		delete(s.waits, id)
-		switch {
-		case cause == "":
-			if waiting {
-				wait.End = observation.End
-				wait.Fields["outcome"] = "dispatched"
-				ended = append(ended, wait)
-			}
-			continue
-		case waiting && cause == wait.Fields["cause"]:
+		if waiting && cause == wait.Fields["cause"] {
 			wait.End = observation.End
-		default:
+		} else {
 			if waiting {
 				wait.Coverage = store.TimingPartial
 				wait.Fields["outcome"] = "cause-changed"
@@ -40,6 +32,10 @@ func (s *Scheduler) recordWaits(ctx context.Context, observed []store.Timing, ou
 		ended = append(ended, wait)
 	}
 	s.waits = next
+	s.storeWaits(ctx, ended)
+}
+
+func (s *Scheduler) storeWaits(ctx context.Context, ended []store.Timing) {
 	if len(ended) == 0 {
 		return
 	}

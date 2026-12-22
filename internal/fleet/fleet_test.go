@@ -111,12 +111,12 @@ func TestLosingANativeEnvironmentWithdrawsAnUnclaimedOffer(t *testing.T) {
 	if _, err := f.Connect(client); err != nil {
 		t.Fatal(err)
 	}
-	slot := f.ReserveFor("", true, host)
-	if slot == nil {
+	slot, present := f.ReserveFor("", true, host)
+	if slot == nil || !present {
 		t.Fatal("native host not matched")
 	}
 	defer slot.Release()
-	if !f.Supports(host) || f.ReserveFor("", false, host) != nil {
+	if busySlot, present := f.ReserveFor("", false, host); busySlot != nil || !present {
 		t.Fatal("busy host should be known but unavailable")
 	}
 	done := make(chan ended, 1)

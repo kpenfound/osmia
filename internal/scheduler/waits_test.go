@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func newWaitFixture(t *testing.T) *waitFixture {
 	runner.Register(turns.Type{Name: "manage", Role: "manager", Prepare: func(context.Context, store.Turn) (turns.Prepared, error) {
 		return turns.Prepared{}, nil
 	}})
-	f.scheduler = &Scheduler{Store: st, Config: cfg, Core: c, Turns: runner, Flow: &flow.Factory{Store: st}, Fleet: fleet.New(nil, 0, "", false, nil), Now: now}
+	f.scheduler = &Scheduler{Store: st, Config: cfg, Core: c, Turns: runner, Flow: &flow.Factory{Store: st, Core: c}, Fleet: fleet.New(nil, 0, "", false, nil), Now: now}
 	f.scheduler.Init()
 	return f
 }
@@ -136,6 +137,154 @@ func TestCapacityWaitRequiresAnEligibleTurn(t *testing.T) {
 	}
 	assertCapacityWait(t, waits[0], "cancelled", "workstream-capacity", "cancelled", f.at(10), f.at(20), store.TimingPartial)
 	assertCapacityWait(t, waits[1], "eligible", "workstream-capacity", "paused", f.at(10), f.at(22), store.TimingPartial)
+}
+
+func newNativeWaitFixture(t *testing.T, fleetNow func() time.Time) (*waitFixture, store.BuilderHost) {
+	t.Helper()
+	f := newWaitFixture(t)
+	s := f.scheduler
+	s.Core.Table.Blocks(machine.WorkStuck, "unit")
+	s.Fleet = fleet.New(nil, 0, "", false, fleetNow)
+	host := store.BuilderHost{Worker: "mac", Platform: "darwin/arm64", Environment: "darwin/ios", BuilderID: "installation"}
+	if _, err := s.Fleet.Connect(fleet.ConnectRequest{
+		Name: host.Worker, Identity: fleet.Identity{Platform: host.Platform, BuilderID: host.BuilderID},
+		Sandbox: config.SandboxSbx, BuilderHost: host.Environment, Slots: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Turns.Register(turns.Type{Name: "implement", Role: "builder", Prepare: func(context.Context, store.Turn) (turns.Prepared, error) {
+		return turns.Prepared{}, nil
+	}})
+	f.update(func(tx *store.Tx) error {
+		if err := tx.AdvertiseBuilder(host.Worker, host); err != nil {
+			return err
+		}
+		if _, err := tx.Create(store.Subject{ID: "project", Kind: string(machine.Project)}, flow.ProjectData{
+			BuilderHosts: []store.BuilderHost{host},
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.Create(store.Subject{ID: "stream", Kind: string(machine.Workstream), Project: "project"}, flow.WorkstreamData{
+			BuilderHosts: map[string]store.BuilderHost{"unit": host},
+		}); err != nil {
+			return err
+		}
+		return queueWorkstreamTurn(tx, "unit", time.Time{})
+	})
+	occupied, present := s.Fleet.ReserveFor(host.Worker, false, host)
+	if occupied == nil || !present {
+		t.Fatal("could not occupy the native slot")
+	}
+	f.pass(t.Context(), 10)
+	f.pass(t.Context(), 20)
+	occupied.Release()
+	return f, host
+}
+
+func TestNativeCapacityWaitEndsAtTheCommittedClaim(t *testing.T) {
+	for _, outcome := range []string{"dispatched", "paused", "ineligible", "cancelled", "observation-ended"} {
+		t.Run(outcome, func(t *testing.T) {
+			f, host := newNativeWaitFixture(t, nil)
+			s := f.scheduler
+			ctx, cancel := context.WithCancel(t.Context())
+			defer s.done.Wait()
+			defer cancel()
+			if outcome == "observation-ended" {
+				implement := s.Turns.Types["implement"]
+				implement.Started = func(*store.Tx, *store.Turn) error {
+					return errors.New("claim failed")
+				}
+				s.Turns.Register(implement)
+			}
+			var observations []store.Timing
+			f.elapsed.Store(30)
+			f.update(func(tx *store.Tx) error {
+				queued, err := tx.Reader().Turn("unit")
+				if err != nil {
+					return err
+				}
+				observations, err = s.placeTurns(ctx, []store.Turn{queued}, nil, nil,
+					map[string]store.BuilderHost{queued.ID: host}, nil, map[string]bool{}, map[string]int{}, 0)
+				if err != nil {
+					return err
+				}
+				f.elapsed.Store(40)
+				switch outcome {
+				case "paused":
+					return tx.SetSetting(flow.PausedSetting, "true")
+				case "ineligible":
+					return tx.AdvertiseBuilder(host.Worker, store.BuilderHost{})
+				case "cancelled":
+					queued.State, queued.Ended = store.TurnCancelled, tx.Now()
+					return tx.SaveTurn(queued, store.TurnQueued)
+				}
+				return nil
+			})
+			s.recordWaits(ctx, observations, "ineligible")
+
+			end, coverage, state, attempt := f.at(20), store.TimingPartial, store.TurnQueued, 0
+			switch outcome {
+			case "dispatched":
+				offer := claimWaitWorker(t, ctx, s.Fleet, host.Worker)
+				end, coverage, state, attempt = f.at(40), store.TimingComplete, store.TurnRunning, 1
+				defer func() {
+					if err := s.Fleet.Finish(host.Worker, offer.Turn, fleet.Outcome{}); err != nil {
+						t.Error(err)
+					}
+				}()
+			case "cancelled":
+				state = store.TurnCancelled
+			}
+			if outcome != "dispatched" {
+				s.done.Wait()
+			}
+			if err := s.Store.View(ctx, func(r *store.Reader) error {
+				turn, err := r.Turn("unit")
+				if err == nil && (turn.State != state || turn.Attempt != attempt) {
+					t.Errorf("turn state = %s, attempt = %d, want %s on attempt %d", turn.State, turn.Attempt, state, attempt)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			waits := f.history()
+			if len(waits) != 1 {
+				t.Fatalf("waits = %+v, want one closed observation", waits)
+			}
+			assertCapacityWait(t, waits[0], "unit", "compatible-slot", outcome, f.at(10), end, coverage)
+		})
+	}
+}
+
+func TestAnExpiringNativeLeaseEndsCapacityEvidence(t *testing.T) {
+	epoch := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	var reads int
+	var expiring bool
+	f, _ := newNativeWaitFixture(t, func() time.Time {
+		if expiring {
+			reads++
+			if reads > 1 {
+				return epoch.Add(fleet.Lease)
+			}
+		}
+		return epoch
+	})
+	expiring = true
+	f.pass(t.Context(), 30)
+	waits := f.history()
+	if len(waits) != 1 {
+		t.Fatalf("waits = %+v, want one partial observation", waits)
+	}
+	assertCapacityWait(t, waits[0], "unit", "compatible-slot", "ineligible", f.at(10), f.at(20), store.TimingPartial)
+	if err := f.scheduler.Store.View(t.Context(), func(r *store.Reader) error {
+		decisions, err := r.OpenDecisionsOn("unit")
+		if err == nil && (len(decisions) != 1 || decisions[0].Kind != string(machine.WorkStuck)) {
+			t.Errorf("decisions = %+v, want a work-stuck decision for the unavailable placement", decisions)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertCapacityWait(t *testing.T, wait store.Timing, turn, cause, outcome string, start, end time.Time, coverage store.TimingCoverage) {

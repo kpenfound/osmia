@@ -258,20 +258,32 @@ type Slot struct {
 // Reserve takes a compatible slot before the scheduler claims the turn.
 // It returns nil when the turn must stay queued.
 func (f *Fleet) Reserve(prefer string, git bool) *Slot {
-	return f.ReserveFor(prefer, git, store.BuilderHost{})
+	slot, _ := f.ReserveFor(prefer, git, store.BuilderHost{})
+	return slot
 }
 
 // ReserveFor selects only workers that enforce the requested builder placement.
-func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slot {
+// It reports false if the requested native environment is unavailable.
+func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) (*Slot, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expire()
+	if host.Environment != "" {
+		chosen := f.nativeClient(host)
+		if chosen == nil {
+			return nil, false
+		}
+		if chosen.running >= chosen.slots {
+			return nil, true
+		}
+		f.next++
+		chosen.running++
+		return &Slot{host: host, fleet: f, client: chosen}, true
+	}
+
 	var available []*client
 	consider := func(c *client) {
-		if host.Environment != "" && host != c.native() {
-			return
-		}
-		if c.running < c.slots && (host.Environment != "" || !git || c.git) {
+		if c.running < c.slots && (!git || c.git) {
 			available = append(available, c)
 		}
 	}
@@ -282,7 +294,7 @@ func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slo
 		consider(c)
 	}
 	if len(available) == 0 {
-		return nil
+		return nil, true
 	}
 	chosen := available[f.next%len(available)]
 	f.next++
@@ -296,17 +308,28 @@ func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slo
 		}
 	}
 	chosen.running++
-	return &Slot{host: host, fleet: f, client: chosen}
+	return &Slot{fleet: f, client: chosen}, true
 }
 
 // Supports reports whether the requested native environment is present, even if busy.
 func (f *Fleet) Supports(host store.BuilderHost) bool {
-	for _, c := range f.Clients() {
-		if host.Environment != "" && c.Native() == host {
-			return true
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expire()
+	return host.Environment != "" && f.nativeClient(host) != nil
+}
+
+func (f *Fleet) nativeClient(host store.BuilderHost) *client {
+	if host.Worker == LocalClient {
+		if f.sessions != nil && f.local.native() == host {
+			return &f.local
 		}
+		return nil
 	}
-	return false
+	if c := f.clients[host.Worker]; c != nil && c.native() == host {
+		return c
+	}
+	return nil
 }
 
 // Release makes the slot available to another turn.

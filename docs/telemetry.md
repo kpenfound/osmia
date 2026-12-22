@@ -502,22 +502,23 @@ the global limit.
 | --- | --- |
 | `global-capacity` | The factory's turn limit was reached. The limit is capped by the slots supplied by the fleet. |
 | `workstream-capacity` | The eligible turn was subject to its workstream limit and that limit was reached. |
-| `compatible-slot` | The fleet could reserve no compatible slot, including when all usable Git slots were busy or unavailable. |
+| `compatible-slot` | The fleet could reserve no compatible slot, including when all usable Git slots were busy or unavailable. For a native assignment the requested environment was present but busy. |
 
 The interval starts at the first observation of the capacity constraint.
 Repeated passes extend the observation while the same cause applies.
 Readiness and capacity changes that occur entirely between passes may be
 unobserved.
-`outcome=dispatched` has complete bounds and ends when the scheduler
-reserves a slot and dispatches the turn. For `cause-changed`, `ineligible`,
-`cancelled`, `paused`, `observation-ended` or `shutdown`, the interval
+`outcome=dispatched` has complete bounds and ends at the committed turn's
+claim time. For `cause-changed`, `ineligible`, `cancelled`, `paused`,
+`observation-ended` or `shutdown`, the interval
 ends at the last supporting pass and carries partial coverage. This can
 produce a bounded zero if there was only one supporting observation.
 A new cause starts a new observation.
 
-Pause, a busy lane, a blocking decision or dependency, a storage hold and
-a future `NotBefore` supply no capacity evidence. A newly eligible turn
-starts a fresh observation. Running time, retry or provider delay, queue
+Pause, a busy lane, a blocking decision or dependency, a storage hold,
+an unavailable native assignment and a future `NotBefore` supply no capacity
+evidence. A newly eligible turn starts a fresh observation. Running time,
+retry or provider delay, queue
 time before the first observation, and gaps without evidence go elsewhere
 in the workstream allocation. Graceful shutdown closes waits at their last
 observed boundary. If the process stops abruptly, unfinished observations
@@ -526,7 +527,7 @@ interval over the outage. A missing span, including for historical data,
 does not establish zero scheduler time.
 
 For example, a builder is queued at 12:00:00. The scheduler first observes
-it ready and at its workstream limit at 12:00:02, then dispatches it at
+it ready and at its workstream limit at 12:00:02, then claims it at
 12:00:10. The observed wait is eight seconds. If the attempt's provider
 holds the turn until 12:02:00 and the next eligible pass finds all compatible
 slots busy at 12:02:02, the next wait starts at 12:02:02. If the factory
