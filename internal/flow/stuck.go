@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,6 +39,10 @@ func (f *Factory) registerStuck() {
 		}
 		switch {
 		case operation != nil && (turn == nil || operation.Ended.After(turn.Ended)):
+			var watch watchInput
+			if operation.Action == watchChecks && json.Unmarshal(operation.Input, &watch) == nil {
+				return f.startFinalChecks(tx, in.Subject, watch)
+			}
 			_, err = tx.StartOperation(store.Operation{ID: core.NewID("o"), Subject: operation.Subject, Project: operation.Project, Workgroup: operation.Workgroup, Workstream: operation.Workstream, Action: operation.Action, Input: operation.Input})
 		case turn != nil:
 			note := firstNonEmpty(in.Note, turn.Note)

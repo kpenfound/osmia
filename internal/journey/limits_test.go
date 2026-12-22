@@ -3,10 +3,12 @@ package journey
 import (
 	"bytes"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/server"
+	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
@@ -72,8 +75,21 @@ func TestATurnWithNoFallbackWaitsForTheLimitWithoutSpendingRetries(t *testing.T)
 }
 
 func TestATurnStaysQueuedUntilAMachineHasAFreeSlot(t *testing.T) {
+	debateCapacityWait(t, false)
+}
+
+func TestAPausedFactoryEndsItsObservedCapacityWait(t *testing.T) {
+	debateCapacityWait(t, true)
+}
+
+func debateCapacityWait(t *testing.T, pause bool) {
+	t.Helper()
 	one := 1
-	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots, c.Shed.Committee = &one, 2 })
+	collector := receiveTiming(t, nil)
+	f := newFactory(t, func(c *config.Config) {
+		c.Capacity.LocalSlots, c.Shed.Committee = &one, 2
+		c.Telemetry.Endpoint = collector.endpoint
+	})
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
 	f.agents.mu.Lock()
 	debate := f.agents.scripts["debate"]
@@ -86,28 +102,83 @@ func TestATurnStaysQueuedUntilAMachineHasAFreeSlot(t *testing.T) {
 		<-held
 		return debate(t, req)
 	})
-	f.handIn("uploads-slots")
+	group, stream := f.handIn("uploads-slots")
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("no committee member's session started")
 	}
-	time.Sleep(500 * time.Millisecond)
-	states := map[string]int{}
-	for _, turn := range f.board().Turns {
-		states[turn.Type+" "+turn.State]++
-	}
-	if states["debate running"] != 1 || states["debate queued"] != 1 {
-		t.Fatalf("one machine with one slot and two committee members to run: %v, want one debate running and one queued", states)
-	}
+	var queued string
+	f.eventually("one debate running and one queued", func(b server.Board) bool {
+		var running, waiting int
+		for _, turn := range b.Turns {
+			if turn.Type != "debate" {
+				continue
+			}
+			switch turn.State {
+			case store.TurnRunning:
+				running++
+			case store.TurnQueued:
+				waiting++
+				queued = turn.ID
+			}
+		}
+		return running == 1 && waiting == 1
+	})
 	if clients := string(f.request(http.MethodGet, "/clients", nil, http.StatusOK)); !strings.Contains(clients, `"limit":1`) {
 		t.Fatalf("the client list: %s", clients)
 	}
 
+	want := map[string]string{
+		"project": f.project, "workgroup": group, "workstream": stream, "subject": stream, "turn": queued,
+		"type": "debate", "role": "committee",
+		"coverage": "complete", "timing_bounds": "interval", "timing_version": "1",
+		"cause": "global-capacity", "outcome": "dispatched",
+	}
+	if pause {
+		f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+		want["outcome"], want["coverage"] = "paused", "partial"
+		f.timingSpans(collector, "scheduler-wait", map[string]string{"turn": queued}, 1)
+	}
 	release()
+	var resuming time.Time
+	if pause {
+		f.eventually("the first debate finished while the next is paused", func(b server.Board) bool {
+			return b.Paused && len(b.Turns) == 1 && b.Turns[0].ID == queued && b.Turns[0].State == "queued"
+		})
+		resuming = f.now()
+		f.request(http.MethodDelete, "/pause", nil, http.StatusOK)
+	}
 	f.card("ratify")
 	if ran := len(f.agents.turnsOf("debate")); ran != 2 {
 		t.Fatalf("%d committee members debated once the slot was free, want 2", ran)
+	}
+	waits := f.timingSpans(collector, "scheduler-wait", map[string]string{"turn": queued, "outcome": want["outcome"]}, 1)
+	if len(waits) != 1 || !maps.Equal(waits[0].fields(), want) {
+		t.Fatalf("scheduler wait = %+v, want one span with %v", waits, want)
+	}
+	start, startErr := strconv.ParseInt(waits[0].StartTimeUnixNano, 10, 64)
+	end, endErr := strconv.ParseInt(waits[0].EndTimeUnixNano, 10, 64)
+	if startErr != nil || endErr != nil || end < start || !pause && end == start {
+		t.Fatalf("scheduler wait has invalid bounds %q to %q", waits[0].StartTimeUnixNano, waits[0].EndTimeUnixNano)
+	}
+	var intervals []store.Event
+	for _, event := range f.telemetryHistory(stream, "scheduler-wait") {
+		if timing, ok := event.Timing(); ok && timing.Turn == queued {
+			if pause && timing.Fields["outcome"] != "paused" {
+				if timing.Start.Before(resuming) {
+					t.Errorf("capacity observation started during pause: %+v", timing)
+				}
+				continue
+			}
+			if timing.Start.UnixNano() != start || timing.End.UnixNano() != end {
+				t.Fatalf("stored timing = %+v, want exported boundaries %d to %d", timing, start, end)
+			}
+			intervals = append(intervals, event)
+		}
+	}
+	if len(intervals) != 1 || historySpanID(intervals[0].Seq) != waits[0].SpanID {
+		t.Fatalf("stored scheduler waits = %+v, want the row for span %s", intervals, waits[0].SpanID)
 	}
 }
 

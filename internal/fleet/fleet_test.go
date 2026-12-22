@@ -111,12 +111,12 @@ func TestLosingANativeEnvironmentWithdrawsAnUnclaimedOffer(t *testing.T) {
 	if _, err := f.Connect(client); err != nil {
 		t.Fatal(err)
 	}
-	slot := f.ReserveFor("", true, host)
-	if slot == nil {
+	slot, present := f.ReserveFor("", true, host)
+	if slot == nil || !present {
 		t.Fatal("native host not matched")
 	}
 	defer slot.Release()
-	if !f.Supports(host) || f.ReserveFor("", false, host) != nil {
+	if busySlot, present := f.ReserveFor("", false, host); busySlot != nil || !present {
 		t.Fatal("busy host should be known but unavailable")
 	}
 	done := make(chan ended, 1)
@@ -370,6 +370,9 @@ func TestTheWorkerReturnsExplicitCountsUnderTheNameItsOfferGave(t *testing.T) {
 	case body := <-results:
 		if body["error"] == nil || body["error"] == "" || body["sessions"] != float64(0) || body["unreported"] != float64(0) {
 			t.Fatalf("result %v, want an error with sessions 0 and unreported 0", body)
+		}
+		if _, sent := body["timing"]; sent {
+			t.Fatal("the worker sent timing without a schema offer")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the worker never returned a result")

@@ -126,6 +126,11 @@ func (f *Factory) handIn(tx *store.Tx, in HandIn, ids handInIDs) (store.Subject,
 	if err != nil {
 		return store.Subject{}, nil, err
 	}
+	for _, reference := range in.References {
+		if err := recordStorageGateApplicability(tx, group, reference); err != nil {
+			return store.Subject{}, nil, err
+		}
+	}
 	if _, err := tx.PutDocument(id, briefPath, in.Brief, "owner", 0); err != nil {
 		return store.Subject{}, nil, err
 	}

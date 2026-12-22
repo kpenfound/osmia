@@ -17,10 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kpenfound/agentcore/agent"
 	"github.com/kpenfound/osmia/internal/buildinfo"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/sessions"
+	"github.com/kpenfound/osmia/internal/sessiontiming"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 	"github.com/kpenfound/osmia/internal/workspace"
@@ -40,25 +42,26 @@ const Lease = 2 * time.Minute
 // service stopped waiting for is refused even after the same turn is placed
 // on the same client again.
 type Offer struct {
-	BuilderHost string         `json:"builder_host,omitempty"`
-	BuilderID   string         `json:"builder_id,omitempty"`
-	Turn        string         `json:"turn"`
-	Thread      string         `json:"thread"`
-	Attempt     int            `json:"attempt"`
-	Type        string         `json:"type"`
-	Role        string         `json:"role"`
-	Writable    bool           `json:"writable"`
-	Execute     bool           `json:"execute"`
-	Git         bool           `json:"git,omitempty"`
-	Commands    bool           `json:"commands,omitempty"`
-	Web         bool           `json:"web"`
-	System      string         `json:"system"`
-	Prompt      string         `json:"prompt"`
-	Skills      []string       `json:"skills,omitempty"`
-	Profile     config.Profile `json:"profile"`
-	Settings    config.Role    `json:"settings"`
-	History     string         `json:"history,omitempty"`
-	Tools       []OfferedTool  `json:"tools"`
+	TimingSchema int            `json:"timing_schema,omitempty"`
+	BuilderHost  string         `json:"builder_host,omitempty"`
+	BuilderID    string         `json:"builder_id,omitempty"`
+	Turn         string         `json:"turn"`
+	Thread       string         `json:"thread"`
+	Attempt      int            `json:"attempt"`
+	Type         string         `json:"type"`
+	Role         string         `json:"role"`
+	Writable     bool           `json:"writable"`
+	Execute      bool           `json:"execute"`
+	Git          bool           `json:"git,omitempty"`
+	Commands     bool           `json:"commands,omitempty"`
+	Web          bool           `json:"web"`
+	System       string         `json:"system"`
+	Prompt       string         `json:"prompt"`
+	Skills       []string       `json:"skills,omitempty"`
+	Profile      config.Profile `json:"profile"`
+	Settings     config.Role    `json:"settings"`
+	History      string         `json:"history,omitempty"`
+	Tools        []OfferedTool  `json:"tools"`
 }
 
 // OfferedTool describes one tool of an offered turn.
@@ -80,18 +83,19 @@ type Limit struct {
 // is read as one session of unknown usage, because the client that sent it
 // did not say whether it ran.
 type Outcome struct {
-	Reply            string  `json:"reply"`
-	Session          string  `json:"session,omitempty"`
-	Backend          string  `json:"backend,omitempty"`
-	CostUSD          float64 `json:"cost_usd,omitempty"`
-	Error            string  `json:"error,omitempty"`
-	Limit            *Limit  `json:"limit,omitempty"`
-	TokensInput      int64   `json:"tokens_input,omitempty"`
-	TokensCacheRead  int64   `json:"tokens_cache_read,omitempty"`
-	TokensCacheWrite int64   `json:"tokens_cache_write,omitempty"`
-	TokensOutput     int64   `json:"tokens_output,omitempty"`
-	Sessions         *int    `json:"sessions,omitempty"`
-	Unreported       int     `json:"unreported"`
+	Timing           *sessiontiming.Batch `json:"timing,omitempty"`
+	Reply            string               `json:"reply"`
+	Session          string               `json:"session,omitempty"`
+	Backend          string               `json:"backend,omitempty"`
+	CostUSD          float64              `json:"cost_usd,omitempty"`
+	Error            string               `json:"error,omitempty"`
+	Limit            *Limit               `json:"limit,omitempty"`
+	TokensInput      int64                `json:"tokens_input,omitempty"`
+	TokensCacheRead  int64                `json:"tokens_cache_read,omitempty"`
+	TokensCacheWrite int64                `json:"tokens_cache_write,omitempty"`
+	TokensOutput     int64                `json:"tokens_output,omitempty"`
+	Sessions         *int                 `json:"sessions,omitempty"`
+	Unreported       int                  `json:"unreported"`
 }
 
 func outcomeOf(result turns.Result) Outcome {
@@ -114,11 +118,17 @@ func abandoned(p *placed, reason string) Outcome {
 	if p.claimed {
 		sessions = 1
 	}
-	return Outcome{Error: reason, Sessions: &sessions, Unreported: sessions}
+	out := Outcome{Error: reason, Sessions: &sessions, Unreported: sessions}
+	if p.claimed {
+		out.Timing = &sessiontiming.Batch{SchemaVersion: sessiontiming.Schema, Reason: sessiontiming.LostReport}
+	}
+	return out
 }
 
 type placed struct {
 	host     store.BuilderHost
+	sandbox  string
+	handlers map[string][]agent.CallTiming
 	req      turns.Request
 	offer    Offer
 	client   string
@@ -258,20 +268,32 @@ type Slot struct {
 // Reserve takes a compatible slot before the scheduler claims the turn.
 // It returns nil when the turn must stay queued.
 func (f *Fleet) Reserve(prefer string, git bool) *Slot {
-	return f.ReserveFor(prefer, git, store.BuilderHost{})
+	slot, _ := f.ReserveFor(prefer, git, store.BuilderHost{})
+	return slot
 }
 
 // ReserveFor selects only workers that enforce the requested builder placement.
-func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slot {
+// It reports false if the requested native environment is unavailable.
+func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) (*Slot, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expire()
+	if host.Environment != "" {
+		chosen := f.nativeClient(host)
+		if chosen == nil {
+			return nil, false
+		}
+		if chosen.running >= chosen.slots {
+			return nil, true
+		}
+		f.next++
+		chosen.running++
+		return &Slot{host: host, fleet: f, client: chosen}, true
+	}
+
 	var available []*client
 	consider := func(c *client) {
-		if host.Environment != "" && host != c.native() {
-			return
-		}
-		if c.running < c.slots && (host.Environment != "" || !git || c.git) {
+		if c.running < c.slots && (!git || c.git) {
 			available = append(available, c)
 		}
 	}
@@ -282,7 +304,7 @@ func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slo
 		consider(c)
 	}
 	if len(available) == 0 {
-		return nil
+		return nil, true
 	}
 	chosen := available[f.next%len(available)]
 	f.next++
@@ -296,17 +318,28 @@ func (f *Fleet) ReserveFor(prefer string, git bool, host store.BuilderHost) *Slo
 		}
 	}
 	chosen.running++
-	return &Slot{host: host, fleet: f, client: chosen}
+	return &Slot{fleet: f, client: chosen}, true
 }
 
 // Supports reports whether the requested native environment is present, even if busy.
 func (f *Fleet) Supports(host store.BuilderHost) bool {
-	for _, c := range f.Clients() {
-		if host.Environment != "" && c.Native() == host {
-			return true
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expire()
+	return host.Environment != "" && f.nativeClient(host) != nil
+}
+
+func (f *Fleet) nativeClient(host store.BuilderHost) *client {
+	if host.Worker == LocalClient {
+		if f.sessions != nil && f.local.native() == host {
+			return &f.local
 		}
+		return nil
 	}
-	return false
+	if c := f.clients[host.Worker]; c != nil && c.native() == host {
+		return c
+	}
+	return nil
 }
 
 // Release makes the slot available to another turn.
@@ -335,6 +368,9 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		Git: req.Type.Git, Commands: req.Type.Commands,
 		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
+	if req.Timing != nil {
+		p.offer.TimingSchema = sessiontiming.Schema
+	}
 	for _, tool := range req.Tools {
 		p.offer.Tools = append(p.offer.Tools, OfferedTool{tool.Name, tool.Description, tool.Schema})
 	}
@@ -352,6 +388,10 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		f.mu.Unlock()
 		return out.result(where, req.Role.Profile)
 	}
+	p.sandbox = s.client.sandbox
+	if p.host.Environment != "" {
+		p.sandbox = config.SandboxConfined
+	}
 	f.turns[p.offer.Turn] = p
 	f.notify()
 	f.mu.Unlock()
@@ -365,6 +405,9 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		f.settle(p, abandoned(p, ""))
 		f.mu.Unlock()
 		out = <-p.done
+	}
+	if req.Timing != nil {
+		req.Timing(p.timing(out.Timing))
 	}
 	if p.upload != "" {
 		defer os.RemoveAll(p.upload)
@@ -506,6 +549,9 @@ func (f *Fleet) Claim(ctx context.Context, id string, wait time.Duration) (*Offe
 		for _, p := range f.turns {
 			if p.client == id && !p.claimed {
 				p.claimed = true
+				if p.host.Environment == "" {
+					p.sandbox = f.clients[id].sandbox
+				}
 				offer := p.offer
 				f.mu.Unlock()
 				return &offer, nil
@@ -558,9 +604,17 @@ func (f *Fleet) Tool(ctx context.Context, id, turn, name string, input json.RawM
 		return "", err
 	}
 	for _, tool := range p.req.Tools {
-		if tool.Name == name {
+		if tool.Name != name {
+			continue
+		}
+		token := sessiontiming.ForwardToken(ctx)
+		if token == "" {
 			return tool.Call(ctx, input)
 		}
+		start := time.Now()
+		text, err := tool.Call(ctx, input)
+		f.recordHandler(p, token, time.Since(start), err)
+		return text, err
 	}
 	return "", &core.Refused{Reason: fmt.Sprintf("this turn has no tool %s", name)}
 }

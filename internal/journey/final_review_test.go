@@ -107,7 +107,11 @@ func (f *factory) reviewAfterMissingCI(missing store.Decision, changed string, f
 
 func TestRemoteFinalReviewReadsTheAssembledBranchAtItsRecordedRevisions(t *testing.T) {
 	none := 0
-	f := newFactory(t, func(c *config.Config) { c.Capacity.LocalSlots = &none })
+	collector := receiveTiming(t, nil)
+	f := newFactory(t, func(c *config.Config) {
+		c.Capacity.LocalSlots = &none
+		c.Telemetry.Endpoint = collector.endpoint
+	})
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	worker := fleet.Worker{Server: f.url, Name: "workshop", Slots: 2, Sandbox: "none", Root: t.TempDir(), Sessions: f.agents, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -123,6 +127,13 @@ func TestRemoteFinalReviewReadsTheAssembledBranchAtItsRecordedRevisions(t *testi
 		"diff.patch":              "project patch\n",
 		"since-last-review.patch": "another project patch\n",
 	})
+	checks := f.checkTiming(collector, missing.Subject, 1)
+	review := f.timingSpans(collector, "turn", map[string]string{"workstream": missing.Subject, "type": "review-final"}, 1)[0]
+	if len(checks) != 1 || !checks[0].matches("final-checks", map[string]string{
+		"outcome": "missing", "timing_bounds": "interval", "coverage": "complete",
+	}) || !spanEnd(checks[0], missing.Opened) || checks[0].EndTimeUnixNano > review.StartTimeUnixNano {
+		t.Fatalf("missing checks and final review must have separate intervals: %+v, %+v", checks, review)
+	}
 }
 
 func TestFinalReviewRequiresTheRecordedComparison(t *testing.T) {

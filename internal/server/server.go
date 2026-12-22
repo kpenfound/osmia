@@ -84,7 +84,6 @@ type Server struct {
 	connectMu sync.Mutex
 	rebuildMu sync.Mutex
 	dirty     chan struct{}
-	paused    atomic.Bool
 	events    *hub
 	describe  func() ([]byte, error)
 	upgrade   func(context.Context)
@@ -154,7 +153,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
 	s.Scheduler = &scheduler.Scheduler{Store: st, Core: c, Config: o.Config, Turns: runner, Flow: f, Log: o.Log, Now: o.Now, Tick: o.Tick, Sweep: o.Sweep, Fleet: placement}
-	s.Scheduler.Init(s.paused.Load)
+	s.Scheduler.Init()
 	if err := st.Update(ctx, features.Resume); err != nil {
 		st.Close()
 		return nil, err
@@ -173,10 +172,6 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	}
 	local := placement.Clients()[0]
 	if err := st.Update(ctx, func(tx *store.Tx) error { return tx.AdvertiseBuilder(local.Name, local.Native()) }); err != nil {
-		st.Close()
-		return nil, err
-	}
-	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
 	}
@@ -255,10 +250,12 @@ func (s *Server) Run(ctx context.Context) error {
 		defer close(sending)
 		(&outbox.Sender{Store: s.Store, Hearsay: s.Config.Hearsay, Notify: s.Config.Notify, Log: s.log, Now: s.now, HTTP: s.http, Every: s.Scheduler.Tick, Backoff: s.Scheduler.Tick}).Run(ctx)
 	}()
+	exporter := &telemetry.Exporter{Store: s.Store, Endpoint: s.Config.Telemetry.Endpoint, HTTP: s.http, Log: s.log, Every: s.Scheduler.Tick}
+	exporter.FollowCommits(ctx)
 	exporting := make(chan struct{})
 	go func() {
 		defer close(exporting)
-		(&telemetry.Exporter{Store: s.Store, Endpoint: s.Config.Telemetry.Endpoint, HTTP: s.http, Log: s.log, Every: s.Scheduler.Tick}).Run(ctx)
+		exporter.Run(ctx)
 	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()
@@ -300,7 +297,6 @@ func (s *Server) rebuild(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		s.paused.Store(paused == "true")
 		b.Paused = paused == "true"
 		if b.BuilderHosts, err = r.BuilderHosts(); err != nil {
 			return err
@@ -358,14 +354,6 @@ func (s *Server) rebuild(ctx context.Context) error {
 // Current returns the board. It takes no lock and reads no database.
 func (s *Server) Current() *Board { return s.board.Load() }
 
-func (s *Server) loadPause(ctx context.Context) error {
-	return s.Store.View(ctx, func(r *store.Reader) error {
-		value, err := r.Setting(flow.PausedSetting)
-		s.paused.Store(value == "true")
-		return err
-	})
-}
-
 // SetPaused pauses or resumes the factory. A paused factory starts no turn
 // and no operation; what is running finishes.
 func (s *Server) SetPaused(ctx context.Context, paused bool) error {
@@ -376,7 +364,6 @@ func (s *Server) SetPaused(ctx context.Context, paused bool) error {
 	if err := s.Store.Update(ctx, func(tx *store.Tx) error { return tx.SetSetting(flow.PausedSetting, value) }); err != nil {
 		return err
 	}
-	s.paused.Store(paused)
 	s.Scheduler.Wake()
 	return s.rebuild(ctx)
 }

@@ -75,6 +75,30 @@
         ],
         "type": "object"
       },
+      "BatchInput": {
+        "additionalProperties": false,
+        "properties": {
+          "missing_invocations": {
+            "type": "integer"
+          },
+          "not_run": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportInput"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Board": {
         "properties": {
           "as_of": {
@@ -198,6 +222,36 @@
             "type": "string"
           },
           "worker": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CallTimingInput": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "interval": {
+            "$ref": "#/components/schemas/TimingIntervalInput"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mcp_correlation": {
+            "type": "string"
+          },
+          "observed": {
+            "$ref": "#/components/schemas/TimingIntervalInput"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "reported_duration_ms": {
+            "type": "integer"
+          },
+          "source": {
             "type": "string"
           }
         },
@@ -1031,6 +1085,9 @@
           "thread": {
             "type": "string"
           },
+          "timing_schema": {
+            "type": "integer"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/OfferedTool"
@@ -1191,6 +1248,9 @@
           },
           "sessions": {
             "type": "integer"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/BatchInput"
           },
           "tokens_cache_read": {
             "type": "integer"
@@ -1583,6 +1643,63 @@
         ],
         "type": "object"
       },
+      "ReportInput": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/CallTimingInput"
+            },
+            "type": "array"
+          },
+          "forwarded": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model_coverage": {
+            "$ref": "#/components/schemas/TimingCoverageInput"
+          },
+          "model_losses": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "integer"
+          },
+          "session": {
+            "$ref": "#/components/schemas/TimingIntervalInput"
+          },
+          "session_coverage": {
+            "$ref": "#/components/schemas/TimingCoverageInput"
+          },
+          "session_evidence": {
+            "$ref": "#/components/schemas/SessionTimingEvidenceInput"
+          },
+          "tool_coverage": {
+            "$ref": "#/components/schemas/TimingCoverageInput"
+          },
+          "tool_losses": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ReviseRequestInput": {
         "additionalProperties": false,
         "properties": {
@@ -1619,6 +1736,51 @@
         "required": [
           "profile"
         ],
+        "type": "object"
+      },
+      "SessionTimingBracketsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "exit": {
+            "$ref": "#/components/schemas/TimingIntervalInput"
+          },
+          "launch": {
+            "$ref": "#/components/schemas/TimingIntervalInput"
+          }
+        },
+        "type": "object"
+      },
+      "SessionTimingEvidenceInput": {
+        "additionalProperties": false,
+        "properties": {
+          "clock": {
+            "type": "string"
+          },
+          "end": {
+            "$ref": "#/components/schemas/TimingBoundaryEvidenceInput"
+          },
+          "max_duration_inflation_ms": {
+            "type": "integer"
+          },
+          "max_duration_omission_ms": {
+            "type": "integer"
+          },
+          "observed": {
+            "$ref": "#/components/schemas/SessionTimingBracketsInput"
+          },
+          "quality": {
+            "type": "string"
+          },
+          "resolution_ms": {
+            "type": "integer"
+          },
+          "resolution_ns": {
+            "type": "integer"
+          },
+          "start": {
+            "$ref": "#/components/schemas/TimingBoundaryEvidenceInput"
+          }
+        },
         "type": "object"
       },
       "SettingsInput": {
@@ -1758,6 +1920,53 @@
         ],
         "type": "object"
       },
+      "TimingBoundaryEvidenceInput": {
+        "additionalProperties": false,
+        "properties": {
+          "max_early_ms": {
+            "type": "integer"
+          },
+          "max_late_ms": {
+            "type": "integer"
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TimingCoverageInput": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "TimingIntervalInput": {
+        "additionalProperties": false,
+        "properties": {
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ToolReply": {
         "properties": {
           "text": {
@@ -1774,6 +1983,9 @@
         "properties": {
           "input": {},
           "name": {
+            "type": "string"
+          },
+          "timing_token": {
             "type": "string"
           }
         },
@@ -2176,7 +2388,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Report the end of a placed turn's session, named as its offer named it: its reply, cost, token usage, and session and unreported counts"
+        "summary": "Report the end of a placed turn using its offer ID, including token usage and optional invocation timing"
       }
     },
     "/v1/clients/{id}/turns/{turn}/tool": {

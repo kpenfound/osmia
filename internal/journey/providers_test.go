@@ -29,7 +29,8 @@ func projectData(t *testing.T, s store.Subject) flow.ProjectData {
 }
 
 func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
-	f := newFactory(t, nil)
+	collector := receiveTiming(t, nil)
+	f := newFactory(t, func(c *config.Config) { c.Telemetry.Endpoint = collector.endpoint })
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: flow.NoCI}, http.StatusOK)
 
@@ -48,9 +49,15 @@ func TestBuilderVerificationGapsAllowLandingWithoutCI(t *testing.T) {
 		call(t, req, "done", map[string]string{"summary": report})
 		return "Done.", nil
 	})
-	f.handIn("uploads-agent-checks")
+	_, ws := f.handIn("uploads-agent-checks")
 	f.answer(f.card("ratify"), "ratify", "")
 	deliver := f.card("deliver")
+	checks := f.checkTiming(collector, ws, 1)
+	if len(checks) != 1 || !checks[0].matches("final-checks", map[string]string{
+		"outcome": "disabled", "timing_bounds": "event", "coverage": "not-run",
+	}) || checks[0].StartTimeUnixNano != checks[0].EndTimeUnixNano {
+		t.Fatalf("expected a disabled CI event: %+v", checks)
+	}
 
 	if len(f.agents.turnsOf("implement")) != 2 || len(f.agents.turnsOf("review-unit")) != 0 {
 		t.Fatalf("unexpected work for two planned candidates: %s", f.describe())

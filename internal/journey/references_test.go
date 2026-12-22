@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -153,7 +154,8 @@ func referenceFetchTime(t *testing.T, prompt, commit string) string {
 }
 
 func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
-	f := newFactory(t, nil)
+	collector := receiveTiming(t, nil)
+	f := newFactory(t, func(c *config.Config) { c.Telemetry.Endpoint = collector.endpoint })
 	gadgets := f.gadgets()
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	type seen struct{ prompt, readme, unknown, opened string }
@@ -230,6 +232,14 @@ func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
 	opened := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=reference-opened", nil, http.StatusOK))
 	if strings.Count(opened, `"kind":"reference-opened"`) != 1 || !strings.Contains(opened, `"reference":"gadgets"`) || !strings.Contains(opened, `"commit":"`+sealedAt+`"`) || !strings.Contains(opened, `"role":"builder"`) {
 		t.Fatalf("the history of opened references: %s", opened)
+	}
+	boundary := f.timingSpans(collector, "decision-timing", map[string]string{
+		"event": "gate-applies", "gate_kind": "storage-repair", "timing_bounds": "event",
+		"subject_kind": "workgroup", "subject": group.ID, "workgroup": group.ID, "project": gadgets,
+	}, 1)[0]
+	reference := f.timingSpans(collector, "reference-opened", map[string]string{"workstream": workstream, "reference_project": gadgets}, 1)[0]
+	if boundary.EndTimeUnixNano != reference.EndTimeUnixNano {
+		t.Fatalf("reference gate applicability was not recorded when the project was opened: %+v", boundary)
 	}
 	ended := string(f.request(http.MethodGet, "/history/"+workstream+"?kind=turn", nil, http.StatusOK))
 	if strings.Count(ended, `"outcome":"opened"`) != 1 {

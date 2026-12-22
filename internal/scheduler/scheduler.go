@@ -47,7 +47,7 @@ type Scheduler struct {
 	running map[string]running
 	wake    chan struct{}
 	done    sync.WaitGroup
-	paused  func() bool
+	waits   map[string]store.Timing
 }
 
 type running struct {
@@ -66,9 +66,7 @@ func lane(turn store.Turn) string {
 }
 
 // Init prepares the scheduler before the service starts accepting requests.
-// The paused function reports whether new work is on hold.
-func (s *Scheduler) Init(paused func() bool) {
-	s.paused = paused
+func (s *Scheduler) Init() {
 	if s.Now == nil {
 		s.Now = time.Now
 	}
@@ -164,6 +162,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			}
 			s.mu.Unlock()
 			s.done.Wait()
+			s.recordWaits(context.WithoutCancel(ctx), nil, "shutdown")
 			return nil
 		case <-s.wake:
 		case <-tick.C:
@@ -234,6 +233,13 @@ func storageHolds(r *store.Reader) (map[string]bool, error) {
 }
 
 func (s *Scheduler) pass(ctx context.Context) error {
+	var observations []store.Timing
+	outcome := "observation-ended"
+	defer func() {
+		if ctx.Err() == nil {
+			s.recordWaits(context.WithoutCancel(ctx), observations, outcome)
+		}
+	}()
 	var (
 		turnsNow   []store.Turn
 		due        []string
@@ -328,7 +334,15 @@ func (s *Scheduler) pass(ctx context.Context) error {
 	if err := s.Flow.RefreshQueueHolds(ctx); err != nil {
 		return err
 	}
-	if s.paused != nil && s.paused() {
+	var paused string
+	if err := s.Store.View(ctx, func(r *store.Reader) (err error) {
+		paused, err = r.Setting(flow.PausedSetting)
+		return err
+	}); err != nil {
+		return err
+	}
+	if paused == "true" {
+		outcome = "paused"
 		return nil
 	}
 	if len(due) > 0 {
@@ -339,59 +353,11 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		turnsNow = append(turnsNow, queued...)
 	}
 
-	limit := s.Limit()
-	for _, turn := range turnsNow {
-		if held[turn.Project] || turn.Type == "design" && held[turn.Subject] || turn.Workstream != "" && held[turn.Workgroup] {
-			continue
-		}
-		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[lane(turn)] || turn.NotBefore.After(s.Now()) {
-			continue
-		}
-		if turnsRunning >= limit {
-			break
-		}
-		if turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream {
-			continue
-		}
-		host := hosts[turn.ID]
-		if denied[turn.ID] || host.Environment != "" && !s.Fleet.Supports(host) {
-			if err := s.Store.Update(ctx, func(tx *store.Tx) error {
-				current, err := tx.Reader().Turn(turn.ID)
-				if err != nil || current.State != store.TurnQueued {
-					return err
-				}
-				selected, _, err := s.Flow.Placement(tx.Reader(), current)
-				if err != nil || selected != host {
-					return err
-				}
-				why := "temporarily unavailable"
-				if denied[turn.ID] {
-					why = "no longer authorized"
-				}
-				return s.Flow.Unavailable(tx, current, fmt.Sprintf("Builder environment %s on %s is %s.", host.Environment, host.Worker, why))
-			}); err != nil {
-				return err
-			}
-			continue
-		}
-		slot := s.Fleet.ReserveFor(turn.Client, s.Turns.Types[turn.Type].UsesGit(), host)
-		if slot == nil {
-			continue
-		}
-		started := s.launch(ctx, turn.ID, lane(turn), func(ctx context.Context) {
-			defer slot.Release()
-			if err := s.runTurn(ctx, turn.ID, slot, host); err != nil && ctx.Err() == nil {
-				s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
-			}
-		})
-		if !started {
-			slot.Release()
-			continue
-		}
-		turnsRunning++
-		perWorkstream[turn.Workstream]++
-		threads[lane(turn)] = true
+	observations, err = s.placeTurns(ctx, turnsNow, held, blocked, hosts, denied, threads, perWorkstream, turnsRunning)
+	if err != nil {
+		return err
 	}
+	outcome = "ineligible"
 	now := s.Now()
 	for _, op := range operations {
 		if held[op.Project] || op.Action == "seal" && held[op.Workgroup] {
@@ -413,6 +379,90 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		})
 	}
 	return s.refill(ctx)
+}
+
+func (s *Scheduler) placeTurns(ctx context.Context, queued []store.Turn, held, blocked map[string]bool, hosts map[string]store.BuilderHost, denied, threads map[string]bool, perWorkstream map[string]int, running int) ([]store.Timing, error) {
+	var observations []store.Timing
+	limit := s.Limit()
+	for _, turn := range queued {
+		if held[turn.Project] || turn.Type == "design" && held[turn.Subject] || turn.Workstream != "" && held[turn.Workgroup] {
+			continue
+		}
+		now, thread := s.Now(), lane(turn)
+		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[thread] || turn.NotBefore.After(now) {
+			continue
+		}
+		var cause string
+		switch {
+		case running >= limit:
+			cause = "global-capacity"
+		case turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream:
+			cause = "workstream-capacity"
+		}
+		host := hosts[turn.ID]
+		available := !denied[turn.ID]
+		if available && cause == "" {
+			var slot *fleet.Slot
+			slot, available = s.Fleet.ReserveFor(turn.Client, s.Turns.Types[turn.Type].UsesGit(), host)
+			if slot != nil {
+				if s.launchTurn(ctx, turn, thread, slot, host, s.waits[turn.ID]) {
+					delete(s.waits, turn.ID)
+					running++
+					perWorkstream[turn.Workstream]++
+					threads[thread] = true
+				}
+				continue
+			}
+		} else if available && host.Environment != "" {
+			available = s.Fleet.Supports(host)
+		}
+		if !available {
+			if cause != "" {
+				continue
+			}
+			if err := s.Store.Update(ctx, func(tx *store.Tx) error {
+				current, err := tx.Reader().Turn(turn.ID)
+				if err != nil || current.State != store.TurnQueued {
+					return err
+				}
+				selected, _, err := s.Flow.Placement(tx.Reader(), current)
+				if err != nil || selected != host {
+					return err
+				}
+				why := "temporarily unavailable"
+				if denied[turn.ID] {
+					why = "no longer authorized"
+				}
+				return s.Flow.Unavailable(tx, current, fmt.Sprintf("Builder environment %s on %s is %s.", host.Environment, host.Worker, why))
+			}); err != nil {
+				return observations, err
+			}
+			continue
+		}
+		if cause == "" {
+			cause = "compatible-slot"
+		}
+		observations = append(observations, store.Timing{
+			Kind: store.TimingSchedulerWait, Coverage: store.TimingComplete,
+			Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Subject: turn.Subject,
+			Turn: turn.ID, Type: turn.Type, Role: turn.Role, Start: now, End: now,
+			Fields: map[string]string{"cause": cause},
+		})
+	}
+	return observations, nil
+}
+
+func (s *Scheduler) launchTurn(ctx context.Context, turn store.Turn, thread string, slot *fleet.Slot, host store.BuilderHost, wait store.Timing) bool {
+	started := s.launch(ctx, turn.ID, thread, func(ctx context.Context) {
+		defer slot.Release()
+		if err := s.runTurn(ctx, turn.ID, slot, host, wait); err != nil && ctx.Err() == nil {
+			s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
+		}
+	})
+	if !started {
+		slot.Release()
+	}
+	return started
 }
 
 func (s *Scheduler) refill(ctx context.Context) error {
@@ -465,12 +515,17 @@ func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(contex
 	return true
 }
 
-func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host store.BuilderHost) error {
+func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host store.BuilderHost, wait store.Timing) error {
 	var turn store.Turn
+	outcome := "ineligible"
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
 		paused, err := tx.Reader().Setting(flow.PausedSetting)
-		if err != nil || paused == "true" {
+		if err != nil {
 			return err
+		}
+		if paused == "true" {
+			outcome = "paused"
+			return nil
 		}
 		queued, err := tx.Reader().Turn(id)
 		if err != nil || queued.State != store.TurnQueued {
@@ -499,7 +554,22 @@ func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, ho
 		}
 		return s.Turns.Claim(tx, &turn)
 	})
-	if err != nil || turn.State != store.TurnRunning {
+	claimed := err == nil && turn.State == store.TurnRunning
+	if wait.Turn != "" {
+		switch {
+		case claimed:
+			wait.End = turn.Started
+			outcome = "dispatched"
+		case err != nil:
+			outcome = "observation-ended"
+		}
+		if !claimed {
+			wait.Coverage = store.TimingPartial
+		}
+		wait.Fields["outcome"] = outcome
+		s.storeWaits(context.WithoutCancel(ctx), []store.Timing{wait})
+	}
+	if !claimed {
 		return err
 	}
 	return s.Turns.Run(ctx, turn, slot)
@@ -556,7 +626,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 				return err
 			}
 			current.State, current.Result, current.Error, current.Ended = store.OperationSucceeded, data, "", tx.Now()
-			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+			if err := s.Flow.FinishOperation(tx, current, store.OperationRunning, "succeeded"); err != nil {
 				return err
 			}
 			if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation", Actor: "service", Summary: current.Action + " succeeded", Body: facts(current, "succeeded")}); err != nil {
@@ -574,7 +644,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 			return tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-retry", Actor: "service", Summary: summary, Body: facts(current, "retry")})
 		}
 		current.State, current.Ended = store.OperationFailed, tx.Now()
-		if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+		if err := s.Flow.FinishOperation(tx, current, store.OperationRunning, "failed"); err != nil {
 			return err
 		}
 		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-failed", Actor: "service", Summary: summary, Body: facts(current, "failed")}); err != nil {

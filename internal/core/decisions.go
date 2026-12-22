@@ -124,6 +124,9 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 	if err := tx.Append(event(s, "decision-open", ServiceActor("core"), fmt.Sprintf("%s decision for the %s: %s", d.Kind, d.Answerer, d.Question), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
 		return d, err
 	}
+	if err := c.recordDecisionTiming(tx, s, d, "opened", "", time.Time{}); err != nil {
+		return d, err
+	}
 	return d, c.waiting(tx, d)
 }
 
@@ -200,6 +203,9 @@ func (c *Core) Answer(tx *store.Tx, id string, by machine.Answerer, name, text s
 	if err := tx.Append(event(s, "decision-answered", actor, fmt.Sprintf("%s answered %s: %s", by, d.Kind, chosen.Label), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "option": name, "by": string(by), "confidence": confidence, "started": d.Opened, "text": text, "question": d.Question, "label": chosen.Label, "recommended": d.Recommended, "recommended_by": recommender(d)})); err != nil {
 		return err
 	}
+	if err := c.recordDecisionTiming(tx, s, d, "answered", "", d.Held); err != nil {
+		return err
+	}
 	if c.Answered != nil {
 		if err := c.Answered(tx, d); err != nil {
 			return err
@@ -253,7 +259,7 @@ func (c *Core) Withdraw(tx *store.Tx, id, why string) error {
 	if err != nil {
 		return err
 	}
-	return withdraw(tx, s, d, why)
+	return c.withdraw(tx, s, d, why, "withdrawn")
 }
 
 // Pass hands an open decision to the next answerer in its chain. The current
@@ -276,6 +282,7 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 	if !ok {
 		return d, refuse("the %s decision has nobody after the %s", d.Kind, by)
 	}
+	held := d.Held
 	d.Passed = append(d.Passed, store.Pass{By: string(by), Why: why, Option: recommended, At: tx.Now()})
 	d.Answerer, d.Held = string(next), tx.Now()
 	if recommended != "" && !slices.ContainsFunc(d.Options, func(o store.Option) bool { return o.Name == recommended }) {
@@ -295,6 +302,9 @@ func (c *Core) Pass(tx *store.Tx, id string, by machine.Answerer, why, recommend
 		return d, err
 	}
 	if err := tx.Append(event(s, "decision-passed", Actor{Name: string(by)}, fmt.Sprintf("%s decision passed from the %s to the %s", d.Kind, by, next), map[string]any{"decision": d.ID, "decision_kind": d.Kind, "by": string(by), "answerer": string(next), "started": d.Held, "why": why})); err != nil {
+		return d, err
+	}
+	if err := c.recordDecisionTiming(tx, s, d, "transferred", string(by), held); err != nil {
 		return d, err
 	}
 	return d, c.waiting(tx, d)
@@ -408,7 +418,7 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		}
 		if !live.Stalled(now) {
 			for _, d := range recovery[s.ID] {
-				if err := withdraw(tx, s, d, fmt.Sprintf("the %s is moving again", s.Kind)); err != nil {
+				if err := c.withdraw(tx, s, d, fmt.Sprintf("the %s is moving again", s.Kind), "withdrawn"); err != nil {
 					return stalled, passed, err
 				}
 				void[d.ID] = true

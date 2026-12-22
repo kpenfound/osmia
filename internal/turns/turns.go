@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
+	"github.com/kpenfound/osmia/internal/sessiontiming"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/workspace"
 )
@@ -104,6 +106,9 @@ func (t Type) UsesGit() bool { return t.Git || t.Commands }
 // Request is everything a session is given.
 type Request struct {
 	BuilderHost string
+	Timing      func(sessiontiming.Observation)
+	Placement   string
+	Forwarded   bool
 	Turn        store.Turn
 	Type        Type
 	System      string
@@ -544,6 +549,11 @@ func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions
 		given.Web = false
 	}
 	session := Request{Turn: turn, Type: given, Tools: offered, System: system, Prompt: prompt, Skills: r.skills(t, prepared.SkillsFrom), View: prepared.View, Profile: profile, Role: role, History: history}
+	if r.Config.Telemetry.Endpoint != "" {
+		session.Timing = func(observation sessiontiming.Observation) {
+			r.recordTiming(context.WithoutCancel(ctx), turn, observation)
+		}
+	}
 	tried := map[string]bool{}
 	for {
 		used := session.Role.Profile
@@ -587,6 +597,29 @@ func (r *Runner) session(ctx context.Context, turn store.Turn, sessions Sessions
 	return result, response, pending, nil
 }
 
+func (r *Runner) recordTiming(ctx context.Context, turn store.Turn, observation sessiontiming.Observation) {
+	err := r.Store.Update(ctx, func(tx *store.Tx) error {
+		scope := firstNonEmpty(turn.Workstream, turn.Workgroup)
+		if scope != "" {
+			if _, err := tx.Reader().Subject(scope); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil
+				}
+				return err
+			}
+		} else if _, err := tx.Reader().Turn(turn.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		return sessiontiming.Append(tx, turn, observation)
+	})
+	if err != nil {
+		slog.Warn("recording session timing failed", "turn", turn.ID, "error", err)
+	}
+}
+
 func runProfile(ctx context.Context, sessions Sessions, req Request) (Result, error) {
 	if !req.Type.UsesGit() || req.Profile.Fallback == "" {
 		return runSession(ctx, sessions, req)
@@ -621,6 +654,27 @@ func runSession(ctx context.Context, sessions Sessions, req Request) (Result, er
 	deadline, _ := bounded.Deadline()
 	var closeTools func()
 	req.Tools, closeTools = sessionTools(req.Tools, deadline)
+	if record := req.Timing; record != nil {
+		req.Placement = sessiontiming.NewID()
+		var mu sync.Mutex
+		var observations []sessiontiming.Observation
+		closed := false
+		req.Timing = func(o sessiontiming.Observation) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !closed {
+				observations = append(observations, o)
+			}
+		}
+		defer func() {
+			mu.Lock()
+			closed = true
+			mu.Unlock()
+			for _, o := range observations {
+				record(o)
+			}
+		}()
+	}
 	out, err := sessions.Run(bounded, req)
 	closeTools()
 	if bounded.Err() == context.DeadlineExceeded && ctx.Err() == nil {

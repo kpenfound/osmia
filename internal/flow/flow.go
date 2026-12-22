@@ -406,6 +406,18 @@ func (f *Factory) OperationEnded(tx *store.Tx, op store.Operation) error {
 	return nil
 }
 
+// FinishOperation saves a terminal operation and records any timing evidence in
+// the same transaction.
+func (f *Factory) FinishOperation(tx *store.Tx, op store.Operation, from, outcome string) error {
+	if err := tx.SaveOperation(op, from); err != nil {
+		return err
+	}
+	if op.Action == watchChecks {
+		return f.recordFinalChecks(tx, op, outcome)
+	}
+	return nil
+}
+
 // WhenTurnEnds registers what happens when a turn of a type ends done.
 func (f *Factory) WhenTurnEnds(turnType string, fn func(tx *store.Tx, turn store.Turn) error) {
 	f.turnEnded[turnType] = fn
@@ -599,7 +611,7 @@ func (f *Factory) moved(tx *store.Tx, s store.Subject) error {
 		}
 		from := op.State
 		op.State, op.Ended, op.Error = store.OperationFailed, tx.Now(), "superseded: the "+s.Kind+" moved to "+s.State
-		if err := tx.SaveOperation(op, from); err != nil {
+		if err := f.FinishOperation(tx, op, from, "superseded"); err != nil {
 			return err
 		}
 	}

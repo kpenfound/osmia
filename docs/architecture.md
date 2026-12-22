@@ -64,7 +64,7 @@ what the builder says it tested.
 | [outbox](../internal/outbox) | Sending queued posts to Hearsay and the notification webhook. |
 | [memory](../internal/memory) | The tools planning roles read Hearsay with. |
 | [research](../internal/research) | The web search and page reader the service runs for sessions, and the choice of their provider. Exa is the one provider. |
-| [telemetry](../internal/telemetry) | Exporting history rows as OpenTelemetry spans. |
+| [telemetry](../internal/telemetry) | Exporting history and allowlisted timing evidence as OpenTelemetry spans. The history cursor covers surviving rows. The store's commit notification carries successful direct landings for one asynchronous send because deletion removes their rows in the same transaction. |
 | [web](../internal/web) | The page, a client of the API. |
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
@@ -166,6 +166,8 @@ Capabilities Osmia needs that the pinned agentcore does not provide.
 | Recognising registry pull limits in the output of a standalone `sbx create` | Agentcore exposes `ErrRegistryRateLimited` for its own creates. [sandbox](../internal/sandbox) checks the probe's output for HTTP 429 and registry pull limit messages before shortening diagnostics. |
 | Listing what a prepared sandbox session will enforce before any request exists | `checkPolicy` in [sessions](../internal/sessions) compares the prepared session's policy with the turn's grant and refuses a mismatch. |
 | The token usage of a session that agentcore ends without a result, such as one stopped by its context: the counts it reported before that end are lost | None. [sessions](../internal/sessions) counts the session as one whose usage is unknown, and telemetry exports it under `osmia.tokens_unreported`. |
+| Verified Codex launch and exit bounds on host placements, and a verified mapping from the sbx execution clock to the Osmia MCP handler clock | The sbx observer supplies bounded session evidence on supported guest builds. Osmia preserves independent calls and managed handler durations with unknown position on the guest clock. |
+| Explicit prelaunch refusal or observer non-launch in the timing callback | Osmia identifies preparation and policy refusals it observes. Callback absence with an uncertain launch leaves coverage unknown. |
 | Holding a confined host session's network: Landlock and Seatbelt confinement cover files and executables | None. A `confined` session reaches the network. |
 | The recorded Git replay tip in `ReplayStatus` and verification of picks before `Continue` | [workspace](../internal/workspace) reads `core-replay.json` before upgrade or resume. It checks the branch and replay tip, then verifies each pick's parent, author, author date and message against Git, including a pick committed before progress was saved. |
 | Reporting a Git conflict interrupted before its paths were saved and checking markers before staging | [workspace](../internal/workspace) combines the recorded paths with unmerged index entries, saves them for the stopped pick and checks those files before calling `Continue`. |

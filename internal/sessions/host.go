@@ -106,6 +106,7 @@ func (h host) run(ctx context.Context, r agent.Runner, in invocation) (*agent.Re
 	if !h.confined {
 		grants.Mounts, grants.VCS = []agent.Mount{{Path: root, Access: agent.ReadWrite}}, true
 		request.Profile.VCSAccess, request.Grants = true, &grants
+		in.enter()
 		return r.Run(ctx, request)
 	}
 	temporary := filepath.Join(request.SessionDir, "tmp")
@@ -132,5 +133,6 @@ func (h host) run(ctx context.Context, r agent.Runner, in invocation) (*agent.Re
 		return nil, err
 	}
 	request.Grants = &grants
+	in.enter()
 	return session.Run(ctx, request)
 }

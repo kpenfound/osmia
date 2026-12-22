@@ -180,12 +180,13 @@ type Store struct {
 	listeners    []func(Change)
 }
 
-// Change describes one committed transaction: the last history row it wrote
-// and the scopes it touched. Scopes holds workstream, workgroup and project
-// IDs, and "" when it touched a row outside any of them.
+// Change describes one committed transaction. Scopes holds workstream,
+// workgroup and project IDs, and "" for a row outside any of them.
+// DirectLandings holds success evidence for landing rows deleted at commit.
 type Change struct {
-	At     time.Time
-	Scopes []string
+	At             time.Time
+	Scopes         []string
+	DirectLandings []DirectLanding
 }
 
 func dsn(path string, params ...string) string {
@@ -268,11 +269,13 @@ func (s *Store) Subscribe(fn func(Change)) {
 
 // Tx is one write transaction. Every method of Tx reads and writes inside it.
 type Tx struct {
-	tx     *sql.Tx
-	ctx    context.Context
-	dir    string
-	at     time.Time
-	scopes map[string]bool
+	tx              *sql.Tx
+	ctx             context.Context
+	dir             string
+	at              time.Time
+	scopes          map[string]bool
+	pendingLandings []DirectLanding
+	directLandings  []DirectLanding
 }
 
 // Now is the time of the transaction, the time every row it writes carries.
@@ -301,7 +304,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 	if len(t.scopes) == 0 {
 		return nil
 	}
-	change := Change{At: t.at}
+	change := Change{At: t.at, DirectLandings: t.directLandings}
 	for scope := range t.scopes {
 		change.Scopes = append(change.Scopes, scope)
 	}

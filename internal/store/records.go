@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,6 +141,10 @@ func (t *Tx) Append(e Event) error {
 	body := string(e.Body)
 	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO history (seq, at, project, workgroup, workstream, subject, kind, actor, summary, body, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		last+1, stamp(t.at), e.Project, e.Workgroup, e.Workstream, e.Subject, e.Kind, e.Actor, e.Summary, body, e.Blob)
+	if err == nil && e.Kind == "operation" {
+		e.Seq, e.At = last+1, t.at
+		t.captureDirectLanding(e)
+	}
 	t.touch(e.Workstream, e.Workgroup, e.Project)
 	return err
 }
@@ -320,6 +325,13 @@ func (t *Tx) Forget(scope string) error {
 			return err
 		}
 	}
+	t.pendingLandings = slices.DeleteFunc(t.pendingLandings, func(landing DirectLanding) bool {
+		if landing.Workstream != scope && landing.Subject != scope {
+			return false
+		}
+		t.directLandings = append(t.directLandings, landing)
+		return true
+	})
 	t.touch(scope, workgroup, project)
 	return nil
 }
