@@ -106,8 +106,8 @@ func receive(t *testing.T, done chan ended) ended {
 
 func TestLosingANativeEnvironmentWithdrawsAnUnclaimedOffer(t *testing.T) {
 	f := New(nil, 0, "", false, nil)
-	host := config.BuilderHost{Worker: "workshop", Environment: "darwin/ios", Upstream: "acme/widgets"}
-	client := ConnectRequest{Name: host.Worker, Sandbox: config.SandboxSbx, BuilderHost: host.Environment, Slots: 1}
+	host := store.BuilderHost{Worker: "workshop", Environment: "darwin/ios", Platform: "darwin/arm64", BuilderID: "workshop-a"}
+	client := ConnectRequest{Identity: Identity{Platform: host.Platform, BuilderID: host.BuilderID}, Name: host.Worker, Sandbox: config.SandboxSbx, BuilderHost: host.Environment, Slots: 1}
 	if _, err := f.Connect(client); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestLosingANativeEnvironmentWithdrawsAnUnclaimedOffer(t *testing.T) {
 		done <- ended{result, err}
 	}()
 	waitPlaced(t, f, "check")
-	client.BuilderHost = ""
+	client.Identity.BuilderID = "workshop-b"
 	if _, err := f.Connect(client); err != nil {
 		t.Fatal(err)
 	}

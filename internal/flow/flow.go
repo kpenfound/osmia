@@ -35,8 +35,8 @@ type ProjectData struct {
 	Delivery string `json:"delivery,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
 	// review waits for: NoCI, or a status reader the service has.
-	CI           string               `json:"ci,omitempty"`
-	BuilderHosts []config.BuilderHost `json:"builder_hosts,omitzero"`
+	CI           string              `json:"ci,omitempty"`
+	BuilderHosts []store.BuilderHost `json:"builder_hosts,omitzero"`
 	// TelemetryServices lists the service.name values this project may read.
 	TelemetryServices []string `json:"telemetry_services,omitzero"`
 }
@@ -157,12 +157,12 @@ type FinalReview struct {
 
 // WorkstreamData is what a workstream subject holds beyond its state.
 type WorkstreamData struct {
-	IntentRevision string                        `json:"intent_revision,omitempty"`
-	BuilderHosts   map[string]config.BuilderHost `json:"builder_hosts,omitempty"`
-	Design         int                           `json:"design,omitempty"`
-	Kind           string                        `json:"kind"`
-	Status         string                        `json:"status,omitempty"`
-	Branch         string                        `json:"branch,omitempty"`
+	IntentRevision string                       `json:"intent_revision,omitempty"`
+	BuilderHosts   map[string]store.BuilderHost `json:"builder_hosts,omitempty"`
+	Design         int                          `json:"design,omitempty"`
+	Kind           string                       `json:"kind"`
+	Status         string                       `json:"status,omitempty"`
+	Branch         string                       `json:"branch,omitempty"`
 	// Epoch numbers the debate, Round is its round in progress or last
 	// finished, Debated is true once it ended, and Objections are those
 	// that stood then.
@@ -472,12 +472,6 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	if p.Delivery != "" && p.Delivery != "jev" {
 		return p, &core.Refused{Reason: "delivery must be empty for a pull request or jev"}
-	}
-	allowed := slices.Collect(maps.Values(f.authorizedHosts(p)))
-	for i, h := range p.BuilderHosts {
-		if slices.Contains(p.BuilderHosts[:i], h) || !slices.Contains(allowed, h) {
-			return p, &core.Refused{Reason: "choose distinct configured builder environments for this project"}
-		}
 	}
 	if p.CI == "" {
 		p.CI = NoCI

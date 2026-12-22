@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
@@ -668,6 +667,22 @@ func checkDestination(ctx context.Context, fork, base string) error {
 	return nil
 }
 
+func validateBuilderHosts(r *store.Reader, hosts []store.BuilderHost) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	known, err := r.BuilderHosts()
+	if err != nil {
+		return err
+	}
+	for i, h := range hosts {
+		if current, ok := known[h.Worker]; !ok || current != h || slices.Contains(hosts[:i], h) {
+			return &core.Refused{Reason: "choose distinct advertised builder environments; refresh if a worker changed"}
+		}
+	}
+	return nil
+}
+
 func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		ProjectRequest
@@ -699,6 +714,9 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	}
 	var project store.Subject
 	err = s.write(r, func(tx *store.Tx) error {
+		if err := validateBuilderHosts(tx.Reader(), settled.BuilderHosts); err != nil {
+			return err
+		}
 		existing, err := tx.Reader().ByKind(string(machine.Project))
 		if err != nil {
 			return err
@@ -725,13 +743,13 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 // ProjectSettings changes what a project chose. A setting left out keeps its
 // value. CI is "none" or the name of a CI service it reads.
 type ProjectSettings struct {
-	IfUpdated         time.Time            `json:"if_updated,omitzero"`
-	Fork              *string              `json:"fork,omitempty"`
-	BaseBranch        *string              `json:"base_branch,omitempty"`
-	Delivery          *string              `json:"delivery,omitempty"`
-	BuilderHosts      []config.BuilderHost `json:"builder_hosts,omitzero"`
-	CI                string               `json:"ci,omitempty"`
-	TelemetryServices []string             `json:"telemetry_services,omitzero"`
+	IfUpdated         time.Time           `json:"if_updated,omitzero"`
+	Fork              *string             `json:"fork,omitempty"`
+	BaseBranch        *string             `json:"base_branch,omitempty"`
+	Delivery          *string             `json:"delivery,omitempty"`
+	BuilderHosts      []store.BuilderHost `json:"builder_hosts,omitzero"`
+	CI                string              `json:"ci,omitempty"`
+	TelemetryServices []string            `json:"telemetry_services,omitzero"`
 }
 
 func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
@@ -777,6 +795,9 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		if in.BuilderHosts != nil {
+			if err := validateBuilderHosts(tx.Reader(), in.BuilderHosts); err != nil {
+				return err
+			}
 			data.BuilderHosts = in.BuilderHosts
 		}
 		if in.CI != "" {
@@ -1391,11 +1412,16 @@ func (s *Server) clientConnect(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
 	id, err := s.Fleet.Connect(in)
 	if err != nil {
 		return err
 	}
-	s.Scheduler.Wake()
+	status := fleet.Status{Name: id, Identity: in.Identity, Slots: in.Slots, Sandbox: in.Sandbox, BuilderHost: in.BuilderHost}
+	if err := s.write(r, func(tx *store.Tx) error { return tx.AdvertiseBuilder(id, status.Native()) }); err != nil {
+		return err
+	}
 	reply(w, http.StatusOK, ConnectReply{Client: id})
 	return nil
 }

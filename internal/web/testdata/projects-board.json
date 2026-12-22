@@ -2,7 +2,7 @@
   "as_of": "2026-01-01T12:00:00Z",
   "paused": false,
   "sandbox": "sbx",
-  "builder_hosts": { "native": { "worker": "Mac.belt", "upstream": "", "environment": "darwin/native" } },
+  "builder_hosts": { "Mac.belt": { "worker": "Mac.belt", "platform": "darwin/arm64", "builder_id": "f12d873cb270baeb", "environment": "darwin/native" } },
   "subjects": [
     {
       "id": "p_widgets",

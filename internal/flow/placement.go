@@ -8,29 +8,24 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
-func (f *Factory) authorizedHosts(p ProjectData) map[string]config.BuilderHost {
-	allowed := map[string]config.BuilderHost{}
-	for name, h := range f.Config.BuilderHosts {
-		if h.Upstream != "" && h.Upstream != p.Upstream {
-			continue
-		}
-		if slices.Contains(p.BuilderHosts, h) || (p.BuilderHosts == nil && h.Upstream != "") {
-			allowed[name] = h
-		}
+func (p ProjectData) authorizedHosts(r *store.Reader) (map[string]store.BuilderHost, error) {
+	hosts, err := r.BuilderHosts()
+	if err != nil {
+		return nil, err
 	}
-	return allowed
+	maps.DeleteFunc(hosts, func(_ string, h store.BuilderHost) bool { return !slices.Contains(p.BuilderHosts, h) })
+	return hosts, nil
 }
 
 func (f *Factory) inventoryTool(group store.Subject) turns.Tool {
 	return turns.Tool{Name: "workers", Description: "List connected workers, advertised sandboxes, slots and permitted native builder environments for group projects. A declaration is not evidence of a successful run.", Schema: schema(""), Call: func(ctx context.Context, _ json.RawMessage) (string, error) {
-		allowed := map[string]map[string]config.BuilderHost{}
+		allowed := map[string]map[string]store.BuilderHost{}
 		err := f.Store.View(ctx, func(r *store.Reader) error {
 			members, err := r.Members(group.ID)
 			if err != nil {
@@ -41,7 +36,10 @@ func (f *Factory) inventoryTool(group store.Subject) turns.Tool {
 				if err != nil {
 					return err
 				}
-				allowed[ws.Project] = f.authorizedHosts(p)
+				allowed[ws.Project], err = p.authorizedHosts(r)
+				if err != nil {
+					return err
+				}
 			}
 			return nil
 		})
@@ -54,7 +52,7 @@ func (f *Factory) inventoryTool(group store.Subject) turns.Tool {
 }
 
 func (f *Factory) placementTool(group store.Subject, t store.Turn) turns.Tool {
-	return turns.Tool{Name: "place_builder", Description: "Select an owner-authorized native environment by name for one unit's implementation sessions. An empty name restores ordinary placement. Never moves a running process. Record why the task needs this.", Schema: schema(`"unit":{"type":"string"},"name":{"type":"string"},"reason":{"type":"string"}`, "unit", "name", "reason"), Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+	return turns.Tool{Name: "place_builder", Description: "Select an owner-authorized native environment by worker name for one unit's implementation sessions. An empty name restores ordinary placement. Never moves a running process. Record why the task needs this.", Schema: schema(`"unit":{"type":"string"},"name":{"type":"string"},"reason":{"type":"string"}`, "unit", "name", "reason"), Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 		var in struct {
 			Unit, Reason string
 			Name         *string
@@ -75,7 +73,11 @@ func (f *Factory) placementTool(group store.Subject, t store.Turn) turns.Tool {
 			if err != nil {
 				return err
 			}
-			host, ok := f.authorizedHosts(project)[*in.Name]
+			hosts, err := project.authorizedHosts(r)
+			if err != nil {
+				return err
+			}
+			host, ok := hosts[*in.Name]
 			if *in.Name != "" && !ok {
 				return &core.Refused{Reason: "this placement is not authorized for this project"}
 			}
@@ -94,7 +96,7 @@ func (f *Factory) placementTool(group store.Subject, t store.Turn) turns.Tool {
 					return
 				}
 				if d.BuilderHosts == nil {
-					d.BuilderHosts = map[string]config.BuilderHost{}
+					d.BuilderHosts = map[string]store.BuilderHost{}
 				}
 				d.BuilderHosts[unit.ID] = host
 			}); err != nil {
@@ -108,17 +110,17 @@ func (f *Factory) placementTool(group store.Subject, t store.Turn) turns.Tool {
 }
 
 // Placement returns the unit's requested host and whether it is still authorized.
-func (f *Factory) Placement(r *store.Reader, t store.Turn) (config.BuilderHost, bool, error) {
+func (f *Factory) Placement(r *store.Reader, t store.Turn) (store.BuilderHost, bool, error) {
 	if !turns.BuilderPlacement(t.Type, t.Role) || t.Workstream == "" {
-		return config.BuilderHost{}, true, nil
+		return store.BuilderHost{}, true, nil
 	}
 	ws, err := r.Subject(t.Workstream)
 	if err != nil {
-		return config.BuilderHost{}, false, err
+		return store.BuilderHost{}, false, err
 	}
 	data, err := Workstream(ws)
 	if err != nil {
-		return config.BuilderHost{}, false, err
+		return store.BuilderHost{}, false, err
 	}
 	host, selected := data.BuilderHosts[t.Subject]
 	if t.Type == "investigate" {
@@ -135,5 +137,6 @@ func (f *Factory) Placement(r *store.Reader, t store.Turn) (config.BuilderHost, 
 	if err != nil {
 		return host, false, err
 	}
-	return host, slices.Contains(slices.Collect(maps.Values(f.authorizedHosts(project))), host), nil
+	hosts, err := project.authorizedHosts(r)
+	return host, hosts[host.Worker] == host, err
 }

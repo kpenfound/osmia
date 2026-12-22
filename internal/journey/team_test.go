@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -163,11 +162,15 @@ func TestAChangedDesignReconcilesBeforeLanding(t *testing.T) {
 }
 
 func TestInvestigationReturnsCandidateEvidenceAndDistinguishesAnOfflineWorker(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) {
-		c.BuilderHosts = map[string]config.BuilderHost{"simulator": {Worker: "mac", Environment: "darwin/ios"}}
-	})
+	f := newFactory(t, nil)
+	f.advertiseMac("first")
+	f.stop()
+	f.start(journeyConfig(nil))
 	host := f.board().BuilderHosts["simulator"]
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []config.BuilderHost{host}}, http.StatusOK)
+	if host.BuilderID != "first" {
+		t.Fatalf("offline builder: %+v", host)
+	}
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []store.BuilderHost{host}}, http.StatusOK)
 	units := plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume"))
 	f.builders(units)
 	base := git(t, "-C", f.upstream, "rev-parse", "HEAD")
@@ -386,13 +389,12 @@ func TestOneIntentDecisionCoversBothRepositories(t *testing.T) {
 }
 
 func TestPlacementCannotBeGrantedByTheBuilderOrUsedOnAnotherProject(t *testing.T) {
-	f := newFactory(t, func(c *config.Config) {
-		c.BuilderHosts = map[string]config.BuilderHost{"simulator": {Worker: "mac", Environment: "darwin/ios"}, "other": {Worker: "mac", Upstream: "acme/gadgets", Environment: "darwin/native"}}
-	})
-	hosts := f.board().BuilderHosts
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []config.BuilderHost{hosts["other"]}}, http.StatusConflict)
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []config.BuilderHost{hosts["simulator"]}}, http.StatusOK)
-	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []config.BuilderHost{}}, http.StatusOK)
+	f := newFactory(t, nil)
+	host := f.advertiseMac("first")
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []store.BuilderHost{host}}, http.StatusOK)
+	f.stop()
+	f.start(journeyConfig(nil))
+	f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{BuilderHosts: []store.BuilderHost{}}, http.StatusOK)
 	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
 	f.agents.on("implement", func(t *testing.T, req turns.Request) (string, error) {
 		for _, tool := range req.Tools {

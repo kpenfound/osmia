@@ -486,27 +486,29 @@ provider = "sbx"
 builder_host = "ios"
 ```
 
-On the service, list the trusted worker and environment:
+Restart the client and open **Projects**. The service remembers the last
+native environment advertised by each worker, including its own worker
+`local`. A disconnected worker stays listed as offline. Reconnecting
+without native support removes that option. The service needs no list of
+worker names. The client and service must both support builder identities.
 
-```toml
-[builder_hosts.simulator]
-worker = "mac"
-environment = "darwin/ios"
-```
+Under **Builder environments**, select the workers this project may use
+and save. Discovery grants no permission. A grant binds the worker name,
+platform, environment and builder ID. The API accepts `builder_hosts` as
+a list of exact records from the board's `builder_hosts` map; an empty list
+revokes all native placements. Assignments name the worker. Osmia checks
+the current grant at assignment and claim. Running sessions keep their
+sandbox.
 
-This makes the environment selectable, even offline. It grants no project
-access by itself. Enable it in **Projects** under **Builder environments**.
-The API accepts `builder_hosts` as a list of exact host records from the
-board's `builder_hosts` catalog. An empty list revokes all native placements.
-A worker or environment change requires a matching grant. Osmia checks
-the grant again at claim time. Running sessions keep their sandbox.
+A native worker keeps a random installation identifier in `builder-id`
+under its Osmia data root. Do not copy this file to another machine.
+The displayed fingerprint combines that identifier with the worker's
+sandbox configuration. Reinstalling with a fresh root or changing the
+configured host grants requires fresh approval. Updating the binary alone
+does not. The fingerprint distinguishes installations; it does not
+authenticate a client. Only allow trusted machines on the private fleet.
 
-An optional `upstream = "acme/widgets"` restricts an entry to that
-repository and authorizes it by default only when the project has no
-explicit list. An explicit list cannot override this restriction.
-
-Use the connected client's name or `local` for the service. Worker names
-are trusted identities on the private fleet. The host prefix is `darwin/`
+The host prefix is `darwin/`
 for Seatbelt or `linux/` for Landlock. The name describes the facilities
 the operator has provisioned. The worker checks confinement and Git, not
 the availability of a particular simulator runtime. Verify the toolchain

@@ -275,6 +275,26 @@ func TestAConfinedSessionIsHeldToItsViewTheAgentsFilesAndTheConfiguredPaths(t *t
 	}
 }
 
+func TestNativeIdentityTracksInstallationAndGrants(t *testing.T) {
+	cfg := config.Sandbox{Provider: "sbx", BuilderHost: "native"}
+	id := func(root string) string {
+		runner, err := New(root, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runner.BuilderID()
+	}
+	root := t.TempDir()
+	first := id(root)
+	if first == "" || first != id(root) || first == id(t.TempDir()) {
+		t.Fatal("builder identity must be stable for one installation")
+	}
+	cfg.Read = []string{"/another/toolchain"}
+	if id(root) == first {
+		t.Fatal("different host policy kept the same identity")
+	}
+}
+
 func TestNativePlacementIsBoundToABuilderAndHeldToItsView(t *testing.T) {
 	h := newFixture(t, config.Sandbox{Provider: config.SandboxSbx, BuilderHost: "native"}, "codex", agenttest.Turn{ResultText: "Built."})
 	held := &confiner{}

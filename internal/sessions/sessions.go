@@ -7,6 +7,8 @@ package sessions
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,10 +67,11 @@ type Runner struct {
 	// operating system's own confinement.
 	Confiner agent.Confiner
 
-	provider string
-	boundary boundary
-	hostName string
-	native   *Runner
+	provider  string
+	boundary  boundary
+	hostName  string
+	builderID string
+	native    *Runner
 }
 
 // New returns a runner of sessions in the sandbox cfg names, which keeps
@@ -80,6 +83,11 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 	case config.SandboxSbx:
 		r.boundary = sbx{engine: engine}
 		if cfg.BuilderHost != "" {
+			id, err := builderIdentity(root, cfg)
+			if err != nil {
+				return nil, fmt.Errorf("builder identity: %w", err)
+			}
+			r.builderID = id
 			r.hostName = runtime.GOOS + "/" + cfg.BuilderHost
 			cfg.Provider, cfg.BuilderHost = config.SandboxConfined, ""
 			native, err := New(root, cfg, nil)
@@ -99,6 +107,38 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 	}
 	return r, nil
 }
+
+func builderIdentity(root string, cfg config.Sandbox) (string, error) {
+	path := filepath.Join(root, "builder-id")
+	seed, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return "", err
+		}
+		seed = []byte(rand.Text())
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(seed)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	if len(seed) < 16 {
+		return "", errors.New("invalid builder-id")
+	}
+	policy, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(append(seed, policy...))), nil
+}
+
+// BuilderID binds native offers to this installation and its configured grants.
+func (r *Runner) BuilderID() string { return r.builderID }
 
 // BuilderHost names the optional, confined implementation environment.
 func (r *Runner) BuilderHost() string { return r.hostName }
