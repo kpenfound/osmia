@@ -15,9 +15,22 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
+func (f *Factory) authorizedHosts(p ProjectData) map[string]config.BuilderHost {
+	allowed := map[string]config.BuilderHost{}
+	for name, h := range f.Config.BuilderHosts {
+		if h.Upstream != "" && h.Upstream != p.Upstream {
+			continue
+		}
+		if slices.Contains(p.BuilderHosts, h) || (p.BuilderHosts == nil && h.Upstream != "") {
+			allowed[name] = h
+		}
+	}
+	return allowed
+}
+
 func (f *Factory) inventoryTool(group store.Subject) turns.Tool {
 	return turns.Tool{Name: "workers", Description: "List connected workers, advertised sandboxes, slots and permitted native builder environments for group projects. A declaration is not evidence of a successful run.", Schema: schema(""), Call: func(ctx context.Context, _ json.RawMessage) (string, error) {
-		allowed := map[string]config.BuilderHost{}
+		allowed := map[string]map[string]config.BuilderHost{}
 		err := f.Store.View(ctx, func(r *store.Reader) error {
 			members, err := r.Members(group.ID)
 			if err != nil {
@@ -28,11 +41,7 @@ func (f *Factory) inventoryTool(group store.Subject) turns.Tool {
 				if err != nil {
 					return err
 				}
-				for name, h := range f.Config.BuilderHosts {
-					if h.Upstream == p.Upstream {
-						allowed[name] = h
-					}
-				}
+				allowed[ws.Project] = f.authorizedHosts(p)
 			}
 			return nil
 		})
@@ -66,8 +75,8 @@ func (f *Factory) placementTool(group store.Subject, t store.Turn) turns.Tool {
 			if err != nil {
 				return err
 			}
-			host, ok := f.Config.BuilderHosts[*in.Name]
-			if *in.Name != "" && (!ok || host.Upstream != project.Upstream) {
+			host, ok := f.authorizedHosts(project)[*in.Name]
+			if *in.Name != "" && !ok {
 				return &core.Refused{Reason: "this placement is not authorized for this project"}
 			}
 			active, err := r.ActiveTurnsOn(unit.ID)
@@ -126,5 +135,5 @@ func (f *Factory) Placement(r *store.Reader, t store.Turn) (config.BuilderHost, 
 	if err != nil {
 		return host, false, err
 	}
-	return host, host.Upstream == project.Upstream && slices.Contains(slices.Collect(maps.Values(f.Config.BuilderHosts)), host), nil
+	return host, slices.Contains(slices.Collect(maps.Values(f.authorizedHosts(project))), host), nil
 }

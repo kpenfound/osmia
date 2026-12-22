@@ -64,8 +64,8 @@ func (f *Factory) investigate(group store.Subject, t store.Turn) turns.Tool {
 				if err != nil {
 					return err
 				}
-				h, ok := f.Config.BuilderHosts[in.Placement]
-				if !ok || h.Upstream != p.Upstream {
+				h, ok := f.authorizedHosts(p)[in.Placement]
+				if !ok {
 					return &core.Refused{Reason: "placement is not authorized for this project"}
 				}
 				task.Host = h

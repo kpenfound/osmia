@@ -25,13 +25,24 @@ function json(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
 }
 
-test("Projects registers CI choices and keeps failed entries for retry", { timeout: 30000 }, async () => {
+test("Register and edit projects, then confirm or cancel design deletion", { timeout: 30000 }, async () => {
   const requests = [];
   const streams = new Set();
   const refused = { arrived: Promise.withResolvers(), respond: Promise.withResolvers() };
   const retry = { arrived: Promise.withResolvers(), respond: Promise.withResolvers() };
   const server = createServer(async (request, response) => {
     const route = `${request.method} ${request.url}`;
+    if (route === "GET /v1/design/s_open/conversation") return json(response, 200, { messages: [] });
+    if (route.startsWith("GET /v1/documents/")) return json(response, 200, { revision: 1, content: "Resume uploads." });
+    if (route === "POST /v1/transition") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      requests.push(body);
+      board.subjects = board.subjects.filter((s) => s.id !== body.subject);
+      board.queue = board.queue.filter((q) => q.id !== body.subject);
+      return json(response, 200, {});
+    }
     if (route === "GET /v1/board") return json(response, 200, board);
     if (route === "GET /v1/clients") return json(response, 200, { clients: [] });
     if (route === "GET /v1/health") return json(response, 200, { components: { ci: "off" } });
@@ -40,6 +51,13 @@ test("Projects registers CI choices and keeps failed entries for retry", { timeo
       streams.add(response);
       response.on("close", () => streams.delete(response));
       return;
+    }
+    if (route === "PATCH /v1/projects/p_widgets") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const item = board.subjects.find((s) => s.id === "p_widgets");
+      Object.assign(item.data, JSON.parse(Buffer.concat(chunks)));
+      return json(response, 200, item);
     }
     if (route === "POST /v1/projects") {
       const chunks = [];
@@ -62,7 +80,7 @@ test("Projects registers CI choices and keeps failed entries for retry", { timeo
       for (const stream of streams) stream.write("event: board\ndata: {}\n\n");
       return;
     }
-    const asset = request.method === "GET" && assets[request.url];
+    const asset = request.method === "GET" && assets[request.url.split("?")[0]];
     if (!asset) return response.writeHead(404).end();
     const [file, type] = asset;
     const content = await readFile(new URL(`../${file}`, import.meta.url));
@@ -157,7 +175,12 @@ test("Projects registers CI choices and keeps failed entries for retry", { timeo
     await upstream.fill("example/next");
     await submit("Next");
 
-    assert.deepEqual(requests, [
+    for (const request of requests) {
+      assert.deepEqual(request.builder_hosts, []);
+      assert.deepEqual(request.telemetry_services, []);
+      assert.equal(request.delivery, "");
+    }
+    assert.deepEqual(requests.map(({name, upstream, fork, base_branch, ci}) => ({name, upstream, fork, base_branch, ci})), [
       { name: "Defaults", upstream: "example/defaults", fork: "", base_branch: "main", ci: "none" },
       { name: "Cloud", upstream: "example/cloud", fork: "", base_branch: "main", ci: "dagger-cloud" },
       { name: "Forked", upstream: "widgets", fork: "example-fork/forked", base_branch: "release", ci: "dagger-cloud" },
@@ -174,11 +197,47 @@ test("Projects registers CI choices and keeps failed entries for retry", { timeo
     assert.equal(await registered("Forked").getByText("release", { exact: true }).count(), 1);
     assert.deepEqual(await values(), ["", "", "", "", "none"]);
 
+    const widgets = registered("Widgets");
+    const edit = page.getByRole("button", { name: "Edit Widgets" });
+    await edit.click();
+    await widgets.getByRole("textbox", { name: "Base branch" }).fill("discard");
+    await page.getByRole("button", { name: "Cancel editing Widgets" }).click();
+    await edit.click();
+    assert.equal(await widgets.getByRole("textbox", { name: "Base branch" }).inputValue(), "release");
+    await widgets.getByRole("textbox", { name: "Fork, when you deliver through one" }).fill("");
+    await widgets.getByRole("combobox", { name: "Delivery" }).selectOption("jev");
+    await widgets.getByRole("checkbox", { name: /Mac.belt/ }).click();
+    await widgets.getByRole("textbox", { name: /Telemetry services/ }).fill("api\njobs");
+    await page.getByRole("button", { name: "Save Widgets" }).click();
+    await edit.waitFor();
+    await page.reload();
+    await online.waitFor();
+    await widgets.getByText("api, jobs", { exact: true }).waitFor();
+    await widgets.getByText(/Jev may land/).waitFor();
+    await widgets.getByText(/Mac.belt/).waitFor();
     for (const [width, height] of [[1300, 900], [400, 800]]) {
       await page.setViewportSize({ width, height });
       await register.scrollIntoViewIfNeeded();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth &&
         document.querySelector("main").scrollWidth === document.querySelector("main").clientWidth), true);
+    }
+    board.subjects.push({ id: "s_open", kind: "design", state: "open", name: "Resume uploads", data: {} });
+    board.queue = [{ id: "s_wait", title: "Retry uploads", projects: ["p_widgets"], position: 1, status: "proposed" }];
+    for (const [view, subject, from, label, confirm] of [
+      ["design", "s_open", "open", "Delete design session", "Delete session"],
+      ["queue", "s_wait", "proposed", "Delete queued item", "Delete item"],
+    ]) {
+      await page.goto(origin + "/?fixture=" + subject + "#view=" + view + "&id=" + subject);
+      const remove = page.getByRole("button", { name: label });
+      const count = requests.length;
+      await remove.click();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      assert.equal(requests.length, count);
+      await remove.click();
+      const sent = page.waitForResponse(origin + "/v1/transition");
+      await page.getByRole("button", { name: confirm, exact: true }).click();
+      await sent;
+      assert.deepEqual(requests.at(-1), { subject, from, to: "gone" });
     }
   } finally {
     refused.respond.resolve();

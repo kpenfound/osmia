@@ -168,7 +168,7 @@ const (
 // Sandboxes lists the values sandbox.provider takes.
 var Sandboxes = []string{SandboxConfined, SandboxSbx, SandboxNone}
 
-// BuilderHost permits a named worker's confined builder environment for one upstream.
+// BuilderHost identifies a confined worker environment, optionally restricted to one upstream.
 type BuilderHost struct {
 	Worker      string `toml:"worker" json:"worker"`
 	Upstream    string `toml:"upstream" json:"upstream"`
@@ -399,8 +399,8 @@ func (c *Config) validate(path string) error {
 	}
 	for name, h := range c.BuilderHosts {
 		os, capability, _ := strings.Cut(h.Environment, "/")
-		if name == "" || strings.TrimSpace(h.Worker) == "" || !strings.Contains(h.Upstream, "/") || (os != "linux" && os != "darwin") || capability == "" || strings.ContainsAny(capability, "/ \t\r\n") {
-			return fail("builder_hosts."+name, "needs a worker, upstream and linux/name or darwin/name environment")
+		if name == "" || strings.TrimSpace(h.Worker) == "" || (h.Upstream != "" && !strings.Contains(h.Upstream, "/")) || (os != "linux" && os != "darwin") || capability == "" || strings.ContainsAny(capability, "/ \t\r\n") {
+			return fail("builder_hosts."+name, "needs a worker, optional owner/repository upstream and linux/name or darwin/name environment")
 		}
 	}
 	if c.Dagger.Builders && c.Sandbox.Provider != SandboxSbx {
