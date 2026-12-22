@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -23,11 +22,6 @@ type publishResult struct {
 	// Conflicts are the files in which the feature branch conflicts with
 	// upstream. A publish that finds any pushes nothing.
 	Conflicts []string `json:"conflicts,omitempty"`
-}
-
-type watchInput struct {
-	Commit string    `json:"commit"`
-	Since  time.Time `json:"since"`
 }
 
 type pullRequestResult struct {
@@ -612,7 +606,7 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return err
 		}
-		if _, err := f.Start(tx, ws, "watch-checks", watchInput{Commit: result.PullRequest.Pushed, Since: tx.Now()}); err != nil {
+		if err := f.startFinalChecks(tx, ws, watchInput{Commit: result.PullRequest.Pushed, Since: tx.Now()}); err != nil {
 			return err
 		}
 		if watching, err := f.watching(tx.Reader(), ws, machine.WatchPullRequest); err != nil || watching {
@@ -622,35 +616,7 @@ func (f *Factory) registerDelivery() {
 		return err
 	})
 
-	f.Act("watch-checks", func(ctx context.Context, op store.Operation) (any, error) {
-		var in watchInput
-		if err := json.Unmarshal(op.Input, &in); err != nil {
-			return nil, err
-		}
-		_, _, _, project, err := f.workstreamContext(ctx, op.Subject)
-		if err != nil {
-			return nil, err
-		}
-		statuses, ok := f.Statuses[project.CI]
-		if !ok {
-			return CheckResult{State: "none"}, nil
-		}
-		result, err := statuses.Statuses(ctx, project.Upstream, in.Commit)
-		if err != nil {
-			return nil, err
-		}
-		waited := f.Now().Sub(in.Since)
-		switch result.State {
-		case "passed", "failed":
-			return result, nil
-		case "pending":
-			return nil, &Later{After: f.Config.Poll.PullRequest.D(), Why: "the pull request's checks are still running"}
-		}
-		if waited < f.Config.Poll.ChecksGrace.D() {
-			return nil, &Later{After: f.Config.Poll.ChecksGrace.D() - waited, Why: "no check status has arrived yet"}
-		}
-		return CheckResult{State: "none"}, nil
-	}, func(tx *store.Tx, op store.Operation) error {
+	f.Act(watchChecks, f.pollFinalChecks, func(tx *store.Tx, op store.Operation) error {
 		var result CheckResult
 		if err := json.Unmarshal(op.Result, &result); err != nil {
 			return err
@@ -686,8 +652,7 @@ func (f *Factory) registerDelivery() {
 		if err != nil || data.PullRequest == nil {
 			return err
 		}
-		_, err = f.Start(tx, in.Subject, "watch-checks", watchInput{Commit: data.PullRequest.Pushed, Since: tx.Now()})
-		return err
+		return f.startFinalChecks(tx, in.Subject, watchInput{Commit: data.PullRequest.Pushed, Since: tx.Now()})
 	})
 	c.On(machine.RunSkipChecks, func(tx *store.Tx, in core.Entered) error {
 		return f.queueFinalReview(tx, in.Subject, nil, true, "")

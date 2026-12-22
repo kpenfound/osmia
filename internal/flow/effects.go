@@ -91,8 +91,7 @@ func (f *Factory) registerEffects() {
 		if err != nil || data.PullRequest == nil {
 			return err
 		}
-		_, err = f.Start(tx, ws, "watch-checks", watchInput{Commit: data.PullRequest.Pushed, Since: tx.Now()})
-		return err
+		return f.startFinalChecks(tx, ws, watchInput{Commit: data.PullRequest.Pushed, Since: tx.Now()})
 	})
 
 	c.Shaping(machine.Deliver, func(r *store.Reader, s store.Subject, ask *core.Ask) error {

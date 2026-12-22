@@ -556,7 +556,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 				return err
 			}
 			current.State, current.Result, current.Error, current.Ended = store.OperationSucceeded, data, "", tx.Now()
-			if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+			if err := s.Flow.FinishOperation(tx, current, store.OperationRunning, "succeeded"); err != nil {
 				return err
 			}
 			if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation", Actor: "service", Summary: current.Action + " succeeded", Body: facts(current, "succeeded")}); err != nil {
@@ -574,7 +574,7 @@ func (s *Scheduler) operate(ctx context.Context, id string) error {
 			return tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-retry", Actor: "service", Summary: summary, Body: facts(current, "retry")})
 		}
 		current.State, current.Ended = store.OperationFailed, tx.Now()
-		if err := tx.SaveOperation(current, store.OperationRunning); err != nil {
+		if err := s.Flow.FinishOperation(tx, current, store.OperationRunning, "failed"); err != nil {
 			return err
 		}
 		if err := tx.Append(store.Event{Project: current.Project, Workgroup: current.Workgroup, Workstream: current.Workstream, Subject: current.Subject, Kind: "operation-failed", Actor: "service", Summary: summary, Body: facts(current, "failed")}); err != nil {

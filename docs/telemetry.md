@@ -365,12 +365,8 @@ active role categories. Of the remaining elapsed time, allocate observed
 final checks first, then owner wait, then scheduler wait. Unsupported gaps
 remain unclassified. Within a wait category count overlapping evidence once.
 
-- Final checks cover an observed pushed-commit wait round, including gaps
-  between polls and status grace while the wait is active. Stop at the end of
-  the round, including escalation, terminal failure or supersession. Renewed
-  waiting and a rerun are distinct rounds even for the same commit. Disabled
-  CI and the time spent deciding whether to start a new round supply no check
-  time.
+- Final checks use bounded `osmia.final-checks` rounds. Decision time
+  between rounds and final review fall outside the check wait.
 - Owner wait covers observed periods when the pending decision's holder is
   the owner, or a defined gate records the owner as the blocker. Bound a hold
   by opening with or transfer to the owner, and by transfer away, answer,
@@ -387,6 +383,47 @@ each category by the combined elapsed time for its share. Members can overlap
 in wall-clock time, and each member's elapsed time belongs in the denominator.
 Keep incomplete attempt coverage visible in the counts even when the member's
 overall elapsed time is known.
+
+#### Final check rounds
+
+`osmia.final-checks` carries `project`, `workgroup`, `workstream` and
+`subject` for the workstream. `operation` and `round` both identify the
+`watch-checks` operation. `commit` is the signed `PullRequest.Pushed` SHA.
+Final review uses `PullRequest.Reviewed`, which can be a different commit.
+
+For a bounded round, the start is when the current watch was queued after
+publication, renewed waiting, a successful rerun request or a manual retry.
+It includes gaps between pending polls, status grace, and automatic poll
+retries. A restart preserves an active watch and its original queue time.
+The interval ends when the service commits the watch's terminal state.
+A manual retry of a failed operation has a new operation ID and queue time.
+The timing start comes from that queue time even when the copied input
+carries an earlier timestamp for CI grace.
+
+The `outcome` codes are `passed` or `failed` for resolved CI, `missing` for an
+enabled wait that reached the missing-status decision, `poll-failed` for a
+watch that exhausted its retries, and `superseded` for a watch stopped by a
+state move, including republication. `disabled` means the project names no
+CI at resolution. With `coverage=not-run`, disabled CI is an event with no
+elapsed wait. `unavailable` records a configured CI whose status reader was
+unavailable at resolution. `unknown` indicates a missing outcome.
+
+Use only `timing_bounds=interval` for elapsed check time. `coverage=complete`
+describes observed wait boundaries even when results were missing.
+Partial or unknown coverage can occur when the watch predates timing
+collection, CI availability differs at the boundaries, or the applicable
+push could not be confirmed. Any observed boundary on such a span appears
+in `observed_start_unix_nano` or `observed_end_unix_nano`. Unbounded and absent
+round evidence leaves duration unknown. A missing timing span supplies
+no evidence that CI was disabled.
+
+For example, a watch queued at 12:00 reaches `missing` at 12:02 after
+polling for statuses. At 12:05 the owner requests a rerun. The rerun request
+completes at 12:06 and a new watch of the same commit runs until `passed`
+at 12:10. The two round IDs contribute six minutes of check wait before
+the workstream overlap rule. The four minutes between rounds belong
+elsewhere in the timeline. Final review can start after 12:10. A direct
+workstream reuses its unit approval and contributes no final-review turn.
 
 #### Workstream example
 
