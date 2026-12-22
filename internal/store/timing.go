@@ -19,14 +19,24 @@ const (
 
 const timingVersion = "1"
 
+const SessionTimingVersion = "2"
+
 var timingFields = map[TimingKind][]string{
 	TimingSession: {
 		"placement", "invocation", "backend", "client", "sandbox", "cli_version", "outcome",
 		"session_coverage", "model_coverage", "tool_coverage", "reported_invocations",
 		"reported_model_calls", "reported_tool_calls", "bounded_model_calls", "bounded_tool_calls",
-		"missing_invocations", "model_losses", "tool_losses", "coverage_reason",
+		"missing_invocations", "not_run_invocations", "model_losses", "tool_losses", "coverage_reason",
+		"timing_schema", "quality", "clock", "resolution_ms", "resolution_ns", "start_source", "end_source",
+		"start_provenance", "end_provenance", "max_early_ms", "max_late_ms", "max_duration_inflation_ms",
+		"max_duration_omission_ms", "session_coverage_reasons", "model_coverage_reasons", "tool_coverage_reasons",
+		"launch_latest_unix_nano", "exit_earliest_unix_nano",
 	},
-	TimingSessionCall:   {"invocation", "call", "call_kind", "parent_call", "outcome"},
+	TimingSessionCall: {
+		"timing_schema", "placement", "invocation", "call", "call_kind", "parent_call", "outcome",
+		"call_source", "reported_duration_ms", "handler_duration_ms", "clock", "quality",
+		"backend", "client", "sandbox",
+	},
 	TimingDecision:      {"subject_kind", "decision", "decision_kind", "gate", "gate_kind", "event", "holder", "previous_holder", "answered_by"},
 	TimingFinalChecks:   {"operation", "round", "commit", "outcome"},
 	TimingSchedulerWait: {"cause", "outcome"},
@@ -57,6 +67,7 @@ type Timing struct {
 	EventAt    time.Time         `json:"event_at,omitzero"`
 	Start      time.Time         `json:"start,omitzero"`
 	End        time.Time         `json:"end,omitzero"`
+	Qualified  bool              `json:"qualified,omitempty"`
 	Coverage   TimingCoverage    `json:"coverage"`
 	Version    string            `json:"version"`
 	Fields     map[string]string `json:"fields,omitempty"`
@@ -79,7 +90,9 @@ func (t *Tx) AppendTiming(m Timing) error {
 		return fmt.Errorf("unknown timing kind %q", m.Kind)
 	}
 	m.Fields = m.allowedFields()
-	m.Version = timingVersion
+	if m.Version != SessionTimingVersion || m.Kind != TimingSession && m.Kind != TimingSessionCall {
+		m.Version = timingVersion
+	}
 	body, err := json.Marshal(m)
 	if err != nil {
 		return err

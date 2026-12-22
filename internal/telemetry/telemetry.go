@@ -141,7 +141,8 @@ func timingSpan(e store.Event, m store.Timing) span {
 	switch {
 	case !m.EventAt.IsZero():
 		start, end, bounds = m.EventAt, m.EventAt, "event"
-	case !m.Start.IsZero() && !m.End.IsZero() && !m.End.Before(m.Start):
+	case !m.Start.IsZero() && !m.End.IsZero() && !m.End.Before(m.Start) &&
+		(m.Version == "1" || m.Version == store.SessionTimingVersion && m.Qualified):
 		start, end, bounds = m.Start, m.End, "interval"
 	}
 	s := newSpan(e, start, end)

@@ -25,6 +25,7 @@ import (
 	"github.com/kpenfound/agentcore/vcs"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/sandbox"
+	"github.com/kpenfound/osmia/internal/sessiontiming"
 	"github.com/kpenfound/osmia/internal/skills"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -49,6 +50,7 @@ type boundary interface {
 
 type invocation struct {
 	request  agent.Request
+	enter    func()
 	grants   agent.Grants
 	endpoint mcphost.Endpoint
 	view     string
@@ -214,7 +216,7 @@ func nativeTools(backend string, t turns.Type, withSkills bool) []string {
 	return tools
 }
 
-func server(req turns.Request) (*mcp.Server, error) {
+func server(req turns.Request, timing *handlerTiming) (*mcp.Server, error) {
 	registry := mcphost.NewRegistry([]string{req.Type.Role}, mcphost.RejectRole, mcphost.RejectRole)
 	for _, tool := range req.Tools {
 		var schema map[string]any
@@ -222,12 +224,12 @@ func server(req turns.Request) (*mcp.Server, error) {
 			return nil, fmt.Errorf("tool %s has no object schema", tool.Name)
 		}
 		mcphost.AddTool(registry, &mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema},
-			func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
+			func(ctx context.Context, call *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
 				raw, err := json.Marshal(input)
 				if err != nil {
 					return nil, nil, err
 				}
-				out, err := tool.Call(ctx, raw)
+				out, err := timing.call(ctx, tool, raw, call)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -311,6 +313,13 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		return r.native.Run(ctx, req)
 	}
 	backend := req.Profile.Agent
+	observed := sessiontiming.Observation{
+		Placement: req.Placement, Client: "local", Sandbox: r.provider, Backend: backend,
+		Batch: sessiontiming.Batch{SchemaVersion: sessiontiming.Schema, NotRun: 1, Reason: sessiontiming.NoLaunch},
+	}
+	if req.Timing != nil {
+		defer func() { req.Timing(observed) }()
+	}
 	if backend != agent.AgentClaude && backend != agent.AgentCodex {
 		return turns.Result{}, fmt.Errorf("profile agent %q is not run yet; use claude or codex", backend)
 	}
@@ -345,20 +354,11 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 	if req.Type.UsesGit() && !req.Type.Writable {
 		defer os.RemoveAll(sessionDir)
 	}
-	hosted, err := server(req)
-	if err != nil {
-		return turns.Result{}, err
-	}
-	endpoint, lease, err := mcphost.Start(ctx, hosted)
-	if err != nil {
-		return turns.Result{}, fmt.Errorf("host the turn's tools: %w", err)
-	}
-	defer lease.Close()
 	access := agent.ReadOnly
 	if req.Type.Writable {
 		access = agent.ReadWrite
 	}
-	env := map[string]string{tokenEnvironment: endpoint.Token}
+	env := map[string]string{}
 	grants := agent.Grants{
 		VCS:    req.Type.UsesGit(),
 		Env:    []string{tokenEnvironment},
@@ -400,15 +400,55 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		prompt = "Earlier turns of this conversation:\n\n" + req.History + "\n\n---\n\n" + prompt
 	}
 	var usage store.Usage
+	observed.Batch.NotRun = 0
+	observed.Batch.Reason = ""
 	run := func(t turns.Type, prompt string) (*agent.Result, error) {
+		var timing *handlerTiming
+		if req.Timing != nil && backend == agent.AgentCodex {
+			timing = &handlerTiming{forwarded: req.Forwarded}
+		}
+		hosted, err := server(req, timing)
+		if err != nil {
+			observed.Batch.NotRun++
+			observed.Batch.Reason = sessiontiming.NoLaunch
+			return nil, err
+		}
+		endpoint, lease, err := mcphost.Start(ctx, hosted)
+		if err != nil {
+			observed.Batch.NotRun++
+			return nil, fmt.Errorf("host the turn's tools: %w", err)
+		}
+		defer lease.Close()
+		env[tokenEnvironment] = endpoint.Token
 		native := nativeTools(backend, t, len(req.Skills) != 0)
 		granted := grants
 		granted.Mounts = slices.Clone(grants.Mounts)
 		granted.Tools = append(slices.Clone(native), "mcp__"+serverName)
+		var report *agent.InvocationTiming
+		var onTiming func(agent.InvocationTiming)
+		if req.Timing != nil {
+			onTiming = func(found agent.InvocationTiming) { report = &found }
+		}
+		entered := false
 		result, err := r.boundary.run(ctx, r.runner(), invocation{
-			request: agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir},
+			request: agent.Request{Name: req.Turn.ID, Profile: profile, Workspace: workspace, SystemPrompt: req.System, Prompt: prompt, Env: env, SessionDir: sessionDir, OnTiming: onTiming},
+			enter:   func() { entered = true },
 			grants:  granted, endpoint: endpoint, view: view, writable: t.Writable, execute: t.Writable && t.Execute, native: native, role: req.Role,
 		})
+		switch {
+		case report != nil:
+			reconciled, unmatched := timing.reconcile(*report)
+			observed.Batch.Reports = append(observed.Batch.Reports, reconciled)
+			observed.Unmatched = append(observed.Unmatched, unmatched...)
+		case !entered || result == nil && (errors.Is(err, agent.ErrUnsupported) || errors.Is(err, agent.ErrNotGranted)):
+			observed.Batch.NotRun++
+		default:
+			if result != nil {
+				observed.Batch.Missing++
+			}
+			observed.Batch.Reason = sessiontiming.NoReport
+			observed.Unmatched = append(observed.Unmatched, timing.unmatched()...)
+		}
 		usage = usage.Add(usageOf(result, err))
 		return result, err
 	}
@@ -417,6 +457,9 @@ func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, erro
 		reduced := req.Type
 		reduced.Web = false
 		result, err = run(reduced, turns.NoWeb+prompt)
+	}
+	if observed.Batch.NotRun > 0 && len(observed.Batch.Reports) == 0 && observed.Batch.Missing == 0 {
+		observed.Batch.Reason = sessiontiming.NoLaunch
 	}
 	if errors.Is(err, agent.ErrRegistryRateLimited) {
 		return turns.Result{Usage: usage}, &turns.Limited{Profile: req.Role.Profile, Why: RegistryLimit}

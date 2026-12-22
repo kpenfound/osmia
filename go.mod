@@ -6,7 +6,7 @@ require (
 	charm.land/catwalk/v3 v3.7.10
 	github.com/BurntSushi/toml v1.6.0
 	github.com/google/jsonschema-go v0.4.3
-	github.com/kpenfound/agentcore v1.2.5-0.20261212064919-ab2885a88ecb
+	github.com/kpenfound/agentcore v1.2.5-0.20261222211700-da9d7a5e909e
 	github.com/kpenfound/hearsay v0.11.2-0.20261209021931-3e3af9baf73d
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	modernc.org/sqlite v1.60.1

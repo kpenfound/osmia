@@ -187,15 +187,16 @@ nanoseconds. Duration calculations can use nanoseconds and convert to seconds
 for display. All intervals are half-open, including the dashboard range
 `[from, to)`.
 
-Timing records carry `timing_version=1`. Consumers use the fields for the
-record's version. The version is saved with the observation. An unrecognized
-version supplies unknown coverage. Optional fields can be added within a
-version. Changes to the meaning of existing fields require a new version.
-Transition and operation evidence uses the history span contract.
+Decision, check and scheduler timing carry `timing_version=1`. Session and
+call timing carry `timing_version=2` and `timing_schema=1`. The version is
+saved with the observation. An unrecognized version supplies unknown coverage.
+Earlier session rows require documented direct boundary evidence before they
+can supply duration. Transition and operation evidence uses the history span
+contract.
 
 | `timing_bounds` | Meaning |
 | --- | --- |
-| `interval` | The OTLP start and end are observed boundaries on a common clock. Equal endpoints represent measured zero. |
+| `interval` | The OTLP start and end are qualified boundaries on a common clock. Equal endpoints represent a proven direct zero. |
 | `event` | Both OTLP timestamps equal the observed instant. |
 | `unknown` | Both OTLP timestamps equal the recording time. Any individual observed boundary appears as `observed_start_unix_nano` or `observed_end_unix_nano`. The recording time supplies no duration. |
 
@@ -247,6 +248,65 @@ independently of the collector. A shutdown or collector failure can lose that
 endpoint. Deletion can also remove other unexported history before the cursor
 reaches it. Rows still held by the service continue through cursor replay.
 
+### Session and call spans
+
+The service records `turn`, `type`, `role` and scope from the dispatched
+turn when the telemetry endpoint is configured. `placement` identifies a
+local dispatch or an accepted fleet offer.
+`client` and `sandbox` identify the assigned execution environment. A
+worker supplies timing through its accepted offer and cannot set the scope.
+Reuse of a client, turn, attempt or provider session ID does not reuse the
+opaque `invocation` ID. The `review-final` type identifies final review.
+Direct delivery can reuse the unit verdict, which creates no final review
+invocation. Workgroup-scoped activity applies only to eligible member
+timelines under the rules below and supplies no unit session.
+
+Each `osmia.session-timing` dispatch summary has no `invocation`. Count
+`reported_invocations` once per placement after replay deduplication and
+reconcile it with distinct invocation rows. `missing_invocations` counts
+known missing reports. `not_run_invocations` counts confirmed prelaunch
+omissions. Summary `coverage_reason` includes `not_launched`, `missing_report`,
+`lost_report`, `unsupported_worker`, `invalid_report` and
+`result_size_limit`. A claimed offer lost before the service accepts a
+result has unknown coverage and an unknown invocation count. Accepted
+reports survive turn errors, timeout, cancellation, profile fallback and
+failed view return or capture. Abrupt service shutdown can leave a coverage
+gap before evidence is committed.
+
+| Attribute | Meaning |
+| --- | --- |
+| `backend`, `cli_version`, `outcome` | Backend, observed CLI build when available and observed execution outcome. |
+| `quality`, `clock`, `resolution_ms` or `resolution_ns` | Boundary qualification, clock basis and clock resolution. Qualified session clocks use `execution_utc`. |
+| `start_source`, `end_source`, `start_provenance`, `end_provenance` | Direct edges use `exec_event`, `process_exit_event` and `observed`. Bracketed edges use `spawn_bracket` or `child_exit_bracket` and `estimated`. An estimate can have one direct edge. |
+| `max_early_ms`, `max_late_ms`, `max_duration_inflation_ms`, `max_duration_omission_ms` | Possible excess per edge and total duration error. A qualifying enclosure has zero omission. |
+| `observed_start_unix_nano`, `observed_end_unix_nano`, `launch_latest_unix_nano`, `exit_earliest_unix_nano` | Available unqualified readings. The last two fields retain the inner edges of rejected session brackets. |
+| `session_coverage`, `model_coverage`, `tool_coverage` | Independent coverage levels. Each can carry a comma-separated `*_coverage_reasons` list, including `missing_boundary`, `source_unavailable`, `clock_unverified`, `uncertainty_exceeded`, `unsupported_version`, `unknown_version`, `coverage_unproven`, `no_evidence`, `incomplete_source`, `cleanup_failed`, `call_outside_session` and `invalid_report`. |
+| `reported_model_calls`, `reported_tool_calls`, `bounded_model_calls`, `bounded_tool_calls`, `model_losses`, `tool_losses` | Per-invocation counts. Compare against distinct call IDs received. Bounded counts include independently usable calls of an unusable session. Known losses add to the report count for coverage. Omitted counts leave the quantity unknown. |
+| `call`, `call_kind`, `call_source` | Opaque call ID, `model_request`, `native_tool` or `mcp_tool`, and source. `rollout_inference` identifies provider attempts. `rollout_runtime` identifies execution evidence. `app_server_duration` and `rollout_bridge` indicate partial evidence. |
+| `reported_duration_ms`, `handler_duration_ms` | Duration supplied by the provider or measured in an Osmia handler. A duration alone supplies no position on the execution clock. |
+
+The Codex observer in sbx uses private guest storage for rollout data. A
+matched managed MCP observation can carry the time spent executing the
+handler. With fleet forwarding, the service measures the actual handler
+body using an opaque call token bound to the offer. Cross-clock alignment
+is unverified, so guest and remote managed handler measurements supply
+duration only. An anchored provider call retains its original interval.
+`managed_mcp_unmatched` observations supply unpositioned duration, which can
+survive without an invocation when its report was lost. Host and
+confined-host launches can supply partial call evidence. New Claude
+collection is deferred.
+
+A direct session uses verified launch and exit. A Codex `bounded_estimate`
+uses the enclosing interval `[s0,e1)` for launch bracket `[s0,s1]`
+and exit bracket `[e0,e1]`. The shared agentcore validator requires verified
+clock and source evidence, outward-rounded millisecond bounds and
+`s0 <= s1 < e0 <= e1`. It accepts the enclosure when
+`U = (s1 - s0) + (e1 - e0)` is at most 100 ms and `100 * U <= e0 - s1`.
+Established rollout edges outside the enclosure invalidate it. Qualifying
+estimates carry partial session coverage. Ordered timestamps alone supply
+unknown bounds. Independent calls survive rejection and supply no unit
+slice without a qualified session.
+
 ### Merged-unit session time
 
 Select units by their observed merge timestamp in `[from, to)`. Join evidence
@@ -269,13 +329,14 @@ evidence. Unobserved tries remain a coverage gap. Permission waits and
 refusals without execution supply no tool time. Concurrent or nested calls
 can contribute to call counts while their elapsed time is allocated once.
 
-Assign residual time to other in-session activity where all invocations
-active at that instant have complete call coverage. Assign uncertain residual
-time to unknown. Keep usable boundaries and calls from partially observed
+Assign residual time to other in-session activity only in proven interior
+segments where every active invocation has complete model and tool
+coverage. For an estimate, the proven interior is `[s1,e0)`. Assign
+uncertain residual time to unknown. Keep usable boundaries and calls from partially observed
 units. Report unbounded invocations, unpaired calls, missing reports and
 unsupported or unverified capabilities separately. They supply no invented
 durations. A known refusal before agent launch is a no-run observation. Use
-the launch and exit from the executing machine for session boundaries.
+the qualified execution clock boundaries for session duration.
 
 For each breakdown, count a unit with any bounded session once in the common
 sample for every slice, including when its measured union is zero. Sum the
@@ -329,6 +390,48 @@ C is the one selected unit missing bounded measurements.
 The builder sample has one partial unit and one selected unit with missing
 boundaries. The reviewer sample has two complete units, one of them measured
 zero, and one selected unit without reviewer evidence.
+
+#### Estimated and incomplete samples
+
+A 12,000 ms enclosure with launch excess at most 12 ms and exit excess at
+most 16 ms qualifies. A model attempt over `[1000,2500)` contributes
+1,500 ms. A 25 ms unanchored MCP duration supplies coverage only. That unit
+contributes 12.5% model and 87.5% unknown. A failed sibling invocation with
+an unverified session clock supplies coverage without a denominator. A
+prelaunch refusal before a web-tool rerun adds a non-run observation.
+A profile fallback receives a new placement and invocation identity.
+Failed and cancelled runs with qualified boundaries count in the same way
+as successful runs.
+
+An estimate with launch and exit limits of 4 and 6 ms qualifies at 1,010 ms
+and fails at 1,009 ms. At 10,000 ms it qualifies, and a merge at 9,000 ms clips
+1,000 ms of the session. Model `[1000,4000)` and native tool
+`[3000,9500)` contribute 3,000 ms model and 5,000 ms tool after clipping
+and overlap allocation. The remaining 1,000 ms is unknown with partial
+call coverage. Report 500 ms of observed tool clipping separately from
+unknown collection losses.
+
+Estimates can increase the denominator and mean duration and lower the
+share of fixed observed calls. Each enclosure includes at most 1% of the
+minimum lifetime and 100 ms of excess, with zero omission. An isolated,
+unclipped estimate reduces a fixed call share by less than one percentage
+point. That percentage bound need not hold after union or merge clipping.
+Sum contributing excess limits and cap the result at the counted union
+for a conservative ceiling. Use the measured union for shares and means.
+Show contributing estimates by quality and source, affected units, and
+rejected and missing samples. Check the frequency of estimates and short-run
+rejections in the actual deployment. Older workers and unsupported paths
+supply coverage gaps without synthetic zeroes or other activity.
+
+In the shared dashboard fixture, the first merged unit has two synthetic,
+fully covered direct sessions in one role, `[0,8)` and `[6,10)` seconds.
+A model attempt over `[1,5)` and a tool over `[3,7)` give four model, two
+tool and four other seconds. The second unit in that role has a six-second
+cancelled estimate with 10 ms of excess allowed at each edge, two model
+seconds and four unknown seconds. The third has only an unbounded report.
+There are two measured units and three contributing invocations across
+16 seconds. Model, tool, other and unknown means are 3, 1, 2 and 2 seconds.
+Their shares are 37.5%, 12.5%, 25% and 25%.
 
 ### Delivered-workstream elapsed time
 
@@ -575,11 +678,17 @@ upgrading fleet clients. Existing clients can still execute work with unknown
 timing coverage. Upgrade the clients and inspect `cli_version` and
 `session_coverage`, `model_coverage` and `tool_coverage` on
 `osmia.session-timing`, grouped by `backend`, `client` and `sandbox`.
-Check local and fleet execution separately. Observed invocation evidence
-establishes coverage for that CLI and path. Watch for missing reports,
-unpaired boundaries, reported collection losses and unsupported or unverified
-capabilities. Template minima record installation requirements. Token
-reporting has its own independent coverage contract.
+Verify Ilus local and Mac.belt sbx separately and include any other active
+placements. For a real merged Codex unit, record sanitized evidence of the
+guest image, observed CLI build, timing capability, qualified clock, session
+excess limit, model attempts, native and MCP calls and partial or missing
+coverage. Compare callback evidence, the accepted fleet result where
+applicable, OTLP, ClickHouse and both rendered v2 unit views for the same
+merge range. Reconcile counts, means, shares and known clipping. Check
+interrupted and short invocations, privacy, cleanup and sandbox grants.
+Resolve discrepancies and repeat the comparison before claiming rollout
+coverage. Template minima establish installation requirements. Token
+reporting has its own coverage contract.
 
 In Apiary, confirm the consumer recognizes the timing contract version and
 observes unit merges, hand-ins and successful delivery endpoints. Compare

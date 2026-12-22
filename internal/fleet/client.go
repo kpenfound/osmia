@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/sessions"
+	"github.com/kpenfound/osmia/internal/sessiontiming"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -186,7 +187,7 @@ func (w *Worker) claim(ctx context.Context, client string, limited bool, slots c
 		running.Go(func() {
 			defer func() { <-slots }()
 			out := w.session(ctx, client, offer)
-			if err := w.post(context.WithoutCancel(ctx), fmt.Sprintf("/%s/turns/%s/result", client, offer.Turn), out, nil); err != nil {
+			if err := w.post(context.WithoutCancel(ctx), fmt.Sprintf("/%s/turns/%s/result", client, offer.Turn), fitTiming(out), nil); err != nil {
 				w.Log.Warn("returning a turn's result failed", "turn", offer.Turn, "error", err.Error())
 			}
 		})
@@ -194,9 +195,13 @@ func (w *Worker) claim(ctx context.Context, client string, limited bool, slots c
 }
 
 func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcome {
+	var timing *sessiontiming.Batch
+	if offer.TimingSchema == sessiontiming.Schema {
+		timing = &sessiontiming.Batch{SchemaVersion: sessiontiming.Schema, NotRun: 1, Reason: sessiontiming.NoLaunch}
+	}
 	fail := func(err error) Outcome {
 		none := 0
-		return Outcome{Error: err.Error(), Sessions: &none}
+		return Outcome{Error: err.Error(), Sessions: &none, Timing: timing}
 	}
 	if offer.BuilderHost != "" && (!turns.BuilderPlacement(offer.Type, offer.Role) || offer.BuilderHost != builderHost(w.Sessions) || offer.BuilderID == "" || offer.BuilderID != identity(w.Sessions).BuilderID) {
 		return fail(fmt.Errorf("unavailable builder environment %s", offer.BuilderHost))
@@ -219,17 +224,30 @@ func (w *Worker) session(ctx context.Context, client string, offer Offer) Outcom
 		Type:        kind,
 		System:      offer.System, Prompt: offer.Prompt, Skills: offer.Skills, View: view, Profile: offer.Profile, Role: offer.Settings, History: offer.History,
 	}
+	if timing != nil {
+		timing.NotRun, timing.Reason = 0, sessiontiming.NoReport
+		req.Placement, req.Forwarded = offer.Turn, true
+		req.Timing = func(observed sessiontiming.Observation) {
+			clean := sessiontiming.CleanBatch(observed.Batch, offer.Profile.Agent, observed.Sandbox)
+			timing = &clean
+		}
+	}
 	for _, tool := range offer.Tools {
 		req.Tools = append(req.Tools, turns.Tool{Name: tool.Name, Description: tool.Description, Schema: tool.Schema, Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 			var out struct {
 				Text string `json:"text"`
 			}
-			err := w.post(ctx, fmt.Sprintf("/%s/turns/%s/tool", client, offer.Turn), map[string]any{"name": tool.Name, "input": input}, &out)
+			in := map[string]any{"name": tool.Name, "input": input}
+			if token := sessiontiming.ForwardToken(ctx); req.Forwarded && token != "" {
+				in["timing_token"] = token
+			}
+			err := w.post(ctx, fmt.Sprintf("/%s/turns/%s/tool", client, offer.Turn), in, &out)
 			return out.Text, err
 		}})
 	}
 	result, runErr := w.Sessions.Run(ctx, req)
 	out := outcomeOf(result)
+	out.Timing = timing
 	var limited *turns.Limited
 	if runErr != nil && !errors.As(runErr, &limited) {
 		out.Error = runErr.Error()

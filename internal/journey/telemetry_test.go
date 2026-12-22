@@ -74,6 +74,9 @@ func receiveTiming(t *testing.T, status func(telemetrySpan) int) *timingCollecto
 			}
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
 			t.Errorf("invalid OTLP request: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -323,6 +326,7 @@ func TestTimingKeepsObservedBoundariesThroughOutageAndReplay(t *testing.T) {
 		{Start: start, End: start, Coverage: store.TimingComplete},
 		{Start: start, Coverage: store.TimingUnknown},
 		{EventAt: start, Coverage: store.TimingComplete},
+		{Start: start, End: start.Add(time.Second), Coverage: store.TimingUnknown, Version: store.SessionTimingVersion},
 	}
 	if err := f.server.Store.Update(t.Context(), func(tx *store.Tx) error {
 		for i, m := range evidence {
@@ -349,7 +353,7 @@ func TestTimingKeepsObservedBoundariesThroughOutageAndReplay(t *testing.T) {
 	f.eventually("the collector refused a telemetry batch", func(server.Board) bool { return rejected.Load() })
 	unavailable.Store(false)
 	creation := f.timingSpans(collector, "transition", map[string]string{"subject_kind": "workstream", "subject": ws}, 1)[0]
-	expectBounds := []string{"interval", "interval", "unknown", "event"}
+	expectBounds := []string{"interval", "interval", "unknown", "event", "unknown"}
 	for i, row := range observed {
 		fields := map[string]string{"invocation": fmt.Sprintf("run-%d", i), "workstream": ws}
 		span := f.timingSpans(collector, "session-timing", fields, 1)[0]
@@ -370,8 +374,14 @@ func TestTimingKeepsObservedBoundariesThroughOutageAndReplay(t *testing.T) {
 			"project": f.project, "workgroup": group, "workstream": ws, "subject": "u_observed",
 			"turn": "t_observed", "type": "implement", "role": "builder", "reported_model_calls": "0",
 		}
+		if m.Version != "" {
+			want["timing_version"] = m.Version
+		}
 		if expectBounds[i] == "unknown" {
 			want["observed_start_unix_nano"] = strconv.FormatInt(start.UnixNano(), 10)
+			if !m.End.IsZero() {
+				want["observed_end_unix_nano"] = strconv.FormatInt(m.End.UnixNano(), 10)
+			}
 		}
 		if !maps.Equal(span.fields(), want) {
 			t.Fatalf("run %d fields %v, want %v", i, span.fields(), want)

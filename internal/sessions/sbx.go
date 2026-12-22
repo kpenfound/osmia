@@ -71,5 +71,6 @@ func (s sbx) run(ctx context.Context, r agent.Runner, in invocation) (*agent.Res
 	}
 	request := in.request
 	request.Profile, request.Grants = profile, &grants
+	in.enter()
 	return session.Run(ctx, request)
 }

@@ -371,6 +371,9 @@ func TestTheWorkerReturnsExplicitCountsUnderTheNameItsOfferGave(t *testing.T) {
 		if body["error"] == nil || body["error"] == "" || body["sessions"] != float64(0) || body["unreported"] != float64(0) {
 			t.Fatalf("result %v, want an error with sessions 0 and unreported 0", body)
 		}
+		if _, sent := body["timing"]; sent {
+			t.Fatal("the worker sent timing without a schema offer")
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the worker never returned a result")
 	}

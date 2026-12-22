@@ -27,6 +27,7 @@ import (
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
 	"github.com/kpenfound/osmia/internal/pulls"
+	"github.com/kpenfound/osmia/internal/sessiontiming"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/web"
 )
@@ -41,7 +42,7 @@ const Prefix = "/" + APIVersion
 // writeBound is how long a write may take to be accepted or refused.
 const writeBound = 10 * time.Second
 
-const maxBody = 4 << 20
+const maxBody = fleet.MaxResult
 
 // Route is one API endpoint and its contract. The contract's Path is relative
 // to Prefix.
@@ -308,7 +309,7 @@ var Routes = []Route{
 		Responses:  responses{http.StatusOK: jsonReply[ToolReply]("The text the agent reads.")},
 	}, (*Server).clientTool},
 	{openapi.Operation{
-		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/result", Summary: "Report the end of a placed turn's session, named as its offer named it: its reply, cost, token usage, and session and unreported counts", ID: "reportTurnResult",
+		Method: http.MethodPost, Path: "/clients/{id}/turns/{turn}/result", Summary: "Report the end of a placed turn using its offer ID, including token usage and optional invocation timing", ID: "reportTurnResult",
 		PathParams: []openapi.PathParam{clientParam, turnParam},
 		Request:    jsonBody[fleet.Outcome]("How the session ended."),
 		Responses:  responses{http.StatusNoContent: {Description: "The result is recorded."}},
@@ -450,10 +451,17 @@ func reply(w http.ResponseWriter, status int, v any) {
 }
 
 func decodeBody(r *http.Request, v any) error {
+	return decodeJSON(r, v, false)
+}
+
+func decodeJSON(r *http.Request, v any, entire bool) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
 		return &badInput{"the request body is not the expected JSON: " + err.Error()}
+	}
+	if entire && decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return &badInput{"the request body must contain exactly one JSON value within the size limit"}
 	}
 	return nil
 }
@@ -1465,8 +1473,9 @@ func (s *Server) clientReturn(w http.ResponseWriter, r *http.Request) error {
 
 // ToolRequest is one tool call: the tool's name and its input.
 type ToolRequest struct {
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
+	TimingToken string          `json:"timing_token,omitempty"`
+	Name        string          `json:"name"`
+	Input       json.RawMessage `json:"input"`
 }
 
 // ToolReply is the text the agent reads from a tool call.
@@ -1479,7 +1488,7 @@ func (s *Server) clientTool(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &in); err != nil {
 		return err
 	}
-	text, err := s.Fleet.Tool(r.Context(), r.PathValue("id"), r.PathValue("turn"), in.Name, in.Input)
+	text, err := s.Fleet.Tool(sessiontiming.Forward(r.Context(), in.TimingToken), r.PathValue("id"), r.PathValue("turn"), in.Name, in.Input)
 	if err != nil {
 		return err
 	}
@@ -1489,7 +1498,7 @@ func (s *Server) clientTool(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) clientResult(w http.ResponseWriter, r *http.Request) error {
 	var in fleet.Outcome
-	if err := decodeBody(r, &in); err != nil {
+	if err := decodeJSON(r, &in, true); err != nil {
 		return err
 	}
 	if err := s.Fleet.Finish(r.PathValue("id"), r.PathValue("turn"), in); err != nil {
