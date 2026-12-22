@@ -1,0 +1,34 @@
+{
+  "as_of": "2026-01-01T12:00:00Z",
+  "paused": false,
+  "subjects": [
+    {
+      "id": "p_widgets",
+      "kind": "project",
+      "state": "active",
+      "name": "Widgets",
+      "data": {
+        "upstream": "example/widgets",
+        "fork": "example-fork/widgets",
+        "base_branch": "release",
+        "checks": "agent",
+        "ci": "dagger-cloud"
+      }
+    },
+    {
+      "id": "p_gadgets",
+      "kind": "project",
+      "state": "active",
+      "name": "Gadgets",
+      "data": {
+        "upstream": "example/gadgets",
+        "base_branch": "main",
+        "checks": "dagger",
+        "ci": "none"
+      }
+    }
+  ],
+  "decisions": [],
+  "turns": [],
+  "operations": []
+}
