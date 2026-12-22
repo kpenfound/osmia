@@ -201,7 +201,10 @@ func Spine() *Table {
 	t.Describe(Workstream, None, Gone, "Abandon: delete this workstream and everything recorded for it")
 
 	t.Add(Revision,
+		Row{From: states(None), To: Drafting, Who: Service, Entry: EnterReviseDraft},
+		Row{From: states(Drafting, Debating), To: Drafting, Who: Service, Entry: EnterReviseDraft},
 		Row{From: states(None), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
+		Row{From: states(Drafting), To: Applied, Who: Service, Requires: needs(PlanOnly), Entry: EnterApply},
 		Row{From: states(Drafting), To: Debating, Who: Service, Entry: EnterReviseDebate},
 		Row{From: states(Drafting, Debating), To: Proposed, Who: Service, Entry: EnterPropose},
 		Row{From: states(Drafting, Debating), To: Drafting, Who: Manager, Entry: EnterReviseDraft},
@@ -261,7 +264,7 @@ func Spine() *Table {
 		DecisionSpec{Kind: StorageRepair, Subjects: []Kind{Project}, Chain: toOwner, Options: []Option{
 			{Name: "retry", Label: "Retry upgrade", Needs: Owner, Effect: Effect{Run: RetryStorage}},
 		}},
-		DecisionSpec{Kind: Question, Subjects: []Kind{Workstream, Workgroup, Revision, Rebase}, Chain: managed, Options: []Option{
+		DecisionSpec{Kind: Question, Subjects: []Kind{Workstream, Workgroup, Revision, Rebase}, Chain: []Answerer{AnswerArchitect, AnswerManager, AnswerOwner}, Options: []Option{
 			{Name: "answer", Label: "Answer", Text: true, Effect: Effect{Run: RunAnswerAsker}},
 		}},
 		DecisionSpec{Kind: OwnerQuestion, Subjects: []Kind{Workstream, Workgroup}, Chain: toOwner, Survives: true, Options: []Option{

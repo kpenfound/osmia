@@ -19,13 +19,16 @@ const (
 
 // Turn is one agent session run for one purpose.
 type Turn struct {
-	ID         string `json:"id"`
-	Subject    string `json:"subject"`
-	Project    string `json:"project,omitempty"`
-	Workgroup  string `json:"workgroup,omitempty"`
-	Workstream string `json:"workstream,omitempty"`
-	Type       string `json:"type"`
-	Role       string `json:"role"`
+	IntentRevision string          `json:"intent_revision,omitempty"`
+	Assignment     json.RawMessage `json:"assignment,omitempty"`
+	ID             string          `json:"id"`
+	Design         int             `json:"design,omitempty"`
+	Subject        string          `json:"subject"`
+	Project        string          `json:"project,omitempty"`
+	Workgroup      string          `json:"workgroup,omitempty"`
+	Workstream     string          `json:"workstream,omitempty"`
+	Type           string          `json:"type"`
+	Role           string          `json:"role"`
 	// Thread is the durable conversation the turn belongs to.
 	Thread  string `json:"thread"`
 	State   string `json:"state"`
@@ -76,27 +79,30 @@ func (u Turn) Scopes() []string { return []string{u.Workstream, u.Workgroup, u.P
 func (u Turn) Active() bool { return u.State == TurnQueued || u.State == TurnRunning }
 
 type turnBody struct {
-	BudgetChange string          `json:"budget_change,omitempty"`
-	Note         string          `json:"note,omitempty"`
-	Cause        string          `json:"cause,omitempty"`
-	Request      string          `json:"request,omitempty"`
-	Response     string          `json:"response,omitempty"`
-	Outcome      string          `json:"outcome,omitempty"`
-	Report       json.RawMessage `json:"report,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	Client       string          `json:"client,omitempty"`
-	Session      string          `json:"session,omitempty"`
-	Backend      string          `json:"backend,omitempty"`
-	CostUSD      float64         `json:"cost_usd,omitempty"`
-	NotBefore    time.Time       `json:"not_before,omitzero"`
-	Profile      string          `json:"profile,omitempty"`
-	Model        string          `json:"model,omitempty"`
-	Tokens       *Usage          `json:"tokens,omitempty"`
-	Partial      bool            `json:"tokens_partial,omitempty"`
+	IntentRevision string          `json:"intent_revision,omitempty"`
+	Assignment     json.RawMessage `json:"assignment,omitempty"`
+	Design         int             `json:"design,omitempty"`
+	BudgetChange   string          `json:"budget_change,omitempty"`
+	Note           string          `json:"note,omitempty"`
+	Cause          string          `json:"cause,omitempty"`
+	Request        string          `json:"request,omitempty"`
+	Response       string          `json:"response,omitempty"`
+	Outcome        string          `json:"outcome,omitempty"`
+	Report         json.RawMessage `json:"report,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	Client         string          `json:"client,omitempty"`
+	Session        string          `json:"session,omitempty"`
+	Backend        string          `json:"backend,omitempty"`
+	CostUSD        float64         `json:"cost_usd,omitempty"`
+	NotBefore      time.Time       `json:"not_before,omitzero"`
+	Profile        string          `json:"profile,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	Tokens         *Usage          `json:"tokens,omitempty"`
+	Partial        bool            `json:"tokens_partial,omitempty"`
 }
 
 func (u Turn) body() (string, error) {
-	return encode(turnBody{u.BudgetChange, u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model, &u.Tokens, u.TokensPartial})
+	return encode(turnBody{u.IntentRevision, u.Assignment, u.Design, u.BudgetChange, u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model, &u.Tokens, u.TokensPartial})
 }
 
 // Usage is the tokens a set of agent sessions reported. The four counts are
@@ -180,6 +186,7 @@ func scanTurn(row interface{ Scan(...any) error }) (Turn, error) {
 		return u, err
 	}
 	u.Note, u.Cause, u.Request, u.Response, u.Outcome, u.Report, u.Error, u.Client, u.Session, u.Backend, u.CostUSD, u.NotBefore, u.Profile, u.Model = b.Note, b.Cause, b.Request, b.Response, b.Outcome, b.Report, b.Error, b.Client, b.Session, b.Backend, b.CostUSD, b.NotBefore, b.Profile, b.Model
+	u.IntentRevision, u.Design, u.Assignment = b.IntentRevision, b.Design, b.Assignment
 	u.BudgetChange = b.BudgetChange
 	u.TokensPartial = b.Partial
 	if b.Tokens != nil {
@@ -201,7 +208,7 @@ func (r *Reader) Turn(id string) (Turn, error) {
 }
 
 func (r *Reader) turns(where string, args ...any) ([]Turn, error) {
-	rows, err := r.q.QueryContext(r.ctx, `SELECT `+turnColumns+` FROM turns WHERE `+where+` ORDER BY queued_at, id`, args...)
+	rows, err := r.q.QueryContext(r.ctx, `SELECT `+turnColumns+` FROM turns WHERE `+where+` ORDER BY queued_at, rowid`, args...)
 	if err != nil {
 		return nil, err
 	}

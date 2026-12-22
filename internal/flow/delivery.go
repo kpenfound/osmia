@@ -35,10 +35,11 @@ type pullRequestResult struct {
 }
 
 type finalReport struct {
-	Summary  string    `json:"summary"`
-	Title    string    `json:"title"`
-	Body     string    `json:"body"`
-	Findings []Finding `json:"findings,omitempty"`
+	Integration string    `json:"integration,omitempty"`
+	Summary     string    `json:"summary"`
+	Title       string    `json:"title"`
+	Body        string    `json:"body"`
+	Findings    []Finding `json:"findings,omitempty"`
 }
 
 func recapFinal(turn store.Turn) (string, error) {
@@ -542,6 +543,10 @@ func (review *FinalReview) detail() string {
 	if review.Summary != "" {
 		out += "\n" + review.Summary + "\n"
 	}
+	if len(review.Peers) > 0 {
+		peers, _ := json.Marshal(review.Peers)
+		out += fmt.Sprintf("\nSibling snapshots supplied for review at %s: %s\nIntegration: %s\n", review.Commit, peers, firstNonEmpty(review.Integration, "No integrated verification reported."))
+	}
 	if len(review.Findings) != 0 {
 		out += "\nFindings:\n\n" + renderFindings(review.Findings)
 	} else if review.Approval == "" {
@@ -737,7 +742,7 @@ func (f *Factory) registerDelivery() {
 		tool := turns.Tool{
 			Name:        "final_report",
 			Description: "Record your final review: a summary for the owner, the pull request's title and body, and your findings. A finding is blocking only when the feature as a whole fails the spec's intent, its units do not work together, or it breaks a charter rule.",
-			Schema:      schema(`"summary":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"blocking":{"type":"boolean"},"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"criteria":{"type":"array","items":{"type":"integer"}}},"required":["blocking","what","action"]}}`, "summary", "title", "body"),
+			Schema:      schema(`"integration":{"type":"string","description":"What was exercised together, failure modes, limitations and required rollout checks. A supplied snapshot alone proves nothing."},"summary":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"blocking":{"type":"boolean"},"what":{"type":"string"},"where":{"type":"string"},"action":{"type":"string"},"criteria":{"type":"array","items":{"type":"integer"}}},"required":["blocking","what","action"]}}`, "summary", "title", "body"),
 			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 				var in finalReport
 				if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Summary) == "" {
@@ -776,10 +781,17 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return err
 		}
+		var peers map[string]string
+		if len(turn.Assignment) > 0 {
+			if err := json.Unmarshal(turn.Assignment, &peers); err != nil {
+				return err
+			}
+		}
 		ws, data, err := f.saveWorkstream(tx, turn.Subject, func(d *WorkstreamData) {
 			if d.Review == nil {
 				return
 			}
+			d.Review.Design, d.Review.Peers, d.Review.Integration = turn.Design, peers, report.Integration
 			d.Review.Summary, d.Review.Findings = report.Summary, report.Findings
 			d.DeliveryRounds = max(d.DeliveryRounds, d.Reviews) + 1
 			d.Reviews = d.Review.Number

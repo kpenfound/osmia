@@ -155,13 +155,16 @@ const (
 
 // FinalReview records a branch review or the approval of a direct candidate.
 type FinalReview struct {
-	Approval  DirectApproval `json:"approval,omitempty"`
-	Candidate string         `json:"candidate,omitempty"`
-	Number    int            `json:"number"`
-	Commit    string         `json:"commit"`
-	Summary   string         `json:"summary"`
-	Findings  []Finding      `json:"findings,omitempty"`
-	Checks    *CheckResult   `json:"checks,omitempty"`
+	Design      int               `json:"design,omitempty"`
+	Peers       map[string]string `json:"peers,omitempty"`
+	Integration string            `json:"integration,omitempty"`
+	Approval    DirectApproval    `json:"approval,omitempty"`
+	Candidate   string            `json:"candidate,omitempty"`
+	Number      int               `json:"number"`
+	Commit      string            `json:"commit"`
+	Summary     string            `json:"summary"`
+	Findings    []Finding         `json:"findings,omitempty"`
+	Checks      *CheckResult      `json:"checks,omitempty"`
 	// Unchecked is true when the owner chose to continue without check
 	// results.
 	Unchecked bool `json:"unchecked,omitempty"`
@@ -169,9 +172,12 @@ type FinalReview struct {
 
 // WorkstreamData is what a workstream subject holds beyond its state.
 type WorkstreamData struct {
-	Kind   string `json:"kind"`
-	Status string `json:"status,omitempty"`
-	Branch string `json:"branch,omitempty"`
+	IntentRevision string                        `json:"intent_revision,omitempty"`
+	BuilderHosts   map[string]config.BuilderHost `json:"builder_hosts,omitempty"`
+	Design         int                           `json:"design,omitempty"`
+	Kind           string                        `json:"kind"`
+	Status         string                        `json:"status,omitempty"`
+	Branch         string                        `json:"branch,omitempty"`
 	// Epoch numbers the debate, Round is its round in progress or last
 	// finished, Debated is true once it ended, and Objections are those
 	// that stood then.
@@ -359,6 +365,7 @@ func (l *Later) Error() string { return l.Why }
 
 // Factory holds what the spine needs.
 type Factory struct {
+	Workers func() any
 	Root    string
 	GitHost workspace.Host
 	Store   *store.Store
@@ -402,7 +409,9 @@ func New(f *Factory) *Factory {
 		}
 	}
 	f.Turns.Ended = f.turnEnd
-	f.Turns.Extend = f.addReferences
+	f.Turns.Extend = f.teamContext
+	f.registerConsultation()
+	f.registerInvestigation()
 	f.Turns.Ran = func(tx *store.Tx, turn store.Turn, ran time.Duration) error { return f.Ran(tx, turn.Workstream, ran) }
 	f.Core.Moved = f.moved
 	f.Core.Waiting = f.waiting
@@ -463,6 +472,9 @@ func (f *Factory) turnEnd(tx *store.Tx, turn store.Turn) error {
 		return nil
 	}
 	if opened, err := f.opened(tx, turn); opened || err != nil {
+		return err
+	}
+	if stale, err := f.reconcileResult(tx, turn); err != nil || stale {
 		return err
 	}
 	if fn := f.turnEnded[turn.Type]; fn != nil {

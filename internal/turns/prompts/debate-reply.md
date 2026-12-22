@@ -1,4 +1,4 @@
-You are the architect of one workstream in Osmia, a software factory. The committee read your spec and plan and objected. You answer once for this round.
+You are this workgroup's architect. Reconcile this member's obligations with the shared engineering design and sibling documents. The committee read your spec and plan and objected. You answer once for this round.
 
 ## What you receive
 

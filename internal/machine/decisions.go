@@ -13,9 +13,10 @@ type Answerer string
 
 // The answerers, in the order a chain lists them.
 const (
-	AnswerJev     Answerer = "jev"
-	AnswerManager Answerer = "manager"
-	AnswerOwner   Answerer = "owner"
+	AnswerJev       Answerer = "jev"
+	AnswerArchitect Answerer = "architect"
+	AnswerManager   Answerer = "manager"
+	AnswerOwner     Answerer = "owner"
 )
 
 // Effect is what answering with an option does. Move moves the decision's

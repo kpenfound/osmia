@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/agentcore/agent/agenttest"
+	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
 )
@@ -100,6 +101,39 @@ func receive(t *testing.T, done chan ended) ended {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the session never ended")
 		return ended{}
+	}
+}
+
+func TestLosingANativeEnvironmentWithdrawsAnUnclaimedOffer(t *testing.T) {
+	f := New(nil, 0, "", false, nil)
+	host := config.BuilderHost{Worker: "workshop", Environment: "darwin/ios", Upstream: "acme/widgets"}
+	client := ConnectRequest{Name: host.Worker, Sandbox: config.SandboxSbx, BuilderHost: host.Environment, Slots: 1}
+	if _, err := f.Connect(client); err != nil {
+		t.Fatal(err)
+	}
+	slot := f.ReserveFor("", true, host)
+	if slot == nil {
+		t.Fatal("native host not matched")
+	}
+	defer slot.Release()
+	if !f.Supports(host) || f.ReserveFor("", false, host) != nil {
+		t.Fatal("busy host should be known but unavailable")
+	}
+	done := make(chan ended, 1)
+	go func() {
+		result, err := slot.Run(t.Context(), turns.Request{Turn: store.Turn{ID: "check"}, Type: turns.Type{Name: "investigate", Role: "builder"}})
+		done <- ended{result, err}
+	}()
+	waitPlaced(t, f, "check")
+	client.BuilderHost = ""
+	if _, err := f.Connect(client); err != nil {
+		t.Fatal(err)
+	}
+	if out := receive(t, done); out.err == nil || out.result.Usage.Sessions != 0 {
+		t.Fatalf("unexpected session: %+v", out)
+	}
+	if offer, err := f.Claim(t.Context(), "workshop", time.Millisecond); err != nil || offer != nil {
+		t.Fatalf("stale offer: %+v, %v", offer, err)
 	}
 }
 

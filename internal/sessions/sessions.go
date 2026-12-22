@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 
@@ -66,6 +67,8 @@ type Runner struct {
 
 	provider string
 	boundary boundary
+	hostName string
+	native   *Runner
 }
 
 // New returns a runner of sessions in the sandbox cfg names, which keeps
@@ -76,6 +79,16 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 	switch cfg.Provider {
 	case config.SandboxSbx:
 		r.boundary = sbx{engine: engine}
+		if cfg.BuilderHost != "" {
+			r.hostName = runtime.GOOS + "/" + cfg.BuilderHost
+			cfg.Provider, cfg.BuilderHost = config.SandboxConfined, ""
+			native, err := New(root, cfg, nil)
+			if err != nil {
+				return nil, err
+			}
+			native.Skills = r.Skills
+			r.native = native
+		}
 	case config.SandboxConfined, config.SandboxNone:
 		if _, err := agent.NewPolicy(agent.SandboxNone, agent.Grants{Env: cfg.Env}); err != nil {
 			return nil, fmt.Errorf("sandbox.env: %w", err)
@@ -87,6 +100,9 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 	return r, nil
 }
 
+// BuilderHost names the optional, confined implementation environment.
+func (r *Runner) BuilderHost() string { return r.hostName }
+
 // Sandbox names the sandbox the runner's sessions run in.
 func (r *Runner) Sandbox() string { return r.provider }
 
@@ -96,6 +112,14 @@ func (r *Runner) Check(ctx context.Context) error {
 	if err := os.MkdirAll(r.Directory, 0700); err != nil {
 		return err
 	}
+	if r.native != nil {
+		if err := r.native.Check(ctx); err != nil {
+			return err
+		}
+		if err := CheckGit(ctx, config.SandboxConfined); err != nil {
+			return err
+		}
+	}
 	return r.boundary.check(ctx, r.runner())
 }
 
@@ -103,6 +127,11 @@ func (r *Runner) Check(ctx context.Context) error {
 // before any session starts, so that everything it finds belongs to a
 // process that is gone.
 func (r *Runner) Reap(ctx context.Context) error {
+	if r.native != nil {
+		if err := r.native.Reap(ctx); err != nil {
+			return err
+		}
+	}
 	return r.boundary.reap(ctx, r.Directory)
 }
 
@@ -234,6 +263,13 @@ const RegistryLimit = "Docker Hub's pull rate limit holds back new sandboxes"
 
 // Run runs one session to its end.
 func (r *Runner) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
+	if req.BuilderHost != "" {
+		if !turns.BuilderPlacement(req.Type.Name, req.Type.Role) || r.native == nil || r.hostName != req.BuilderHost {
+			return turns.Result{}, fmt.Errorf("builder environment %q unavailable for %s", req.BuilderHost, req.Type.Name)
+		}
+		req.BuilderHost = ""
+		return r.native.Run(ctx, req)
+	}
 	backend := req.Profile.Agent
 	if backend != agent.AgentClaude && backend != agent.AgentCodex {
 		return turns.Result{}, fmt.Errorf("profile agent %q is not run yet; use claude or codex", backend)

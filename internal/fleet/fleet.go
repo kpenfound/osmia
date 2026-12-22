@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/buildinfo"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/sessions"
@@ -38,23 +40,24 @@ const Lease = 2 * time.Minute
 // service stopped waiting for is refused even after the same turn is placed
 // on the same client again.
 type Offer struct {
-	Turn     string         `json:"turn"`
-	Thread   string         `json:"thread"`
-	Attempt  int            `json:"attempt"`
-	Type     string         `json:"type"`
-	Role     string         `json:"role"`
-	Writable bool           `json:"writable"`
-	Execute  bool           `json:"execute"`
-	Git      bool           `json:"git,omitempty"`
-	Commands bool           `json:"commands,omitempty"`
-	Web      bool           `json:"web"`
-	System   string         `json:"system"`
-	Prompt   string         `json:"prompt"`
-	Skills   []string       `json:"skills,omitempty"`
-	Profile  config.Profile `json:"profile"`
-	Settings config.Role    `json:"settings"`
-	History  string         `json:"history,omitempty"`
-	Tools    []OfferedTool  `json:"tools"`
+	BuilderHost string         `json:"builder_host,omitempty"`
+	Turn        string         `json:"turn"`
+	Thread      string         `json:"thread"`
+	Attempt     int            `json:"attempt"`
+	Type        string         `json:"type"`
+	Role        string         `json:"role"`
+	Writable    bool           `json:"writable"`
+	Execute     bool           `json:"execute"`
+	Git         bool           `json:"git,omitempty"`
+	Commands    bool           `json:"commands,omitempty"`
+	Web         bool           `json:"web"`
+	System      string         `json:"system"`
+	Prompt      string         `json:"prompt"`
+	Skills      []string       `json:"skills,omitempty"`
+	Profile     config.Profile `json:"profile"`
+	Settings    config.Role    `json:"settings"`
+	History     string         `json:"history,omitempty"`
+	Tools       []OfferedTool  `json:"tools"`
 }
 
 // OfferedTool describes one tool of an offered turn.
@@ -133,13 +136,15 @@ func (f *Fleet) settle(p *placed, out Outcome) {
 }
 
 type client struct {
-	name       string
-	sandbox    string
-	git        bool
-	gitLimited bool
-	slots      int
-	running    int
-	seen       time.Time
+	identity    Identity
+	builderHost string
+	name        string
+	sandbox     string
+	git         bool
+	gitLimited  bool
+	slots       int
+	running     int
+	seen        time.Time
 }
 
 // Fleet places sessions on compatible clients.
@@ -155,13 +160,20 @@ type Fleet struct {
 	next    int
 }
 
+func builderHost(r turns.Sessions) string {
+	if h, ok := r.(interface{ BuilderHost() string }); ok {
+		return h.BuilderHost()
+	}
+	return ""
+}
+
 // New returns a fleet with the local client only.
 func New(local turns.Sessions, slots int, sandbox string, git bool, now func() time.Time) *Fleet {
 	if now == nil {
 		now = time.Now
 	}
 	return &Fleet{
-		local:    client{name: LocalClient, slots: slots, sandbox: sandbox, git: git},
+		local:    client{builderHost: builderHost(local), name: LocalClient, slots: slots, sandbox: sandbox, git: git},
 		sessions: local, now: now,
 		clients: map[string]*client{}, turns: map[string]*placed{}, changed: make(chan struct{}),
 	}
@@ -182,20 +194,23 @@ func (f *Fleet) notify() {
 // Status is one client as the board shows it. Sandbox names what its
 // sessions run in.
 type Status struct {
-	Name    string    `json:"name"`
-	Sandbox string    `json:"sandbox"`
-	Slots   int       `json:"slots"`
-	Running int       `json:"running"`
-	Seen    time.Time `json:"seen,omitzero"`
+	Identity    Identity  `json:"identity,omitzero"`
+	Git         bool      `json:"git,omitempty"`
+	BuilderHost string    `json:"builder_host,omitempty"`
+	Name        string    `json:"name"`
+	Sandbox     string    `json:"sandbox"`
+	Slots       int       `json:"slots"`
+	Running     int       `json:"running"`
+	Seen        time.Time `json:"seen,omitzero"`
 }
 
 // Clients lists the local client and every connected client.
 func (f *Fleet) Clients() []Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := []Status{{Name: LocalClient, Sandbox: f.local.sandbox, Slots: f.local.slots, Running: f.local.running}}
+	out := []Status{{Identity: identity(), Git: f.local.git, BuilderHost: f.local.builderHost, Name: LocalClient, Sandbox: f.local.sandbox, Slots: f.local.slots, Running: f.local.running}}
 	for _, c := range f.clients {
-		out = append(out, Status{Name: c.name, Sandbox: c.sandbox, Slots: c.slots, Running: c.running, Seen: c.seen})
+		out = append(out, Status{Identity: c.identity, Git: c.git, BuilderHost: c.builderHost, Name: c.name, Sandbox: c.sandbox, Slots: c.slots, Running: c.running, Seen: c.seen})
 	}
 	return out
 }
@@ -233,6 +248,7 @@ func (f *Fleet) expire() {
 
 // Slot holds a place on one client for a turn and its fallback sessions.
 type Slot struct {
+	host   config.BuilderHost
 	fleet  *Fleet
 	client *client
 }
@@ -240,12 +256,22 @@ type Slot struct {
 // Reserve takes a compatible slot before the scheduler claims the turn.
 // It returns nil when the turn must stay queued.
 func (f *Fleet) Reserve(prefer string, git bool) *Slot {
+	return f.ReserveFor(prefer, git, config.BuilderHost{})
+}
+
+// ReserveFor selects only workers that enforce the requested builder placement.
+func (f *Fleet) ReserveFor(prefer string, git bool, host config.BuilderHost) *Slot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expire()
 	var available []*client
 	consider := func(c *client) {
-		if c.running < c.slots && (!git || c.git) {
+		if host.Environment != "" {
+			if c.name != host.Worker || c.builderHost != host.Environment || c.sandbox != config.SandboxSbx {
+				return
+			}
+		}
+		if c.running < c.slots && (host.Environment != "" || !git || c.git) {
 			available = append(available, c)
 		}
 	}
@@ -270,7 +296,17 @@ func (f *Fleet) Reserve(prefer string, git bool) *Slot {
 		}
 	}
 	chosen.running++
-	return &Slot{fleet: f, client: chosen}
+	return &Slot{host: host, fleet: f, client: chosen}
+}
+
+// Supports reports whether the requested native environment is present, even if busy.
+func (f *Fleet) Supports(host config.BuilderHost) bool {
+	for _, c := range f.Clients() {
+		if c.Name == host.Worker && c.Slots > 0 && c.Sandbox == config.SandboxSbx && c.BuilderHost == host.Environment {
+			return true
+		}
+	}
+	return false
 }
 
 // Release makes the slot available to another turn.
@@ -284,6 +320,10 @@ func (s *Slot) Release() {
 // Run places one session on the reserved client and waits for it to end.
 func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error) {
 	f := s.fleet
+	if s.host.Environment != "" && !turns.BuilderPlacement(req.Type.Name, req.Type.Role) {
+		return turns.Result{}, errors.New("native placement is for builder assignments only")
+	}
+	req.BuilderHost = s.host.Environment
 	if s.client == &f.local {
 		result, err := f.sessions.Run(ctx, req)
 		result.Client = LocalClient
@@ -291,7 +331,7 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 	}
 	where := s.client.name
 	p := &placed{req: req, client: where, done: make(chan Outcome, 1), offer: Offer{
-		Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
+		BuilderHost: req.BuilderHost, Turn: req.Turn.ID + "-" + strings.ToLower(rand.Text()[:10]), Thread: req.Turn.Thread, Attempt: req.Turn.Attempt, Type: req.Type.Name, Role: req.Type.Role, Writable: req.Type.Writable, Execute: req.Type.Execute, Web: req.Type.Web,
 		Git: req.Type.Git, Commands: req.Type.Commands,
 		System: req.System, Prompt: req.Prompt, Skills: req.Skills, Profile: req.Profile, Settings: req.Role, History: req.History,
 	}}
@@ -303,7 +343,11 @@ func (s *Slot) Run(ctx context.Context, req turns.Request) (turns.Result, error)
 		f.mu.Unlock()
 		return turns.Result{}, fmt.Errorf("client %s became unavailable before the session started", where)
 	}
-	if req.Type.UsesGit() && !s.client.git {
+	if req.BuilderHost != "" && (s.client.builderHost != req.BuilderHost || s.client.sandbox != config.SandboxSbx) {
+		f.mu.Unlock()
+		return turns.Result{}, fmt.Errorf("client %s no longer supports %s", where, req.BuilderHost)
+	}
+	if req.BuilderHost == "" && req.Type.UsesGit() && !s.client.git {
 		out := s.client.noGit(p)
 		f.mu.Unlock()
 		return out.result(where, req.Role.Profile)
@@ -358,13 +402,26 @@ func (c *client) noGit(p *placed) Outcome {
 	return abandoned(p, "the client reconnected without Git support")
 }
 
+// Identity describes the worker binary and host, not the software inside a sandbox.
+type Identity struct {
+	Platform string `json:"platform"`
+	Version  string `json:"version"`
+	Commit   string `json:"commit"`
+}
+
+func identity() Identity {
+	return Identity{Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: buildinfo.Version, Commit: buildinfo.Commit}
+}
+
 // ConnectRequest advertises one machine's sandbox, slots and Git capability.
 type ConnectRequest struct {
-	Git        bool   `json:"git,omitempty"`
-	GitLimited bool   `json:"git_limited,omitempty"`
-	Name       string `json:"name"`
-	Sandbox    string `json:"sandbox"`
-	Slots      int    `json:"slots"`
+	Identity    Identity `json:"identity,omitzero"`
+	BuilderHost string   `json:"builder_host,omitempty"`
+	Git         bool     `json:"git,omitempty"`
+	GitLimited  bool     `json:"git_limited,omitempty"`
+	Name        string   `json:"name"`
+	Sandbox     string   `json:"sandbox"`
+	Slots       int      `json:"slots"`
 }
 
 // Connect adds a client that runs up to slots sessions at once, each in the
@@ -382,13 +439,19 @@ func (f *Fleet) Connect(in ConnectRequest) (string, error) {
 		c = &client{name: in.Name}
 		f.clients[in.Name] = c
 	}
+	c.identity, c.builderHost = in.Identity, in.BuilderHost
 	c.slots, c.sandbox, c.seen = in.Slots, in.Sandbox, f.now()
 	c.git, c.gitLimited = in.Git && !in.GitLimited, in.GitLimited
-	if !c.git {
-		for _, p := range f.turns {
-			if p.client == in.Name && !p.claimed && p.req.Type.UsesGit() {
-				f.settle(p, c.noGit(p))
+	for _, p := range f.turns {
+		if p.client != in.Name || p.claimed {
+			continue
+		}
+		if p.req.BuilderHost != "" {
+			if p.req.BuilderHost != c.builderHost || c.sandbox != config.SandboxSbx {
+				f.settle(p, abandoned(p, "the client reconnected without its requested builder environment"))
 			}
+		} else if !c.git && p.req.Type.UsesGit() {
+			f.settle(p, c.noGit(p))
 		}
 	}
 	f.notify()

@@ -84,6 +84,7 @@ manager, then you, and answering it is the only way the work resumes.
 | --- | --- |
 | Setting up a factory | [Getting started](docs/getting-started.md) |
 | What the factory does and why | [Design](docs/design.md) |
+| How the engineering team works in Osmia v3 | [Engineering model](docs/osmia-v3.md) |
 | Every state, move and decision | [Transition table](docs/transitions.md) |
 | Where the code lives | [Architecture](docs/architecture.md) |
 | Settings | [Configuration](docs/configuration.md) |

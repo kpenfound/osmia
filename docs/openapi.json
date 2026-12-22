@@ -235,11 +235,17 @@
       "ConnectRequestInput": {
         "additionalProperties": false,
         "properties": {
+          "builder_host": {
+            "type": "string"
+          },
           "git": {
             "type": "boolean"
           },
           "git_limited": {
             "type": "boolean"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/IdentityInput"
           },
           "name": {
             "type": "string"
@@ -694,6 +700,40 @@
         ],
         "type": "object"
       },
+      "Identity": {
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform",
+          "version",
+          "commit"
+        ],
+        "type": "object"
+      },
+      "IdentityInput": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Inbox": {
         "properties": {
           "as_of": {
@@ -896,6 +936,9 @@
         "properties": {
           "attempt": {
             "type": "integer"
+          },
+          "builder_host": {
+            "type": "string"
           },
           "commands": {
             "type": "boolean"
@@ -1551,6 +1594,15 @@
       },
       "Status": {
         "properties": {
+          "builder_host": {
+            "type": "string"
+          },
+          "git": {
+            "type": "boolean"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
           "name": {
             "type": "string"
           },
@@ -1685,6 +1737,7 @@
       },
       "Turn": {
         "properties": {
+          "assignment": {},
           "attempt": {
             "type": "integer"
           },
@@ -1700,6 +1753,9 @@
           "cost_usd": {
             "type": "number"
           },
+          "design": {
+            "type": "integer"
+          },
           "ended": {
             "format": "date-time",
             "type": "string"
@@ -1708,6 +1764,9 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "intent_revision": {
             "type": "string"
           },
           "model": {

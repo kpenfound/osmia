@@ -406,11 +406,14 @@ function followDocuments(className, wanted, draw) {
   const refresh = async () => {
     const list = wanted();
     try {
-      const indexes = await Promise.all(list.map(({ scope }) => readIndex(scope)));
+      await Promise.all(list.map(({ scope }) => readIndex(scope)));
       failed = "";
       loaded = true;
       paint();
-      await Promise.all(list.map(({ scope, path }, i) => indexes[i].has(path) && readText(scope, path, indexes[i].get(path))));
+      await Promise.all(wanted().map(({ scope, path }) => {
+        const revision = scopeIndexes.get(scope)?.revisions.get(path);
+        return revision && readText(scope, path, revision);
+      }));
     } catch (e) {
       failed = e.message;
     }
@@ -818,26 +821,32 @@ function ratifyDocuments(d) {
 }
 
 function revisionDocuments(d) {
-  const revision = () => byID(d.subject);
-  const scopeOf = (rev) => (rev.data?.charter ? rev.project : rev.workstream);
+  const changes = () => {
+    const rev = byID(d.subject);
+    if (!rev) return [];
+    const scope = rev.data?.charter ? rev.project : rev.workstream;
+    return [[scope, rev.data], ...Object.entries(rev.data?.members || {})].filter(([, change]) => change?.changed?.length);
+  };
   return followDocuments(
     "decision-documents",
-    () => {
-      const rev = revision();
-      return rev ? (rev.data?.changed || []).map((path) => ({ scope: scopeOf(rev), path })) : [];
-    },
+    () => changes().flatMap(([scope, change]) => change.changed.map((path) => ({ scope, path }))),
     (kept) => {
-      const rev = revision();
-      if (!rev) return [];
-      return (rev.data?.changed || []).map((path) => {
-        const approved = knownDocument(scopeOf(rev), path);
-        if (approved === undefined) return null;
-        const proposed = rev.data?.proposed?.[path];
-        const title = approved ? `${path}, compared with revision ${approved.revision}` : `${path}, compared with no approved revision`;
-        return documentFold(kept, `${d.id}:${path}`, path, title, JSON.stringify([documentState(approved), proposed ?? null]), () => {
-          if (proposed == null) return el("p", { class: "hint", text: "The proposed text is not drafted yet." });
-          return approved ? documentContent(approved, "compares with", (text) => documentDiff(path, text, proposed)) : documentDiff(path, "", proposed);
+      const parts = changes();
+      return parts.flatMap(([scope, change]) => {
+        const folds = change.changed.map((path) => {
+          const approved = knownDocument(scope, path);
+          if (approved === undefined) return null;
+          const proposed = change.proposed?.[path];
+          const title = approved ? `${path}, compared with revision ${approved.revision}` : `${path}, compared with no approved revision`;
+          return documentFold(kept, `${d.id}:${scope}/${path}`, path, title, JSON.stringify([documentState(approved), proposed ?? null]), () => {
+            if (proposed == null) return el("p", { class: "hint", text: "The proposed text is not drafted yet." });
+            return approved ? documentContent(approved, "compares with", (text) => documentDiff(path, text, proposed)) : documentDiff(path, "", proposed);
+          });
         });
+        const ws = byID(scope);
+        return ws?.kind === "workstream" && (parts.length > 1 || scope !== byID(d.subject)?.workstream)
+          ? [documentGroup(kept, scope, projectName(ws), folds)]
+          : folds;
       });
     },
   );
@@ -869,11 +878,23 @@ function documentEntry(kept, scope, path) {
 }
 
 function documentsTab(group, members) {
+  const evidence = () => Array.from(scopeIndexes.get(group.id)?.revisions.keys() || []).filter((path) => path.startsWith("evidence/"));
+  const reports = (kept) => evidence().map((path, i) => {
+    const doc = knownDocument(group.id, path);
+    if (!doc) return null;
+    const question = doc.content?.split("\n", 1)[0];
+    const title = question && question.length <= 100 ? question : `Investigation ${i + 1}`;
+    return documentFold(kept, `${group.id}/${path}`, path, title, documentState(doc), () =>
+      documentContent(doc, "shows", (text) => documentShown(path, title === question ? text.slice(question.length).trimStart() : text)),
+    );
+  });
   const view = followDocuments(
     "documents-tab",
-    () => [{ scope: group.id, path: "brief.md" }, ...members().flatMap((ws) => tabPaths(ws).map((path) => ({ scope: ws.id, path })))],
+    () => [...["brief.md", "engineering.md", ...evidence()].map((path) => ({ scope: group.id, path })), ...members().flatMap((ws) => tabPaths(ws).map((path) => ({ scope: ws.id, path })))],
     (kept) => [
       documentGroup(kept, group.id, "Brief", [documentEntry(kept, group.id, "brief.md")]),
+      knownDocument(group.id, "engineering.md") && documentGroup(kept, "engineering", "Shared design", [documentEntry(kept, group.id, "engineering.md")]),
+      evidence().length > 0 && documentGroup(kept, "evidence", "Investigations", reports(kept)),
       ...members().map((ws) => documentGroup(kept, ws.id, projectName(ws), tabPaths(ws).map((path) => documentEntry(kept, ws.id, path)))),
     ],
   );

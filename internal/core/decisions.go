@@ -11,9 +11,10 @@ import (
 
 // Ask describes a decision to open.
 type Ask struct {
-	Kind     machine.DecisionKind
-	Subject  string
-	Question string
+	Technical bool
+	Kind      machine.DecisionKind
+	Subject   string
+	Question  string
 	// Detail is the raw detail the card shows beneath the question.
 	Detail string
 	// Departures lists what a revision of intent changes that rests on
@@ -95,6 +96,9 @@ func (c *Core) Open(tx *store.Tx, ask Ask) (store.Decision, error) {
 		}
 	}
 	answerer := spec.Chain[0]
+	if answerer == machine.AnswerArchitect && !ask.Technical {
+		answerer = spec.Chain[1]
+	}
 	if answerer == machine.AnswerJev && (ask.SkipJev || !c.Jev) {
 		answerer = spec.Chain[1]
 	}
@@ -423,10 +427,11 @@ func (c *Core) Sweep(tx *store.Tx, now time.Time) (stalled, passed int, err erro
 		return stalled, passed, nil
 	}
 	for _, d := range decisions {
-		if void[d.ID] || d.Answerer != string(machine.AnswerManager) || now.Sub(d.Held) < c.StallAfter {
+		by := machine.Answerer(d.Answerer)
+		if void[d.ID] || by != machine.AnswerManager && by != machine.AnswerArchitect || now.Sub(d.Held) < c.StallAfter {
 			continue
 		}
-		if _, err := c.Pass(tx, d.ID, machine.AnswerManager, fmt.Sprintf("the manager did not answer within %s", c.StallAfter), "", ""); err != nil {
+		if _, err := c.Pass(tx, d.ID, by, fmt.Sprintf("the %s did not answer within %s", by, c.StallAfter), "", ""); err != nil {
 			return stalled, passed, err
 		}
 		passed++

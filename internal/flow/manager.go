@@ -19,6 +19,17 @@ import (
 func ManagerThread(workgroup string) string { return workgroup + "/manager" }
 
 func (f *Factory) waiting(tx *store.Tx, d store.Decision) error {
+	if d.Answerer == string(machine.AnswerArchitect) {
+		group, err := tx.Reader().Subject(d.Workgroup)
+		if err != nil {
+			return err
+		}
+		ws, err := tx.Reader().Subject(d.Workstream)
+		if err != nil {
+			return err
+		}
+		return f.wakeArchitect(tx, group, ws)
+	}
 	if d.Answerer == string(machine.AnswerOwner) {
 		f.notify(tx, d)
 	}
@@ -67,6 +78,28 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 	fmt.Fprintf(&status, "# %s\n\nWorkgroup `%s`.\n\n", group.Name, group.ID)
 	if brief, err := r.Document(group.ID, briefPath, 0); err == nil {
 		files[briefPath] = brief.Content
+		intent, err := f.intent(r, group)
+		if err != nil {
+			return nil, err
+		}
+		files["intent.md"] = intent
+	}
+	if design, err := r.Document(group.ID, engineeringPath, 0); err == nil {
+		files[engineeringPath] = design.Content
+	}
+	index, err := r.DocumentIndex(group.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range index {
+		if !strings.HasPrefix(entry.Path, "evidence/") {
+			continue
+		}
+		d, err := r.Document(group.ID, entry.Path, entry.Revision)
+		if err != nil {
+			return nil, err
+		}
+		files[entry.Path] = d.Content
 	}
 	members, err := r.Members(group.ID)
 	if err != nil {
@@ -197,6 +230,62 @@ func (f *Factory) inGroup(r *store.Reader, group store.Subject, id string) (stor
 	return s, nil
 }
 
+func (f *Factory) codeTool(group store.Subject) turns.Tool {
+	return turns.Tool{
+		Name:        "read_code",
+		Description: "Read a file or list a directory of a workstream's code: its feature branch, or a unit's candidate when you name the unit. Before the workstream is ratified it reads the upstream base.",
+		Schema:      schema(`"workstream":{"type":"string"},"unit":{"type":"string"},"path":{"type":"string"}`, "workstream", "path"),
+		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+			var in struct{ Workstream, Unit, Path string }
+			if err := json.Unmarshal(input, &in); err != nil {
+				return "", &core.Refused{Reason: "read_code needs workstream and path"}
+			}
+			return f.readCode(ctx, group, in.Workstream, in.Unit, in.Path)
+		},
+	}
+}
+
+func (f *Factory) revisionTool(group store.Subject, turn store.Turn) turns.Tool {
+	return turns.Tool{
+		Name:        "revise",
+		Description: "Propose a revision to a workstream's plan or spec, or to its project's charter, with the reason. The architect drafts the change. Engineering plans apply directly. The owner decides changes to intent or charter.",
+		Schema:      schema(`"workstream":{"type":"string"},"reason":{"type":"string"},"charter":{"type":"boolean"}`, "workstream", "reason"),
+		Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+			var in struct {
+				Workstream, Reason string
+				Charter            bool
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return "", &core.Refused{Reason: "revise needs workstream and reason"}
+			}
+			var result string
+			err := f.Store.Update(ctx, func(tx *store.Tx) error {
+				if err := liveTurn(tx.Reader(), turn); err != nil {
+					return err
+				}
+				actor := core.ManagerActor
+				if turn.Role == "architect" {
+					if in.Charter {
+						return &core.Refused{Reason: "the manager coordinates charter changes"}
+					}
+					actor = core.ServiceActor("architect")
+				}
+				s, err := f.inGroup(tx.Reader(), group, in.Workstream)
+				if err != nil {
+					return err
+				}
+				revision, err := f.Revise(tx, s.ID, in.Reason, in.Charter, actor)
+				if err != nil {
+					return err
+				}
+				result = fmt.Sprintf("Revision %s: %s. Only a change of intent or charter needs approval.", revision.ID, revision.State)
+				return nil
+			})
+			return result, err
+		},
+	}
+}
+
 func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Tool {
 	update := func(ctx context.Context, fn func(tx *store.Tx) (string, error)) (string, error) {
 		var out string
@@ -298,43 +387,8 @@ func (f *Factory) managerTools(group store.Subject, turn store.Turn) []turns.Too
 				})
 			},
 		},
-		{
-			Name:        "revise",
-			Description: "Propose a revision to a workstream's plan or spec, or to its project's charter, with the reason. The architect drafts the change. You decide a revision that changes only the plan; one that changes the spec or the charter is the owner's to decide.",
-			Schema:      schema(`"workstream":{"type":"string"},"reason":{"type":"string"},"charter":{"type":"boolean"}`, "workstream", "reason"),
-			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
-				var in struct {
-					Workstream, Reason string
-					Charter            bool
-				}
-				if err := json.Unmarshal(input, &in); err != nil {
-					return "", &core.Refused{Reason: "revise needs workstream and reason"}
-				}
-				return update(ctx, func(tx *store.Tx) (string, error) {
-					s, err := f.inGroup(tx.Reader(), group, in.Workstream)
-					if err != nil {
-						return "", err
-					}
-					revision, err := f.Revise(tx, s.ID, in.Reason, in.Charter, core.ManagerActor)
-					if err != nil {
-						return "", err
-					}
-					return fmt.Sprintf("Revision %s is being drafted. Its decision arrives when the draft is ready.", revision.ID), nil
-				})
-			},
-		},
-		{
-			Name:        "read_code",
-			Description: "Read a file or list a directory of a workstream's code: its feature branch, or a unit's candidate when you name the unit. Before the workstream is ratified it reads the upstream base.",
-			Schema:      schema(`"workstream":{"type":"string"},"unit":{"type":"string"},"path":{"type":"string"}`, "workstream", "path"),
-			Call: func(ctx context.Context, input json.RawMessage) (string, error) {
-				var in struct{ Workstream, Unit, Path string }
-				if err := json.Unmarshal(input, &in); err != nil {
-					return "", &core.Refused{Reason: "read_code needs workstream and path"}
-				}
-				return f.readCode(ctx, group, in.Workstream, in.Unit, in.Path)
-			},
-		},
+		f.revisionTool(group, turn),
+		f.codeTool(group),
 		{
 			Name:        "set_status",
 			Description: "Set the one-line status the owner sees for a workstream, without identifiers, hashes, paths or branch names.",

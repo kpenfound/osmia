@@ -56,6 +56,9 @@ type running struct {
 }
 
 func lane(turn store.Turn) string {
+	if turn.Role == "architect" && turn.Workgroup != "" {
+		return turn.Workgroup + "/architect"
+	}
 	if turn.Type == "initiative" {
 		return turn.Project + "/advocate"
 	}
@@ -236,6 +239,8 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		due        []string
 		operations []store.Operation
 		blocked    = map[string]bool{}
+		hosts      = map[string]config.BuilderHost{}
+		denied     = map[string]bool{}
 		held       map[string]bool
 	)
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
@@ -260,13 +265,22 @@ func (s *Scheduler) pass(ctx context.Context) error {
 				blocked[turn.ID] = true
 				continue
 			}
+			if subject.Kind == string(machine.Workgroup) && turn.Workstream != "" {
+				subject.Workstream, subject.Project = turn.Workstream, turn.Project
+			}
 			why, err := s.Core.Blocked(r, subject)
 			if err != nil {
 				return err
 			}
 			if why != "" {
 				blocked[turn.ID] = true
+				continue
 			}
+			host, allowed, err := s.Flow.Placement(r, turn)
+			if err != nil {
+				return err
+			}
+			hosts[turn.ID], denied[turn.ID] = host, !allowed
 		}
 		return nil
 	})
@@ -339,13 +353,34 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if turn.Workstream != "" && turn.Role != "manager" && perWorkstream[turn.Workstream] >= s.Config.Capacity.PerWorkstream {
 			continue
 		}
-		slot := s.Fleet.Reserve(turn.Client, s.Turns.Types[turn.Type].UsesGit())
+		host := hosts[turn.ID]
+		if denied[turn.ID] || host.Environment != "" && !s.Fleet.Supports(host) {
+			if err := s.Store.Update(ctx, func(tx *store.Tx) error {
+				current, err := tx.Reader().Turn(turn.ID)
+				if err != nil || current.State != store.TurnQueued {
+					return err
+				}
+				selected, _, err := s.Flow.Placement(tx.Reader(), current)
+				if err != nil || selected != host {
+					return err
+				}
+				why := "temporarily unavailable"
+				if denied[turn.ID] {
+					why = "no longer authorized"
+				}
+				return s.Flow.Unavailable(tx, current, fmt.Sprintf("Builder environment %s on %s is %s.", host.Environment, host.Worker, why))
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		slot := s.Fleet.ReserveFor(turn.Client, s.Turns.Types[turn.Type].UsesGit(), host)
 		if slot == nil {
 			continue
 		}
 		started := s.launch(ctx, turn.ID, lane(turn), func(ctx context.Context) {
 			defer slot.Release()
-			if err := s.runTurn(ctx, turn.ID, slot); err != nil && ctx.Err() == nil {
+			if err := s.runTurn(ctx, turn.ID, slot, host); err != nil && ctx.Err() == nil {
 				s.Log.Error("turn did not run", "turn", turn.ID, "type", turn.Type, "error", err.Error())
 			}
 		})
@@ -430,7 +465,7 @@ func (s *Scheduler) launch(ctx context.Context, id, lane string, run func(contex
 	return true
 }
 
-func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot) error {
+func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot, host config.BuilderHost) error {
 	var turn store.Turn
 	err := s.Store.Update(ctx, func(tx *store.Tx) error {
 		paused, err := tx.Reader().Setting(flow.PausedSetting)
@@ -441,7 +476,27 @@ func (s *Scheduler) runTurn(ctx context.Context, id string, slot *fleet.Slot) er
 		if err != nil || queued.State != store.TurnQueued {
 			return err
 		}
+		selected, allowed, err := s.Flow.Placement(tx.Reader(), queued)
+		if err != nil || !allowed || selected != host {
+			return err
+		}
 		turn = queued
+		if turn.Workstream != "" && turn.Outcome == "" {
+			ws, err := tx.Reader().Subject(turn.Workstream)
+			if err != nil {
+				return err
+			}
+			data, err := flow.Workstream(ws)
+			if err != nil {
+				return err
+			}
+			turn.IntentRevision = data.IntentRevision
+		}
+		if host.Environment != "" {
+			if err := tx.Append(store.Event{Subject: turn.Subject, Project: turn.Project, Workgroup: turn.Workgroup, Workstream: turn.Workstream, Actor: "scheduler", Kind: "builder-dispatch", Summary: fmt.Sprintf("Assigned %s to %s on %s under host confinement", turn.ID, host.Environment, host.Worker)}); err != nil {
+				return err
+			}
+		}
 		return s.Turns.Claim(tx, &turn)
 	})
 	if err != nil || turn.State != store.TurnRunning {

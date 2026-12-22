@@ -51,6 +51,7 @@ env = []                   # confined and none: further variables a session is s
 
 [dagger]
 cloud_fallback = false     # retry likely local infrastructure failures on Dagger Cloud
+trace_reads = false        # let the team read test logs for verified CI statuses
 builders = false           # give a builder's sbx sandbox the engine Dagger checks run on
 docker_host = ""           # the service's DOCKER_HOST, so the Dagger
                            # CLI finds and manages its engine there
@@ -241,6 +242,17 @@ service's checks, so a builder that has it is trusted with both. `osmia
 doctor` reports whether the engine is reachable. A remote client forwards the
 engine from its own machine, as [Clients](#clients) describes.
 
+### Reading verification evidence
+
+`check_evidence` lists CI statuses for pushes recorded on a member of the
+requesting team. Set `dagger.trace_reads = true` on the service to allow
+a named test's log from a Dagger Cloud check. This requires
+`DAGGER_CLOUD_TOKEN` independently of Cloud fallback. The service verifies
+the GitHub status author and repository, runs `dagger trace` itself and
+returns a redacted excerpt of at most 64 KiB. Only enable it where the
+team may read CI logs. Secret filtering cannot identify all private data.
+The token is removed from the environment before sessions start.
+
 ## What each budget does
 
 On direct work, `reviews` limits the full review and any follow-ups.
@@ -406,7 +418,7 @@ and `[turns.review-unit]`, skipping references already loaded. On planned work
 only the final review loads the additions from `[turns.review-final]`.
 
 The turn types are `initiative`, `design`,
-`manage`, `draft`, `debate`, `debate-reply`, `draft-revision`,
+`manage`, `consult`, `investigate`, `draft`, `debate`, `debate-reply`, `draft-revision`,
 `debate-revision`, `implement`, `review-unit`, `resolve-conflict`,
 `review-conflict`, `review-final`, `climb-evaluator` and `climb-attempt`.
 
@@ -547,6 +559,42 @@ on a fresh root keeps its memory only when it keeps its identifier. Planning
 turns read the entity `work:<source>:<project id>`, and Hearsay's configuration
 must let the factory's agent read and post to that source.
 
+## Native builder assignments
+
+An SBX worker can offer one additional confined builder environment. On
+that worker, set the capability name under `[sandbox]`:
+
+```toml
+[sandbox]
+provider = "sbx"
+builder_host = "ios"
+```
+
+On the service, authorize a worker, environment and project together:
+
+```toml
+[builder_hosts.simulator]
+worker = "mac"
+environment = "darwin/ios"
+upstream = "acme/widgets"
+```
+
+Use the connected client's name or `local` for the service. Worker names
+are trusted identities on the private fleet. The host prefix is `darwin/`
+for Seatbelt or `linux/` for Landlock. The name describes the facilities
+the operator has provisioned. The worker checks confinement and Git, not
+the availability of a particular simulator runtime. Verify the toolchain
+under that policy with an investigation. A busy worker waits; a missing
+worker does not authorize another environment.
+
+Native assignments use the worker's confined host grants, including
+`sandbox.read`, `sandbox.write` and `sandbox.env`. They do **not** provide
+SBX network isolation or SBX engine forwarding. Do not authorize a host
+for a project that needs those restrictions or whose credentials or
+checkout would be exposed. The manager or architect chooses a named
+placement for a builder's unit or investigation, with a reason. A running
+session cannot switch. Other roles keep the worker's normal sandbox.
+
 ## Clients
 
 Another machine runs sessions for the service with
@@ -586,8 +634,10 @@ prompt with each session, so none of those are configured on the client.
 A client reads two tables of its own configuration file, `[sandbox]` and
 `[dagger]`. [client.toml](client.toml) is that file, ready to copy to
 `~/.config/osmia/config.toml`. The service's settings in those tables do not
-reach a client. A client tells the service which sandbox it runs, and the
-page shows it beside the machine. A client whose file names no sandbox runs
+reach a client. A client reports its platform, Osmia version and commit, Git capability,
+default sandbox and any additional builder environment. These identify
+the worker, not the version of a deployment under test. The page shows
+the default sandbox beside the machine. A client whose file names no sandbox runs
 `confined`, and one that cannot provide its sandbox does not start. Likewise
 for the engine: a client whose file leaves `dagger.builders` false gives its
 builders no engine, whatever the service's file says. With it true, the
