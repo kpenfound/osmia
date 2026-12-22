@@ -64,10 +64,11 @@ type WorkgroupData struct {
 // project the work reads and does not change, the commit its turns read it
 // at from then on.
 type Seal struct {
-	Base       string            `json:"base"`
-	Pins       map[string]int    `json:"pins"`
-	Draft      string            `json:"draft,omitempty"`
-	References map[string]string `json:"references,omitempty"`
+	Base             string                     `json:"base"`
+	Pins             map[string]int             `json:"pins"`
+	Draft            string                     `json:"draft,omitempty"`
+	References       map[string]string          `json:"references,omitempty"`
+	ReferenceSources map[string]ReferenceSource `json:"reference_sources,omitempty"`
 }
 
 // PullRequest is what the service knows of a workstream's pull request.

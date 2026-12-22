@@ -283,9 +283,10 @@ type debateReport struct {
 }
 
 type sealResult struct {
-	Base       string            `json:"base"`
-	Branch     string            `json:"branch"`
-	References map[string]string `json:"references,omitempty"`
+	Base             string                     `json:"base"`
+	Branch           string                     `json:"branch"`
+	References       map[string]string          `json:"references,omitempty"`
+	ReferenceSources map[string]ReferenceSource `json:"reference_sources,omitempty"`
 }
 
 func schema(properties string, required ...string) json.RawMessage {
@@ -688,10 +689,12 @@ func (f *Factory) registerIntake() {
 			return nil, err
 		}
 		pinned := map[string]string{}
+		sources := map[string]ReferenceSource{}
 		for _, ref := range references {
-			if pinned[ref.id], err = f.pinReference(ctx, ref); err != nil {
+			if err := f.pinReference(ctx, &ref); err != nil {
 				return nil, fmt.Errorf("read the reference project %s: %w", ref.name, err)
 			}
+			pinned[ref.id], sources[ref.id] = ref.commit, ref.source
 		}
 		if data, err := Workstream(ws); err != nil {
 			return nil, err
@@ -716,7 +719,7 @@ func (f *Factory) registerIntake() {
 		if err != nil {
 			return nil, err
 		}
-		return sealResult{Base: head, Branch: branch, References: pinned}, git.Keep(ctx, head)
+		return sealResult{Base: head, Branch: branch, References: pinned, ReferenceSources: sources}, git.Keep(ctx, head)
 	}, func(tx *store.Tx, op store.Operation) error {
 		var result sealResult
 		if err := json.Unmarshal(op.Result, &result); err != nil {
@@ -740,7 +743,7 @@ func (f *Factory) registerIntake() {
 			pins[path] = d.Revision
 		}
 		if _, _, err := f.saveWorkstream(tx, ws.ID, func(d *WorkstreamData) {
-			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins, References: result.References}, result.Branch, result.Base
+			d.Seal, d.Branch, d.Head = &Seal{Base: result.Base, Pins: pins, References: result.References, ReferenceSources: result.ReferenceSources}, result.Branch, result.Base
 			if d.Started.IsZero() {
 				limits := f.effectiveBudget(*d)
 				d.BudgetUSD, d.BudgetHours = limits.usd, limits.hours
