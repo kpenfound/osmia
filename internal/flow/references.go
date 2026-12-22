@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/machine"
@@ -14,7 +15,22 @@ import (
 	"github.com/kpenfound/osmia/internal/turns"
 )
 
+// ReferenceSource records where and when Osmia fetched a reference commit.
+type ReferenceSource struct {
+	Upstream string    `json:"upstream"`
+	Branch   string    `json:"branch"`
+	Fetched  time.Time `json:"fetched"`
+}
+
+func (s ReferenceSource) describe(commit string) string {
+	if s.Fetched.IsZero() {
+		return fmt.Sprintf("commit `%s` (fetch source and time not recorded)", commit)
+	}
+	return fmt.Sprintf("`%s` at commit `%s`, fetched as the tip of `refs/heads/%s` at %s (not a live branch check)", s.Upstream, commit, s.Branch, s.Fetched.Format(time.RFC3339Nano))
+}
+
 type reference struct {
+	source           ReferenceSource
 	id, name, commit string
 	project          ProjectData
 }
@@ -44,6 +60,7 @@ func (f *Factory) references(r *store.Reader, ws store.Subject) ([]reference, er
 		ref := reference{id: id, name: p.Name, project: project}
 		if data.Seal != nil {
 			ref.commit = data.Seal.References[id]
+			ref.source = data.Seal.ReferenceSources[id]
 		}
 		out = append(out, ref)
 	}
@@ -93,14 +110,14 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 		for _, ref := range references {
 			git := f.Git(ref.id, ref.project)
 			if ref.commit == "" {
-				if ref.commit, err = f.upstreamBase(ctx, git, ref.project); err != nil {
+				if err := f.fetchReference(ctx, &ref); err != nil {
 					return fmt.Errorf("read the reference project %s: %w", ref.name, err)
 				}
 			}
 			if err := git.Export(ctx, ref.commit, filepath.Join(prepared.View, ReferencesDir, ref.name)); err != nil {
 				return fmt.Errorf("export the reference project %s at %s: %w", ref.name, ref.commit, err)
 			}
-			fmt.Fprintf(&listed, "- `%s/%s/`: `%s` at commit `%s`\n", ReferencesDir, ref.name, ref.project.Upstream, ref.commit)
+			fmt.Fprintf(&listed, "- `%s/%s/`: %s\n", ReferencesDir, ref.name, ref.source.describe(ref.commit))
 		}
 		listed.WriteString("\nThat directory is not part of this project. Nothing in it is delivered, and a change made there is discarded.")
 		section(&b, "Projects this work reads", listed.String())
@@ -118,19 +135,28 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 	return nil
 }
 
-func (f *Factory) pinReference(ctx context.Context, ref reference) (string, error) {
-	git := f.Git(ref.id, ref.project)
-	commit, err := f.upstreamBase(ctx, git, ref.project)
+func (f *Factory) fetchReference(ctx context.Context, ref *reference) error {
+	commit, err := f.upstreamBase(ctx, f.Git(ref.id, ref.project), ref.project)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return commit, git.Keep(ctx, commit)
+	ref.commit = commit
+	ref.source = ReferenceSource{Upstream: ref.project.Upstream, Branch: ref.project.BaseBranch, Fetched: f.Now().UTC()}
+	return nil
+}
+
+func (f *Factory) pinReference(ctx context.Context, ref *reference) error {
+	if err := f.fetchReference(ctx, ref); err != nil {
+		return err
+	}
+	return f.Git(ref.id, ref.project).Keep(ctx, ref.commit)
 }
 
 type openedReport struct {
-	Project string `json:"project"`
-	Name    string `json:"name"`
-	Commit  string `json:"commit"`
+	Source  ReferenceSource `json:"source"`
+	Project string          `json:"project"`
+	Name    string          `json:"name"`
+	Commit  string          `json:"commit"`
 }
 
 func (f *Factory) openProjectTool(turn store.Turn, unopened []reference) turns.Tool {
@@ -152,12 +178,11 @@ func (f *Factory) openProjectTool(turn store.Turn, unopened []reference) turns.T
 				return "", &core.Refused{Reason: fmt.Sprintf("%q is not a project you can open; the ones you can are %s", in.Project, strings.Join(names, ", "))}
 			}
 			p := unopened[at]
-			commit, err := f.pinReference(ctx, p)
-			if err != nil {
+			if err := f.pinReference(ctx, &p); err != nil {
 				return "", &core.Refused{Reason: fmt.Sprintf("%s could not be read: %v", p.name, err)}
 			}
 			if err := f.Store.Update(ctx, func(tx *store.Tx) error {
-				return turns.Record(tx, turn.ID, "opened", openedReport{Project: p.id, Name: p.name, Commit: commit})
+				return turns.Record(tx, turn.ID, "opened", openedReport{Project: p.id, Name: p.name, Commit: p.commit, Source: p.source})
 			}); err != nil {
 				return "", err
 			}
@@ -206,6 +231,12 @@ func (f *Factory) opened(tx *store.Tx, turn store.Turn) (bool, error) {
 				d.Seal.References = map[string]string{}
 			}
 			d.Seal.References[report.Project] = report.Commit
+			if !report.Source.Fetched.IsZero() {
+				if d.Seal.ReferenceSources == nil {
+					d.Seal.ReferenceSources = map[string]ReferenceSource{}
+				}
+				d.Seal.ReferenceSources[report.Project] = report.Source
+			}
 		}); err != nil {
 			return true, err
 		}

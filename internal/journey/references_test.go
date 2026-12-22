@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/server"
@@ -48,13 +49,24 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 		script := f.agents.scripts[turnType]
 		f.agents.mu.Unlock()
 		f.agents.on(turnType, func(t *testing.T, req turns.Request) (string, error) {
-			look(req)
+			if turnType == "manage" {
+				status, err := os.ReadFile(filepath.Join(req.View, "status.md"))
+				if err != nil {
+					return "", err
+				}
+				mu.Lock()
+				prompts[turnType] = string(status)
+				mu.Unlock()
+			} else {
+				look(req)
+			}
 			if then != nil {
 				then()
 			}
 			return script(t, req)
 		})
 	}
+	watch("manage", nil)
 	watch("draft", nil)
 	watch("review-final", nil)
 	var moved sync.Once
@@ -103,8 +115,16 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 			t.Errorf("the %s turn read the reference project's README as %q, want it as it was when the work was sealed; turns read %v", turn, read[turn], read)
 		}
 	}
-	for _, turnType := range []string{"draft", "implement", "review-final"} {
-		if !strings.Contains(prompts[turnType], "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `"+sealedAt+"`") {
+	var pinned string
+	for _, turnType := range []string{"draft", "implement", "review-final", "manage"} {
+		stamp := referenceFetchTime(t, prompts[turnType], sealedAt)
+		if turnType == "implement" {
+			pinned = stamp
+		}
+		if (turnType == "review-final" || turnType == "manage") && stamp != pinned {
+			t.Errorf("%s got fetch time %s, builder got %s", turnType, stamp, pinned)
+		}
+		if turnType != "manage" && !strings.Contains(prompts[turnType], "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `"+sealedAt+"`") {
 			t.Errorf("the %s turn's task does not say where the reference project is and at which commit:\n%s", turnType, prompts[turnType])
 		}
 	}
@@ -117,6 +137,19 @@ func TestWorkReadsAProjectItsDesignerOpenedAtOneCommitAndDeliversNoneOfIt(t *tes
 	if files := git(t, "-C", f.upstream, "ls-tree", "-r", "--name-only", pr.Head); strings.Contains(files, flow.ReferencesDir) || !strings.Contains(files, "dedupe.txt") {
 		t.Fatalf("the pushed branch holds:\n%s", files)
 	}
+}
+
+func referenceFetchTime(t *testing.T, prompt, commit string) string {
+	t.Helper()
+	_, tail, ok := strings.Cut(prompt, "`acme/gadgets` at commit `"+commit+"`, fetched as the tip of `refs/heads/main` at ")
+	if !ok {
+		t.Fatalf("no upstream branch and fetch time for %s in %s", commit, prompt)
+	}
+	stamp, _, _ := strings.Cut(tail, " ")
+	if at, err := time.Parse(time.RFC3339Nano, stamp); err != nil || at.IsZero() {
+		t.Fatalf("invalid reference fetch time %q", stamp)
+	}
+	return stamp
 }
 
 func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
@@ -172,6 +205,7 @@ func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
 		t.Fatalf("opening gadgets was answered: %s", first.opened)
 	}
 	for which, turn := range map[string]seen{"asked again": again, "of the second unit": later} {
+		referenceFetchTime(t, turn.prompt, sealedAt)
 		if turn.readme != "gadgets" || !strings.Contains(turn.prompt, "`"+flow.ReferencesDir+"/gadgets/`: `acme/gadgets` at commit `"+sealedAt+"`") || strings.Contains(turn.prompt, "## Projects you can ask to read") {
 			t.Fatalf("the builder turn %s read gadgets as %q and its task says:\n%s", which, turn.readme, turn.prompt)
 		}

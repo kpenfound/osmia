@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -108,6 +109,11 @@ func (f *Factory) managerView(r *store.Reader, group store.Subject) (map[string]
 		}
 		fmt.Fprintf(&status, " Budget: %s. %s", f.effectiveBudget(data), budgetUsage(data))
 		status.WriteString("\n\n")
+		if data.Seal != nil {
+			for _, id := range slices.Sorted(maps.Keys(data.Seal.References)) {
+				fmt.Fprintf(&status, "- Reference `%s`: %s\n", id, data.Seal.ReferenceSources[id].describe(data.Seal.References[id]))
+			}
+		}
 		subjects, err := r.SubjectsOf(m.ID)
 		if err != nil {
 			return nil, err
