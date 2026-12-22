@@ -122,16 +122,26 @@ To run the service in the background, see
 
 ## 7. Register a project and hand in work
 
+In the **Projects** view, fill out **Register a project**. Choose
+**Hill Climb checks** and **CI on push** independently before selecting
+**Register project**.
+
+- **Hill Climb checks** defaults to `agent`, which gives Hill Climb no
+  service runner. Choose `dagger` to use Dagger for the checks guardrail.
+- **CI on push** defaults to `none`, which skips the wait for CI. Choose
+  `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit.
+
+To register from the command line, give the project a name and the GitHub
+repository as `owner/repository`.
+
 ```sh
 osmia project add widgets acme/widgets
 ```
 
-Give the project a name and the GitHub repository as `owner/repository`.
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
-branch other than `main`. You can also register the project in the Projects
-view. The project starts without a Hill Climb runner or observed CI. Use `--checks` and
-`--ci` to choose others, or change them later with `osmia project set`
-([Checks and CI](#checks-and-ci)).
+branch other than `main`. Use `--checks` and `--ci` to select the same settings
+at registration. Use `osmia project set` to change them later. See
+[Checks and CI](#checks-and-ci).
 
 On first use, Osmia creates a bare Git repository at
 `<root>/repositories/<project ID>.git` and configures the remotes. It keeps
