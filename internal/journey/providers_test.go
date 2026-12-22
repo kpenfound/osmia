@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/fleet"
@@ -119,8 +120,21 @@ func TestNativeDiscoveryRequiresApprovalForEachInstallation(t *testing.T) {
 		call(t, req, "submit_draft", map[string]any{"documents": map[string]string{"spec.md": spec, "plan.json": plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume"))}})
 		return "Drafted.", nil
 	})
+	evidence := make(chan string, 1)
+	f.agents.on("consult", func(t *testing.T, req turns.Request) (string, error) {
+		evidence <- call(t, req, "team_inbox", map[string]any{})
+		return "Read evidence.", nil
+	})
 	f.handIn("replacement")
 	f.card("ratify")
+	select {
+	case inbox := <-evidence:
+		if !strings.Contains(inbox, "temporarily unavailable") || !strings.Contains(inbox, replacement.Environment) {
+			t.Errorf("expected offline replacement evidence: %s", inbox)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing investigation response")
+	}
 	f.post("/clients/connect", fleet.ConnectRequest{Name: original.Worker, Sandbox: "sbx", Slots: 2}, http.StatusOK)
 	if _, ok := f.board().BuilderHosts[original.Worker]; ok {
 		t.Fatal("worker withdrew native support but is still offered")
