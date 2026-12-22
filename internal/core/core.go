@@ -285,6 +285,9 @@ func (c *Core) transition(tx *store.Tx, id string, to machine.State, actor Actor
 	if err := tx.Append(event(moved, "transition", actor, summary, transitionBody{moved.Kind, moved.Name, string(from), string(to), note})); err != nil {
 		return s, err
 	}
+	if err := recordRatificationMove(tx, s, moved); err != nil {
+		return s, err
+	}
 	return moved, c.enter(tx, move, Entered{Subject: moved, From: from, Actor: actor, Note: note, Decision: cause, Answer: answer})
 }
 
@@ -311,17 +314,20 @@ func (c *Core) void(tx *store.Tx, s store.Subject, except *store.Decision, why s
 		if spec, ok := c.Table.Decision(machine.DecisionKind(d.Kind)); ok && spec.Survives {
 			continue
 		}
-		if err := withdraw(tx, s, d, why); err != nil {
+		if err := c.withdraw(tx, s, d, why, "voided"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func withdraw(tx *store.Tx, s store.Subject, d store.Decision, why string) error {
+func (c *Core) withdraw(tx *store.Tx, s store.Subject, d store.Decision, why, timingEvent string) error {
 	d.State, d.Closed = store.DecisionVoid, tx.Now()
 	if err := tx.SaveDecision(d); err != nil {
 		return err
 	}
-	return tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer}))
+	if err := tx.Append(event(s, "decision-void", ServiceActor("core"), fmt.Sprintf("%s decision void: %s", d.Kind, why), map[string]string{"decision": d.ID, "decision_kind": d.Kind, "answerer": d.Answerer})); err != nil {
+		return err
+	}
+	return c.recordDecisionTiming(tx, s, d, timingEvent, "", d.Held)
 }

@@ -390,6 +390,8 @@ func (f *checkoutFactory) waitForRepair() store.Decision {
 }
 
 func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) {
+	collector := receiveTiming(t, nil)
+	cfg := journeyConfig(func(c *config.Config) { c.Telemetry.Endpoint = collector.endpoint })
 	f := checkoutProject(t)
 	putFile(t, filepath.Join(f.work, "README"), "unpublished")
 	git(t, "-C", f.work, "commit", "-qam", "unpublished")
@@ -401,7 +403,7 @@ func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) 
 	if err := os.Rename(f.checkout, f.checkout+".moved"); err != nil {
 		t.Fatal(err)
 	}
-	f.start(journeyConfig(nil))
+	f.start(cfg)
 	d := f.waitForRepair()
 	if !strings.Contains(d.Detail, f.checkout) || !strings.Contains(d.Detail, "no such file") || !strings.Contains(d.Question, "widgets") {
 		t.Fatalf("repair: %+v", d)
@@ -436,11 +438,58 @@ func TestUpgradeHoldsOnlyTheUnrepairedProjectUntilTheOwnerRetries(t *testing.T) 
 	if len(b.Operations) != 1 || b.Operations[0].Attempts != 0 || len(b.Turns) != 1 || b.Turns[0].Project != f.project || b.Turns[0].Attempt != 0 {
 		t.Fatalf("held turns %+v, operations %+v", b.Turns, b.Operations)
 	}
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt")))
+	handed := f.post("/handin", flow.HandIn{
+		Key: "storage-reference-gate", Brief: "# Gadget uploads", Projects: []string{other}, References: []string{f.project},
+	}, http.StatusAccepted)
+	group, member := handed["workgroup"].(string), handed["workstreams"].([]any)[0].(string)
+	applicability := f.timingSpans(collector, "decision-timing", map[string]string{
+		"event": "gate-applies", "gate_kind": "storage-repair", "timing_bounds": "event",
+		"subject_kind": "workgroup", "subject": group, "workgroup": group, "project": f.project,
+	}, 1)[0]
+	handIn := f.timingSpans(collector, "transition", map[string]string{
+		"workgroup": group, "workstream": member, "project": other, "to": "handed",
+	}, 1)[0]
+	if applicability.EndTimeUnixNano != handIn.EndTimeUnixNano || f.sessions("draft", member) != 0 {
+		t.Fatalf("the reference hold did not apply from hand-in: %+v", applicability)
+	}
 	f.request(http.MethodPut, "/pause", nil, http.StatusOK)
+	start := f.decisionSpan(collector, d, "gate-start", f.project)
+	assertDecisionBounds(t, start, d.Opened, d.Opened)
+
+	f.stop()
+	f.start(cfg)
+	reopened := f.waitForRepair()
+	withdrawn := f.decisionSpan(collector, d, "withdrawn", f.project)
+	released := f.decisionSpan(collector, d, "gate-end", f.project)
+	if reopened.ID == d.ID || withdrawn.fields()["holder"] != "owner" ||
+		withdrawn.StartTimeUnixNano != start.EndTimeUnixNano || released.EndTimeUnixNano != withdrawn.EndTimeUnixNano {
+		t.Fatalf("startup did not close the initial repair hold: %+v %+v", withdrawn, released)
+	}
 	if err := os.Rename(f.checkout+".moved", f.checkout); err != nil {
 		t.Fatal(err)
 	}
-	f.answer(d, "retry", "")
+	f.answer(reopened, "retry", "")
+	answered := f.decisionSpan(collector, reopened, "answered", f.project)
+	gateStart := f.decisionSpan(collector, reopened, "gate-start", f.project)
+	gateEnd := f.decisionSpan(collector, reopened, "gate-end", f.project)
+	assertDecisionBounds(t, gateStart, reopened.Opened, reopened.Opened)
+	for _, span := range []telemetrySpan{start, released, gateStart, gateEnd} {
+		if !span.matches("decision-timing", map[string]string{
+			"gate_kind": "storage-repair", "holder": "owner", "subject_kind": "project", "project": f.project,
+			"workgroup": "", "workstream": "", "timing_bounds": "event",
+		}) {
+			t.Fatalf("storage gate leaked outside its project: %v", span.fields())
+		}
+		for _, value := range span.fields() {
+			if strings.Contains(value, f.checkout) {
+				t.Fatalf("storage gate exposed its checkout: %s", value)
+			}
+		}
+	}
+	if gateEnd.StartTimeUnixNano != gateEnd.EndTimeUnixNano || gateEnd.EndTimeUnixNano != answered.EndTimeUnixNano {
+		t.Fatalf("the owner's retry did not end the repair gate: %+v", gateEnd)
+	}
 	f.removeCheckout()
 	f.agents.on("design", func(t *testing.T, r turns.Request) (string, error) { return "Read widgets", nil })
 	f.start(journeyConfig(nil))

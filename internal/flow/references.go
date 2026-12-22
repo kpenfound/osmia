@@ -203,6 +203,16 @@ type openedReport struct {
 	Commit  string          `json:"commit"`
 }
 
+func recordStorageGateApplicability(tx *store.Tx, group store.Subject, project string) error {
+	return tx.AppendTiming(store.Timing{
+		Kind: store.TimingDecision, Project: project, Workgroup: group.ID, Subject: group.ID,
+		EventAt: tx.Now(), Coverage: store.TimingComplete,
+		Fields: map[string]string{
+			"subject_kind": group.Kind, "gate_kind": string(machine.StorageRepair), "event": "gate-applies",
+		},
+	})
+}
+
 func (f *Factory) openProjectTool(turn store.Turn, unopened []reference) turns.Tool {
 	return turns.Tool{
 		Name:        "open_project",
@@ -255,6 +265,9 @@ func (f *Factory) opened(tx *store.Tx, turn store.Turn) (bool, error) {
 	if !slices.Contains(held.References, report.Project) {
 		held.References = append(held.References, report.Project)
 		if _, err := tx.SetData(group, held); err != nil {
+			return true, err
+		}
+		if err := recordStorageGateApplicability(tx, group, report.Project); err != nil {
 			return true, err
 		}
 	}

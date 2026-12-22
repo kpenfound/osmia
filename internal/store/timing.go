@@ -27,7 +27,7 @@ var timingFields = map[TimingKind][]string{
 		"missing_invocations", "model_losses", "tool_losses", "coverage_reason",
 	},
 	TimingSessionCall:   {"invocation", "call", "call_kind", "parent_call", "outcome"},
-	TimingDecision:      {"subject_kind", "decision", "decision_kind", "gate", "gate_kind", "event", "holder", "previous_holder", "member"},
+	TimingDecision:      {"subject_kind", "decision", "decision_kind", "gate", "gate_kind", "event", "holder", "previous_holder", "answered_by"},
 	TimingFinalChecks:   {"operation", "round", "commit", "outcome"},
 	TimingSchedulerWait: {"cause", "outcome"},
 }

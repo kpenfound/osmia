@@ -384,6 +384,73 @@ in wall-clock time, and each member's elapsed time belongs in the denominator.
 Keep incomplete attempt coverage visible in the counts even when the member's
 overall elapsed time is known.
 
+#### Decision holds and owner gates
+
+`osmia.decision-timing` carries `subject_kind`, `decision`, `decision_kind`,
+`event` and `holder` with the applicable `project`, `workgroup`, `workstream`
+and `subject` scope. Holder and answerer codes are `jev`, `manager` and
+`owner`. The legacy `osmia.decision-answered` span still measures from
+opening to answer, across all holders.
+
+| `event` | Time and attribution |
+| --- | --- |
+| `opened` | An event at opening. `holder` is who first received it. |
+| `transferred` | The interval from when `previous_holder` received it until transfer. `holder` receives it at the end of the span. |
+| `answered` | The interval from when the final `holder` received it until answer. `answered_by` identifies who answered, including an owner override. |
+| `withdrawn`, `voided` | The final `holder` interval, ending when the cause is withdrawn or the subject moves and voids the decision. |
+| `gate-start`, `gate-end` | Events at the onset or end of owner blocking. `holder=owner` describes the block. `gate` equals the source decision ID. `gate_kind` identifies the gate. |
+| `gate-applies` | An event when the workgroup starts referencing the project in `project`. It establishes the scope of that project's `storage-repair` gate, with no decision or holder of its own. |
+
+Use bounded holder intervals and attribute a transfer interval to
+`previous_holder`. Use `holder` on the three closing events. An open
+decision or an unpaired gate boundary supplies an observation, with no
+bounded duration. A close or transfer can use the persisted holder start
+even when its opening span is unavailable. Missing or reversed bounds
+have partial coverage. Timing rows carry only scope, codes, IDs and
+times. Decision text, answers, recommendations and reasons stay with the
+existing decision records and spans.
+
+Deduplicate observations by trace and span ID. Pair gate starts and ends
+in timestamp order within each `gate` and scope. A
+`ratification` gate supplies one stream of boundaries per governed
+workstream. When the owner holds a group's `shed-outcome` or `ratify`
+decision, the gate applies to members in `sketched` or `in-shed`. The
+member can enter or leave those states independently while the shared
+decision remains open. A member ratified separately leaves the gate at
+its own move. Attribute elapsed time to the members with gate evidence
+and use the group decision span for holder changes and closure. A private
+decision on a member or one of its subjects applies only to that member.
+
+Project gate boundaries use `subject_kind=project`, with `gate_kind` set
+to the blocking decision kind, such as `storage-repair` or a project-wide
+`budget`. Join through the member's own project and intersect with its
+observed timeline. Storage repair also holds work that needs the project
+as a reference. Apply a referenced project's repair gate to the members of
+the workgroup from its observed `gate-applies` timestamp, which comes from
+hand-in or a turn opening the reference. Intersect this applicability with
+the bounded repair gate and the member's timeline. The owner wait ends
+with retry or withdrawal. Time spent upgrading storage and dependency gaps
+without applicable gate evidence remain unclassified unless other evidence
+covers them.
+
+Older histories can lack gate starts or reference applicability. A member's
+deletion can also remove gate events before the exporter reads them.
+Unpaired or missing gate evidence supplies no elapsed duration.
+
+For example, Jev receives a decision at 12:00, passes it to the manager
+at 12:01, and the manager passes it to the owner at 12:03. The owner
+answers at 12:05. The owner interval is two minutes. If the owner instead
+answers at 12:03 while the manager still holds it, all three minutes belong
+to Jev and the manager and there is no owner interval. A decision opened
+directly with the owner starts the owner interval at opening.
+
+If the owner holds ratification from 12:00 to 12:05 and one of two
+members ratifies separately at 12:02, their gate intervals give two and
+five minutes respectively. A private owner decision on the first member
+from 12:01 to 12:04 brings that member's owner-wait union to four minutes
+before role and check precedence. The second member still contributes five
+minutes. A workgroup hold is never added again to its member gate intervals.
+
 #### Final check rounds
 
 `osmia.final-checks` carries `project`, `workgroup`, `workstream` and
