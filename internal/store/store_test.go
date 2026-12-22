@@ -2,10 +2,33 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 )
+
+func TestDirectLandingSuccessIsNotNotifiedOnRollback(t *testing.T) {
+	s := open(t, t.TempDir())
+	notifications := 0
+	s.Subscribe(func(change Change) { notifications += len(change.DirectLandings) })
+	refused := errors.New("could not finish landing")
+	err := s.Update(t.Context(), func(tx *Tx) error {
+		if err := tx.Append(Event{
+			Kind: "operation", Subject: "w_a", Workstream: "w_a",
+			Body: json.RawMessage(`{"action":"land-delivery","outcome":"succeeded","operation":"o_land"}`),
+		}); err != nil {
+			return err
+		}
+		if err := tx.Forget("w_a"); err != nil {
+			return err
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) || notifications != 0 {
+		t.Fatalf("rollback returned %v and notified %d landing successes", err, notifications)
+	}
+}
 
 func open(t *testing.T, dir string) *Store {
 	t.Helper()

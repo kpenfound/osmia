@@ -1,10 +1,12 @@
 # Telemetry
 
-With `[telemetry] endpoint` set, the service exports every history row as one
-OpenTelemetry span to that OTLP/HTTP collector, in order, and resumes from
+With `[telemetry] endpoint` set, the service exports surviving history rows as
+OpenTelemetry spans to that OTLP/HTTP collector, in order, and resumes from
 where it stopped after a restart or a collector outage. Rows the collector
 accepted just before the service stopped can be sent again after the restart,
-with the same span IDs. The service name is `osmia`.
+with the same trace and span IDs. A committed direct landing has a separate
+best-effort send because its history is deleted at commit. The service name
+is `osmia`.
 
 ## Spans
 
@@ -12,11 +14,12 @@ A span is named `osmia.<kind>` for the row's kind. Every span of one workstream
 shares a trace, so a workstream reads as one trace from hand-in to deletion. A
 row outside any workstream belongs to its workgroup's or project's trace.
 
-Every span carries the row's scope and actor where they are set:
-`osmia.project`, `osmia.workgroup`, `osmia.workstream`, `osmia.subject`,
-`osmia.actor` and `osmia.summary`. It also carries each scalar field of the
-row's body as `osmia.<field>`. A span whose row records a start covers that
-time; every other span is instantaneous.
+History spans carry `osmia.project`, `osmia.workgroup`, `osmia.workstream`
+and `osmia.subject` where set. General history spans also carry
+`osmia.actor`, `osmia.summary` and scalar body fields as `osmia.<field>`.
+They use the row's recorded start when present and the row's timestamp as
+their end. Without a start they are instantaneous. Timing records and
+direct-landing notifications carry only their structured fields.
 
 | Span | When | Duration | Attributes beyond the common ones |
 | --- | --- | --- | --- |
@@ -172,3 +175,271 @@ since a span sent again after a restart would otherwise be counted twice.
 
 Deleting a workstream does not remove its spans from the collector. The
 collector is where a finished workstream's timeline stays readable.
+
+## Timing evidence
+
+Apiary uses OTLP traces for merged-unit session time and delivered-workstream
+elapsed time. Dashboards publish aggregates and coverage counts. All attribute
+keys in this contract have the `osmia.` prefix and all attribute values are
+strings. Counts are decimal integers and an observed zero is the string
+`0`. An omitted count is unknown. OTLP start and end fields are Unix
+nanoseconds. Duration calculations can use nanoseconds and convert to seconds
+for display. All intervals are half-open, including the dashboard range
+`[from, to)`.
+
+Timing records carry `timing_version=1`. Consumers use the fields for the
+record's version. The version is saved with the observation. An unrecognized
+version supplies unknown coverage. Optional fields can be added within a
+version. Changes to the meaning of existing fields require a new version.
+Transition and operation evidence uses the history span contract.
+
+| `timing_bounds` | Meaning |
+| --- | --- |
+| `interval` | The OTLP start and end are observed boundaries on a common clock. Equal endpoints represent measured zero. |
+| `event` | Both OTLP timestamps equal the observed instant. |
+| `unknown` | Both OTLP timestamps equal the recording time. Any individual observed boundary appears as `observed_start_unix_nano` or `observed_end_unix_nano`. The recording time supplies no duration. |
+
+`coverage` describes the evidence the producer expected to observe.
+`complete` means that evidence is available, `partial` means some of it is
+available, `unknown` indicates missing or unverified evidence, and `not-run`
+records an observed absence of execution. Coverage and bounds are independent.
+A bounded interval can carry partial call coverage. Missing reports supply
+unknown coverage. Timing attributes contain scope, identifiers, outcomes,
+coverage, counts and timestamps. Provider payloads and free-form content stay
+out of timing records. Use only the documented structured fields when reading
+milestones or role attempts from general history spans.
+
+| Timing span | Correlation |
+| --- | --- |
+| `osmia.session-timing` | The service turn and placement identify the dispatch context. `invocation` identifies a distinct execution. A placement can carry missing coverage without a known invocation. |
+| `osmia.session-call` | `invocation` joins the call to its agent session. `call`, `call_kind` and any `parent_call` relate call observations within that invocation. |
+| `osmia.decision-timing` | A decision or gate ID identifies the hold or gate. The member scope and recorded applicability identify which timeline can use it. |
+| `osmia.final-checks` | Workstream, commit and round identify a check wait. A commit can have several separate rounds. |
+| `osmia.scheduler-wait` | The service turn, type, role and scope identify the queued work. Each bounded observation has its own span identity. |
+
+Deduplicate by the pair of OTLP trace ID and span ID before joins, clipping
+or counting. A history row keeps its trace, span ID and original times
+through collector delay and cursor replay. Distinct observations have
+different span IDs even when they share an event timestamp, service turn or
+provider session. Use the producer's domain IDs to correlate related
+observations. A trace follows the narrowest available scope, so joins from
+a workgroup observation to a member use the documented scope and member
+applicability.
+
+### Lifecycle milestones
+
+| Milestone | Span and fields | Event time |
+| --- | --- | --- |
+| Hand-in | `osmia.transition` with `subject_kind=workstream`, `subject=workstream ID`, and absent or empty `from`. `project`, `workgroup`, and `workstream` identify the member. `to` is its initial state, including `ratified` for a direct start. | Transition timestamp. |
+| First implementation | The first `osmia.transition` with `subject_kind=unit` and `to=implementing` for a workstream and unit `subject`. | Transition timestamp. |
+| Unit merge | `osmia.transition` with `subject_kind=unit` and `to=merged`, joined by `workstream` and unit `subject`. `to=removed` records removal. Select only observed merges. | Transition timestamp. |
+| PR handoff | `osmia.operation` with `action=mark-ready` and `outcome=succeeded`, scoped to the workstream. `operation` identifies the operation. | Span end, when the service records the completed handoff. |
+| Direct landing | `osmia.operation` with `action=land-delivery` and `outcome=succeeded`, scoped to the workstream. `operation` identifies the operation. | Span end, when the service records the successful direct landing. |
+
+The delivery endpoint comes from a committed successful operation. Draft
+publication, entry into `delivered`, a failed operation, abandonment, PR
+merge or closure, and other transitions to `gone` supply no delivery
+endpoint. For direct landing, the transaction deletes the operation and
+history it just wrote. The exporter attempts one asynchronous OTLP send
+after commit using the operation row's original trace ID, span ID and
+timestamps. The service holds no durable pending copy and deletion proceeds
+independently of the collector. A shutdown or collector failure can lose that
+endpoint. Deletion can also remove other unexported history before the cursor
+reaches it. Rows still held by the service continue through cursor replay.
+
+### Merged-unit session time
+
+Select units by their observed merge timestamp in `[from, to)`. Join evidence
+through the merge by workstream and unit subject. Use earlier history even when
+implementation started before `from` or the implementing transition is
+missing. Workstream delivery is independent of unit selection. An active unit
+or a unit removed without a merge supplies no sample. Include observed
+invocations through merge even when they failed, retried, fell back or came
+from a worker. Queue time, view preparation and capture, dispatch time, and
+gaps between invocations supply no session time.
+
+For each selected unit, take the union of bounded agent invocation intervals
+through merge. Repeat independently for each unit and role. Clip a call to
+its own bounded invocation and to the merge. Take the union of observed model
+request intervals first, then the union of observed native and MCP tool
+execution outside model time. Prefer separately timed request tries where
+they provide measurements for the enclosing retry-inclusive request. Use an
+enclosing retry-inclusive interval only when it is the sole request timing
+evidence. Unobserved tries remain a coverage gap. Permission waits and
+refusals without execution supply no tool time. Concurrent or nested calls
+can contribute to call counts while their elapsed time is allocated once.
+
+Assign residual time to other in-session activity where all invocations
+active at that instant have complete call coverage. Assign uncertain residual
+time to unknown. Keep usable boundaries and calls from partially observed
+units. Report unbounded invocations, unpaired calls, missing reports and
+unsupported or unverified capabilities separately. They supply no invented
+durations. A known refusal before agent launch is a no-run observation. Use
+the launch and exit from the executing machine for session boundaries.
+
+For each breakdown, count a unit with any bounded session once in the common
+sample for every slice, including when its measured union is zero. Sum the
+unit allocations for each slice across that breakdown. Divide each slice
+total by the unit sample count for the arithmetic mean. Divide each slice
+total by the summed union time for its share. Report selected units, bounded
+measurement samples, partially observed samples and units lacking bounded
+measurements. A bounded sample with a missing invocation boundary or
+incomplete call coverage is partial even if known calls fill its measured
+time. Publish distinct invocation and observed call counts alongside their
+bounded and missing counts, after deduplication. An empty sample has no
+duration mean.
+A nonempty sample whose union totals zero has zero means and undefined
+shares. A role with no observed run or coverage for a selected unit supplies
+no sample for that role, and no inference about whether the role ran.
+
+#### Unit example
+
+For `[12:00, 13:00)`, unit A merges at 12:00, B and C merge later in
+the hour, and a unit merging at 13:00 is outside the cohort. A began
+implementation before 12:00. Its builder has a partial ten-second session.
+Its model call covers seconds `[0,4)` and its tool covers `[2,6)`.
+The builder gets four model seconds, two tool seconds and four unknown
+seconds. Its reviewer has a complete session over `[5,9)`, with a model
+call over `[6,8)` and a tool over `[5,7)`. The reviewer alone
+contributes two model, one tool and one other second. In the overall
+breakdown A has ten seconds of union time. Six go to model requests, two
+to tools and two to unknown. The reviewer's other time overlaps the
+partially observed builder session, so it remains unknown overall.
+
+B has a complete four-second builder session with one model, one tool
+and two other seconds. Its reviewer has a bounded zero. C has an unbounded
+builder invocation and no observed reviewer timing. A repeated export of
+A's tool span counts once. The cohort has five invocation reports, four
+bounded sessions and one unbounded session. Six calls have bounded intervals.
+The overall sample contains A and B, including one partially observed unit.
+C is the one selected unit missing bounded measurements.
+
+| Breakdown | Measured units | Model | Tool | Other | Unknown | Union |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Overall totals in seconds | 2 | 7 | 3 | 2 | 2 | 14 |
+| Overall means in seconds | 2 | 3.5 | 1.5 | 1 | 1 | 7 |
+| Overall shares | 2 | 50% | 21.4% | 14.3% | 14.3% | 100% |
+| Builder totals in seconds | 2 | 5 | 3 | 2 | 4 | 14 |
+| Builder means in seconds | 2 | 2.5 | 1.5 | 1 | 2 | 7 |
+| Builder shares | 2 | 35.7% | 21.4% | 14.3% | 28.6% | 100% |
+| Reviewer totals in seconds | 2 | 2 | 1 | 1 | 0 | 4 |
+| Reviewer means in seconds | 2 | 1 | 0.5 | 0.5 | 0 | 2 |
+| Reviewer shares | 2 | 50% | 25% | 25% | 0% | 100% |
+
+The builder sample has one partial unit and one selected unit with missing
+boundaries. The reviewer sample has two complete units, one of them measured
+zero, and one selected unit without reviewer evidence.
+
+### Delivered-workstream elapsed time
+
+Find each member's first observed successful delivery across available history.
+When the hand-in is observed, consider successes at or after that hand-in.
+Then filter on the success timestamp in `[from, to)`.
+A later success cannot reselect a member first delivered before `from`.
+A complete timeline requires an observed hand-in and successful delivery.
+Report selected successes, complete timelines and successes missing hand-in.
+Hand-ins with no observed successful delivery have no eligible elapsed
+duration. Use the complete interval from hand-in to success, even when
+hand-in precedes `from`. Pre-hand-in design, post-handoff PR wait and
+terminal observation after delivery are outside this interval.
+
+Clip applicable evidence to each delivered member's interval. Include
+pre-build role activity and workgroup evidence explicitly applicable to that
+member at the time. Shared ratification can apply to multiple members.
+Intersect a shared hold with each member's applicability and timeline.
+A private decision applies only to its own scope.
+
+Use claim-to-end attempts from `osmia.turn` and `osmia.turn-failed`,
+including view preparation and result capture, using `turn`, `type` and
+`role` for attribution. Exclude queue time and gaps between attempts.
+Missing attempt boundaries leave the attempt duration unknown. Keep
+independently bounded activity for that turn, such as a measured invocation.
+Instantaneous retry, capacity-limit and fallback events supply no attempt
+duration. Attempt numbers can repeat and do not bridge missing boundaries.
+Keep `type=review-final` separate from other reviewer activity. A unit
+verdict reused for delivery contributes no final-review turn.
+
+Slice the timeline at activity boundaries. Union concurrent attempts within
+each role category. Split elapsed time in each slice equally among distinct
+active role categories. Of the remaining elapsed time, allocate observed
+final checks first, then owner wait, then scheduler wait. Unsupported gaps
+remain unclassified. Within a wait category count overlapping evidence once.
+
+- Final checks cover an observed pushed-commit wait round, including gaps
+  between polls and status grace while the wait is active. Stop at the end of
+  the round, including escalation, terminal failure or supersession. Renewed
+  waiting and a rerun are distinct rounds even for the same commit. Disabled
+  CI and the time spent deciding whether to start a new round supply no check
+  time.
+- Owner wait covers observed periods when the pending decision's holder is
+  the owner, or a defined gate records the owner as the blocker. Bound a hold
+  by opening with or transfer to the owner, and by transfer away, answer,
+  withdrawal, void or end of applicability. An owner override or an option
+  reserved for the owner supplies no evidence of a prior wait.
+- Scheduler wait requires an observed eligible queued role waiting for
+  capacity or a compatible slot. Claim, cancellation or loss of eligibility
+  ends that observation. Pause, provider delay, a pending decision, dependency
+  and storage holds supply no scheduler evidence on their own. Recovery cannot
+  infer a wait across an unobserved outage.
+
+Sum elapsed allocations across eligible complete member timelines. Divide
+each category by the combined elapsed time for its share. Members can overlap
+in wall-clock time, and each member's elapsed time belongs in the denominator.
+Keep incomplete attempt coverage visible in the counts even when the member's
+overall elapsed time is known.
+
+#### Workstream example
+
+For `[12:00, 13:00)`, one member is handed in at 11:59:50 and handed off
+at 12:00:10. A second member lands directly at 12:00 after ten seconds.
+A third observed success at 12:30 lacks hand-in evidence. There are three
+selected successes and two complete timelines. A member first delivered
+before noon stays outside the range even if a later success falls inside it.
+A success at 13:00 is outside the range. A hand-in whose direct-landing
+notification was lost supplies no complete timeline. Replays of the first
+member's handoff count once.
+
+The first member's review-final attempt covers seconds `[0,10)` of
+its timeline, with two seconds of preparation, six of execution and two
+of capture. Alone the attempt counts as ten seconds of final review.
+If two builders overlap it over `[2,8)`, the shared period gives three
+seconds to builder and three to final review. Final review receives seven
+seconds including the periods it occupies alone. Checks over `[8,14)`
+receive four seconds, owner wait over `[12,16)` receives two, and scheduler
+wait over `[15,18)` receives two. The remaining two seconds are unclassified.
+A turn with a missing claim and no bounded invocation adds no duration to
+those seconds. The second member spends five seconds with its architect
+and five with an applicable owner-held gate.
+
+| Category | First member (s) | Second member (s) | Combined share |
+| --- | ---: | ---: | ---: |
+| Final review | 7 | 0 | 23.3% |
+| Builder | 3 | 0 | 10% |
+| Architect | 0 | 5 | 16.7% |
+| Final checks | 4 | 0 | 13.3% |
+| Owner wait | 2 | 5 | 23.3% |
+| Scheduler wait | 2 | 0 | 6.7% |
+| Unclassified | 2 | 0 | 6.7% |
+| Elapsed total | 20 | 10 | 100% |
+
+### Rollout and coverage
+
+Deploy the Osmia service with the timing-capable agentcore dependency before
+upgrading fleet clients. Existing clients can still execute work with unknown
+timing coverage. Upgrade the clients and inspect `cli_version` and
+`session_coverage`, `model_coverage` and `tool_coverage` on
+`osmia.session-timing`, grouped by `backend`, `client` and `sandbox`.
+Check local and fleet execution separately. Observed invocation evidence
+establishes coverage for that CLI and path. Watch for missing reports,
+unpaired boundaries, reported collection losses and unsupported or unverified
+capabilities. Template minima record installation requirements. Token
+reporting has its own independent coverage contract.
+
+In Apiary, confirm the consumer recognizes the timing contract version and
+observes unit merges, hand-ins and successful delivery endpoints. Compare
+reported, bounded and missing invocation and call counts before interpreting
+shares. Check delayed spans by their event times and trace and span IDs.
+Dashboard cohorts can gain earlier observations from late exports. Retention,
+deletion and collection failures limit available history. A dashboard range
+that includes historical data or older workers can include selected units
+without bounded sessions and observed successes without complete timelines.

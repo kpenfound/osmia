@@ -1,10 +1,5 @@
-// Package telemetry exports the factory's history as OpenTelemetry spans to
-// a collector the owner runs. A span is named osmia.<row kind>. Its
-// attributes are the row's scope and actor and every scalar field of the
-// row's body, each under osmia.<field>. A row whose body has a started time
-// spans from then to the row's own time. It follows the history stream from where it
-// last stopped, so the state core never calls it and an unreachable
-// collector delays nothing.
+// Package telemetry exports the factory's history and committed direct
+// landings as OpenTelemetry spans. History export resumes at a saved cursor.
 package telemetry
 
 import (
@@ -85,16 +80,43 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
+
+func newSpan(e store.Event, start, end time.Time) span {
+	s := span{
+		TraceID: TraceID(e), SpanID: id(fmt.Sprintf("span:%d", e.Seq), 8), Name: "osmia." + e.Kind,
+		Kind: 1, StartTimeUnixNano: nanos(start), EndTimeUnixNano: nanos(end),
+	}
+	s.add(map[string]string{"project": e.Project, "workgroup": e.Workgroup, "workstream": e.Workstream, "subject": e.Subject})
+	return s
+}
+
+func (s *span) add(fields map[string]string) {
+	for key, value := range fields {
+		if value != "" {
+			s.Attributes = append(s.Attributes, attr("osmia."+key, value))
+		}
+	}
+}
+
+func observedStart(start, end time.Time) time.Time {
+	if start.IsZero() || start.After(end) {
+		return end
+	}
+	return start
+}
+
 func toSpan(e store.Event) span {
-	start := e.At
+	if m, ok := e.Timing(); ok {
+		return timingSpan(e, m)
+	}
 	var body struct {
 		Started time.Time `json:"started"`
 	}
-	if json.Unmarshal(e.Body, &body) == nil && !body.Started.IsZero() && body.Started.Before(e.At) {
-		start = body.Started
+	if json.Unmarshal(e.Body, &body) != nil {
+		body.Started = time.Time{}
 	}
-	nanos := func(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
-	s := span{TraceID: TraceID(e), SpanID: id(fmt.Sprintf("span:%d", e.Seq), 8), Name: "osmia." + e.Kind, Kind: 1, StartTimeUnixNano: nanos(start), EndTimeUnixNano: nanos(e.At)}
+	s := newSpan(e, observedStart(body.Started, e.At), e.At)
 	var fields map[string]any
 	if json.Unmarshal(e.Body, &fields) == nil {
 		for key, value := range fields {
@@ -110,19 +132,37 @@ func toSpan(e store.Event) span {
 			}
 		}
 	}
-	for key, value := range map[string]string{"osmia.project": e.Project, "osmia.workgroup": e.Workgroup, "osmia.workstream": e.Workstream, "osmia.subject": e.Subject, "osmia.actor": e.Actor, "osmia.summary": e.Summary} {
-		if value != "" {
-			s.Attributes = append(s.Attributes, attr(key, value))
-		}
-	}
+	s.add(map[string]string{"actor": e.Actor, "summary": e.Summary})
 	return s
 }
 
-func (x *Exporter) send(ctx context.Context, events []store.Event) error {
-	spans := make([]span, len(events))
-	for i, e := range events {
-		spans[i] = toSpan(e)
+func timingSpan(e store.Event, m store.Timing) span {
+	start, end, bounds := e.At, e.At, "unknown"
+	switch {
+	case !m.EventAt.IsZero():
+		start, end, bounds = m.EventAt, m.EventAt, "event"
+	case !m.Start.IsZero() && !m.End.IsZero() && !m.End.Before(m.Start):
+		start, end, bounds = m.Start, m.End, "interval"
 	}
+	s := newSpan(e, start, end)
+	s.add(map[string]string{
+		"timing_version": m.Version, "timing_bounds": bounds,
+		"coverage": firstNonEmpty(string(m.Coverage), string(store.TimingUnknown)),
+		"turn":     m.Turn, "type": m.Type, "role": m.Role,
+	})
+	if bounds == "unknown" {
+		if !m.Start.IsZero() {
+			s.add(map[string]string{"observed_start_unix_nano": nanos(m.Start)})
+		}
+		if !m.End.IsZero() {
+			s.add(map[string]string{"observed_end_unix_nano": nanos(m.End)})
+		}
+	}
+	s.add(m.Fields)
+	return s
+}
+
+func (x *Exporter) send(ctx context.Context, spans []span) error {
 	payload, err := json.Marshal(map[string]any{"resourceSpans": []any{map[string]any{
 		"resource":   map[string]any{"attributes": []attribute{attr("service.name", "osmia")}},
 		"scopeSpans": []any{map[string]any{"scope": map[string]string{"name": "osmia"}, "spans": spans}},
@@ -150,6 +190,32 @@ func (x *Exporter) send(ctx context.Context, events []store.Event) error {
 		return fmt.Errorf("the collector answered HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// FollowCommits attempts one asynchronous send for each committed direct
+// landing. These rows cannot be recovered by the history cursor.
+func (x *Exporter) FollowCommits(ctx context.Context) {
+	if x.Endpoint == "" {
+		return
+	}
+	x.Store.Subscribe(func(change store.Change) {
+		for _, landing := range change.DirectLandings {
+			go func() {
+				e := store.Event{
+					Seq: landing.Seq, Kind: "operation", Project: landing.Project, Workgroup: landing.Workgroup,
+					Workstream: landing.Workstream, Subject: landing.Subject,
+				}
+				s := newSpan(e, observedStart(landing.Started, landing.At), landing.At)
+				s.add(map[string]string{
+					"operation": landing.Operation, "action": "land-delivery", "outcome": "succeeded",
+					"attempt": strconv.Itoa(landing.Attempt),
+				})
+				if err := x.send(ctx, []span{s}); err != nil && ctx.Err() == nil {
+					x.Log.Warn("direct landing telemetry was not exported", "error", err.Error())
+				}
+			}()
+		}
+	})
 }
 
 // Pass exports the history rows written since the last exported one. Rows
@@ -190,7 +256,11 @@ func (x *Exporter) Pass(ctx context.Context) error {
 		if len(events) == 0 {
 			return nil
 		}
-		if err := x.send(ctx, events); err != nil {
+		spans := make([]span, len(events))
+		for i, e := range events {
+			spans[i] = toSpan(e)
+		}
+		if err := x.send(ctx, spans); err != nil {
 			return err
 		}
 		last = events[len(events)-1].Seq

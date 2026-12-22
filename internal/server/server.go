@@ -255,10 +255,12 @@ func (s *Server) Run(ctx context.Context) error {
 		defer close(sending)
 		(&outbox.Sender{Store: s.Store, Hearsay: s.Config.Hearsay, Notify: s.Config.Notify, Log: s.log, Now: s.now, HTTP: s.http, Every: s.Scheduler.Tick, Backoff: s.Scheduler.Tick}).Run(ctx)
 	}()
+	exporter := &telemetry.Exporter{Store: s.Store, Endpoint: s.Config.Telemetry.Endpoint, HTTP: s.http, Log: s.log, Every: s.Scheduler.Tick}
+	exporter.FollowCommits(ctx)
 	exporting := make(chan struct{})
 	go func() {
 		defer close(exporting)
-		(&telemetry.Exporter{Store: s.Store, Endpoint: s.Config.Telemetry.Endpoint, HTTP: s.http, Log: s.log, Every: s.Scheduler.Tick}).Run(ctx)
+		exporter.Run(ctx)
 	}()
 	deciding := make(chan struct{})
 	go func() { defer close(deciding); s.Decider.Run(ctx) }()

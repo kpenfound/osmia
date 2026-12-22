@@ -64,7 +64,7 @@ what the builder says it tested.
 | [outbox](../internal/outbox) | Sending queued posts to Hearsay and the notification webhook. |
 | [memory](../internal/memory) | The tools planning roles read Hearsay with. |
 | [research](../internal/research) | The web search and page reader the service runs for sessions, and the choice of their provider. Exa is the one provider. |
-| [telemetry](../internal/telemetry) | Exporting history rows as OpenTelemetry spans. |
+| [telemetry](../internal/telemetry) | Exporting history and allowlisted timing evidence as OpenTelemetry spans. The history cursor covers surviving rows. The store's commit notification carries successful direct landings for one asynchronous send because deletion removes their rows in the same transaction. |
 | [web](../internal/web) | The page, a client of the API. |
 | [tailnet](../internal/tailnet) | Serving the API on the owner's tailnet. |
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
