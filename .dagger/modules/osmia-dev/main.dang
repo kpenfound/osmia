@@ -35,23 +35,27 @@ type OsmiaDev {
   }
 
   """
-  Check builder engine discovery against the Dagger CLI of this engine’s release.
+  Check scoped selection and builder engine discovery against Dagger v1.0.0.
   """
   pub daggerCliContract(ws: Workspace!): Void @check {
     let result = container
       .from("golang:1.27-bookworm")
       .withMountedCache("/go/pkg/mod", cacheVolume("go-mod"))
       .withMountedCache("/root/.cache/go-build", cacheVolume("go-build"))
-      .withEnvVariable("DAGGER_VERSION", version)
       .withExec(["sh", "-c", cliInstall])
       .withDirectory(
         "/src",
-        ws.directory("/", include: ["go.mod", "go.sum", "**/*.go", "**/*.md", "internal/web/**", "internal/sandbox/guest/**", "dagger.lock"], exclude: [".dagger/**"]),
+        ws.directory(
+          "/",
+          include: ["go.mod", "go.sum", "**/*.go", "**/*.md",
+            "internal/checks/testdata/daggercli/**", "internal/web/**", "internal/sandbox/guest/**"],
+          exclude: [".dagger/**", ".bees/**", ".claude/**", ".osmia-references/**"],
+        ),
       )
       .withWorkdir("/src")
       .withExec(
         ["go", "test", "-tags=daggercli", "-count=1", "-timeout=30m", "-v", "-run", "^TestRealDaggerCLI$", "./internal/checks/"],
-        experimentalPrivilegedNesting: true,
+        daggerInDaggerNewSession: true,
       )
       .sync
     null
@@ -59,7 +63,6 @@ type OsmiaDev {
 }
 
 """
-Shell script installing the release of the Dagger CLI named by DAGGER_VERSION,
-which the engine reports with a v prefix and a commit suffix.
+Install the Dagger CLI release exercised by the contract.
 """
-let cliInstall: String! = "set -e; v=${DAGGER_VERSION%%+*}; cd /usr/local; curl -fsSL https://dl.dagger.io/dagger/install.sh | DAGGER_VERSION=${v#v} sh; dagger version"
+let cliInstall: String! = "set -e; cd /usr/local; curl -fsSL https://dl.dagger.io/dagger/install.sh -o /tmp/install-dagger.sh; DAGGER_VERSION=1.0.0 sh /tmp/install-dagger.sh"

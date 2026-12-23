@@ -1,0 +1,40 @@
+type Fixture {
+  groups: FixtureGroups! {
+    FixtureGroups()
+  }
+
+  standalone: Void @check {
+    null
+  }
+}
+
+type FixtureGroups @collection {
+  names: [String!]! @keys = ["left & right", "other"]
+
+  group(name: String!): FixtureGroup! @get {
+    FixtureGroup(groupName: name)
+  }
+}
+
+type FixtureGroup @collection {
+  let groupName: String!
+  names: [String!]! @keys = ["shared+case", "sibling"]
+
+  item(name: String!): FixtureItem! @get {
+    FixtureItem(groupName: groupName, itemName: name)
+  }
+}
+
+type FixtureItem {
+  let groupName: String!
+  let itemName: String!
+
+  """Run the fixture at the selected group and item."""
+  verify: Void @check {
+    let code = if (groupName == "left & right" and itemName == "shared+case") { "0" } else { "17" }
+    container.from("alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2")
+      .withExec(["sh", "-c", "printf 'ran fixture <%s> <%s>\\n' \"$1\" \"$2\"; exit \"$3\"", "fixture", groupName, itemName, code])
+      .sync
+    null
+  }
+}

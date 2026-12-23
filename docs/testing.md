@@ -6,20 +6,35 @@ the host.
 
 ## Run the checks
 
+Use the released Dagger v1.0.0 CLI and engine from the repository root.
+`dagger version` reports the CLI version. `dagger -m core api call version` reports
+the engine version, including its build suffix.
+
 ```sh
-dagger check --progress=report                                  # everything
-dagger check --progress=report --go-package=internal/journey    # one package
+dagger check --progress=report
+dagger check --progress=report --go-package=internal/journey
 dagger check --progress=report --go-package=internal/journey --go-test=TestAFeatureGoesFromHandInToAMergedPullRequestAndLeavesNothingBehind
-dagger check --progress=report 'dag+check://?check=lint&staticcheck-project=.'
+dagger check --progress=report --module staticcheck
+dagger check --progress=report web-lint
+dagger check --progress=report dagger-cli-contract
 ```
 
-`dag+check://web-lint` checks the web page's files against the design rules in
-`internal/web/lint`, and `dag+check://dagger-cli-contract` verifies builder
-engine discovery with the real Dagger CLI.
-
 `--go-test` matches exact test names. `--env=race` runs the selection with the
-race detector and `--env=flake` runs each selected test five times. A run that
-finishes in a second or two replayed a cached result.
+race detector and `--env=flake` runs each selected test five times.
+
+```sh
+dagger check --progress=report --env=race --go-package=internal/sessions --go-test=TestABuilderIsGivenTheServicesEngineAndAViewDaggerCanUse
+dagger check --progress=report --env=flake --go-package=internal/sessions --go-test=TestABuilderIsGivenTheServicesEngineAndAViewDaggerCanUse
+```
+
+`dagger check -l` lists check matrices. Run `dagger check -la --format=link`
+to list individual items. To rerun one item, pass its full link as a single
+quoted argument to `dagger check`.
+
+The gate includes generated-file checks. Run `dagger generate --no-apply`
+to preview changes. The web lint check applies the rules in
+`internal/web/lint`. The release checks and local archive export are
+documented in [the release guide](release.md).
 
 ## Journeys
 
@@ -51,9 +66,14 @@ how it reads the answer. None of them tests the component itself.
 | The Dagger CLI | `TestRealDaggerCLI` in [internal/checks](../internal/checks), built with the `daggercli` tag and run by the `dagger-cli-contract` check | The real CLI and engine, under Dagger |
 | Hearsay | The journeys post to and read from `hearsaytest`, the stand-in Hearsay publishes | Hearsay's own rules for accepting a record, which Hearsay's journeys hold the stand-in to |
 
-`dagger-cli-contract` is the one test that uses a real outside component. It
-needs no credential and publishes nothing. The check installs the CLI for
-the running engine's release and verifies the engine address and version.
+`dagger-cli-contract` installs the released v1.0.0 CLI and runs it in
+isolated sessions on the v1.0.0 engine. In a temporary Git workspace, it
+lists matrix summaries and individual items, filters by both collection
+keys, and reruns links containing escaped coordinates. Each run must report
+only the selected item. The failing item deliberately exits with an error
+and appears as a failed check inside the passing contract. The contract also
+checks both versions and the address and release returned by Osmia's builder
+engine lookup. It needs no credential and publishes nothing.
 
 ## Fakes
 

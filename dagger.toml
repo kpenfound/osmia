@@ -7,7 +7,7 @@
 source = "dagger.io/go"
 
 [modules.go.settings]
-base = "dag://osmia-dev/test-runtime"
+base = "dag://#OsmiaDev.testRuntime"
 # -count=1 keeps go test from recording every file the tests touch for its
 # result cache and reading that log back after each package: the service
 # tests' log outgrows the engine's memory.
