@@ -22,15 +22,17 @@ prints `osmia dev`.
 
 ## Building a release
 
-The `release` Dagger module builds every archive from the workspace:
+From the repository root, use the Dagger v1.0.0 CLI and engine to export the
+archives locally:
 
 ```sh
 dagger api call release build --version v0.1.0 export --path dist
 ```
 
-`--commit` sets the stamped commit; it defaults to the workspace's checked-out
-`HEAD`, so build from a clean checkout of the tagged commit. The version must
-not be empty or contain slashes or spaces.
+The build uses the current workspace files. The commit stamp defaults to the
+checked-out `HEAD` and can be set explicitly with `--commit`. Build from a
+clean checkout of the tagged commit. Use a nonempty version without slashes
+or spaces.
 
 `dist/` then holds:
 
@@ -42,12 +44,15 @@ not be empty or contain slashes or spaces.
 Attach these files to a GitHub release. The binaries are statically linked
 (`CGO_ENABLED=0`) and the archives carry fixed timestamps and ownership.
 
-`dagger check` includes `release:version-round-trip`, which builds a stamped
-binary and checks that `osmia --version` prints the stamped version and
-commit. `release:archive-contents` builds a real binary, packages it with the
-same archive step as the release build, unpacks the archive and checks that it
-holds exactly `osmia`, `LICENSE` and `README.md` and that the unpacked `osmia`
-runs. The release build itself is not a check.
+`dagger check` includes two release checks. Run them on their own with
+`dagger check --module release`.
+
+- `Release.versionRoundTrip` builds a stamped binary and checks that
+  `osmia --version` prints the supplied version and commit.
+- `Release.archiveContents` uses the release packaging step and verifies that
+  the archive contains exactly `osmia`, `LICENSE` and `README.md`. It compares
+  the packaged documents with the workspace copies and runs the unpacked
+  binary to verify its stamp.
 
 ## Installing from an archive
 
