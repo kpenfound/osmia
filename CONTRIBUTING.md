@@ -6,21 +6,21 @@ and keep target-project factory state outside the repository Osmia works on.
 
 ## Check a change
 
-Run focused checks for what you changed. The check service runs the full suite on
-every change, so you do not need the whole suite passing before you finish. Select
-tests by name or package with the Go check's flags, from the repository root:
+Use the released Dagger v1.0.0 CLI and engine from the repository root. Run
+focused checks for what you changed. The check service runs the full suite on
+every change. You can run the full gate or select Go tests by name and package.
 
 ```sh
-dagger check --progress=report --go-test=TestA --go-test=TestB
-dagger check --progress=report --go-package=internal/service
+dagger check --progress=report
+dagger check --progress=report --go-package=internal/sessions
+dagger check --progress=report --go-package=internal/sessions --go-test=TestABuilderIsGivenTheServicesEngineAndAViewDaggerCanUse
 ```
 
-The checks need a working Dagger container engine and run in containers. The Go
-check's container provides the Go toolchain, `jj` and Chromium, so the browser
-tests run there too. Add `--env=race` to run the selected tests with the race
-detector when changing concurrent scheduling, recovery or shared state.
-[docs/testing.md](docs/testing.md#run-the-checks) covers listing tests,
-rerunning a failing check, cached results, lint and known flakes.
+The Go check's container provides Go, Git and an in-memory `/tmp`. Add
+`--env=race` to run the selected tests with the race detector or
+`--env=flake` to run them five times. The testing guide covers version
+verification, focused reruns, lint, generators and the real CLI contract.
+[Testing guide](docs/testing.md#run-the-checks)
 
 Validate only through Dagger, from the view root or the repository root. Do not
 use Docker, Compose, a copy of the tree or a toolchain installed in a sandbox for

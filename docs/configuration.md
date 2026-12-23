@@ -51,9 +51,8 @@ env = []                   # confined and none: further variables a session is s
 
 [dagger]
 trace_reads = false        # let the team read test logs for verified CI statuses
-builders = false           # give a builder's sbx sandbox the engine Dagger checks run on
-docker_host = ""           # the service's DOCKER_HOST, so the Dagger
-                           # CLI finds and manages its engine there
+builders = false           # give sbx builders access to the CLI-managed Dagger engine
+docker_host = ""           # override DOCKER_HOST for this service or client
 
 [profiles.default]
 agent = "claude"           # claude or codex
@@ -198,23 +197,63 @@ on it. Nothing selects it for you. While any machine runs it, the page shows
 ### Dagger for builders
 
 With `dagger.builders = true`, which needs `sandbox.provider = "sbx"`, each
-session that implements a unit gets access to the local Dagger engine. The service starts the engine if it is down and forwards one
-loopback port to it for that session, through `docker exec` on the engine's
-container, so the service's machine needs a Docker CLI. The sandbox can reach
-that port and nothing else of Docker. The sandbox's Dagger CLI is the
-service's release; `osmia sandbox build` puts it in the template.
+session that implements a unit receives the address and release of the
+Dagger engine managed by the host CLI. The service or client forwards one
+loopback port to the engine container for that session using `docker exec`.
+The grant gives the builder access to that engine port only. Reviewers
+receive no engine grant. The engine container is privileged, so grant access
+only to builders trusted with the engine and its shared cache.
 
-The engine's container is privileged. Only grant access to builders trusted
-with the engine and its shared cache. `osmia
-doctor` reports whether the engine is reachable. A remote client forwards the
-engine from its own machine, as [Clients](#clients) describes.
+Builder hosts need the released Dagger v1.0.0 CLI and engine and a Docker
+CLI. Confirm the versions on the service and on every builder-enabled
+client. Run the commands as the account that runs Osmia, with the same
+`PATH` and Docker settings. If the machine sets `dagger.docker_host`, set
+`DOCKER_HOST` to that endpoint for the manual probe. Otherwise use the
+process's inherited Docker settings. Leave `DAGGER_ENGINE`,
+`DAGGER_CLOUD_ENGINE` and `_EXPERIMENTAL_DAGGER_RUNNER_HOST` unset for
+the CLI-managed builder route.
+
+```sh
+dagger version
+dagger -m core api call version
+```
+
+The CLI should report `v1.0.0` and the engine should report
+`v1.0.0+fdc58037`. The engine probe can start the engine on the selected
+Docker endpoint. After verifying the template, run `osmia doctor` with the
+service or client's environment and `--root` to confirm Osmia can reach the
+engine and run `docker exec` in `dagger-engine-v1.0.0`.
+
+### Build and verify the sbx template
+
+On each machine that runs `sbx` sessions, use the service or client's
+`sbx` account to build its local `osmia:latest` template. The released
+Dagger v1.0.0 CLI must be on that command's `PATH`. Rebuild when moving to
+v1.0.0, when the host CLI or an agent changes, or when the saved template
+lacks the required tools. Use
+`osmia sandbox build` or [`scripts/build-sandbox.sh`](../scripts/build-sandbox.sh).
+Both install the host's Dagger release and require the guest to report the
+same release before saving. For an Apiary-managed service, the
+`osmia-sandbox` job builds the template before `osmia` starts.
+
+Run `osmia sandbox check` to probe the saved template for Claude Code and
+Git. Before using Dagger-enabled builders, also confirm that a fresh guest
+from that template reports `v1.0.0`. Choose an unused sandbox name for the
+probe and remove it when finished.
+
+```sh
+if sbx create --name osmia-template-verify --skills off --template osmia:latest claude; then
+    sbx exec osmia-template-verify dagger version
+    sbx rm --force osmia-template-verify
+fi
+```
 
 ### Reading verification evidence
 
 `check_evidence` lists CI statuses for pushes recorded on a member of the
 requesting team. Set `dagger.trace_reads = true` on the service to allow
-a named test's log from a Dagger Cloud check. This requires
-`DAGGER_CLOUD_TOKEN`. The service verifies
+a named test's log from a Dagger Cloud check. The service needs the
+released Dagger v1.0.0 CLI and `DAGGER_CLOUD_TOKEN`. It verifies
 the GitHub status author and repository, runs `dagger trace` itself and
 returns a redacted excerpt of at most 64 KiB. Only enable it where the
 team may read CI logs. Secret filtering cannot identify all private data.
@@ -568,10 +607,9 @@ the worker, not the version of a deployment under test. The page shows
 the default sandbox beside the machine. A client whose file names no sandbox runs
 `confined`, and one that cannot provide its sandbox does not start. Likewise
 for the engine: a client whose file leaves `dagger.builders` false gives its
-builders no engine, whatever the service's file says. With it true, the
-client needs the Dagger and Docker CLIs, and its builders use the engine on
-the client's Docker endpoint. `osmia doctor` on the client reports
-whether that engine is reachable.
+builders no engine, whatever the service's file says. With it true,
+verify the client's CLI and the engine on its Docker endpoint. Rebuild and
+verify its template before using builders. See [Dagger for builders](#dagger-for-builders).
 
 `osmia client` reads the environment it is started in and no environment
 file. Start it from a shell or a unit that sets what it needs, such as
