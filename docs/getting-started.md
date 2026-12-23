@@ -235,7 +235,7 @@ You decide whether to mark the pull request ready.
 | Provider | Use it when | Set it up |
 | --- | --- | --- |
 | `confined` | You want a boundary with nothing to install. A session reads and writes only its view, the agent's own files and the paths you add, and can use Git in disposable repositories for feature implementation and final review. It does reach the network, and it can read the agent's login. | Nothing. Add toolchain and cache paths under `[sandbox]`. |
-| `sbx` | Each session runs in a Docker Sandbox. Neither Osmia nor agentcore can withhold credentials an operator configures its proxy to inject. | Install `sbx` and run `sbx login`. Store a login for each agent with `sbx secret set anthropic` or `sbx secret set openai`. Set `sandbox.provider = "sbx"`, then run `osmia sandbox build`, which needs the `dagger` CLI and takes a few minutes. Build the template again after you upgrade the Dagger CLI or an agent, because the template holds its own copy of each. |
+| `sbx` | Each session runs in a Docker Sandbox. Neither Osmia nor agentcore can withhold credentials an operator configures its proxy to inject. | Install `sbx` and run `sbx login`. Store a login for each agent with `sbx secret set anthropic` or `sbx secret set openai`. Set `sandbox.provider = "sbx"` and install the released Dagger v1.0.0 CLI. [Build and verify the sbx template](configuration.md#build-and-verify-the-sbx-template). |
 | `none` | You trust agents with the entire machine. This provider enforces nothing. A session can read every file the service's user can, use its Git credentials and push. | Set `sandbox.provider = "none"`. |
 
 The service does not start on a machine that cannot provide the sandbox its

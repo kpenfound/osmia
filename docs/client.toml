@@ -19,8 +19,10 @@ provider = "sbx"
 [dagger]
 # Give each builder session the Dagger engine this machine's `dagger` CLI
 # manages, so a builder can run a project's Dagger checks while it works.
-# It needs sandbox.provider = "sbx". Leave it false on a machine with no
-# Docker.
+# It needs sandbox.provider = "sbx", a Docker CLI and the released Dagger
+# v1.0.0 CLI and engine. Verify the engine and rebuild and verify the local
+# template before using builders. See configuration.md#dagger-for-builders.
+# Leave builders false on a machine with no Docker.
 builders = true
 
 # The Docker endpoint that engine runs on. Leave it out to use DOCKER_HOST

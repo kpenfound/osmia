@@ -19,8 +19,8 @@ per_workstream = 2   # sessions one workstream may hold
 # What holds an agent session on this machine. See
 # docs/configuration.md#sandbox.
 #   "confined"  the operating system's own confinement; nothing to install
-#   "sbx"       a Docker Sandbox for each session; needs sbx and
-#               `osmia sandbox build`
+#   "sbx"       a Docker Sandbox for each session; needs sbx, the Dagger
+#               v1.0.0 CLI and `osmia sandbox build`
 #   "none"      nothing: an agent reaches every file and credential this
 #               user can
 [sandbox]
@@ -62,10 +62,12 @@ provider = "agent"
 # or restart the service. Once Storage says the old checkout is no longer
 # used, you may move or delete it. Save any personal work first.
 
-# Give a builder's sbx sandbox the engine a project's Dagger checks run on.
-# It needs sandbox.provider = "sbx".
+# Give sbx builders access to the CLI-managed Dagger engine. This needs
+# sandbox.provider = "sbx", a Docker CLI and the released Dagger v1.0.0
+# CLI and engine. See docs/configuration.md#dagger-for-builders.
 # [dagger]
 # builders = true
+# docker_host = "tcp://docker.example:2375" # omit to use the process's Docker settings
 
 # One profile is one agent with a model and an effort. `default` is the
 # profile every role uses unless a role names another, and the one a busy
