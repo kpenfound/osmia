@@ -55,10 +55,11 @@ provider = "agent"
 # Set user.name, user.email and user.signingkey in the service user's Git
 # configuration. The key must work without a prompt.
 #
-# To register a GitLab project instead, add --host gitlab and set GITLAB_TOKEN
-# in the service's environment. One instance serves GitHub and GitLab projects
-# side by side; with GITLAB_TOKEN unset, existing GitLab projects wait untouched
-# until it is set again and GitHub still works.
+# To register a GitLab project instead, set GITLAB_TOKEN in the service's
+# environment, then choose GitLab in the Projects view's form or add
+# --host gitlab. One instance serves GitHub and GitLab projects side by side;
+# with GITLAB_TOKEN unset, existing GitLab projects wait untouched until it is
+# set again and GitHub still works.
 #   osmia project add <name> <namespace/project> --host gitlab
 # The namespace may nest groups, as in group/subgroup/project.
 # The GitLab base URL defaults to gitlab.com; set [gitlab].base_url below for a

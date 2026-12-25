@@ -72,7 +72,7 @@ what the builder says it tested.
 | [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
 | [checks](../internal/checks) | Builder engine discovery, Dagger Cloud commit statuses and trace evidence. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
-| [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests, reviews, commit statuses, issue searches and discussions through the GitHub API. |
+| [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests and merge requests, reviews, issue searches and discussions through the GitHub and GitLab APIs, and GitHub commit statuses. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` template of the `sbx` sandbox. |
 

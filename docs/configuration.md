@@ -134,6 +134,33 @@ logs each waiting project and its host at startup.
 `osmia doctor` reports `GITLAB_TOKEN` as an optional capability beside the
 required `GITHUB_TOKEN`.
 
+### GitLab token access
+
+Create the token with the `api` scope. GitLab documents it as read and write
+access to the API that also permits pulling and pushing over HTTPS
+([personal access tokens](https://docs.gitlab.com/user/profile/personal_access_tokens/)).
+The `write_repository` scope covers only Git, and the service also writes merge
+requests through the API.
+
+The token can do only what its user's role in each project allows
+([roles and permissions](https://docs.gitlab.com/user/permissions/)):
+
+| Project | Role | What the service does there |
+| --- | --- | --- |
+| The one it pushes to: the fork when set, the upstream otherwise | Developer | Fetches, pushes the feature branch, opens and updates the merge request, and reads pipeline and commit statuses. |
+| A private upstream, when a fork is set | Reporter | Fetches, and reads issues, commit statuses and merge requests. |
+
+The advocate's `reviews` input reads the upstream's merge requests with their
+discussions, reviewers and approvals. It writes nothing, and needs no more than
+the access above. If any of these reads is refused, the advocate is told that
+reviews are unavailable and why.
+
+GitLab lets users create, edit and close their own merge requests in a project
+that accepts contributions from external members, so delivering through a fork
+does not need the Developer role on such an upstream. By default only
+Maintainers and Owners can push to a protected branch, which matters when
+`delivery` is `"jev"` and a workstream lands on the base branch.
+
 ## Reading application spans
 
 To let initiatives read application spans, configure the ClickHouse HTTP
@@ -415,7 +442,7 @@ The turn types are `initiative`, `design`,
 | Variable | Use |
 | --- | --- |
 | `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
-| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses. Grant it read access to each upstream and fork and push access as above. Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
+| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses, issues, and the reviews and comments on the upstream's merge requests for the advocate. Grant it the `api` scope, read access to each upstream and fork, including the upstream's merge requests with their discussions, reviewers and approvals, and push access as above ([GitLab token access](#gitlab-token-access)). Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
@@ -479,10 +506,12 @@ the service runs without is `off`.
 ## Projects
 
 In the web Projects view, use the **Register a project** form for a GitHub
-repository. Choose `dagger-cloud` for **CI on push** to wait for statuses on
-the pushed commit. The default is `none`. A blank base branch uses `main`.
-Builders choose and run targeted checks independently of CI. The form does not
-offer the GitLab host or `gitlab-ci`; use the CLI or the API for those.
+or GitLab repository. **Repository host** is GitHub unless you choose GitLab,
+which needs `GITLAB_TOKEN` set; the form says when it is not. For **CI on
+push**, choose `dagger-cloud` for a GitHub project or `gitlab-ci` for a GitLab
+project to wait for statuses on the pushed commit. The default is `none`. A
+blank base branch uses `main`. Builders choose and run targeted checks
+independently of CI.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
@@ -499,12 +528,14 @@ base branch other than `main`. Use `--ci` to set CI on push.
 osmia project add widgets acme/widgets --ci dagger-cloud
 ```
 
-A project's repository host is chosen at registration with `--host`: `github`,
-the default, or `gitlab`. `--host gitlab` needs `GITLAB_TOKEN` set and uses the
-instance-wide `gitlab.base_url` ([GitLab](#gitlab)); an unknown value is refused
+A project's repository host is chosen at registration, with **Repository host**
+in the form, `--host` in the CLI or `host` in the API: `github`, the default, or
+`gitlab`. GitLab needs `GITLAB_TOKEN` set and uses the instance-wide
+`gitlab.base_url` ([GitLab](#gitlab)); an unknown value is refused
 with a message naming the valid choices, as an unknown `ci` is. A project
 registered with no host is a GitHub project and behaves exactly as before. The
-host is a registration-time choice: it is not changed by `osmia project set`.
+host is a registration-time choice: neither `osmia project set` nor the page
+changes it.
 
 ```sh
 osmia project add widgets group/subgroup/widgets --host gitlab
@@ -519,8 +550,8 @@ or `gitlab`). Set `delivery` to `"jev"` to let a workstream land on the base
 branch of a project without a fork.
 
 Use the pencil on a project to edit the same settings you choose at
-registration. The disk saves and the × cancels. The identifier and upstream
-are fixed. While a workstream exists, its fork, base branch and delivery
+registration. The disk saves and the × cancels. The identifier, repository
+host and upstream are fixed. While a workstream exists, its fork, base branch and delivery
 policy are locked so an edit cannot redirect a push or authorize a landing.
 Choose **Pull request** or **Jev** for delivery. A fork always uses a pull
 request. Enter one telemetry service per line. Select native environments

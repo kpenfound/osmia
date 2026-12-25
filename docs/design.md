@@ -67,11 +67,11 @@ The first activation is due immediately. Each later one is due one interval afte
 The `advocate` runs an `initiative` turn with a read-only view of the project's code at its upstream base commit, the charter, the initiative and its previous start time. It has project memory tools when Hearsay is configured. The service offers one tool for each selected input:
 
 - `telemetry`: error counts and messages, latency percentiles and sample spans with attributes, for a chosen window and only for the project's mapped services in ClickHouse;
-- `issues`: search the upstream GitHub repository by text and state, and read issues with their comments;
-- `reviews`: read reviews and file comments on recently updated upstream pull requests;
+- `issues`: search the upstream repository's issues by text and state, and read issues with their comments;
+- `reviews`: read feedback on recently updated upstream pull requests or merge requests. On GitHub this is reviews and file comments. On GitLab it is the comments in merge request discussions, without system notes, and each person's current verdict from approvals and reviewer states;
 - `flakes`: read the project's flaky check runs since a chosen time, including the check selection and stored failure evidence (up to 4 KiB per new flake). Older records may contain both attempts in full. A proposal that cites a flake includes its output as stored.
 
-Credentials stay in the service. If a read is unavailable the service gives the advocate the reason, records it in the feed and lets the turn continue. It reports known gaps at the start.
+Issues and reviews are read only from the project's own repository host. Credentials stay in the service. If a read is unavailable the service gives the advocate the reason, records it in the feed and lets the turn continue. It reports known gaps at the start.
 
 Before drafting, the advocate must list existing work and read the project's suggestion memory. The list covers queued designs and live workgroups naming the project in any position, with their status, queue position where applicable, proposing initiative and readable brief. Each workgroup keeps its original project list and shared brief until the last member finishes. Its states describe the remaining work. If work covers the case, the advocate stays quiet.
 
@@ -79,7 +79,7 @@ Suggestion memory keeps each proposal's initiative, title, design, submitted bri
 
 The service refuses a proposal until both reads have happened. It requires a project goal and support. Every citation must identify an observation the activation received, the charter or a file in the project view. The advocate checks each claim against the evidence and goals, and revises or withholds unsupported claims. The service explains a refusal so the advocate can revise or stay quiet.
 
-A repeat names the earlier suggestion. The service refuses a repeat still queued, in design or in work. After discard, abandonment or closure without merge, the advocate must state what changed and raise the case only if new evidence or a change of goals materially changes it. After a merge it must also say what shows the fix was running and use observations from after it took effect. The service requires at least one observation wholly after the merge. It checks when the span, check, issue opening, comment or review occurred, or when the aggregate window began. A later read or update does not count.
+A repeat names the earlier suggestion. The service refuses a repeat still queued, in design or in work. After discard, abandonment or closure without merge, the advocate must state what changed and raise the case only if new evidence or a change of goals materially changes it. After a merge it must also say what shows the fix was running and use observations from after it took effect. The service requires at least one observation wholly after the merge. It checks when the span, check, issue opening, comment or review occurred, or when the aggregate window began. A later read or update does not count. Neither does an observation without a recorded time: GitLab dates an approval but no other verdict, so an undated verdict is never evidence from after a merge.
 
 The service writes the brief from the title, initiative, problem or opportunity, full supporting observations, proposed work, why now and project goal, with any links and what to monitor. A repeat includes the earlier suggestion, its outcome and what changed. The design joins the back of the ordinary queue as `proposed` for this project alone, with the default kind and plan choice. No activation can submit a second proposal, even on retry.
 

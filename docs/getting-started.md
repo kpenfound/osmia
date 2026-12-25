@@ -16,7 +16,7 @@ service. For setup instructions, see [Sandbox](#sandbox),
 | Part | It starts on | You can choose instead | Chosen |
 | --- | --- | --- | --- |
 | Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
-| Repository host: where a project's repository lives | `github` | `gitlab`, when `GITLAB_TOKEN` is set | per project, with `--host` |
+| Repository host: where a project's repository lives | `github` | `gitlab`, when `GITLAB_TOKEN` is set | per project, at registration |
 | CI on the pushed commit | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts, or `gitlab-ci`, the pipeline statuses GitLab posts | per project |
 | Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
@@ -77,12 +77,18 @@ export GITLAB_TOKEN=...
 ```
 
 GitLab support is optional and additive: set `GITLAB_TOKEN` only if you
-register GitLab projects. Grant it the same access on GitLab that the GitHub
-token has on GitHub — read each upstream and fork, push branches, open and
-update merge requests and read pipeline statuses. Without it, no GitLab project
-can be registered and existing ones wait untouched until you start the service
-with the token again, while GitHub projects keep working as before. See [GitLab](#gitlab) for the base-URL setting and how a project
-selects the GitLab host.
+register GitLab projects. Create the token with GitLab's `api` scope, which
+covers both the API and Git over HTTPS. The service uses it to read each
+upstream and fork, push branches, open and update merge requests, and read
+pipeline statuses, issues and the feedback on the upstream's merge requests.
+The token's user needs the Developer role on the project the service pushes to
+and, when you deliver through a fork, the Reporter role on a private upstream
+([GitLab token access](configuration.md#gitlab-token-access)).
+
+Without the token, no GitLab project can be registered and existing ones wait
+untouched until you start the service with the token again, while GitHub
+projects keep working as before. See [GitLab](#gitlab) for the base-URL
+setting and how a project selects the GitLab host.
 
 **A Git identity that signs.** Delivery signs every commit as you, and refuses
 to run without all three of these in the Git configuration of the user the
@@ -142,8 +148,15 @@ To run the service in the background, see
 In the **Projects** view, fill out **Register a project**. Choose
 **CI on push** before selecting **Register project**.
 
+**Repository host** defaults to GitHub. Choose GitLab for a project that lives
+there, and give the full path of the project and of any fork. The form tells
+you when the service has no `GITLAB_TOKEN`. The host cannot change after
+registration.
+
 **CI on push** defaults to `none`, which skips the wait for CI. Choose
-  `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit.
+  `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit. For a
+  GitLab project the form offers `gitlab-ci` instead, which waits for GitLab's
+  pipeline and commit statuses.
 
 To register from the command line, give the project a name and the
 repository as `owner/repository`.
@@ -155,8 +168,8 @@ osmia project add widgets acme/widgets
 On GitLab the repository is a `namespace/project` path, which may nest groups,
 such as `group/subgroup/widgets`. The fork's path may nest groups too.
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
-branch other than `main`. A project lives on GitHub unless you add
-`--host gitlab` at registration, which needs `GITLAB_TOKEN` set
+branch other than `main`. A project registered from the command line lives on
+GitHub unless you add `--host gitlab`, which needs `GITLAB_TOKEN` set
 ([GitLab](#gitlab)); `--host github` or no `--host` means GitHub. Use `--ci`
 to select CI at registration. Use the pencil in Projects or
 `osmia project set` to change it later. See [Checks and CI](#checks-and-ci).
@@ -280,7 +293,7 @@ osmia project set widgets --ci dagger-cloud
 | --- | --- | --- |
 | `--ci` | `none` | Osmia skips the wait for CI. |
 | | `dagger-cloud` | Osmia reads the statuses Dagger Cloud posts on the pushed commit. [What to expect at the end](#what-to-expect-at-the-end) explains how each kind of work uses the results. If no status arrives within `poll.checks_grace`, a card asks whether to keep waiting or continue without results. |
-| | `gitlab-ci` | For a GitLab project, Osmia reads the pipeline and commit statuses GitLab posts on the pushed commit, the same way `dagger-cloud` reads GitHub statuses. |
+| | `gitlab-ci` | For a GitLab project, Osmia reads the pipeline and commit statuses GitLab posts on the pushed commit, the same way `dagger-cloud` reads GitHub statuses. `dagger-cloud` reads only from GitHub, so a GitLab project uses `gitlab-ci` or `none`. |
 
 [Projects](configuration.md#projects) covers the settings and the API, and
 [Checks](design.md#74-checks) distinguishes builder reports from push CI.
@@ -310,19 +323,41 @@ use that instead. Because one `GITLAB_TOKEN` serves every GitLab project, a
 single Osmia instance talks to one GitLab deployment.
 [Configuration](configuration.md#gitlab) lists the setting and the credential.
 
-Register a GitLab project with `--host gitlab`:
+Register a GitLab project in the **Projects** view by choosing GitLab as the
+**Repository host**, or from the command line with `--host gitlab`:
 
 ```sh
 osmia project add widgets group/subgroup/widgets --host gitlab
 ```
 
-Give the full path of the project, and of its `--fork`, with every nested group.
+Give the full path of the project, and of its fork, with every nested group.
+For CI on push, choose `gitlab-ci` or `none`.
 
-The service then pushes the feature branch, opens and manages a merge request,
-reads the issue for `handin --issue`, discovers issues for the advocate, and
-reads `gitlab-ci` pipeline statuses through GitLab instead of GitHub, matching
-what a GitHub project gets. A project with no `--host`, or `--host github`,
-lives on GitHub as before. **On:** `delivery` in "This factory" lists each host
+A GitLab project gets what a GitHub project gets, through GitLab instead:
+
+- the service pushes the feature branch, and opens and manages a merge request;
+- `handin --issue` reads a GitLab issue;
+- the advocate of an [initiative](design.md#13-initiatives) searches and reads
+  the upstream's issues;
+- the advocate reads feedback on the upstream's 10 most recently updated merge
+  requests, including closed and merged ones;
+- `gitlab-ci` reads pipeline and commit statuses.
+
+Merge request feedback differs from GitHub's because GitLab records it
+differently:
+
+- **Comments** come from the merge request's discussions. They include replies
+  and comments on the merge request as a whole, not only those on a file.
+  GitLab's automatic system notes are left out.
+- **Verdicts** come from approvals and reviewer states, such as
+  `requested_changes`. Each is one person's current verdict and carries no
+  text. A GitHub review is one submission, with its own text.
+- **Times:** GitHub dates every submitted review. GitLab records a time for an
+  approval but not for any other verdict. When an initiative repeats a merged
+  suggestion, it needs evidence from after the merge, and a verdict without a
+  time cannot be that evidence. A comment or a dated approval can.
+
+A project registered without choosing a host lives on GitHub. **On:** `delivery` in "This factory" lists each host
 a token credentials, `github`, `gitlab`, or both.
 
 ## Optional parts
