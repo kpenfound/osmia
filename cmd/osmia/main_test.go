@@ -205,6 +205,80 @@ func TestTheMinimumOfActiveWorkgroupsIsACapacitySettingThatDefaultsToNoneAndIsNe
 	}
 }
 
+func TestTheGitLabBaseURLIsAnInstanceWideSettingThatDefaultsToGitLabDotCom(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	write := func(dir, text string) string {
+		path := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	// Unset, the base URL defaults to gitlab.com.
+	omitted := write(t.TempDir(), "[capacity]\nturns = 4\n")
+	cfg, err := config.LoadFile(omitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GitLab.BaseURL != "https://gitlab.com" {
+		t.Fatalf("the default GitLab base URL is %q", cfg.GitLab.BaseURL)
+	}
+
+	// A self-managed instance is accepted.
+	self := write(t.TempDir(), "[gitlab]\nbase_url = \"https://gitlab.example.com\"\n")
+	var out bytes.Buffer
+	if err := run([]string{"config", "validate", "--config", self}, &out); err != nil || !strings.Contains(out.String(), "is valid") {
+		t.Fatalf("validating a self-managed GitLab base URL answered %q, %v", out.String(), err)
+	}
+	cfg, err = config.LoadFile(self)
+	if err != nil || cfg.GitLab.BaseURL != "https://gitlab.example.com" {
+		t.Fatalf("a self-managed base URL loads as %q (%v)", cfg.GitLab.BaseURL, err)
+	}
+
+	// A non-HTTPS base URL is refused by name.
+	bad := write(t.TempDir(), "[gitlab]\nbase_url = \"http://gitlab.example.com\"\n")
+	const refused = "gitlab.base_url must be an https URL"
+	if err := run([]string{"config", "validate", "--config", bad}, &out); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Errorf("validating a non-HTTPS GitLab base URL answered %v", err)
+	}
+}
+
+func TestTheServiceReadsAndUnsetsItsGitLabToken(t *testing.T) {
+	// Set, the token is returned and removed from the environment, so no
+	// session inherits it.
+	const token = "private-gitlab-token"
+	t.Setenv("GITLAB_TOKEN", token)
+	got, err := serviceGitLab()
+	if err != nil || got != token {
+		t.Fatalf("the service could not take its GitLab token: %q, %v", got, err)
+	}
+	if _, set := os.LookupEnv("GITLAB_TOKEN"); set {
+		t.Error("GITLAB_TOKEN is still set after the service read it")
+	}
+	// Unset, GitLab support is simply unavailable.
+	t.Setenv("GITLAB_TOKEN", "")
+	os.Unsetenv("GITLAB_TOKEN")
+	got, err = serviceGitLab()
+	if err != nil || got != "" {
+		t.Fatalf("an unset GITLAB_TOKEN answered %q, %v", got, err)
+	}
+}
+
+func TestHandInIssueDispatchesByHost(t *testing.T) {
+	// A github.com URL that is not an issue reports the GitHub form, so the
+	// GitHub client handles it.
+	if _, _, err := fetchIssue(t.Context(), "https://github.com/owner/repo/pulls/1", "https://gitlab.com"); err == nil || !strings.Contains(err.Error(), "github.com/OWNER/REPO/issues") {
+		t.Errorf("a github.com URL dispatched to %v", err)
+	}
+	// A URL on the configured GitLab host that is not an issue is parsed
+	// against that base and reports the GitLab form, so the GitLab client
+	// handles it.
+	if _, _, err := fetchIssue(t.Context(), "https://gitlab.example.com/group/sub/project/-/merge_requests/1", "https://gitlab.example.com"); err == nil || !strings.Contains(err.Error(), "gitlab.example.com/NAMESPACE/PROJECT/-/issues") {
+		t.Errorf("a GitLab host URL dispatched to %v", err)
+	}
+}
+
 func TestTheServiceKeepsItsGitHubTokenOutOfBuilderSessions(t *testing.T) {
 	const token = "private-git-token"
 	t.Setenv("GITHUB_TOKEN", token)

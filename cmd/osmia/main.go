@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -114,7 +115,7 @@ func run(args []string, out io.Writer) error {
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
 	slots := flags.Int("slots", 2, "the sessions this client runs at once")
 	configFile := flags.String("config", "", "the configuration file to validate")
-	issue := flags.String("issue", "", "a GitHub issue URL to hand in as the brief")
+	issue := flags.String("issue", "", "a GitHub or GitLab issue URL to hand in as the brief")
 	var positional []string
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
@@ -252,15 +253,15 @@ func run(args []string, out io.Writer) error {
 		var err error
 		switch {
 		case *issue != "":
-			ref, err := issues.Parse(*issue)
+			cfg, err := config.Load(*root)
 			if err != nil {
 				return err
 			}
-			fetched, err := issues.GitHub{Token: os.Getenv("GITHUB_TOKEN")}.Fetch(ctx, ref)
+			fetched, closes, err := fetchIssue(ctx, *issue, cfg.GitLab.BaseURL)
 			if err != nil {
 				return err
 			}
-			text = []byte(fetched + "\nThis work closes " + ref.URL() + ".\n")
+			text = []byte(fetched + "\nThis work closes " + closes + ".\n")
 		case *brief == "":
 			return errors.New("handin needs --brief <file> or --issue <url>")
 		case *brief == "-":
@@ -378,6 +379,40 @@ func serviceGitHub() (pulls.GitHub, error) {
 	return github, os.Unsetenv("GITHUB_TOKEN")
 }
 
+// serviceGitLab reads the optional GitLab credential the way serviceGitHub
+// reads GitHub's: it registers the token for redaction and unsets it from the
+// environment, so no session inherits it. An empty token means GitLab support
+// is unavailable; GitHub keeps working.
+func serviceGitLab() (string, error) {
+	token := os.Getenv("GITLAB_TOKEN")
+	if token == "" {
+		return "", nil
+	}
+	redact.Register(token)
+	return token, os.Unsetenv("GITLAB_TOKEN")
+}
+
+// fetchIssue renders the issue at raw to Markdown and returns its canonical
+// URL, dispatching by host: a github.com URL goes to the GitHub client with
+// GITHUB_TOKEN, and any other issue URL is parsed against the configured
+// GitLab base URL and fetched through the GitLab client with GITLAB_TOKEN. When
+// neither host parses the URL, the message for the host the URL names is
+// returned.
+func fetchIssue(ctx context.Context, raw, gitlabBase string) (string, string, error) {
+	if ref, err := issues.Parse(raw); err == nil {
+		text, err := issues.GitHub{Token: os.Getenv("GITHUB_TOKEN")}.Fetch(ctx, ref)
+		return text, ref.URL(), err
+	} else if u, uerr := url.Parse(raw); uerr == nil && u.Host == "github.com" {
+		return "", "", err
+	}
+	ref, err := issues.ParseGitLab(raw, gitlabBase)
+	if err != nil {
+		return "", "", err
+	}
+	text, err := issues.GitLab{BaseURL: gitlabBase, Token: os.Getenv("GITLAB_TOKEN")}.Fetch(ctx, ref)
+	return text, ref.URL(), err
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -415,11 +450,23 @@ func serve(ctx context.Context, root string) error {
 	if github.Token != "" {
 		issuesByHost[flow.GitHubHost] = issues.GitHub{Token: github.Token}
 	}
+	statusesByName := map[string]flow.Statuses{checks.CI: ci}
+	gitlabToken, err := serviceGitLab()
+	if err != nil {
+		return err
+	}
+	if gitlabToken != "" {
+		base := cfg.GitLab.BaseURL
+		gitHosts[flow.GitLabHost] = workspace.Host{BaseURL: base, Token: gitlabToken, User: workspace.GitLabUser}
+		pullsByHost[flow.GitLabHost] = pulls.GitLab{BaseURL: base, Token: gitlabToken}
+		issuesByHost[flow.GitLabHost] = issues.GitLab{BaseURL: base, Token: gitlabToken}
+		statusesByName[checks.GitLabCI] = checks.GitLabStatuses{BaseURL: base, Token: gitlabToken}
+	}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Log: log,
 		GitHosts: gitHosts,
 		Pulls:    pullsByHost,
 		Issues:   issuesByHost,
-		Statuses: map[string]flow.Statuses{checks.CI: ci}})
+		Statuses: statusesByName})
 	if err != nil {
 		return err
 	}
@@ -623,6 +670,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
 	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
+	optional(os.Getenv("GITLAB_TOKEN") != "", "GITLAB_TOKEN", "GitLab projects cannot be pushed, reviewed or delivered; GitHub projects still work")
 	optional(found("dagger"), "dagger on PATH", "builder engine access and trace reads need Dagger")
 	if cfg != nil {
 		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")

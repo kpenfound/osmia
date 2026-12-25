@@ -57,6 +57,17 @@ type Config struct {
 	Telemetry     Telemetry          `toml:"telemetry" json:"telemetry"`
 	TelemetryRead *TelemetryRead     `toml:"telemetry_read" json:"telemetry_read,omitempty"`
 	Transcribe    Transcribe         `toml:"transcribe" json:"transcribe"`
+	GitLab        GitLab             `toml:"gitlab" json:"gitlab"`
+}
+
+// GitLab configures the optional GitLab connector. BaseURL is the
+// instance-wide GitLab base URL every GitLab client uses — gitlab.com by
+// default, or a self-managed instance. A single instance serves one GitLab
+// deployment, so this is set once for the whole service. The credential is
+// read from GITLAB_TOKEN; with it unset, GitLab support is unavailable and
+// GitHub still works.
+type GitLab struct {
+	BaseURL string `toml:"base_url" json:"base_url,omitempty"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -292,6 +303,7 @@ func Default() *Config {
 		Sandbox:  Sandbox{Provider: SandboxConfined},
 		Research: Research{Provider: ResearchAgent},
 		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9},
+		GitLab:   GitLab{BaseURL: "https://gitlab.com"},
 	}
 	for _, role := range Roles {
 		c.Roles[role] = Role{Profile: "default"}
@@ -394,6 +406,12 @@ func (c *Config) validate(path string) error {
 	}
 	if !slices.Contains(Researchers, c.Research.Provider) {
 		return fail("research.provider", "must be agent or exa")
+	}
+	if c.GitLab.BaseURL != "" {
+		base, err := url.Parse(c.GitLab.BaseURL)
+		if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+			return fail("gitlab.base_url", "must be an https URL without credentials, query or fragment")
+		}
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env and source with url")
