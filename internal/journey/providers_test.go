@@ -1,6 +1,7 @@
 package journey
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,9 +15,11 @@ import (
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
+	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 func projectData(t *testing.T, s store.Subject) flow.ProjectData {
@@ -192,6 +195,180 @@ func TestAProjectChoosesItsCIWhenRegisteredAndAfterwards(t *testing.T) {
 	}
 	f.request(http.MethodPatch, "/projects/gadgets", map[string]bool{"flake_fixes": true}, http.StatusBadRequest)
 	f.request(http.MethodPatch, "/projects/nothing", server.ProjectSettings{CI: provider}, http.StatusNotFound)
+}
+
+const (
+	githubChoices = "ci is none or scripted for a project on github"
+	gitlabChoices = "ci is none or scripted-gitlab for a project on gitlab"
+)
+
+func factoryOnBothHosts(t *testing.T) *factory {
+	t.Helper()
+	f := emptyFactory(t)
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{flow.GitLabHost}}
+	f.start(journeyConfig(nil))
+	return f
+}
+
+func TestAProjectChoosesOnlyACIThatReadsItsHost(t *testing.T) {
+	f := factoryOnBothHosts(t)
+	register := func(name, host, ci string, status int) []byte {
+		t.Helper()
+		return f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: name, ProjectData: flow.ProjectData{Host: host, Upstream: "acme/widgets", BaseBranch: "main", CI: ci}}, status)
+	}
+	for _, tc := range []struct{ host, own, other, choices string }{
+		{"", provider, gitlabCI, githubChoices},
+		{flow.GitHubHost, provider, gitlabCI, githubChoices},
+		{flow.GitLabHost, gitlabCI, provider, gitlabChoices},
+	} {
+		t.Run("host "+tc.host, func(t *testing.T) {
+			name := "widgets" + tc.host
+			for _, ci := range []string{tc.other, "jenkins"} {
+				if reply := string(register(name, tc.host, ci, http.StatusConflict)); !strings.Contains(reply, tc.choices) {
+					t.Errorf("registering with %s: %s", ci, reply)
+				}
+			}
+			if _, ok := subject(f.board(), "project", name); ok {
+				t.Fatal("a refused registration created the project")
+			}
+			if data := projectData(t, mustSubject(t, register(name, tc.host, tc.own, http.StatusCreated))); data.CI != tc.own {
+				t.Fatalf("registered with CI %q, want %q", data.CI, tc.own)
+			}
+			for _, ci := range []string{tc.other, "jenkins"} {
+				if reply := string(f.request(http.MethodPatch, "/projects/"+name, server.ProjectSettings{CI: ci}, http.StatusConflict)); !strings.Contains(reply, tc.choices) {
+					t.Errorf("changing to %s: %s", ci, reply)
+				}
+			}
+			for _, ci := range []string{flow.NoCI, tc.own} {
+				if data := projectData(t, mustSubject(t, f.request(http.MethodPatch, "/projects/"+name, server.ProjectSettings{CI: ci}, http.StatusOK))); data.CI != ci {
+					t.Errorf("changed to CI %q, want %q", data.CI, ci)
+				}
+			}
+			if data := projectData(t, mustSubject(t, register(name+"-plain", tc.host, "", http.StatusCreated))); data.CI != flow.NoCI {
+				t.Errorf("registered without a CI and got %q", data.CI)
+			}
+		})
+	}
+	if reply := string(register("cogs", "bitbucket", gitlabCI, http.StatusConflict)); !strings.Contains(reply, "host is github or gitlab") {
+		t.Errorf("an unknown host with a CI of another host: %s", reply)
+	}
+}
+
+func (f *factory) storeSettings(project string, change func(stored map[string]any)) {
+	f.t.Helper()
+	if err := f.server.Store.Update(f.t.Context(), func(tx *store.Tx) error {
+		s, err := tx.Reader().Subject(project)
+		if err != nil {
+			return err
+		}
+		var stored map[string]any
+		if err := s.Decode(&stored); err != nil {
+			return err
+		}
+		change(stored)
+		_, err = tx.SetData(s, stored)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestAStoredProjectWithTheCIOfAnotherHostKeepsItUntilTheOwnerChangesIt(t *testing.T) {
+	for _, tc := range []struct{ host, own, mismatch, choices string }{
+		{flow.GitHubHost, provider, gitlabCI, githubChoices},
+		{flow.GitLabHost, gitlabCI, provider, gitlabChoices},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			f := factoryOnBothHosts(t)
+			created := mustSubject(t, f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Host: tc.host, Upstream: "acme/widgets", BaseBranch: "main"}}, http.StatusCreated))
+			f.storeSettings(created.ID, func(stored map[string]any) { stored["ci"] = tc.mismatch })
+			f.stop()
+			f.start(journeyConfig(nil))
+			if err := f.server.Flow.Adopt(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+			stored, _ := byID(f.board(), created.ID)
+			if data := projectData(t, stored); data.CI != tc.mismatch || data.Host != tc.host {
+				t.Fatalf("after a restart the project is %+v", data)
+			}
+			if health := string(f.request(http.MethodGet, "/health", nil, http.StatusOK)); !strings.Contains(health, `"ci":"`+tc.mismatch+`"`) {
+				t.Errorf("health after the restart: %s", health)
+			}
+
+			patch := func(settings server.ProjectSettings) flow.ProjectData {
+				t.Helper()
+				return projectData(t, mustSubject(t, f.request(http.MethodPatch, "/projects/widgets", settings, http.StatusOK)))
+			}
+			if data := patch(server.ProjectSettings{TelemetryServices: []string{"uploads"}}); data.CI != tc.mismatch || len(data.TelemetryServices) != 1 {
+				t.Errorf("changing a setting with the CI left out: %+v", data)
+			}
+			release := "release"
+			if data := patch(server.ProjectSettings{BaseBranch: &release, CI: tc.mismatch}); data.CI != tc.mismatch || data.BaseBranch != release {
+				t.Errorf("changing a setting with the CI sent back: %+v", data)
+			}
+			if reply := string(f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: "jenkins"}, http.StatusConflict)); !strings.Contains(reply, tc.choices) {
+				t.Errorf("changing to another unfit CI: %s", reply)
+			}
+			if data := patch(server.ProjectSettings{CI: tc.own}); data.CI != tc.own {
+				t.Errorf("changing to a CI of its host: %+v", data)
+			}
+			if reply := string(f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: tc.mismatch}, http.StatusConflict)); !strings.Contains(reply, tc.choices) {
+				t.Errorf("changing back to the CI of the other host: %s", reply)
+			}
+		})
+	}
+}
+
+func TestAStoredProjectWithTheCIOfAnotherHostIsStillCheckedByIt(t *testing.T) {
+	f := newFactory(t, nil)
+	f.stop()
+	ci := &askedCI{}
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: ci}
+	f.start(journeyConfig(nil))
+	f.storeSettings(f.project, func(stored map[string]any) { stored["ci"] = gitlabCI })
+	f.stop()
+	f.start(journeyConfig(nil))
+	f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+	f.handIn("stored-ci")
+	f.answer(f.card("ratify"), "ratify", "")
+	f.card("deliver")
+	want := flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: git(t, "-C", f.upstream, "rev-parse", f.host.pull(1).Head)}
+	if asked := ci.last(); asked != want {
+		t.Errorf("CI was asked about %+v, want %+v", asked, want)
+	}
+	f.stop()
+
+	f.gitlab = nil
+	f.start(journeyConfig(nil))
+	changed := f.request(http.MethodPatch, "/projects/widgets", server.ProjectSettings{CI: gitlabCI, TelemetryServices: []string{"uploads"}}, http.StatusOK)
+	if data := projectData(t, mustSubject(t, changed)); data.CI != gitlabCI || len(data.TelemetryServices) != 1 {
+		t.Errorf("changing a setting while the other host is not configured: %+v", data)
+	}
+}
+
+func TestAProjectThatNamesNoCIIsNeverGivenOneOfAnotherHost(t *testing.T) {
+	f := factoryOnBothHosts(t)
+	for _, tc := range []struct{ name, host, want string }{
+		{"old", "", provider},
+		{"widgets", flow.GitHubHost, provider},
+		{"gadgets", flow.GitLabHost, flow.NoCI},
+	} {
+		created := mustSubject(t, f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: tc.name, ProjectData: flow.ProjectData{Host: tc.host, Upstream: "acme/widgets", BaseBranch: "main"}}, http.StatusCreated))
+		f.storeSettings(created.ID, func(stored map[string]any) {
+			delete(stored, "ci")
+			if tc.host == "" {
+				delete(stored, "host")
+			}
+		})
+		if err := f.server.Flow.Adopt(t.Context(), provider); err != nil {
+			t.Fatal(err)
+		}
+		f.eventually(tc.name+" with its adopted CI", func(b server.Board) bool {
+			s, _ := byID(b, created.ID)
+			data := projectData(t, s)
+			return data.CI == tc.want && data.Host == cmp.Or(tc.host, flow.GitHubHost)
+		})
+	}
 }
 
 func TestAProjectChoosesItsRepositoryHostWhenRegistered(t *testing.T) {

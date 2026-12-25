@@ -97,6 +97,8 @@ type askedCI struct {
 	pushed atomic.Pointer[flow.PushedCommit]
 }
 
+func (ci *askedCI) Host() string { return flow.GitLabHost }
+
 func (ci *askedCI) Statuses(_ context.Context, pushed flow.PushedCommit) (flow.CheckResult, error) {
 	ci.pushed.Store(&pushed)
 	return flow.CheckResult{State: "passed"}, nil
@@ -171,7 +173,7 @@ func TestRepositoryPathsAreCheckedByTheSelectedHost(t *testing.T) {
 	}
 	f.stop()
 
-	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{flow.GitLabHost}}
 	f.start(journeyConfig(nil))
 	for _, path := range []string{"group/subgroup/widgets", "widgets", "https://gitlab.com/group/widgets"} {
 		if reply := register("bitbucket", path, "", http.StatusConflict); !strings.Contains(reply, "host is github or gitlab") {

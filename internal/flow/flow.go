@@ -40,7 +40,8 @@ type ProjectData struct {
 	// GitLabHost, or empty for GitHub.
 	Host string `json:"host,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
-	// review waits for: NoCI, or a status reader the service has.
+	// review waits for: NoCI, or a status reader the service has for the
+	// project's host.
 	CI           string              `json:"ci,omitempty"`
 	BuilderHosts []store.BuilderHost `json:"builder_hosts,omitzero"`
 	// TelemetryServices lists the service.name values this project may read.
@@ -312,6 +313,9 @@ type PushedCommit struct {
 // Statuses reads the check statuses a repository host holds for a pushed
 // commit. A host may run a fork's checks in either repository.
 type Statuses interface {
+	// Host names the repository host the statuses are read from. Only a
+	// project on that host may choose the reader.
+	Host() string
 	Statuses(ctx context.Context, pushed PushedCommit) (CheckResult, error)
 }
 
@@ -503,8 +507,10 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 }
 
 // Settle validates project settings and defaults the repository host to
-// GitHub and CI to none.
-func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
+// GitHub and CI to none. CI must be none or a reader of the project's host,
+// unless it equals storedCI, the setting the project already has, which is kept
+// as it is. storedCI is empty for a project being registered.
+func (f *Factory) Settle(p ProjectData, storedCI string) (ProjectData, error) {
 	if p.Delivery != "" && p.Delivery != "jev" {
 		return p, &core.Refused{Reason: "delivery must be empty for a pull request or jev"}
 	}
@@ -517,8 +523,8 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	if _, ok := f.GitHosts[p.Host]; !ok && p.Host != GitHubHost {
 		return p, &core.Refused{Reason: "host is " + hostChoices(f.GitHosts)}
 	}
-	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
-		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
+	if valid := f.ciChoices(p.Host); p.CI != storedCI && !slices.Contains(valid, p.CI) {
+		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s for a project on %s", strings.Join(valid, " or "), p.Host)}
 	}
 	seen := make(map[string]bool)
 	for _, name := range p.TelemetryServices {
@@ -530,9 +536,14 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	return p, nil
 }
 
-func choices[T any](first string, rest map[string]T) string {
-	names := slices.Sorted(maps.Keys(rest))
-	return strings.Join(append([]string{first}, names...), " or ")
+func (f *Factory) ciChoices(host string) []string {
+	names := []string{NoCI}
+	for _, name := range slices.Sorted(maps.Keys(f.Statuses)) {
+		if f.Statuses[name].Host() == host {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // hostChoices names the repository hosts a project may select: GitHubHost,
@@ -569,8 +580,9 @@ func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Su
 	return updated, nil
 }
 
-// Adopt assigns a CI provider to projects without a recorded choice, and
-// GitHub to projects without a recorded repository host.
+// Adopt assigns GitHub to projects without a recorded repository host, and the
+// named CI provider to projects without a recorded choice, or none when that
+// provider does not read the project's host.
 func (f *Factory) Adopt(ctx context.Context, ci string) error {
 	return f.Store.Update(ctx, func(tx *store.Tx) error {
 		projects, err := tx.Reader().ByKind(string(machine.Project))
@@ -585,11 +597,12 @@ func (f *Factory) Adopt(ctx context.Context, ci string) error {
 			if p.CI != "" && p.Host != "" {
 				continue
 			}
+			p.Host = host(p)
 			if p.CI == "" {
-				p.CI = ci
-			}
-			if p.Host == "" {
-				p.Host = GitHubHost
+				p.CI = NoCI
+				if slices.Contains(f.ciChoices(p.Host), ci) {
+					p.CI = ci
+				}
 			}
 			if _, err := p.SaveSettings(tx, s); err != nil {
 				return err

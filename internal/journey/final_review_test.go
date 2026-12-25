@@ -21,6 +21,8 @@ import (
 
 type missingCI struct{ f *factory }
 
+func (missingCI) Host() string { return flow.GitHubHost }
+
 func (ci missingCI) Statuses(_ context.Context, asked flow.PushedCommit) (flow.CheckResult, error) {
 	f := ci.f
 	if want := (flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: git(f.t, "-C", f.upstream, "rev-parse", f.host.pull(1).Head)}); asked != want {

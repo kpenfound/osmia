@@ -719,7 +719,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 		return &badInput{"a project needs name, upstream and base_branch"}
 	}
 	in.Storage = flow.ManagedStorage(false)
-	settled, err := s.Flow.Settle(in.ProjectData)
+	settled, err := s.Flow.Settle(in.ProjectData, "")
 	if err != nil {
 		return err
 	}
@@ -761,7 +761,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 // ProjectSettings changes what a project chose. A setting left out keeps its
-// value. CI is "none" or the name of a CI service it reads.
+// value. CI is "none" or the name of a CI service that reads the project's
+// repository host.
 type ProjectSettings struct {
 	IfUpdated         time.Time           `json:"if_updated,omitzero"`
 	Fork              *string             `json:"fork,omitempty"`
@@ -820,13 +821,14 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 			}
 			data.BuilderHosts = in.BuilderHosts
 		}
+		storedCI := data.CI
 		if in.CI != "" {
 			data.CI = in.CI
 		}
 		if in.TelemetryServices != nil {
 			data.TelemetryServices = in.TelemetryServices
 		}
-		if data, err = s.Flow.Settle(data); err != nil {
+		if data, err = s.Flow.Settle(data, storedCI); err != nil {
 			return err
 		}
 		project, err = data.SaveSettings(tx, registered)

@@ -208,7 +208,9 @@ const gitlabCI = "scripted-gitlab"
 
 const provider = "scripted"
 
-type statuses struct{}
+type statuses struct{ host string }
+
+func (s statuses) Host() string { return s.host }
 
 func (statuses) Statuses(context.Context, flow.PushedCommit) (flow.CheckResult, error) {
 	return flow.CheckResult{State: "passed"}, nil
@@ -384,7 +386,7 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, GitHosts: map[string]workspace.Host{flow.GitHubHost: f.gitHost}, Config: cfg, Sessions: f.agents, Pulls: map[string]pulls.Client{flow.GitHubHost: f.host}, Statuses: map[string]flow.Statuses{provider: statuses{}},
+	options := server.Options{Root: f.root, GitHosts: map[string]workspace.Host{flow.GitHubHost: f.gitHost}, Config: cfg, Sessions: f.agents, Pulls: map[string]pulls.Client{flow.GitHubHost: f.host}, Statuses: map[string]flow.Statuses{provider: statuses{flow.GitHubHost}},
 		Sign: f.sign,
 		Log:  slog.New(slog.NewTextHandler(cmp.Or(f.log, io.Discard), nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {

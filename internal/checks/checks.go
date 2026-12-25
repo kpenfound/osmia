@@ -53,6 +53,9 @@ type PullStatuses struct {
 	Reader     pulls.StatusReader
 }
 
+// Host is GitHub, where Dagger Cloud posts its statuses.
+func (PullStatuses) Host() string { return flow.GitHubHost }
+
 func failing(state string) bool { return state == "failure" || state == "error" }
 
 // Statuses reports none while Dagger Cloud has posted nothing on the upstream

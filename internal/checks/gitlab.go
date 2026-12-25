@@ -33,6 +33,9 @@ type GitLabStatuses struct {
 	HTTP    *http.Client
 }
 
+// Host is GitLab.
+func (GitLabStatuses) Host() string { return flow.GitLabHost }
+
 // gitlabCommitStatus is one status GitLab holds for a context (a pipeline job
 // or an external commit status) of a commit. Status is one of GitLab's build
 // states: created, waiting_for_resource, preparing, pending, running,

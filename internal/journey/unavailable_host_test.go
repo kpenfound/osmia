@@ -56,6 +56,8 @@ func (s *gitServer) requests() []string {
 
 type pipeline struct{ passed atomic.Bool }
 
+func (p *pipeline) Host() string { return flow.GitLabHost }
+
 func (p *pipeline) Statuses(context.Context, flow.PushedCommit) (flow.CheckResult, error) {
 	if p.passed.Load() {
 		return flow.CheckResult{State: "passed"}, nil
@@ -309,7 +311,7 @@ func TestABuilderWaitsWhileASiblingItReadsHasNoRepositoryHost(t *testing.T) {
 	}
 	f.stop()
 
-	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{flow.GitLabHost}}
 	f.start(journeyConfig(nil))
 	f.eventually("both members built", func(b server.Board) bool {
 		built := []string{"assembled", "delivered"}
@@ -347,7 +349,7 @@ func TestAStorageUpgradeWaitsForItsRepositoryHost(t *testing.T) {
 			t.Fatalf("a repository was created without its host: %v", err)
 		}
 	}
-	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{flow.GitLabHost}}
 	f.start(journeyConfig(nil))
 	f.waitForUpgrade()
 	if !maps.Equal(before, snapshotCheckout(t, f.checkout)) {

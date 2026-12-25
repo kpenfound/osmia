@@ -33,7 +33,7 @@ func projectServiceWith(t *testing.T, hosts map[string]workspace.Host) (string, 
 	service, err := server.New(t.Context(), server.Options{
 		Root:     root,
 		GitHosts: hosts,
-		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{}},
+		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{}, checks.GitLabCI: checks.GitLabStatuses{}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +92,33 @@ func TestProjectRegistrationInANestedGitLabGroup(t *testing.T) {
 	var out bytes.Buffer
 	if err := run([]string{"project", "--root", root, "add", "cogs", "group/subgroup/cogs"}, &out); err == nil || !strings.Contains(err.Error(), "owner/repository") {
 		t.Errorf("a nested path on GitHub: %v", err)
+	}
+}
+
+func TestAProjectsCIFitsItsHost(t *testing.T) {
+	root, project := projectServiceWith(t, map[string]workspace.Host{flow.GitLabHost: {BaseURL: "https://gitlab.com"}})
+	const github, gitlab = "ci is none or dagger-cloud for a project on github", "ci is none or gitlab-ci for a project on gitlab"
+	refused := func(want string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(append([]string{"project", "--root", root}, args...), &out); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("project %s: %v", strings.Join(args, " "), err)
+		}
+	}
+	refused(github, "add", "widgets", "acme/widgets", "--ci", "gitlab-ci")
+	refused(gitlab, "add", "gadgets", "acme/gadgets", "--host", "gitlab", "--ci", "dagger-cloud")
+	if list := project("list"); list != "" {
+		t.Fatalf("refused registrations left %s", list)
+	}
+	project("add", "widgets", "acme/widgets", "--ci", "dagger-cloud")
+	project("add", "gadgets", "acme/gadgets", "--host", "gitlab", "--ci", "gitlab-ci")
+	refused(github, "set", "widgets", "--ci", "gitlab-ci")
+	refused(gitlab, "set", "gadgets", "--ci", "dagger-cloud")
+	list := project("list")
+	for _, want := range []string{"host github  base main  ci dagger-cloud", "host gitlab  base main  ci gitlab-ci"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("project list missing %q: %s", want, list)
+		}
 	}
 }
 

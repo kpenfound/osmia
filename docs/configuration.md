@@ -532,6 +532,12 @@ repository is a `namespace/project` path, which may nest groups.
 Add `--fork` with a path of the same form when you deliver through a fork and `--base` for a
 base branch other than `main`. Use `--ci` to set CI on push.
 
+A project's CI must fit its repository host: a GitHub project uses `none` or
+`dagger-cloud`, and a GitLab project uses `none` or `gitlab-ci`. Registering a
+project with a CI of the other host, or changing its CI to one, is refused with
+a message naming the valid choices. A project stored with such a CI keeps it,
+and its other settings can still be edited, until you change its CI.
+
 ```sh
 osmia project add widgets acme/widgets --ci dagger-cloud
 ```
@@ -576,7 +582,8 @@ fields keep their values. Set `fork` or `delivery` to an empty string to
 clear it. The editor sends the project's `updated` timestamp as `if_updated`
 to avoid overwriting another edit.
 
-`osmia serve` gives a stored project without a CI setting `dagger-cloud`.
+`osmia serve` gives a stored project without a CI setting `dagger-cloud`, or
+`none` if the project is on GitLab.
 Registration always records a CI setting.
 
 The telemetry mapping limits reads to spans whose `ServiceName` matches
