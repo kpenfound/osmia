@@ -9,11 +9,21 @@ import (
 	"strings"
 )
 
-// Host supplies the GitHub credential and the remote URL prefix.
-// An empty BaseURL uses GitHub over HTTPS.
+// Git HTTPS basic-auth usernames that pair with a host token. GitHub App
+// installation tokens use x-access-token; GitLab personal access tokens use
+// oauth2. These differ only in the username; the token is the password.
+const (
+	GitHubUser = "x-access-token"
+	GitLabUser = "oauth2"
+)
+
+// Host supplies a repository host's credential and the remote URL prefix.
+// An empty BaseURL uses GitHub over HTTPS. User is the HTTPS basic-auth
+// username paired with Token; an empty User uses GitHubUser.
 type Host struct {
 	BaseURL string
 	Token   string
+	User    string
 }
 
 // Project returns the provider for one project's bare repository. The first
@@ -114,7 +124,11 @@ func (h Host) basicAuth() string {
 	if h.Token == "" {
 		return ""
 	}
-	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + h.Token))
+	user := h.User
+	if user == "" {
+		user = GitHubUser
+	}
+	return base64.StdEncoding.EncodeToString([]byte(user + ":" + h.Token))
 }
 
 func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
