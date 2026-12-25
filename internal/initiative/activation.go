@@ -210,7 +210,7 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 		last = run.def.Last.Format(time.RFC3339Nano)
 	}
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Project: %s (%s)\nInitiative: %s\nConcern: %s\nInterval: %s\nLast activation: %s\nInputs: %d selected\n", project.Name, project.ID, run.def.Name, run.def.Concern, run.def.Interval, last, len(run.def.Inputs))
+	fmt.Fprintf(&prompt, "Project: %s (%s), %s\nInitiative: %s\nConcern: %s\nInterval: %s\nLast activation: %s\nInputs: %d selected\n", project.Name, project.ID, svc.factory.ProjectFacts(run.project), run.def.Name, run.def.Concern, run.def.Interval, last, len(run.def.Inputs))
 	tools := run.tools()
 	for _, input := range run.def.Inputs {
 		status := "available"
@@ -220,7 +220,7 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 		fmt.Fprintf(&prompt, "- %s: %s\n", input, status)
 		tools = append(tools, run.input(input))
 	}
-	fmt.Fprintf(&prompt, "\n## Project charter\n\n%s", run.charter)
+	fmt.Fprintf(&prompt, "\n%s## Project charter\n\n%s", svc.factory.RunningFactory(), run.charter)
 	for _, tool := range svc.factory.MemoryTools(turn.Project) {
 		tools = append(tools, run.memoryTool(tool))
 	}

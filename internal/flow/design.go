@@ -254,25 +254,26 @@ func (f *Factory) registerDesign() {
 			open   = map[string]bool{}
 			listed strings.Builder
 		)
-		fmt.Fprintf(&listed, "Your view holds one directory for each open project, named for it, with that project's code at its upstream base commit. This session's project is `%s`. Call `open_project` to add another to your view.\n\n", home)
+		fmt.Fprintf(&listed, "Your view holds one directory for each open project, named for it, with that project's code at its upstream base commit. The running factory, described below, can be built from other code. This session's project is `%s`. Call `open_project` to add another to your view.\n\n", home)
 		for _, name := range names {
-			about := "`" + sources[name].Upstream + "`"
+			facts, about := f.ProjectFacts(sources[name]), ""
 			if summary := summaries[name]; summary != "" {
-				about += ": " + summary
+				about = " About it: " + summary
 			}
 			_, asked := wanted[name]
 			why, failed := unread[name]
 			switch {
 			case failed:
-				fmt.Fprintf(&listed, "- `%s` (%s) could not be read: %s. Do not judge whether the work touches it; tell the owner it could not be read.\n", name, about, why)
+				fmt.Fprintf(&listed, "- `%s` (%s) could not be read: %s. Do not judge whether the work touches it; tell the owner it could not be read.%s\n", name, facts, why, about)
 			case asked:
 				open[name] = true
-				fmt.Fprintf(&listed, "- `%s` (%s) is open at `%s/`.\n", name, about, name)
+				fmt.Fprintf(&listed, "- `%s` (%s) is open at `%s/`.%s\n", name, facts, name, about)
 			default:
-				fmt.Fprintf(&listed, "- `%s` (%s) is not open.\n", name, about)
+				fmt.Fprintf(&listed, "- `%s` (%s) is not open.%s\n", name, facts, about)
 			}
 		}
 		section(&b, "Registered projects", listed.String())
+		b.WriteString(f.RunningFactory())
 		opener := turns.Tool{
 			Name:        "open_project",
 			Description: "Add a registered project's code to your view so you can read it, at its upstream base commit. Opening a project commits to nothing: open one to find out whether the work touches it. It stays open for the rest of the session.",

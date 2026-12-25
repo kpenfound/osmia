@@ -27,7 +27,6 @@ import (
 	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
-	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/web"
 )
@@ -550,15 +549,10 @@ func (s *Server) components() Components {
 		}
 	}
 	list := func(names map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(names)), ", ") }
-	delivery := map[string]bool{}
-	for host, client := range s.Flow.Pulls {
-		if pulls.Credentialed(client) {
-			delivery[host] = true
-		}
-	}
+	delivery := s.Flow.DeliveryHosts()
 	return Components{
 		CI:        provided(len(ci) != 0, list(ci)),
-		Delivery:  provided(len(delivery) != 0, list(delivery)),
+		Delivery:  provided(len(delivery) != 0, strings.Join(delivery, ", ")),
 		Dictation: provided(c.Transcribe.URL != "", "on"),
 		Jev:       provided(s.Decider.Enabled(), "on"),
 		Memory:    provided(c.Hearsay.URL != "" && c.Hearsay.TokenEnv != "", "hearsay"),
