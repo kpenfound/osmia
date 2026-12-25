@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kpenfound/agentcore/agent/agenttest"
+	"github.com/kpenfound/agentcore/agent/procs"
 	"github.com/kpenfound/osmia/internal/checks"
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/redact"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
@@ -316,6 +319,48 @@ func TestTheServiceReadsAndUnsetsItsGitLabToken(t *testing.T) {
 	got, err = serviceGitLab()
 	if err != nil || got != "" {
 		t.Fatalf("an unset GITLAB_TOKEN answered %q, %v", got, err)
+	}
+}
+
+func TestTheServiceTakesItsHostTokensBeforeItRunsAnyCommand(t *testing.T) {
+	tokens := map[string]string{"GITHUB_TOKEN": "startup-github-token", "GITLAB_TOKEN": "startup-gitlab-token"}
+	for name, token := range tokens {
+		t.Setenv(name, token)
+	}
+	root, bin := t.TempDir(), t.TempDir()
+	left := filepath.Join(root, "sessions", "left-by-an-earlier-run")
+	if err := os.MkdirAll(left, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		filepath.Join(root, config.File):           "[sandbox]\nprovider = \"sbx\"\n",
+		filepath.Join(left, procs.SandboxNameFile): "osmia-left",
+		filepath.Join(root, "blobs"):               "a file here keeps the store from opening",
+		filepath.Join(bin, "sbx"):                  "#!/bin/sh\nenv > \"$0.environment\"\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := serve(t.Context(), root); err == nil || !strings.Contains(err.Error(), "blobs") {
+		t.Fatalf("serve did not stop at the store it cannot open: %v", err)
+	}
+	environment, err := os.ReadFile(filepath.Join(bin, "sbx.environment"))
+	if err != nil || !strings.Contains(string(environment), "PATH="+bin) {
+		t.Fatalf("no startup command recorded its environment: %v", err)
+	}
+	for name, token := range tokens {
+		if strings.Contains(string(environment), name) || strings.Contains(string(environment), token) {
+			t.Errorf("a startup command was given %s", name)
+		}
+		if _, set := os.LookupEnv(name); set {
+			t.Errorf("%s is still set after the service started", name)
+		}
+		if !slices.Contains(redact.KnownSecrets(), token) {
+			t.Errorf("the value of %s is not registered for redaction", name)
+		}
 	}
 }
 

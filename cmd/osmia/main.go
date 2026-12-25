@@ -428,6 +428,10 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
+	gitlabToken, err := serviceGitLab()
+	if err != nil {
+		return err
+	}
 	ci := checks.PullStatuses{Reader: github}
 	token := os.Getenv("DAGGER_CLOUD_TOKEN")
 	if cfg.Dagger.TraceReads {
@@ -453,10 +457,6 @@ func serve(ctx context.Context, root string) error {
 		issuesByHost[flow.GitHubHost] = issues.GitHub{Token: github.Token}
 	}
 	statusesByName := map[string]flow.Statuses{checks.CI: ci}
-	gitlabToken, err := serviceGitLab()
-	if err != nil {
-		return err
-	}
 	if gitlabToken != "" {
 		base := cfg.GitLab.BaseURL
 		gitHosts[flow.GitLabHost] = workspace.Host{BaseURL: base, Token: gitlabToken, User: workspace.GitLabUser}
