@@ -47,7 +47,7 @@ type Worktree struct {
 func (w Worktree) Directory() string { return w.Path }
 func (w Worktree) VCS() *vcs.Access  { return &vcs.Access{Mounts: w.mounts} }
 
-// Remote returns upstream or fork for the given owner/repository.
+// Remote returns upstream or fork for the given repository path.
 func (g *Git) Remote(ctx context.Context, repository string) (string, error) {
 	start := time.Now()
 	remote, err := g.remote(ctx, repository)
@@ -62,7 +62,7 @@ func (g *Git) remote(ctx context.Context, repository string) (string, error) {
 	}
 	for _, line := range strings.Split(out, "\n") {
 		key, url, ok := strings.Cut(line, " ")
-		if !ok || !names(url, repository) {
+		if !ok || !names(url, g.host.BaseURL, repository) {
 			continue
 		}
 		return strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url"), nil
@@ -70,9 +70,19 @@ func (g *Git) remote(ctx context.Context, repository string) (string, error) {
 	return "", fmt.Errorf("the repository has no remote whose URL names %s", repository)
 }
 
-func names(url, repository string) bool {
+func names(url, base, repository string) bool {
 	url = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(url), "/"), ".git")
-	return strings.HasSuffix(strings.ToLower(url), strings.ToLower("/"+repository)) || strings.HasSuffix(strings.ToLower(url), strings.ToLower(":"+repository))
+	if base != "" {
+		return strings.EqualFold(url, base+"/"+repository)
+	}
+	if scheme, address, ok := strings.Cut(url, "://"); ok && scheme != "file" {
+		_, path, _ := strings.Cut(address, "/")
+		return strings.EqualFold(path, repository)
+	}
+	if server, path, ok := strings.Cut(url, ":"); ok && !strings.Contains(server, "/") && !strings.HasPrefix(path, "//") {
+		return strings.EqualFold(strings.TrimPrefix(path, "/"), repository)
+	}
+	return strings.HasSuffix(strings.ToLower(url), strings.ToLower("/"+repository))
 }
 
 // Fetch updates the remote-tracking ref and returns the commit this fetch

@@ -152,7 +152,8 @@ repository as `owner/repository`.
 osmia project add widgets acme/widgets
 ```
 
-On GitLab the repository is a `namespace/project` path, which may nest groups.
+On GitLab the repository is a `namespace/project` path, which may nest groups,
+such as `group/subgroup/widgets`. The fork's path may nest groups too.
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
 branch other than `main`. A project lives on GitHub unless you add
 `--host gitlab` at registration, which needs `GITLAB_TOKEN` set
@@ -312,8 +313,10 @@ single Osmia instance talks to one GitLab deployment.
 Register a GitLab project with `--host gitlab`:
 
 ```sh
-osmia project add widgets acme/widgets --host gitlab
+osmia project add widgets group/subgroup/widgets --host gitlab
 ```
+
+Give the full path of the project, and of its `--fork`, with every nested group.
 
 The service then pushes the feature branch, opens and manages a merge request,
 reads the issue for `handin --issue`, discovers issues for the advocate, and

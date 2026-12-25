@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 func TestARegisteredProjectGoesFromDesignToADraftPullRequestFromItsFork(t *testing.T) {
@@ -75,6 +78,8 @@ func TestRegistrationRequiresGitHubNamesAndABaseBranchAndRefusesCheckouts(t *tes
 		{`{"name":"widgets","upstream":"sam_acme/bad name","base_branch":"main"}`, "owner/repository"},
 		{`{"name":"widgets","upstream":"acme/widgets","base_branch":"main","fork":"owner"}`, "owner/repository"},
 		{`{"name":"widgets","upstream":"acme/widgets","base_branch":"main","fork":"owner/widgets/more"}`, "owner/repository"},
+		{`{"name":"widgets","upstream":"group/subgroup/widgets","base_branch":"main"}`, "upstream must be an owner/repository name"},
+		{`{"name":"widgets","upstream":"group/subgroup/widgets","base_branch":"main","host":"github"}`, "upstream must be an owner/repository name"},
 		{`{"name":"widgets","upstream":"acme/widgets","base_branch":"main","id":"p_bad-id"}`, "project id"},
 	} {
 		if reply := f.request(http.MethodPost, "/projects", json.RawMessage(tc.body), http.StatusBadRequest); !strings.Contains(string(reply), tc.reason) {
@@ -83,5 +88,99 @@ func TestRegistrationRequiresGitHubNamesAndABaseBranchAndRefusesCheckouts(t *tes
 	}
 	if projects := f.board().Subjects; len(projects) != 0 {
 		t.Fatalf("refused registrations created %+v", projects)
+	}
+}
+
+func TestAProjectInNestedGitLabGroupsDeliversFromItsForkToItsUpstream(t *testing.T) {
+	for _, tc := range []struct{ name, upstream, fork string }{
+		{"the fork ends with the upstream path", "group/subgroup/widgets", "me/group/subgroup/widgets"},
+		{"the upstream ends with the fork path", "group/subgroup/widgets", "subgroup/widgets"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := emptyFactory(t)
+			remotes := filepath.Join(filepath.Dir(f.root), "gitlab")
+			upstream, fork := filepath.Join(remotes, tc.upstream+".git"), filepath.Join(remotes, tc.fork+".git")
+			git(t, "init", "--quiet", "--bare", "-b", "main", upstream)
+			git(t, "init", "--quiet", "--bare", "-b", "main", fork)
+			blob := gitWithInput(t, "widgets\n", "-C", upstream, "hash-object", "-w", "--stdin")
+			tree := gitWithInput(t, "100644 blob "+blob+"\tREADME\n", "-C", upstream, "mktree")
+			git(t, "-C", upstream, "update-ref", "HEAD", git(t, "-C", upstream, "commit-tree", tree, "-m", "Widgets"))
+			f.gitlab = &gitlab{git: workspace.Host{BaseURL: remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+			f.start(journeyConfig(nil))
+			registered := mustSubject(t, f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Host: flow.GitLabHost, Upstream: tc.upstream, Fork: tc.fork, BaseBranch: "main", CI: gitlabCI}}, http.StatusCreated))
+			if data := projectData(t, registered); data.Upstream != tc.upstream || data.Fork != tc.fork {
+				t.Fatalf("registration kept upstream %q and fork %q", data.Upstream, data.Fork)
+			}
+
+			f.builders(plan(unitPlan("resume", 1, "resume.txt"), unitPlan("dedupe", 2, "dedupe.txt", "resume")))
+			f.post("/handin", flow.HandIn{Key: "nested", Projects: []string{registered.ID}, Brief: "# Resumable uploads"}, http.StatusAccepted)
+			f.answer(f.card("ratify"), "ratify", "")
+			f.card("deliver")
+
+			repository := filepath.Join(f.root, "repositories", registered.ID+".git")
+			for remote, want := range map[string]string{"upstream": upstream, "fork": fork} {
+				if url := git(t, "-C", repository, "config", "remote."+remote+".url"); url != want {
+					t.Errorf("the %s remote is %s, want %s", remote, url, want)
+				}
+			}
+			pr := f.gitlab.host.pull(1)
+			if pr.HeadRepository != tc.fork || !strings.Contains(pr.URL, "/"+tc.upstream+"/") {
+				t.Errorf("merge request: %+v", pr)
+			}
+			if branches := git(t, "-C", fork, "branch", "--format=%(refname:short)"); branches != pr.Head {
+				t.Errorf("fork branches: %s, want %s", branches, pr.Head)
+			}
+			if branches := git(t, "-C", upstream, "branch", "--format=%(refname:short)"); branches != "main" {
+				t.Errorf("upstream branches: %s", branches)
+			}
+		})
+	}
+}
+
+func TestRepositoryPathsAreCheckedByTheSelectedHost(t *testing.T) {
+	f := emptyFactory(t)
+	f.start(journeyConfig(nil))
+	register := func(host, upstream, fork string, status int) string {
+		t.Helper()
+		return string(f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Host: host, Upstream: upstream, Fork: fork, BaseBranch: "main"}}, status))
+	}
+	if reply := register(flow.GitLabHost, "group/subgroup/widgets", "", http.StatusConflict); !strings.Contains(reply, "host is github") {
+		t.Errorf("a nested path on an unconfigured host: %s", reply)
+	}
+	f.stop()
+
+	f.gitlab = &gitlab{git: workspace.Host{BaseURL: f.remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+	f.start(journeyConfig(nil))
+	for _, path := range []string{"group/subgroup/widgets", "widgets", "https://gitlab.com/group/widgets"} {
+		if reply := register("bitbucket", path, "", http.StatusConflict); !strings.Contains(reply, "host is github or gitlab") {
+			t.Errorf("an unknown host with %s: %s", path, reply)
+		}
+	}
+	malformed := []string{
+		"https://gitlab.com/group/widgets", "git@gitlab.com:group/widgets", "widgets", "group//widgets", "/group/widgets", "group/widgets/",
+		"./widgets", "group/./widgets", "group/../widgets", "../widgets", "group/.", "group/..", "group/bad name", " group/widgets", "group/widgets\n", "-group/widgets", "group/-widgets", "group/-/widgets",
+		"group/subgroup/widgets.git", "group/widgets.GIT", "group/widgets?ref=main",
+	}
+	for _, path := range malformed {
+		for field, reply := range map[string]string{
+			"upstream": register("gitlab", path, "", http.StatusBadRequest),
+			"fork":     register("gitlab", "group/widgets", path, http.StatusBadRequest),
+		} {
+			if !strings.Contains(reply, field+" must be a namespace/project path") {
+				t.Errorf("%s %q: %s", field, path, reply)
+			}
+		}
+	}
+	if projects := f.board().Subjects; len(projects) != 0 {
+		t.Fatalf("refused registrations created %+v", projects)
+	}
+	long := strings.Repeat("a", 60) + "/sub_group/.dotted/widgets-2.0"
+	created := mustSubject(t, []byte(register(flow.GitLabHost, long, "", http.StatusCreated)))
+	changed := mustSubject(t, f.request(http.MethodPatch, "/projects/"+created.ID, map[string]string{"fork": "me/group/widgets"}, http.StatusOK))
+	if data := projectData(t, changed); data.Upstream != long || data.Fork != "me/group/widgets" {
+		t.Errorf("the project's repositories are %q and %q", data.Upstream, data.Fork)
+	}
+	if reply := string(f.request(http.MethodPatch, "/projects/widgets", map[string]string{"fork": "widgets"}, http.StatusBadRequest)); !strings.Contains(reply, "fork must be a namespace/project path") {
+		t.Errorf("changing the fork to a malformed path: %s", reply)
 	}
 }

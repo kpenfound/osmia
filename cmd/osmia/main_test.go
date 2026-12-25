@@ -18,14 +18,21 @@ import (
 	"github.com/kpenfound/osmia/internal/server"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/turns"
+	"github.com/kpenfound/osmia/internal/workspace"
 )
 
 func projectService(t *testing.T) (string, func(...string) string) {
+	t.Helper()
+	return projectServiceWith(t, nil)
+}
+
+func projectServiceWith(t *testing.T, hosts map[string]workspace.Host) (string, func(...string) string) {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	service, err := server.New(t.Context(), server.Options{
 		Root:     root,
+		GitHosts: hosts,
 		Statuses: map[string]flow.Statuses{checks.CI: checks.PullStatuses{}},
 	})
 	if err != nil {
@@ -69,6 +76,22 @@ func TestProjectRegistration(t *testing.T) {
 		if !strings.Contains(list, want) {
 			t.Errorf("project list missing %q: %s", want, list)
 		}
+	}
+}
+
+func TestProjectRegistrationInANestedGitLabGroup(t *testing.T) {
+	root, project := projectServiceWith(t, map[string]workspace.Host{flow.GitLabHost: {BaseURL: "https://gitlab.com"}})
+	project("add", "widgets", "group/subgroup/widgets", "--host", "gitlab")
+	project("add", "gadgets", "group/subgroup/gadgets", "--host", "gitlab", "--fork", "me/group/subgroup/gadgets")
+	list := project("list")
+	for _, want := range []string{"widgets  group/subgroup/widgets  host gitlab", "gadgets  group/subgroup/gadgets  host gitlab", "fork me/group/subgroup/gadgets"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("project list missing %q: %s", want, list)
+		}
+	}
+	var out bytes.Buffer
+	if err := run([]string{"project", "--root", root, "add", "cogs", "group/subgroup/cogs"}, &out); err == nil || !strings.Contains(err.Error(), "owner/repository") {
+		t.Errorf("a nested path on GitHub: %v", err)
 	}
 }
 

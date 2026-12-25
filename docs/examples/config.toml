@@ -60,6 +60,7 @@ provider = "agent"
 # side by side; with GITLAB_TOKEN unset, existing GitLab projects wait untouched
 # until it is set again and GitHub still works.
 #   osmia project add <name> <namespace/project> --host gitlab
+# The namespace may nest groups, as in group/subgroup/project.
 # The GitLab base URL defaults to gitlab.com; set [gitlab].base_url below for a
 # self-managed instance.
 #

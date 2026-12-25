@@ -490,8 +490,9 @@ offer the GitLab host or `gitlab-ci`; use the CLI or the API for those.
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
 | | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. It needs `GITLAB_TOKEN` set. |
 
-`osmia project add <name> <owner/repo>` registers a repository.
-Add `--fork owner/repo` when you deliver through a fork and `--base` for a
+`osmia project add <name> <owner/repo>` registers a repository. On GitLab the
+repository is a `namespace/project` path, which may nest groups.
+Add `--fork` with a path of the same form when you deliver through a fork and `--base` for a
 base branch other than `main`. Use `--ci` to set CI on push.
 
 ```sh
@@ -506,15 +507,16 @@ registered with no host is a GitHub project and behaves exactly as before. The
 host is a registration-time choice: it is not changed by `osmia project set`.
 
 ```sh
-osmia project add widgets acme/widgets --host gitlab
+osmia project add widgets group/subgroup/widgets --host gitlab
 ```
 
 `POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
 `owner/repository` names for `upstream` and the optional `fork`; on GitLab these
-are `namespace/project` paths, which may nest groups. The optional `host`
-selects the repository host (`github` by default, or `gitlab`). Set
-`delivery` to `"jev"` to let a workstream land on the base branch of a
-project without a fork.
+are `namespace/project` paths, which may nest groups, such as
+`group/subgroup/widgets`. Give the path alone, without the host or a `.git`
+suffix. The optional `host` selects the repository host (`github` by default,
+or `gitlab`). Set `delivery` to `"jev"` to let a workstream land on the base
+branch of a project without a fork.
 
 Use the pencil on a project to edit the same settings you choose at
 registration. The disk saves and the × cancels. The identifier and upstream

@@ -28,8 +28,9 @@ import (
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
 	Storage ProjectStorage `json:"storage,omitzero" openapi:"readonly"`
-	// Upstream and Fork are owner/repository names. Fork is empty for a
-	// project that delivers through its own upstream.
+	// Upstream and Fork are owner/repository names on GitHub and
+	// namespace/project paths on GitLab, where groups may nest. Fork is empty
+	// for a project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
 	Fork       string `json:"fork,omitempty"`
 	BaseBranch string `json:"base_branch"`

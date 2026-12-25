@@ -659,13 +659,27 @@ var ErrProjectCheckout = &badInput{"project registration no longer takes a check
 
 var repositoryName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_.-]{1,100}$`)
 
-func validRepository(name string) bool {
-	return repositoryName.MatchString(name) && !strings.HasSuffix(name, "/.") && !strings.HasSuffix(name, "/..")
+var gitlabPath = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)+$`)
+
+func checkRepository(host, field, name string) error {
+	if host == flow.GitLabHost {
+		segments := strings.Split(name, "/")
+		if !gitlabPath.MatchString(name) || slices.Contains(segments, ".") || slices.Contains(segments, "..") || strings.HasSuffix(strings.ToLower(name), ".git") {
+			return &badInput{field + " must be a namespace/project path, such as group/subgroup/project"}
+		}
+		return nil
+	}
+	if !repositoryName.MatchString(name) || strings.HasSuffix(name, "/.") || strings.HasSuffix(name, "/..") {
+		return &badInput{field + " must be an owner/repository name"}
+	}
+	return nil
 }
 
-func checkDestination(ctx context.Context, fork, base string) error {
-	if fork != "" && !validRepository(fork) {
-		return &badInput{"fork must be an owner/repository name"}
+func checkDestination(ctx context.Context, host, fork, base string) error {
+	if fork != "" {
+		if err := checkRepository(host, "fork", fork); err != nil {
+			return err
+		}
 	}
 	if strings.HasPrefix(base, "-") || base == "HEAD" || exec.CommandContext(ctx, "git", "check-ref-format", "refs/heads/"+base).Run() != nil {
 		return &badInput{"base_branch must be a valid branch name"}
@@ -704,19 +718,19 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) error {
 	if strings.TrimSpace(in.Name) == "" || in.Upstream == "" || in.BaseBranch == "" {
 		return &badInput{"a project needs name, upstream and base_branch"}
 	}
-	if !validRepository(in.Upstream) {
-		return &badInput{"upstream must be an owner/repository name"}
-	}
-	if err := checkDestination(r.Context(), in.Fork, in.BaseBranch); err != nil {
-		return err
-	}
-	if in.ID != "" && !projectID.MatchString(in.ID) {
-		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
-	}
 	in.Storage = flow.ManagedStorage(false)
 	settled, err := s.Flow.Settle(in.ProjectData)
 	if err != nil {
 		return err
+	}
+	if err := checkRepository(settled.Host, "upstream", settled.Upstream); err != nil {
+		return err
+	}
+	if err := checkDestination(r.Context(), settled.Host, settled.Fork, settled.BaseBranch); err != nil {
+		return err
+	}
+	if in.ID != "" && !projectID.MatchString(in.ID) {
+		return &badInput{"a project id is p_ followed by 1 to 64 lower-case letters and digits"}
 	}
 	var project store.Subject
 	err = s.write(r, func(tx *store.Tx) error {
@@ -787,7 +801,7 @@ func (s *Server) setProject(w http.ResponseWriter, r *http.Request) error {
 			data.Delivery = *in.Delivery
 		}
 		if fork != data.Fork || base != data.BaseBranch || delivery != data.Delivery {
-			if err := checkDestination(r.Context(), data.Fork, data.BaseBranch); err != nil {
+			if err := checkDestination(r.Context(), data.Host, data.Fork, data.BaseBranch); err != nil {
 				return err
 			}
 			streams, err := tx.Reader().ByKind(string(machine.Workstream))

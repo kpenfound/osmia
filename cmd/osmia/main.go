@@ -43,8 +43,10 @@ import (
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> [--host github|gitlab] [--fork owner/repo] [--base main]
-                                            [--id p_...] [--ci none|dagger-cloud]
+  osmia project add <name> <repository> [--host github|gitlab] [--fork repository] [--base main]
+                                            [--id p_...] [--ci none|dagger-cloud|gitlab-ci]
+                                            a repository is owner/repo on GitHub and
+                                            group/subgroup/project on GitLab
   osmia project set <project> [--ci none|dagger-cloud]
                               [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
@@ -97,7 +99,7 @@ func run(args []string, out io.Writer) error {
 	kind := flags.String("kind", "", "the workstream kind")
 	skipDebate := flags.Bool("skip-debate", false, "go straight to ratification")
 	direct := flags.Bool("direct", false, "build straight from the brief with one builder and one review; without it an architect drafts a spec and a plan for you to ratify")
-	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
+	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo, or as namespace/project on GitLab")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
 	projectHost := flags.String("host", "", "the repository host: github (default) or gitlab")
@@ -233,8 +235,8 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "Project %s: ci %s, telemetry services %s.\n", changed.Name, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(3, "project add <name> <owner/repo> [--host github|gitlab] [--fork owner/repo] [--base main] [--id p_...] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
+		if err := need(3, "project add <name> <owner/repo or GitLab group/subgroup/project> [--host github|gitlab] [--fork repository] [--base main] [--id p_...] [--ci none|dagger-cloud|gitlab-ci]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <repository> | osmia project set <project> | osmia project list"))
 		}
 		if len(positional) > 3 {
 			return server.ErrProjectCheckout

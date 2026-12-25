@@ -108,18 +108,46 @@ func TestRemoteIsTheOneWhoseURLNamesTheRepository(t *testing.T) {
 		t.Fatalf("a repository no remote names: %v", err)
 	}
 	for url, want := range map[string]bool{
-		"https://github.com/acme/widgets.git": true,
-		"https://github.com/Acme/Widgets":     true,
-		"git@github.com:acme/widgets.git":     true,
-		"ssh://git@github.com/acme/widgets":   true,
-		"/srv/git/acme/widgets.git/":          true,
-		"https://github.com/acme/widgets-old": false,
-		"https://github.com/acme/gadgets.git": false,
-		"https://github.com/me/acme/widgets":  true,
-		"https://github.com/acmewidgets":      false,
+		"https://github.com/acme/widgets.git":  true,
+		"https://github.com/Acme/Widgets":      true,
+		"git@github.com:acme/widgets.git":      true,
+		"ssh://git@github.com/acme/widgets":    true,
+		"/srv/git/acme/widgets.git/":           true,
+		"ssh://git@github.com:22/acme/widgets": true,
+		"https://github.com/acme/widgets-old":  false,
+		"https://github.com/acme/gadgets.git":  false,
+		"https://github.com/me/acme/widgets":   false,
+		"git@github.com:me/acme/widgets.git":   false,
+		"file:///srv/git/acme/widgets.git":     true,
+		"https://github.com/acmewidgets":       false,
+		"git@github.com:/Acme/widgets.git":     true,
+		"ssh://git@host:2222/me/acme/widgets":  false,
 	} {
-		if got := names(url, "acme/widgets"); got != want {
+		if got := names(url, "", "acme/widgets"); got != want {
 			t.Errorf("names(%q) = %v, want %v", url, got, want)
+		}
+	}
+}
+
+func TestNestedRepositoriesEachResolveToTheirOwnRemote(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"https://gitlab.com", "https://git.example.com/gitlab/", t.TempDir()} {
+		for _, paths := range [][2]string{
+			{"group/widgets", "me/group/widgets"},
+			{"me/group/widgets", "group/widgets"},
+			{"Group/Subgroup/Widgets", "subgroup/widgets"},
+		} {
+			g := Host{BaseURL: base}.Project(t.TempDir(), "p_widgets", paths[0], paths[1])
+			for i, want := range []string{"upstream", "fork"} {
+				for _, name := range []string{paths[i], strings.ToUpper(paths[i])} {
+					if remote, err := g.Remote(t.Context(), name); err != nil || remote != want {
+						t.Errorf("on %s, %s of %v resolves to %q, %v; want %s", base, name, paths, remote, err, want)
+					}
+				}
+			}
+			if remote, err := g.Remote(t.Context(), "other/widgets"); err == nil {
+				t.Errorf("on %s, a repository that is neither of %v resolves to %q", base, paths, remote)
+			}
 		}
 	}
 }
