@@ -358,7 +358,10 @@ and runs `dagger trace` itself, which needs the released Dagger v1.0.0 CLI.
 failing jobs first. The team names a failed or canceled job by its name or id.
 When the same name failed in both the fork and the upstream, only the id will do.
 When a name ran in several of a project's pipelines for the commit, only its
-newest job is listed.
+newest job is listed. The list covers the pipelines on the pushed commit, and not
+merged results pipelines or merge trains: their jobs are not listed, and their
+logs cannot be read. [Projects](#projects) says what follows for a project that
+uses them.
 
 GitLab keeps one log for a job and none for a single test, so the team gets the
 job's log even when it names a test, and the reply says so. It is the end of the
@@ -577,7 +580,19 @@ independently of CI.
 | --- | --- | --- |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
-| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. For a project with a fork it reads both the fork and the upstream project, because GitLab may run the pipeline in either. It needs `GITLAB_TOKEN` set. |
+| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. For a project with a fork it reads both the fork and the upstream project, because GitLab may run the pipeline in either. It reads the pipelines on the pushed commit, and does not see merged results pipelines or merge trains, as described below. It needs `GITLAB_TOKEN` set. |
+
+**Merged results pipelines and merge trains.** `gitlab-ci` reads the pipelines on
+the pushed commit. GitLab runs
+[merged results pipelines](https://docs.gitlab.com/ci/pipelines/merged_results_pipelines/)
+and [merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) on a
+temporary merge commit instead, so Osmia does not see them. Their jobs are
+neither waited for nor listed as verification evidence. For a project that uses
+them:
+
+- When nothing else ran on the pushed commit, the decision that opens after
+  `poll.checks_grace` asks whether to keep waiting or continue without checks.
+- When another pipeline did run on the pushed commit, only that one is judged.
 
 `osmia project add <name> <owner/repo>` registers a repository. On GitLab the
 repository is a `namespace/project` path, which may nest groups.

@@ -1,9 +1,9 @@
 package gitlab
 
 import (
+	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -100,11 +100,14 @@ func TestTheCallersClientKeepsItsBehaviourAndIsNotChanged(t *testing.T) {
 	}
 
 	slow := &http.Client{Timeout: 10 * time.Millisecond, Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if _, ok := r.Context().Deadline(); !ok {
+			return nil, errors.New("the request has no deadline")
+		}
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
 	req, _ = http.NewRequest(http.MethodGet, from, nil)
-	if _, err := Do(slow, req); err == nil || !strings.Contains(err.Error(), "Client.Timeout") {
+	if _, err := Do(slow, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the caller's timeout gave %v", err)
 	}
 
