@@ -258,7 +258,7 @@ func (f *Factory) teamContext(ctx context.Context, t store.Turn, p *turns.Prepar
 		}
 		fmt.Fprintf(&b, "## Engineering team %s\n\nYour address: %s. One architect owns the shared design across all members. Read intent.md for the workgroup brief and ratified obligations across members. Explicit owner instructions are binding; methods, examples and unratified proposals are not additional owner intent. Engineering changes cannot change owner intent, scope, permissions or budget. Use team_read for records and read_code for sibling code. Use team_send to communicate without ending your turn; team_inbox reads replies. Reserve a blocking ask for work that cannot continue.\n", group.ID, participant(t))
 		for _, m := range members {
-			project, err := r.Subject(m.Project)
+			project, settings, err := f.Project(r, m.Project)
 			if err != nil {
 				return err
 			}
@@ -266,7 +266,7 @@ func (f *Factory) teamContext(ctx context.Context, t store.Turn, p *turns.Prepar
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(&b, "- %s: %s (%s) %s\n", m.ID, project.Name, m.State, d.Head)
+			fmt.Fprintf(&b, "- %s: %s (%s) %s; project settings: %s\n", m.ID, project.Name, m.State, firstNonEmpty(d.Head, "no commit yet"), f.ProjectFacts(settings))
 		}
 		if t.Role == "architect" {
 			open, err := r.OpenDecisions()
@@ -305,7 +305,7 @@ func (f *Factory) teamContext(ctx context.Context, t store.Turn, p *turns.Prepar
 			return err
 		}
 	}
-	p.Prompt += "\n" + b.String()
+	p.Prompt += "\n" + b.String() + "\n" + f.RunningFactory()
 	p.Tools = append(p.Tools, f.teamRead(group), f.inspectGit(group), f.checkEvidence(group), f.teamInbox(t, &seen), f.teamSend(t, group))
 	if t.Role == "architect" || t.Role == "manager" {
 		p.Tools = append(p.Tools, f.investigate(group, t), f.placementTool(group, t))

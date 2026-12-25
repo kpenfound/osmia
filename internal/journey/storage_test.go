@@ -166,7 +166,7 @@ func TestAFreshDesignLeavesSealedWorkIntactAfterUpstreamRewritesHistory(t *testi
 	}
 
 	f.agents.on("design", func(t *testing.T, req turns.Request) (string, error) {
-		if !strings.Contains(req.Prompt, "`gadgets` (`acme/gadgets`: gadgets) is not open") {
+		if !strings.Contains(req.Prompt, "`gadgets` (upstream `acme/gadgets`, repository host github, CI setting scripted) is not open. About it: gadgets") {
 			t.Errorf("summary did not use the last fetched README: %s", req.Prompt)
 		}
 		call(t, req, "open_project", map[string]string{"project": "gadgets"})

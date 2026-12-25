@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/kpenfound/osmia/internal/gitlab"
 )
 
 // Duration is a Go duration written as a string, such as "45m".
@@ -57,6 +58,20 @@ type Config struct {
 	Telemetry     Telemetry          `toml:"telemetry" json:"telemetry"`
 	TelemetryRead *TelemetryRead     `toml:"telemetry_read" json:"telemetry_read,omitempty"`
 	Transcribe    Transcribe         `toml:"transcribe" json:"transcribe"`
+	GitLab        GitLab             `toml:"gitlab" json:"gitlab"`
+}
+
+// GitLab configures the optional GitLab connector. BaseURL is the
+// instance-wide GitLab base URL every GitLab client uses — gitlab.com by
+// default, or a self-managed instance. A single instance serves one GitLab
+// deployment, so this is set once for the whole service. The credential is
+// read from GITLAB_TOKEN; with it unset, existing GitLab projects wait
+// untouched until it is set again and GitHub still works. LogReads lists the
+// upstream paths of the projects whose failed CI job logs the team may read,
+// including the logs of jobs in their forks. Empty allows none.
+type GitLab struct {
+	BaseURL  string   `toml:"base_url" json:"base_url,omitempty"`
+	LogReads []string `toml:"log_reads" json:"log_reads,omitempty"`
 }
 
 // Listen is where the service serves its API. Socket is a Unix socket path
@@ -184,7 +199,9 @@ type Sandbox struct {
 	Env []string `toml:"env" json:"env,omitempty"`
 }
 
-// Dagger configures builder engine access and CI trace reads.
+// Dagger configures builder engine access and CI trace reads. TraceReads is
+// one switch for every project whose CI is Dagger Cloud; GitLab.LogReads is the
+// permission for GitLab job logs.
 type Dagger struct {
 	TraceReads bool `toml:"trace_reads" json:"trace_reads,omitempty"`
 	// Builders gives a builder's sandbox the local Dagger engine, so it can run the
@@ -292,6 +309,7 @@ func Default() *Config {
 		Sandbox:  Sandbox{Provider: SandboxConfined},
 		Research: Research{Provider: ResearchAgent},
 		Jev:      Jev{Threshold: 0.9, OwnerThreshold: 0.9},
+		GitLab:   GitLab{BaseURL: "https://gitlab.com"},
 	}
 	for _, role := range Roles {
 		c.Roles[role] = Role{Profile: "default"}
@@ -394,6 +412,13 @@ func (c *Config) validate(path string) error {
 	}
 	if !slices.Contains(Researchers, c.Research.Provider) {
 		return fail("research.provider", "must be agent or exa")
+	}
+	base, err := url.Parse(c.GitLab.BaseURL)
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		return fail("gitlab.base_url", "must be an https URL without credentials, query or fragment")
+	}
+	if slices.ContainsFunc(c.GitLab.LogReads, func(path string) bool { return !gitlab.ProjectPath(path) }) {
+		return fail("gitlab.log_reads", "must list upstream project paths, such as group/subgroup/project, without a host or a .git suffix")
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env and source with url")

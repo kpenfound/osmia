@@ -9,20 +9,25 @@ what it gives you, what you run without, and how to tell it is on.
 The factory needs Git, one agent (Claude Code or Codex, with an account for
 it) and a GitHub token. Nothing else has to be installed or signed up for.
 
-Three parts have a provider you choose. Each default works without an outside
-service. For setup instructions, see [Sandbox](#sandbox),
-[Checks and CI](#checks-and-ci) and [Web](#web).
+Four parts have a provider you choose. The sandbox, CI and web defaults need no
+outside service. The repository host is always an outside service, GitHub by
+default. For setup instructions, see [Sandbox](#sandbox),
+[Checks and CI](#checks-and-ci), [Web](#web) and [GitLab](#gitlab).
 
 | Part | It starts on | You can choose instead | Chosen |
 | --- | --- | --- | --- |
 | Sandbox: what holds an agent session | `confined`, the operating system's own confinement | `sbx`, [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), or `none` | per machine, in `sandbox.provider` |
-| CI on the pushed commit | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts | per project |
+| Repository host: where a project's repository lives | `github` | `gitlab`, when `GITLAB_TOKEN` is set | per project, at registration |
+| CI on the pushed commit | `none` | `dagger-cloud`, the statuses [Dagger Cloud](https://dagger.io/cloud) posts, or `gitlab-ci`, the pipeline statuses GitLab posts | per project |
 | Web: where sessions search and read | `agent`, the agent's own web tools | `exa`, a search the service runs with an [Exa](https://exa.ai) key | in `research.provider` |
 
-Delivery has one provider, GitHub: the service pushes a branch and opens a
-pull request with a token of yours, and signs the commits with your Git
-signing key. Everything else is optional and is listed under
-[Optional parts](#optional-parts).
+Delivery goes to the repository host each project chooses. By default a
+project lives on GitHub: the service pushes a branch and opens a pull request
+with your `GITHUB_TOKEN`, and signs the commits with your Git signing key. A
+project may instead live on GitLab, where the service pushes and opens a merge
+request with a `GITLAB_TOKEN` ([GitLab](#gitlab)). One instance serves GitHub
+and GitLab projects side by side. Everything else is optional and is listed
+under [Optional parts](#optional-parts).
 
 ## 1. Install what the service starts
 
@@ -65,6 +70,27 @@ repositories. It needs to push branches to the fork when you use one or to
 the upstream otherwise, open and update pull requests on the upstream and
 read check statuses. Without a token, the service can fetch public
 repositories and pushes nothing.
+
+**A GitLab token (optional)**, for projects whose repository lives on GitLab:
+
+```sh
+export GITLAB_TOKEN=...
+```
+
+GitLab support is optional and additive: set `GITLAB_TOKEN` only if you
+register GitLab projects. Create the token with GitLab's `api` scope, which
+covers both the API and Git over HTTPS. The service uses it to read each
+upstream and fork, push branches, open and update merge requests, and read
+pipeline statuses, CI jobs, issues and the feedback on the upstream's merge
+requests. It reads job logs only for the projects you allow.
+The token's user needs the Developer role on the project the service pushes to
+and, when you deliver through a fork, the Reporter role on a private upstream
+([GitLab token access](configuration.md#gitlab-token-access)).
+
+Without the token, no GitLab project can be registered and existing ones wait
+untouched until you start the service with the token again, while GitHub
+projects keep working as before. See [GitLab](#gitlab) for the base-URL
+setting and how a project selects the GitLab host.
 
 **A Git identity that signs.** Delivery signs every commit as you, and refuses
 to run without all three of these in the Git configuration of the user the
@@ -124,20 +150,31 @@ To run the service in the background, see
 In the **Projects** view, fill out **Register a project**. Choose
 **CI on push** before selecting **Register project**.
 
-**CI on push** defaults to `none`, which skips the wait for CI. Choose
-  `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit.
+**Repository host** defaults to GitHub. Choose GitLab for a project that lives
+there, and give the full path of the project and of any fork. The form tells
+you when the service has no `GITLAB_TOKEN`. The host cannot change after
+registration.
 
-To register from the command line, give the project a name and the GitHub
+**CI on push** defaults to `none`, which skips the wait for CI. Choose
+  `dagger-cloud` to wait for Dagger Cloud statuses on the pushed commit. For a
+  GitLab project the form offers `gitlab-ci` instead, which waits for GitLab's
+  pipeline and commit statuses.
+
+To register from the command line, give the project a name and the
 repository as `owner/repository`.
 
 ```sh
 osmia project add widgets acme/widgets
 ```
 
+On GitLab the repository is a `namespace/project` path, which may nest groups,
+such as `group/subgroup/widgets`. The fork's path may nest groups too.
 Add `--fork you/widgets` to deliver through a fork and `--base` to choose a
-branch other than `main`. Use `--ci` to select CI
-at registration. Use the pencil in Projects or `osmia project set` to change it later. See
-[Checks and CI](#checks-and-ci).
+branch other than `main`. A project registered from the command line lives on
+GitHub unless you add `--host gitlab`, which needs `GITLAB_TOKEN` set
+([GitLab](#gitlab)); `--host github` or no `--host` means GitHub. Use `--ci`
+to select CI at registration. Use the pencil in Projects or
+`osmia project set` to change it later. See [Checks and CI](#checks-and-ci).
 
 On first use, Osmia creates a bare Git repository at
 `<root>/repositories/<project ID>.git` and configures the remotes. It keeps
@@ -258,6 +295,7 @@ osmia project set widgets --ci dagger-cloud
 | --- | --- | --- |
 | `--ci` | `none` | Osmia skips the wait for CI. |
 | | `dagger-cloud` | Osmia reads the statuses Dagger Cloud posts on the pushed commit. [What to expect at the end](#what-to-expect-at-the-end) explains how each kind of work uses the results. If no status arrives within `poll.checks_grace`, a card asks whether to keep waiting or continue without results. |
+| | `gitlab-ci` | For a GitLab project, Osmia reads the pipeline and commit statuses GitLab posts on the pushed commit, the same way `dagger-cloud` reads GitHub statuses. `dagger-cloud` reads only from GitHub, so a GitLab project uses `gitlab-ci` or `none`. |
 
 [Projects](configuration.md#projects) covers the settings and the API, and
 [Checks](design.md#74-checks) distinguishes builder reports from push CI.
@@ -270,6 +308,73 @@ with each call in the history, and no network path needed in the session. The
 service does not start when the key is missing.
 [Configuration](configuration.md) lists the `[research]` settings. **On:**
 `web` reads `exa`.
+
+### GitLab
+
+GitLab support is optional and sits beside GitHub: one running instance serves
+GitHub and GitLab projects at the same time, and each project chooses its host.
+Turn it on by setting `GITLAB_TOKEN` in the service's environment before you
+start it (step 3). With the token unset, GitLab projects cannot be registered
+and GitHub projects are unaffected. If you restart the service without the
+token, existing GitLab projects wait untouched: their repositories stay as they
+are and their work resumes when the service starts with the token set again.
+
+The GitLab base URL is an instance-wide setting, `gitlab.base_url`, that
+defaults to `https://gitlab.com`. Point it at a self-managed GitLab instance to
+use that instead. Because one `GITLAB_TOKEN` serves every GitLab project, a
+single Osmia instance talks to one GitLab deployment.
+[Configuration](configuration.md#gitlab) lists the setting and the credential.
+
+Register a GitLab project in the **Projects** view by choosing GitLab as the
+**Repository host**, or from the command line with `--host gitlab`:
+
+```sh
+osmia project add widgets group/subgroup/widgets --host gitlab
+```
+
+Give the full path of the project, and of its fork, with every nested group.
+For CI on push, choose `gitlab-ci` or `none`.
+
+A GitLab project gets what a GitHub project gets, through GitLab instead:
+
+- the service pushes the feature branch, and opens and manages a merge request;
+- `handin --issue` reads a GitLab issue;
+- the advocate of an [initiative](design.md#13-initiatives) searches and reads
+  the upstream's issues;
+- the advocate reads feedback on the upstream's 10 most recently updated merge
+  requests, including closed and merged ones;
+- `gitlab-ci` reads pipeline and commit statuses;
+- the team lists the CI jobs of a pushed commit and, for a project you add to
+  `gitlab.log_reads`, reads the log of a failed one.
+
+Job logs differ from Dagger Cloud's test logs. GitLab keeps one log for a job, so
+the team gets the end of the whole job's log and not one test's output. Reading
+logs is off until you list the project's upstream and restart the service:
+
+```toml
+[gitlab]
+log_reads = ["group/subgroup/widgets"]
+```
+
+[Reading verification evidence](configuration.md#reading-verification-evidence)
+says what is returned and which role the token's user needs.
+
+Merge request feedback differs from GitHub's because GitLab records it
+differently:
+
+- **Comments** come from the merge request's discussions. They include replies
+  and comments on the merge request as a whole, not only those on a file.
+  GitLab's automatic system notes are left out.
+- **Verdicts** come from approvals and reviewer states, such as
+  `requested_changes`. Each is one person's current verdict and carries no
+  text. A GitHub review is one submission, with its own text.
+- **Times:** GitHub dates every submitted review. GitLab records a time for an
+  approval but not for any other verdict. When an initiative repeats a merged
+  suggestion, it needs evidence from after the merge, and a verdict without a
+  time cannot be that evidence. A comment or a dated approval can.
+
+A project registered without choosing a host lives on GitHub. **On:** `delivery` in "This factory" lists each host
+a token credentials, `github`, `gitlab`, or both.
 
 ## Optional parts
 

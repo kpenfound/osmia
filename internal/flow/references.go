@@ -161,7 +161,7 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 			if err := git.Export(ctx, ref.commit, filepath.Join(prepared.View, ReferencesDir, ref.name)); err != nil {
 				return fmt.Errorf("export the reference project %s at %s: %w", ref.name, ref.commit, err)
 			}
-			fmt.Fprintf(&listed, "- `%s/%s/`: %s\n", ReferencesDir, ref.name, ref.source.describe(ref.commit))
+			fmt.Fprintf(&listed, "- `%s/%s/`: %s. The project's settings now: %s.\n", ReferencesDir, ref.name, ref.source.describe(ref.commit), f.ProjectFacts(ref.project))
 		}
 		listed.WriteString("\nThat directory is not part of this project. Nothing in it is delivered, and a change made there is discarded.")
 		section(&b, "Projects this work reads", listed.String())
@@ -170,7 +170,7 @@ func (f *Factory) addReferences(ctx context.Context, turn store.Turn, prepared *
 		var listed strings.Builder
 		fmt.Fprintf(&listed, "When the work depends on code of another project that you were not given, such as the API of a service it calls, call `open_project` with that project's name. Your turn ends there, and the same turn starts again with the project's code under `%s/`. The projects you can open:\n\n", ReferencesDir)
 		for _, p := range unopened {
-			fmt.Fprintf(&listed, "- `%s` (`%s`)\n", p.name, p.project.Upstream)
+			fmt.Fprintf(&listed, "- `%s` (%s)\n", p.name, f.ProjectFacts(p.project))
 		}
 		section(&b, "Projects you can ask to read", listed.String())
 		prepared.Tools = append(prepared.Tools, f.openProjectTool(turn, unopened))

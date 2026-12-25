@@ -195,7 +195,7 @@ func TestABuilderEndsItsTurnToReadAProjectAndStartsAgainWithIt(t *testing.T) {
 		t.Fatalf("the builders had %d turns, want three: one that asked for the project, the same one again, and the second unit's", len(builds))
 	}
 	first, again, later := builds[0], builds[1], builds[2]
-	if first.readme != "absent" || !strings.Contains(first.prompt, "## Projects you can ask to read") || !strings.Contains(first.prompt, "- `gadgets` (`acme/gadgets`)") {
+	if first.readme != "absent" || !strings.Contains(first.prompt, "## Projects you can ask to read") || !strings.Contains(first.prompt, "- `gadgets` (upstream `acme/gadgets`, repository host github, CI setting scripted)") {
 		t.Fatalf("the first builder read gadgets as %q and its task says:\n%s", first.readme, first.prompt)
 	}
 	if !strings.Contains(first.unknown, "Refused: ") || !strings.Contains(first.unknown, "the ones you can are gadgets") {

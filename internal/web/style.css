@@ -1539,6 +1539,15 @@ li[data-dragging] > .queue-row {
   margin-block-start: 0.75rem;
 }
 
+.host-state {
+  color: var(--ftl-text);
+  font-size: inherit;
+}
+
+.host-state:empty {
+  position: absolute;
+}
+
 .initiatives {
   overflow-wrap: anywhere;
 }

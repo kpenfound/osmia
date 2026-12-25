@@ -84,7 +84,8 @@ func begin(tx *store.Tx, project store.Subject) error {
 
 // Prepare saves the checkout path, running operations and workspace acquisitions
 // before scheduler recovery rolls back attempt counts. It returns the upgrades
-// to run alongside the scheduler.
+// to run alongside the scheduler. A project whose repository host is not
+// configured stays held, and its upgrade runs at a later start that has it.
 func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(context.Context), error) {
 	f.Core.On(machine.RetryStorage, func(tx *store.Tx, in core.Entered) error { return begin(tx, in.Subject) })
 	pending := map[string]chan struct{}{}
@@ -114,6 +115,10 @@ func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(conte
 				}
 				continue
 			}
+			_, unavailable := f.GitHostOf(p.ProjectData)
+			if unavailable != nil && p.Clone == nil {
+				continue
+			}
 			if p.Storage.Decision != "" {
 				if err := f.Core.Withdraw(tx, p.Storage.Decision, "retrying the storage upgrade at start"); err != nil {
 					return err
@@ -122,7 +127,9 @@ func Prepare(ctx context.Context, f *flow.Factory, log *slog.Logger) (func(conte
 			if err := begin(tx, s); err != nil {
 				return err
 			}
-			pending[s.ID] = make(chan struct{}, 1)
+			if unavailable == nil {
+				pending[s.ID] = make(chan struct{}, 1)
+			}
 		}
 		return nil
 	})
@@ -262,7 +269,11 @@ func (rec *record) install(target string, save func() error) error {
 }
 
 func (rec *record) transfer(ctx context.Context, f *flow.Factory, id string, p flow.ProjectData) error {
-	git := f.GitHost.Project(f.Root, id, p.Upstream, p.Fork)
+	host, err := f.GitHostOf(p)
+	if err != nil {
+		return err
+	}
+	git := host.Project(f.Root, id, p.Upstream, p.Fork)
 	target := git.Repository
 	work, err := discover(ctx, f, id)
 	if err != nil {

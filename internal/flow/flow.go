@@ -8,6 +8,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/config"
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
@@ -26,15 +28,20 @@ import (
 // ProjectData is what a project subject holds: one repository.
 type ProjectData struct {
 	Storage ProjectStorage `json:"storage,omitzero" openapi:"readonly"`
-	// Upstream and Fork are owner/repository names. Fork is empty for a
-	// project that delivers through its own upstream.
+	// Upstream and Fork are owner/repository names on GitHub and
+	// namespace/project paths on GitLab, where groups may nest. Fork is empty
+	// for a project that delivers through its own upstream.
 	Upstream   string `json:"upstream"`
 	Fork       string `json:"fork,omitempty"`
 	BaseBranch string `json:"base_branch"`
 	// Delivery is "jev" for a project that may land on its base branch.
 	Delivery string `json:"delivery,omitempty"`
+	// Host names the repository host the project lives on: GitHubHost,
+	// GitLabHost, or empty for GitHub.
+	Host string `json:"host,omitempty"`
 	// CI names the service whose statuses on the pushed commit the final
-	// review waits for: NoCI, or a status reader the service has.
+	// review waits for: NoCI, or a status reader the service has for the
+	// project's host.
 	CI           string              `json:"ci,omitempty"`
 	BuilderHosts []store.BuilderHost `json:"builder_hosts,omitzero"`
 	// TelemetryServices lists the service.name values this project may read.
@@ -44,6 +51,10 @@ type ProjectData struct {
 const (
 	// NoCI is the CI of a project nothing checks after the push.
 	NoCI = "none"
+	// GitHubHost and GitLabHost name the repository hosts a project may select.
+	// An empty host selection means GitHubHost, so it is always a valid choice.
+	GitHubHost = "github"
+	GitLabHost = "gitlab"
 )
 
 // WorkgroupData is what a workgroup subject holds.
@@ -290,9 +301,31 @@ type Kind interface {
 	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
-// Statuses reads the check statuses a repository host holds for a commit.
+// PushedCommit is a delivered commit whose checks are read. Repository is
+// where it was pushed, the project's fork when it has one, and Upstream is the
+// repository its pull request targets. They are equal without a fork.
+type PushedCommit struct {
+	Repository string
+	Upstream   string
+	Commit     string
+}
+
+// Statuses reads the check statuses a repository host holds for a pushed
+// commit. A host may run a fork's checks in either repository.
 type Statuses interface {
-	Statuses(ctx context.Context, repository, commit string) (CheckResult, error)
+	// Host names the repository host the statuses are read from. Only a
+	// project on that host may choose the reader.
+	Host() string
+	Statuses(ctx context.Context, pushed PushedCommit) (CheckResult, error)
+}
+
+// Issues is a repository host's issue boundary: Fetch renders an issue to
+// Markdown for hand-in, and the Discovery methods search a repository's issues
+// and read one by number for the advocate. Both the GitHub and GitLab issue
+// clients satisfy it, so the factory resolves it per project.
+type Issues interface {
+	issues.Client
+	issues.Discovery
 }
 
 // Signer makes the owner-signed commit of a reviewed history.
@@ -316,12 +349,17 @@ func (l *Later) Error() string { return l.Why }
 type Factory struct {
 	Workers func() any
 	Root    string
-	GitHost workspace.Host
 	Store   *store.Store
 	Core    *core.Core
-	Config  *config.Config
-	Turns   *turns.Runner
-	Pulls   pulls.Client
+	// GitHosts, Pulls and Issues are the repository-host boundaries a project
+	// resolves by its Host: the git push/fetch host, the pull/merge-request
+	// client and the issue boundary. An empty host resolves to GitHubHost, and
+	// an entry is absent when its host is not configured.
+	GitHosts map[string]workspace.Host
+	Pulls    map[string]pulls.Client
+	Issues   map[string]Issues
+	Config   *config.Config
+	Turns    *turns.Runner
 	// Statuses lists CI providers by project setting.
 	Statuses map[string]Statuses
 	Sign     Signer
@@ -468,16 +506,25 @@ func (f *Factory) Project(r *store.Reader, id string) (store.Subject, ProjectDat
 	return s, p, err
 }
 
-// Settle validates project settings and defaults CI to none.
-func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
+// Settle validates project settings and defaults the repository host to
+// GitHub and CI to none. CI must be none or a reader of the project's host,
+// unless it equals storedCI, the setting the project already has, which is kept
+// as it is. storedCI is empty for a project being registered.
+func (f *Factory) Settle(p ProjectData, storedCI string) (ProjectData, error) {
 	if p.Delivery != "" && p.Delivery != "jev" {
 		return p, &core.Refused{Reason: "delivery must be empty for a pull request or jev"}
+	}
+	if p.Host == "" {
+		p.Host = GitHubHost
 	}
 	if p.CI == "" {
 		p.CI = NoCI
 	}
-	if _, ok := f.Statuses[p.CI]; !ok && p.CI != NoCI {
-		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s", choices(NoCI, f.Statuses))}
+	if _, ok := f.GitHosts[p.Host]; !ok && p.Host != GitHubHost {
+		return p, &core.Refused{Reason: "host is " + hostChoices(f.GitHosts)}
+	}
+	if valid := f.ciChoices(p.Host); p.CI != storedCI && !slices.Contains(valid, p.CI) {
+		return p, &core.Refused{Reason: fmt.Sprintf("ci is %s for a project on %s", strings.Join(valid, " or "), p.Host)}
 	}
 	seen := make(map[string]bool)
 	for _, name := range p.TelemetryServices {
@@ -489,9 +536,24 @@ func (f *Factory) Settle(p ProjectData) (ProjectData, error) {
 	return p, nil
 }
 
-func choices[T any](first string, rest map[string]T) string {
-	names := slices.Sorted(maps.Keys(rest))
-	return strings.Join(append([]string{first}, names...), " or ")
+func (f *Factory) ciChoices(host string) []string {
+	names := []string{NoCI}
+	for _, name := range slices.Sorted(maps.Keys(f.Statuses)) {
+		if f.Statuses[name].Host() == host {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// hostChoices names the repository hosts a project may select: GitHubHost,
+// always valid as the default, together with every configured host.
+func hostChoices(hosts map[string]workspace.Host) string {
+	names := map[string]struct{}{GitHubHost: {}}
+	for name := range hosts {
+		names[name] = struct{}{}
+	}
+	return strings.Join(slices.Sorted(maps.Keys(names)), " or ")
 }
 
 // SaveSettings preserves private fields in the stored record and returns
@@ -518,7 +580,9 @@ func (p ProjectData) SaveSettings(tx *store.Tx, project store.Subject) (store.Su
 	return updated, nil
 }
 
-// Adopt assigns a CI provider to projects without a recorded choice.
+// Adopt assigns GitHub to projects without a recorded repository host, and the
+// named CI provider to projects without a recorded choice, or none when that
+// provider does not read the project's host.
 func (f *Factory) Adopt(ctx context.Context, ci string) error {
 	return f.Store.Update(ctx, func(tx *store.Tx) error {
 		projects, err := tx.Reader().ByKind(string(machine.Project))
@@ -530,10 +594,16 @@ func (f *Factory) Adopt(ctx context.Context, ci string) error {
 			if err != nil {
 				return err
 			}
-			if p.CI != "" {
+			if p.CI != "" && p.Host != "" {
 				continue
 			}
-			p.CI = ci
+			p.Host = host(p)
+			if p.CI == "" {
+				p.CI = NoCI
+				if slices.Contains(f.ciChoices(p.Host), ci) {
+					p.CI = ci
+				}
+			}
 			if _, err := p.SaveSettings(tx, s); err != nil {
 				return err
 			}
@@ -542,10 +612,62 @@ func (f *Factory) Adopt(ctx context.Context, ci string) error {
 	})
 }
 
-// Git returns the workspace provider of a project.
+// host returns a project's repository host, defaulting an empty selection to
+// GitHub so projects registered before the host selector existed resolve to it.
+func host(p ProjectData) string {
+	if p.Host == "" {
+		return GitHubHost
+	}
+	return p.Host
+}
+
+// HostUnavailable reports a project whose repository host this service has no
+// configuration for.
+type HostUnavailable struct{ Host string }
+
+func (e *HostUnavailable) Error() string {
+	return fmt.Sprintf("the repository host %s is not configured", e.Host)
+}
+
+// GitHostOf resolves the git push/fetch host for a project's repository host.
+// GitHub is always available. Any other host without an entry is refused with
+// a HostUnavailable.
+func (f *Factory) GitHostOf(p ProjectData) (workspace.Host, error) {
+	name := host(p)
+	h, ok := f.GitHosts[name]
+	if !ok && name != GitHubHost {
+		return h, &HostUnavailable{Host: name}
+	}
+	return h, nil
+}
+
+// RepositoryUnavailable is why a project's repository may not be used now, or
+// nil: its storage is being upgraded or needs repair, or its repository host is
+// not configured. Work that needs the repository waits until it is nil.
+func (f *Factory) RepositoryUnavailable(p ProjectData) error {
+	if p.Storage.Held() {
+		return errors.New("project storage is being upgraded")
+	}
+	_, err := f.GitHostOf(p)
+	return err
+}
+
+// PullsOf resolves the pull/merge-request client for a project's repository
+// host, or nil when its host has none.
+func (f *Factory) PullsOf(p ProjectData) pulls.Client { return f.Pulls[host(p)] }
+
+// IssuesOf resolves the issue boundary for a project's repository host.
+func (f *Factory) IssuesOf(p ProjectData) (Issues, bool) {
+	client, ok := f.Issues[host(p)]
+	return client, ok
+}
+
+// Git returns the workspace provider of a project. It refuses every command
+// while the project's repository is unavailable.
 func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
-	git := f.GitHost.Project(f.Root, projectID, p.Upstream, p.Fork)
-	git.Unavailable = p.Storage.Held()
+	h, _ := f.GitHostOf(p)
+	git := h.Project(f.Root, projectID, p.Upstream, p.Fork)
+	git.Unavailable = f.RepositoryUnavailable(p)
 	return git
 }
 

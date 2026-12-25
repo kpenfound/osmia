@@ -2,6 +2,7 @@ package pulls
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -14,16 +15,33 @@ type ReviewedPull struct {
 	Comments  []ReviewComment `json:"comments"`
 }
 
-// Review records a reviewer's verdict and accompanying text.
+// Review records a reviewer's verdict in the host's own terms and any text the
+// host keeps with it. Undated marks a verdict the host gives no time for, whose
+// JSON form has no submitted_at.
 type Review struct {
 	Reviewer    string    `json:"reviewer"`
 	State       string    `json:"state"`
 	SubmittedAt time.Time `json:"submitted_at"`
 	Body        string    `json:"body"`
+	Undated     bool      `json:"-"`
 }
 
-// ReviewComment is feedback on a file. Line falls back to the original
-// line for an outdated diff and is zero for a file-level comment.
+// MarshalJSON leaves submitted_at out of an undated review.
+func (review Review) MarshalJSON() ([]byte, error) {
+	type dated Review
+	if !review.Undated {
+		return json.Marshal(dated(review))
+	}
+	return json.Marshal(struct {
+		dated
+		SubmittedAt *time.Time `json:"submitted_at,omitempty"`
+	}{dated: dated(review)})
+}
+
+// ReviewComment is feedback on a file, or on the merge request as a whole when
+// File is empty. Line falls back to the original line for an outdated GitHub
+// diff, counts in the old file for a comment on a line GitLab shows as removed,
+// and is zero for a comment without a line.
 type ReviewComment struct {
 	Author    string    `json:"author"`
 	File      string    `json:"file"`

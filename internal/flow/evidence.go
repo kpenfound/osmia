@@ -119,11 +119,11 @@ func (f *Factory) inspectGit(group store.Subject) turns.Tool {
 }
 
 type evidenceReader interface {
-	Evidence(context.Context, string, string, string, string) (string, error)
+	Evidence(ctx context.Context, pushed PushedCommit, check, test string) (string, error)
 }
 
 func (f *Factory) checkEvidence(group store.Subject) turns.Tool {
-	return turns.Tool{Name: "check_evidence", Description: "List CI statuses for a pushed workgroup commit, or read redacted test output by check name and test. Omit commit for the current push.", Schema: schema(`"workstream":{"type":"string"},"commit":{"type":"string"},"check":{"type":"string"},"test":{"type":"string"}`, "workstream"), Call: func(ctx context.Context, input json.RawMessage) (string, error) {
+	return turns.Tool{Name: "check_evidence", Description: "List the CI checks on a pushed workgroup commit with their states. Name a check from the list to read redacted output from its log, where the owner allows it. If the project's CI records tests separately, also name one test. Otherwise you get the end of the whole log of a failed job, never one test's output. Omit commit for the current push.", Schema: schema(`"workstream":{"type":"string"},"commit":{"type":"string"},"check":{"type":"string"},"test":{"type":"string"}`, "workstream"), Call: func(ctx context.Context, input json.RawMessage) (string, error) {
 		var in struct{ Workstream, Commit, Check, Test string }
 		if json.Unmarshal(input, &in) != nil {
 			return "", &core.Refused{Reason: "provide a workstream ID"}
@@ -165,9 +165,12 @@ func (f *Factory) checkEvidence(group store.Subject) turns.Tool {
 		}
 		reader, ok := f.Statuses[p.CI].(evidenceReader)
 		if !ok {
+			if _, err := f.GitHostOf(p); err != nil && f.Statuses[p.CI] == nil && p.CI != NoCI {
+				return "", &core.Refused{Reason: err.Error()}
+			}
 			return "", &core.Refused{Reason: "the project's CI does not provide this evidence"}
 		}
-		report, err := reader.Evidence(ctx, p.Upstream, in.Commit, in.Check, in.Test)
+		report, err := reader.Evidence(ctx, PushedCommit{Repository: headRepository(p), Upstream: p.Upstream, Commit: in.Commit}, in.Check, in.Test)
 		if err != nil {
 			return "", &core.Refused{Reason: redact.Scrub(err.Error())}
 		}

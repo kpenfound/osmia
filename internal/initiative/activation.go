@@ -1,6 +1,7 @@
 package initiative
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/flow"
-	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
@@ -26,16 +26,13 @@ type reviewReader interface {
 type service struct {
 	factory *flow.Factory
 	traces  traces.Reader
-	issues  issues.GitHub
-	reviews reviewReader
 }
 
-// Register binds the initiative turn to the advocate role and the project's readers.
-func Register(factory *flow.Factory, telemetry traces.Reader, github issues.GitHub) {
-	svc := service{factory: factory, traces: telemetry, issues: github}
-	if pulls.Credentialed(factory.Pulls) {
-		svc.reviews, _ = factory.Pulls.(reviewReader)
-	}
+// Register binds the initiative turn to the advocate role and the project's
+// readers. The advocate's issues and reviews are read only through the clients
+// of the project's own repository host.
+func Register(factory *flow.Factory, telemetry traces.Reader) {
+	svc := service{factory: factory, traces: telemetry}
 	factory.Turns.Register(turns.Type{Name: "initiative", Role: "advocate", Outcome: true, Started: svc.start, Prepare: svc.prepare, Failure: failure})
 	factory.WhenTurnEnds("initiative", func(tx *store.Tx, turn store.Turn) error {
 		var result conclusion
@@ -74,15 +71,30 @@ func (svc service) unavailable(input string, project flow.ProjectData) string {
 			return err.Error()
 		}
 	case "issues":
-		if svc.issues.Token == "" {
-			return "GitHub issues need a service credential"
+		if _, ok := svc.factory.IssuesOf(project); !ok {
+			return "issues need a service credential"
 		}
 	case "reviews":
-		if svc.reviews == nil {
-			return "GitHub reviews need a credentialed reader"
-		}
+		_, why := svc.reviews(project)
+		return why
 	}
 	return ""
+}
+
+func (svc service) reviews(project flow.ProjectData) (reviewReader, string) {
+	host := cmp.Or(project.Host, flow.GitHubHost)
+	client := svc.factory.PullsOf(project)
+	reader, reads := client.(reviewReader)
+	switch {
+	case reads && pulls.Credentialed(client):
+		return reader, ""
+	case host == flow.GitHubHost:
+		return nil, "GitHub reviews need a credentialed reader"
+	case client != nil && !reads:
+		return nil, fmt.Sprintf("reading reviews from the repository host %s is not supported", host)
+	default:
+		return nil, fmt.Sprintf("the repository host %s has no credentialed client to read reviews with", host)
+	}
 }
 
 func (svc service) start(tx *store.Tx, turn *store.Turn) error {
@@ -198,7 +210,7 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 		last = run.def.Last.Format(time.RFC3339Nano)
 	}
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Project: %s (%s)\nInitiative: %s\nConcern: %s\nInterval: %s\nLast activation: %s\nInputs: %d selected\n", project.Name, project.ID, run.def.Name, run.def.Concern, run.def.Interval, last, len(run.def.Inputs))
+	fmt.Fprintf(&prompt, "Project: %s (%s), %s\nInitiative: %s\nConcern: %s\nInterval: %s\nLast activation: %s\nInputs: %d selected\n", project.Name, project.ID, svc.factory.ProjectFacts(run.project), run.def.Name, run.def.Concern, run.def.Interval, last, len(run.def.Inputs))
 	tools := run.tools()
 	for _, input := range run.def.Inputs {
 		status := "available"
@@ -208,7 +220,7 @@ func (svc service) prepare(ctx context.Context, turn store.Turn) (turns.Prepared
 		fmt.Fprintf(&prompt, "- %s: %s\n", input, status)
 		tools = append(tools, run.input(input))
 	}
-	fmt.Fprintf(&prompt, "\n## Project charter\n\n%s", run.charter)
+	fmt.Fprintf(&prompt, "\n%s## Project charter\n\n%s", svc.factory.RunningFactory(), run.charter)
 	for _, tool := range svc.factory.MemoryTools(turn.Project) {
 		tools = append(tools, run.memoryTool(tool))
 	}

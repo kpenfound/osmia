@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+// Discovery reads a repository's issues for the advocate/initiative feature on
+// whichever host the project lives on: Search finds its open or closed issues as
+// summaries, and Read returns one issue by number with its body and comments.
+// Both the GitHub and GitLab issue clients satisfy it, so the advocate's issues
+// boundary can resolve per project.
+type Discovery interface {
+	Search(ctx context.Context, repository, text, state string) ([]Summary, error)
+	Read(ctx context.Context, ref Ref) (Issue, error)
+}
+
+var (
+	_ Discovery = GitHub{}
+	_ Discovery = GitLab{}
+)
+
 // Summary identifies an issue and distinguishes when it opened from its latest update.
 type Summary struct {
 	Number    int       `json:"number"`

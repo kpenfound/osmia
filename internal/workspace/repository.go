@@ -6,14 +6,28 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
-// Host supplies the GitHub credential and the remote URL prefix.
-// An empty BaseURL uses GitHub over HTTPS.
+// Git HTTPS basic-auth usernames that pair with a host token. GitHub App
+// installation tokens use x-access-token; GitLab personal access tokens use
+// oauth2. These differ only in the username; the token is the password.
+const (
+	GitHubUser = "x-access-token"
+	GitLabUser = "oauth2"
+)
+
+// Host supplies a repository host's credential and the remote URL prefix.
+// User is the HTTPS basic-auth username paired with Token; an empty User uses
+// GitHubUser. An empty BaseURL uses the public instance User belongs to over
+// HTTPS: gitlab.com for GitLabUser and github.com otherwise. Git follows no
+// redirect for a GitLabUser host, because it would send Token to the address
+// the redirect names.
 type Host struct {
 	BaseURL string
 	Token   string
+	User    string
 }
 
 // Project returns the provider for one project's bare repository. The first
@@ -22,6 +36,9 @@ func (h Host) Project(root, id, upstream, fork string) *Git {
 	h.BaseURL = strings.TrimRight(h.BaseURL, "/")
 	if h.BaseURL == "" {
 		h.BaseURL = "https://github.com"
+		if h.User == GitLabUser {
+			h.BaseURL = "https://gitlab.com"
+		}
 	}
 	return &Git{
 		Repository: filepath.Join(root, "repositories", id+".git"),
@@ -35,8 +52,8 @@ func (h Host) Project(root, id, upstream, fork string) *Git {
 // Setup initializes the bare repository if needed and reconciles remote URLs
 // without fetching or changing any refs or worktrees.
 func (g *Git) Setup(ctx context.Context) error {
-	if g.Unavailable {
-		return errors.New("project storage is being upgraded")
+	if g.Unavailable != nil {
+		return g.Unavailable
 	}
 	head := filepath.Join(g.Repository, "HEAD")
 	if _, err := os.Stat(head); err == nil {
@@ -114,7 +131,11 @@ func (h Host) basicAuth() string {
 	if h.Token == "" {
 		return ""
 	}
-	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + h.Token))
+	user := h.User
+	if user == "" {
+		user = GitHubUser
+	}
+	return base64.StdEncoding.EncodeToString([]byte(user + ":" + h.Token))
 }
 
 func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
@@ -131,13 +152,19 @@ func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
 	if g.upstream != "" {
 		env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	}
-	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=")
-	if g.host.Token == "" {
-		return append(env, "GIT_CONFIG_COUNT=1"), nil
+	settings := [][2]string{{"credential.helper", ""}}
+	if g.host.Token != "" {
+		settings = append(settings, [2]string{"http." + g.host.BaseURL + "/.extraHeader", "Authorization: Basic " + g.host.basicAuth()})
 	}
-	return append(env, "GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_KEY_1=http."+g.host.BaseURL+"/.extraHeader",
-		"GIT_CONFIG_VALUE_1=Authorization: Basic "+g.host.basicAuth()), nil
+	if g.host.User == GitLabUser {
+		settings = append(settings, [2]string{"http." + g.host.BaseURL + "/.followRedirects", "false"})
+	}
+	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_COUNT="+strconv.Itoa(len(settings)))
+	for i, setting := range settings {
+		n := strconv.Itoa(i)
+		env = append(env, "GIT_CONFIG_KEY_"+n+"="+setting[0], "GIT_CONFIG_VALUE_"+n+"="+setting[1])
+	}
+	return env, nil
 }
 
 // Keep protects a recorded commit from garbage collection after a branch

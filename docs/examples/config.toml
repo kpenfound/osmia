@@ -55,6 +55,16 @@ provider = "agent"
 # Set user.name, user.email and user.signingkey in the service user's Git
 # configuration. The key must work without a prompt.
 #
+# To register a GitLab project instead, set GITLAB_TOKEN in the service's
+# environment, then choose GitLab in the Projects view's form or add
+# --host gitlab. One instance serves GitHub and GitLab projects side by side;
+# with GITLAB_TOKEN unset, existing GitLab projects wait untouched until it is
+# set again and GitHub still works.
+#   osmia project add <name> <namespace/project> --host gitlab
+# The namespace may nest groups, as in group/subgroup/project.
+# The GitLab base URL defaults to gitlab.com; set [gitlab].base_url below for a
+# self-managed instance.
+#
 # At startup Osmia automatically upgrades projects registered with a checkout.
 # Check the Storage line in Projects or run `osmia project list`.
 # If it says Needs repair, follow the decision in `osmia inbox` to restore
@@ -93,6 +103,16 @@ agent = "claude"
 # Each table below is one optional part of the factory. Leave a table out to
 # run without that part. GET /v1/health and the page's Projects view show
 # which parts are on.
+
+# A self-managed GitLab instance; the default is https://gitlab.com. GitLab is
+# off, and existing GitLab projects wait untouched, until GITLAB_TOKEN is set,
+# whatever this holds.
+# [gitlab]
+# base_url = "https://gitlab.example.com"
+# Let the team read the logs of failed CI jobs in these projects, named by
+# their upstream paths. None by default. Secret filtering cannot find all
+# private data in a log.
+# log_reads = ["group/subgroup/widgets"]
 
 # [jev]              # answers decisions; needs an API key
 # [hearsay]          # project memory

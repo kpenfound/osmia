@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kpenfound/agentcore/agent"
@@ -34,6 +35,7 @@ import (
 const (
 	serverName       = "osmia"
 	tokenEnvironment = "OSMIA_MCP_TOKEN"
+	gitlabToken      = "GITLAB_TOKEN"
 	scratch          = "work"
 )
 
@@ -101,11 +103,19 @@ func New(root string, cfg config.Sandbox, engine Engine) (*Runner, error) {
 		if _, err := agent.NewPolicy(agent.SandboxNone, agent.Grants{Env: cfg.Env}); err != nil {
 			return nil, fmt.Errorf("sandbox.env: %w", err)
 		}
+		if i := slices.IndexFunc(cfg.Env, grantsGitLabToken); i >= 0 {
+			return nil, fmt.Errorf("sandbox.env: %s would give sessions the GitLab delivery credential", cfg.Env[i])
+		}
 		r.boundary = host{confined: cfg.Provider == config.SandboxConfined, cfg: cfg}
 	default:
 		return nil, fmt.Errorf("sandbox %q is not one this build runs sessions in", cfg.Provider)
 	}
 	return r, nil
+}
+
+func grantsGitLabToken(entry string) bool {
+	prefix, pattern := strings.CutSuffix(entry, "*")
+	return entry == gitlabToken || pattern && strings.HasPrefix(gitlabToken, prefix)
 }
 
 func builderIdentity(root string, cfg config.Sandbox) (string, error) {

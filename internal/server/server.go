@@ -19,7 +19,6 @@ import (
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/initiative"
-	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/memory"
@@ -36,16 +35,18 @@ import (
 	"github.com/kpenfound/osmia/internal/workspace"
 )
 
-// Options is what a service is built from. Sessions, Pulls, Checks and
-// Statuses are the boundaries to the outside: the machines that run agents,
-// the repository host and the CI services.
+// Options is what a service is built from. Sessions, GitHosts, Pulls, Issues
+// and Statuses are the boundaries to the outside: the machines that run
+// agents, the repository hosts and the CI services. GitHosts, Pulls and Issues
+// are keyed by the repository host a project selects (for example
+// flow.GitHubHost); a project with no host selection resolves to GitHub.
 type Options struct {
 	Root     string
-	GitHost  workspace.Host
+	GitHosts map[string]workspace.Host
 	Config   *config.Config
 	Sessions turns.Sessions
-	Pulls    pulls.Client
-	Issues   issues.GitHub
+	Pulls    map[string]pulls.Client
+	Issues   map[string]flow.Issues
 	Statuses map[string]flow.Statuses
 	Sign     flow.Signer
 	// Jev, when not nil, answers Jev's questions in place of the
@@ -134,7 +135,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	runner := &turns.Runner{Store: st, Core: c, Config: o.Config, Research: web}
-	f := flow.New(&flow.Factory{Workers: func() any { return placement.Clients() }, Root: root, GitHost: o.GitHost, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
+	f := flow.New(&flow.Factory{Workers: func() any { return placement.Clients() }, Root: root, GitHosts: o.GitHosts, Store: st, Core: c, Config: o.Config, Turns: runner, Pulls: o.Pulls, Issues: o.Issues, Statuses: o.Statuses, Sign: o.Sign, Rerun: o.Rerun, Memory: memory.New(o.Config.Hearsay, o.HTTP), Now: o.Now})
 	features := feature.Register(f)
 	runUpgrade, err := upgrade.Prepare(ctx, f, o.Log)
 	if err != nil {
@@ -149,7 +150,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s.upgrade = runUpgrade
 	s.retryGit = retryGit
 	s.Traces = traces.Reader{Config: o.Config.TelemetryRead}
-	initiative.Register(f, s.Traces, o.Issues)
+	initiative.Register(f, s.Traces)
 	judge := decide.NewJudge(o.Config.Jev, o.Jev)
 	s.Decider = decide.New(st, c, o.Config.Jev, judge, o.Log)
 	c.Jev = s.Decider.Enabled()
@@ -176,6 +177,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
+	if err := s.logWaitingProjects(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
@@ -191,6 +196,25 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		}
 	})
 	return s, nil
+}
+
+func (s *Server) logWaitingProjects(ctx context.Context) error {
+	return s.Store.View(ctx, func(r *store.Reader) error {
+		projects, err := r.ByKind(string(machine.Project))
+		if err != nil {
+			return err
+		}
+		for _, project := range projects {
+			var data flow.ProjectData
+			if err := project.Decode(&data); err != nil {
+				return err
+			}
+			if _, err := s.Flow.GitHostOf(data); err != nil {
+				s.log.Warn("project waits for its repository host", "project", project.ID, "name", project.Name, "host", data.Host, "error", err.Error())
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Server) retireFlakeFixes(tx *store.Tx) error {

@@ -141,11 +141,13 @@ func call(t *testing.T, req turns.Request, name string, input any) string {
 type host struct {
 	mu    sync.Mutex
 	pulls map[int]*pulls.PullRequest
+	asked []string
 }
 
-func (h *host) Find(_ context.Context, _, headRepository, branch string) ([]pulls.PullRequest, error) {
+func (h *host) Find(_ context.Context, repository, headRepository, branch string) ([]pulls.PullRequest, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.asked = append(h.asked, repository, headRepository)
 	var out []pulls.PullRequest
 	for _, pr := range h.pulls {
 		if pr.Head == branch && pr.HeadRepository == headRepository {
@@ -194,11 +196,23 @@ func (h *host) merge(number int) {
 	h.pulls[number].State, h.pulls[number].Merged = "closed", true
 }
 
+// gitlab is a second repository host, beside the GitHub one every factory
+// has: where its projects' repositories are, their merge requests and their CI.
+type gitlab struct {
+	git  workspace.Host
+	host *host
+	ci   flow.Statuses
+}
+
+const gitlabCI = "scripted-gitlab"
+
 const provider = "scripted"
 
-type statuses struct{}
+type statuses struct{ host string }
 
-func (statuses) Statuses(context.Context, string, string) (flow.CheckResult, error) {
+func (s statuses) Host() string { return s.host }
+
+func (statuses) Statuses(context.Context, flow.PushedCommit) (flow.CheckResult, error) {
 	return flow.CheckResult{State: "passed"}, nil
 }
 
@@ -240,6 +254,8 @@ type factory struct {
 	upstream string
 	remotes  string
 	gitHost  workspace.Host
+	gitlab   *gitlab
+	log      io.Writer
 	sign     flow.Signer
 	url      string
 	server   *server.Server
@@ -370,14 +386,21 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Statuses: map[string]flow.Statuses{provider: statuses{}},
+	options := server.Options{Root: f.root, GitHosts: map[string]workspace.Host{flow.GitHubHost: f.gitHost}, Config: cfg, Sessions: f.agents, Pulls: map[string]pulls.Client{flow.GitHubHost: f.host}, Statuses: map[string]flow.Statuses{provider: statuses{flow.GitHubHost}},
 		Sign: f.sign,
-		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
+		Log:  slog.New(slog.NewTextHandler(cmp.Or(f.log, io.Discard), nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
 	}
+	if f.gitlab != nil {
+		options.GitHosts[flow.GitLabHost] = f.gitlab.git
+		options.Pulls[flow.GitLabHost] = f.gitlab.host
+		options.Statuses[gitlabCI] = f.gitlab.ci
+	}
 	options.HTTP = f.http
-	options.Issues = f.issues
+	if f.issues.Token != "" {
+		options.Issues = map[string]flow.Issues{flow.GitHubHost: f.issues}
+	}
 	options.Now = f.now
 	srv, err := server.New(ctx, options)
 	if err != nil {

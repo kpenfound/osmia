@@ -143,8 +143,9 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 	if data.Seal == nil || data.Branch == "" {
 		return nil, errors.New("the workstream has no sealed feature branch")
 	}
-	if f.Pulls == nil || !pulls.Credentialed(f.Pulls) {
-		return nil, &Later{After: f.Config.Poll.PullRequest.D(), Why: "no GitHub token is set, so nothing is pushed"}
+	client := f.PullsOf(project)
+	if client == nil || !pulls.Credentialed(client) {
+		return nil, &Later{After: f.Config.Poll.PullRequest.D(), Why: "no repository-host token is set, so nothing is pushed"}
 	}
 	git := f.Git(projectID, project)
 	ctx = workspace.WithOperation(ctx, op.ID)
@@ -207,7 +208,7 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	found2, err := f.Pulls.Find(ctx, project.Upstream, repository, data.Branch)
+	found2, err := client.Find(ctx, project.Upstream, repository, data.Branch)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +228,7 @@ func (f *Factory) publish(ctx context.Context, op store.Operation) (any, error) 
 		if err != nil {
 			return nil, err
 		}
-		if pr, err = f.Pulls.Create(ctx, project.Upstream, pulls.New{HeadRepository: repository, Head: data.Branch, Base: project.BaseBranch, Title: title, Body: draft, Draft: true}); err != nil {
+		if pr, err = client.Create(ctx, project.Upstream, pulls.New{HeadRepository: repository, Head: data.Branch, Base: project.BaseBranch, Title: title, Body: draft, Draft: true}); err != nil {
 			return nil, fmt.Errorf("open the draft pull request: %w", err)
 		}
 	}
@@ -635,7 +636,7 @@ func (f *Factory) registerDelivery() {
 		if !ok {
 			return CheckResult{State: "none"}, nil
 		}
-		result, err := statuses.Statuses(ctx, project.Upstream, in.Commit)
+		result, err := statuses.Statuses(ctx, PushedCommit{Repository: headRepository(project), Upstream: project.Upstream, Commit: in.Commit})
 		if err != nil {
 			return nil, err
 		}
@@ -845,7 +846,11 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return nil, project, err
 		}
-		_, err = f.Pulls.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: body})
+		client := f.PullsOf(project)
+		if client == nil {
+			return nil, project, errors.New("the project's repository host has no pull-request client")
+		}
+		_, err = client.Update(ctx, project.Upstream, pr.Number, pulls.Update{Base: project.BaseBranch, Title: pr.Title, Body: body})
 		return pr, project, err
 	}
 	f.Act("describe-pull-request", func(ctx context.Context, op store.Operation) (any, error) {
@@ -872,7 +877,11 @@ func (f *Factory) registerDelivery() {
 		if err != nil {
 			return nil, err
 		}
-		_, err = f.Pulls.Ready(ctx, project.Upstream, pr.Number)
+		client := f.PullsOf(project)
+		if client == nil {
+			return nil, errors.New("the project's repository host has no pull-request client")
+		}
+		_, err = client.Ready(ctx, project.Upstream, pr.Number)
 		return nil, err
 	}, func(tx *store.Tx, op store.Operation) error {
 		ws, _, err := f.saveWorkstream(tx, op.Subject, func(d *WorkstreamData) {
@@ -899,7 +908,11 @@ func (f *Factory) registerDelivery() {
 		if data.PullRequest == nil {
 			return nil, later
 		}
-		found, err := f.Pulls.Find(ctx, project.Upstream, headRepository(project), data.Branch)
+		client := f.PullsOf(project)
+		if client == nil {
+			return nil, later
+		}
+		found, err := client.Find(ctx, project.Upstream, headRepository(project), data.Branch)
 		if err != nil {
 			return nil, err
 		}

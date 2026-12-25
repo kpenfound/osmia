@@ -16,7 +16,7 @@ import (
 
 func TestParse(t *testing.T) {
 	ref, err := Parse("https://github.com/kpenfound/osmia/issues/80")
-	if err != nil || ref != (Ref{"kpenfound", "osmia", 80}) || ref.URL() != "https://github.com/kpenfound/osmia/issues/80" {
+	if err != nil || ref != (Ref{Owner: "kpenfound", Repo: "osmia", Number: 80}) || ref.URL() != "https://github.com/kpenfound/osmia/issues/80" {
 		t.Fatalf("%+v %v", ref, err)
 	}
 	for _, raw := range []string{
@@ -55,7 +55,7 @@ func TestGitHubFetch(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := context.Background()
-	ref := Ref{"owner", "repo", 7}
+	ref := Ref{Owner: "owner", Repo: "repo", Number: 7}
 	g := GitHub{BaseURL: server.URL + "/", Token: "secret"}
 	text, err := g.Fetch(ctx, ref)
 	if err != nil || text != "# Add hand-in\n\nDesign text\n" || auth != "Bearer secret" || path != "/repos/owner/repo/issues/7" {
@@ -93,7 +93,7 @@ func TestGitHubFetchLogsOneGitHubActivityRecordPerCall(t *testing.T) {
 	g := GitHub{BaseURL: server.URL, Token: "secret", HTTP: server.Client()}
 	var buf bytes.Buffer
 	ctx := ghlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
-	ref := Ref{"owner", "repo", 7}
+	ref := Ref{Owner: "owner", Repo: "repo", Number: 7}
 
 	if _, err := g.Fetch(ctx, ref); err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestGitHubFetchLogNeverCarriesSecretsOrIssueBody(t *testing.T) {
 	g := GitHub{BaseURL: server.URL, Token: "sentinel-github-token", HTTP: server.Client()}
 	var buf bytes.Buffer
 	ctx := ghlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
-	if _, err := g.Fetch(ctx, Ref{"owner", "repo", 7}); err != nil {
+	if _, err := g.Fetch(ctx, Ref{Owner: "owner", Repo: "repo", Number: 7}); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()

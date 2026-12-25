@@ -50,7 +50,8 @@ write = []                 # confined: further paths a session may write, such a
 env = []                   # confined and none: further variables a session is started with
 
 [dagger]
-trace_reads = false        # let the team read test logs for verified CI statuses
+trace_reads = false        # let the team read test logs for verified CI statuses,
+                           # in every project whose CI is dagger-cloud
 builders = false           # give sbx builders access to the CLI-managed Dagger engine
 docker_host = ""           # override DOCKER_HOST for this service or client
 
@@ -100,7 +101,90 @@ endpoint = ""              # an OTLP/HTTP collector's base URL
 
 [notify]
 webhook = ""
+
+[gitlab]
+base_url = "https://gitlab.com" # instance-wide GitLab base URL every GitLab
+                                # project uses; a self-managed instance instead
+                                # of gitlab.com. GitLab is off, and GitLab
+                                # projects wait, until GITLAB_TOKEN is set
+log_reads = []                  # upstream paths of the projects whose failed
+                                # job logs the team may read, such as
+                                # ["group/subgroup/widgets"]
 ```
+
+## GitLab
+
+GitLab support is optional and additive: one instance serves GitHub and GitLab
+projects at once, and each project selects its host ([Projects](#projects)).
+A project lives on GitHub unless it is registered with the GitLab host, so
+every existing project keeps working with no change.
+
+`gitlab.base_url` is the instance-wide GitLab base URL every GitLab project
+uses. It defaults to `https://gitlab.com`; set it to a self-managed GitLab
+instance to use that instead. It must be an `https` URL without credentials,
+query or fragment, or the service refuses to start and names the setting. An
+empty value is refused too; leave the setting out to use the default.
+Because one `GITLAB_TOKEN` serves every GitLab project, a single instance talks
+to one GitLab deployment, so this base URL is set once for the whole service.
+
+`gitlab.log_reads` lists the projects whose failed CI job logs the team may
+read ([Reading verification evidence](#reading-verification-evidence)). It is
+empty by default, so no log is read. Each entry is the full path of a project's
+upstream, such as `group/subgroup/widgets`, in any letter case. It covers jobs
+in the project's fork too. The service refuses to start on an entry that is not
+such a path, for example a URL. Restart the service after a change.
+
+Osmia sends the token only to that address. When GitLab redirects a merge
+request, review, issue, CI status or job log request to another scheme, host or port,
+Osmia refuses the redirect and the request fails with an error that says so.
+Redirects within the address are followed. Git fetches and pushes for a GitLab
+project follow no redirects, so set `gitlab.base_url` to the address the
+instance itself answers on, not to one that redirects to it.
+
+Set the credential in `GITLAB_TOKEN` in the service's environment, mirroring
+`GITHUB_TOKEN` ([Environment](#environment)). The service reads it at startup,
+registers it for redaction and removes it from its environment so no session
+inherits it. With `GITLAB_TOKEN` unset, no GitLab project can be registered,
+and GitHub keeps working. GitLab projects that are already registered wait
+untouched until the service starts with the token set again: Osmia leaves their
+repositories, remotes and workspaces alone, sends no request for them, and holds
+their work and any work that reads them without spending retries. The service
+logs each waiting project and its host at startup.
+`osmia doctor` reports `GITLAB_TOKEN` as an optional capability beside the
+required `GITHUB_TOKEN`.
+
+### GitLab token access
+
+Create the token with the `api` scope. GitLab documents it as read and write
+access to the API that also permits pulling and pushing over HTTPS
+([personal access tokens](https://docs.gitlab.com/user/profile/personal_access_tokens/)).
+The `write_repository` scope covers only Git, and the service also writes merge
+requests through the API.
+
+The token can do only what its user's role in each project allows
+([roles and permissions](https://docs.gitlab.com/user/permissions/)):
+
+| Project | Role | What the service does there |
+| --- | --- | --- |
+| The one it pushes to: the fork when set, the upstream otherwise | Developer | Fetches, pushes the feature branch, opens and updates the merge request, and reads pipeline and commit statuses, jobs and job logs. |
+| A private upstream, when a fork is set | Reporter | Fetches, and reads issues, commit statuses, jobs, job logs and merge requests. |
+
+Job logs are read only for a project in `gitlab.log_reads`, and the `api` scope
+already covers them. GitLab shows the log of a job that ran with
+[debug logging](https://docs.gitlab.com/ci/variables/variables_troubleshooting/)
+only to a user with the Developer role or higher in the project it ran in, so
+such a job in the upstream needs that role there.
+
+The advocate's `reviews` input reads the upstream's merge requests with their
+discussions, reviewers and approvals. It writes nothing, and needs no more than
+the access above. If any of these reads is refused, the advocate is told that
+reviews are unavailable and why.
+
+GitLab lets users create, edit and close their own merge requests in a project
+that accepts contributions from external members, so delivering through a fork
+does not need the Developer role on such an upstream. By default only
+Maintainers and Owners can push to a protected branch, which matters when
+`delivery` is `"jev"` and a workstream lands on the base branch.
 
 ## Reading application spans
 
@@ -185,9 +269,11 @@ of its own in `TMPDIR`.
 
 A session's environment is built from names. Under `confined` and `none` it
 holds `PATH`, `HOME`, the agent's own credential variables when they are set,
-and the variables `env` lists. Both providers refuse version control variables
-such as `GITHUB_TOKEN` in `env`. Git sessions start with system and global
-Git configuration disabled.
+and the variables `env` lists. An entry that ends in `*` lists every variable
+with that prefix. Both providers refuse version control variables such as
+`GITHUB_TOKEN` and `GITLAB_TOKEN` in `env`, and any pattern that matches one,
+such as `GITLAB_*`. Git sessions start with system and global Git
+configuration disabled.
 
 `none` is for a machine where the agents are already trusted with everything
 on it. Nothing selects it for you. While any machine runs it, the page shows
@@ -250,14 +336,50 @@ fi
 
 ### Reading verification evidence
 
-`check_evidence` lists CI statuses for pushes recorded on a member of the
-requesting team. Set `dagger.trace_reads = true` on the service to allow
-a named test's log from a Dagger Cloud check. The service needs the
-released Dagger v1.0.0 CLI and `DAGGER_CLOUD_TOKEN`. It verifies
-the GitHub status author and repository, runs `dagger trace` itself and
-returns a redacted excerpt of at most 64 KiB. Only enable it where the
-team may read CI logs. Secret filtering cannot identify all private data.
-The token is removed from the environment before sessions start.
+`check_evidence` lists the CI checks on pushes recorded on a member of the
+requesting team. Listing needs no setting. Reading a log does, because a log can
+hold private data. Only enable log reads where the team may read CI logs: secret
+filtering cannot identify all private data.
+
+| Project's CI | What is listed | What a log read returns | Turned on by |
+| --- | --- | --- | --- |
+| `dagger-cloud` | The commit's statuses on GitHub | One named test's output from a Dagger Cloud check | `dagger.trace_reads = true`, for every `dagger-cloud` project of the service. It needs `DAGGER_CLOUD_TOKEN`. |
+| `gitlab-ci` | The commit's jobs and statuses on GitLab, in the project's fork and upstream | The end of a failed job's whole log | The project's upstream in `gitlab.log_reads`, for that project alone |
+
+Neither setting turns on the other. Both are read when the service starts, so
+restart it after a change. A log read returns at most 64 KiB, with known secrets
+and text shaped like a credential removed, and says when it is an excerpt.
+
+**Dagger Cloud.** The service verifies the GitHub status author and repository,
+and runs `dagger trace` itself, which needs the released Dagger v1.0.0 CLI.
+`DAGGER_CLOUD_TOKEN` is removed from the environment before sessions start.
+
+**GitLab.** The list gives each job's name, state, id, project and link, with
+failing jobs first. The team names a failed or canceled job by its name or id.
+When the same name failed in both the fork and the upstream, only the id will do.
+When a name ran in several of a project's pipelines for the commit, only its
+newest job is listed. The list covers the pipelines on the pushed commit, and not
+merged results pipelines or merge trains: their jobs are not listed, and their
+logs cannot be read. [Projects](#projects) says what follows for a project that
+uses them.
+
+GitLab keeps one log for a job and none for a single test, so the team gets the
+job's log even when it names a test, and the reply says so. It is the end of the
+log, because a job fails at its end. Terminal colours are removed. A check that
+an outside service or a trigger job reports has no job log on GitLab. A log that
+was erased, is missing or is empty, a refused token and a missing permission each
+give a reason. So does a log over 128 MiB, or one that cannot be read within 30
+seconds.
+
+To turn it on, list the upstream and restart the service:
+
+```toml
+[gitlab]
+log_reads = ["group/subgroup/widgets"]
+```
+
+The `api` scope covers these reads. [GitLab token access](#gitlab-token-access)
+gives the roles, including the one a job with debug logging needs.
 
 ## What each budget does
 
@@ -383,6 +505,7 @@ The turn types are `initiative`, `design`,
 | Variable | Use |
 | --- | --- |
 | `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
+| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses, CI jobs, the logs of failed jobs in projects that `gitlab.log_reads` lists, issues, and the reviews and comments on the upstream's merge requests for the advocate. Grant it the `api` scope, read access to each upstream and fork, including the upstream's merge requests with their discussions, reviewers and approvals, and push access as above ([GitLab token access](#gitlab-token-access)). Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
@@ -434,8 +557,8 @@ the service runs without is `off`.
 | Part | Values | Set by |
 | --- | --- | --- |
 | `sandbox` | `confined`, `sbx`, `none` | `sandbox.provider` of the service's machine. `GET /v1/clients` gives each connected client's. |
-| `ci` | `dagger-cloud`, `off` | Each project's `ci`. `off` when no project names one. |
-| `delivery` | `github`, `off` | `GITHUB_TOKEN`. |
+| `ci` | `dagger-cloud`, `gitlab-ci`, `off` | Each project's `ci`. `off` when no project names one. |
+| `delivery` | `github`, `gitlab`, or both, `off` | Each host a token credentials: `GITHUB_TOKEN` for `github`, `GITLAB_TOKEN` for `gitlab`. |
 | `web` | `agent`, `exa` | `research.provider`. |
 | `jev` | `on`, `off` | Jev's API key. |
 | `memory` | `hearsay`, `off` | `[hearsay]`. |
@@ -445,32 +568,71 @@ the service runs without is `off`.
 
 ## Projects
 
-In the web Projects view, use the **Register a project** form. Choose
-`dagger-cloud` for **CI on push** to wait for statuses on the pushed commit.
-The default is `none`. A blank base branch uses `main`. Builders choose and
-run targeted checks independently of CI.
+In the web Projects view, use the **Register a project** form for a GitHub
+or GitLab repository. **Repository host** is GitHub unless you choose GitLab,
+which needs `GITLAB_TOKEN` set; the form says when it is not. For **CI on
+push**, choose `dagger-cloud` for a GitHub project or `gitlab-ci` for a GitLab
+project to wait for statuses on the pushed commit. The default is `none`. A
+blank base branch uses `main`. Builders choose and run targeted checks
+independently of CI.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
+| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. For a project with a fork it reads both the fork and the upstream project, because GitLab may run the pipeline in either. It reads the pipelines on the pushed commit, and does not see merged results pipelines or merge trains, as described below. It needs `GITLAB_TOKEN` set. |
 
-`osmia project add <name> <owner/repo>` registers a GitHub repository.
-Add `--fork owner/repo` when you deliver through a fork and `--base` for a
+**Merged results pipelines and merge trains.** `gitlab-ci` reads the pipelines on
+the pushed commit. GitLab runs
+[merged results pipelines](https://docs.gitlab.com/ci/pipelines/merged_results_pipelines/)
+and [merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) on a
+temporary merge commit instead, so Osmia does not see them. Their jobs are
+neither waited for nor listed as verification evidence. For a project that uses
+them:
+
+- When nothing else ran on the pushed commit, the decision that opens after
+  `poll.checks_grace` asks whether to keep waiting or continue without checks.
+- When another pipeline did run on the pushed commit, only that one is judged.
+
+`osmia project add <name> <owner/repo>` registers a repository. On GitLab the
+repository is a `namespace/project` path, which may nest groups.
+Add `--fork` with a path of the same form when you deliver through a fork and `--base` for a
 base branch other than `main`. Use `--ci` to set CI on push.
+
+A project's CI must fit its repository host: a GitHub project uses `none` or
+`dagger-cloud`, and a GitLab project uses `none` or `gitlab-ci`. Registering a
+project with a CI of the other host, or changing its CI to one, is refused with
+a message naming the valid choices. A project stored with such a CI keeps it,
+and its other settings can still be edited, until you change its CI.
 
 ```sh
 osmia project add widgets acme/widgets --ci dagger-cloud
 ```
 
+A project's repository host is chosen at registration, with **Repository host**
+in the form, `--host` in the CLI or `host` in the API: `github`, the default, or
+`gitlab`. GitLab needs `GITLAB_TOKEN` set and uses the instance-wide
+`gitlab.base_url` ([GitLab](#gitlab)); an unknown value is refused
+with a message naming the valid choices, as an unknown `ci` is. A project
+registered with no host is a GitHub project and behaves exactly as before. The
+host is a registration-time choice: neither `osmia project set` nor the page
+changes it.
+
+```sh
+osmia project add widgets group/subgroup/widgets --host gitlab
+```
+
 `POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
-`owner/repository` names for `upstream` and the optional `fork`. Set
-`delivery` to `"jev"` to let a workstream land on the base branch of a
-project without a fork.
+`owner/repository` names for `upstream` and the optional `fork`; on GitLab these
+are `namespace/project` paths, which may nest groups, such as
+`group/subgroup/widgets`. Give the path alone, without the host or a `.git`
+suffix. The optional `host` selects the repository host (`github` by default,
+or `gitlab`). Set `delivery` to `"jev"` to let a workstream land on the base
+branch of a project without a fork.
 
 Use the pencil on a project to edit the same settings you choose at
-registration. The disk saves and the × cancels. The identifier and upstream
-are fixed. While a workstream exists, its fork, base branch and delivery
+registration. The disk saves and the × cancels. The identifier, repository
+host and upstream are fixed. While a workstream exists, its fork, base branch and delivery
 policy are locked so an edit cannot redirect a push or authorize a landing.
 Choose **Pull request** or **Jev** for delivery. A fork always uses a pull
 request. Enter one telemetry service per line. Select native environments
@@ -487,7 +649,8 @@ fields keep their values. Set `fork` or `delivery` to an empty string to
 clear it. The editor sends the project's `updated` timestamp as `if_updated`
 to avoid overwriting another edit.
 
-`osmia serve` gives a stored project without a CI setting `dagger-cloud`.
+`osmia serve` gives a stored project without a CI setting `dagger-cloud`, or
+`none` if the project is on GitLab.
 Registration always records a CI setting.
 
 The telemetry mapping limits reads to spans whose `ServiceName` matches
@@ -506,7 +669,8 @@ clears the mapping. Omitting the field keeps it. A project without a mapping
 cannot read any spans.
 
 `osmia project list` and the Projects view show every project's identifier,
-upstream, fork, base branch, CI and telemetry services.
+upstream, fork, base branch, CI and telemetry services. `osmia project list`
+also shows the repository host.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again

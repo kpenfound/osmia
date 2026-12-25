@@ -545,7 +545,7 @@ func TestARedesignedDesignOpensAFreshSessionWhoseFirstTurnIsToldWhereItsBriefCam
 		"Brief revision 1 of this session came from the factory queue",
 		"The earlier conversation of this session is empty, and that is expected",
 		"Take the supplied brief revision 1, and the decisions it records as settled, as the starting point for the change the owner asks for.",
-		"`gadgets` (`acme/gadgets`: gadgets) is open at `gadgets/`", "`widgets` (`acme/widgets`: widgets) is open at `widgets/`",
+		"`gadgets` (upstream `acme/gadgets`, repository host github, CI setting scripted) is open at `gadgets/`. About it: gadgets", "`widgets` (upstream `acme/widgets`, repository host github, CI setting scripted) is open at `widgets/`. About it: widgets",
 		"Make the chunk size configurable.",
 	} {
 		if !strings.Contains(first.prompt, want) {

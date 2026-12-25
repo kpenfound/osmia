@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -42,9 +43,11 @@ import (
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...]
-                                            [--ci none|dagger-cloud]
-  osmia project set <project> [--ci none|dagger-cloud]
+  osmia project add <name> <repository> [--host github|gitlab] [--fork repository] [--base main]
+                                            [--id p_...] [--ci none|dagger-cloud|gitlab-ci]
+                                            a repository is owner/repo on GitHub and
+                                            group/subgroup/project on GitLab
+  osmia project set <project> [--ci none|dagger-cloud|gitlab-ci]
                               [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
   osmia handin <project>... --brief <file> | --issue <url> [--direct] [--skip-debate] [--kind feature]
@@ -96,10 +99,11 @@ func run(args []string, out io.Writer) error {
 	kind := flags.String("kind", "", "the workstream kind")
 	skipDebate := flags.Bool("skip-debate", false, "go straight to ratification")
 	direct := flags.Bool("direct", false, "build straight from the brief with one builder and one review; without it an architect drafts a spec and a plan for you to ratify")
-	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
+	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo, or as namespace/project on GitLab")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
-	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
+	projectHost := flags.String("host", "", "the repository host: github (default) or gitlab")
+	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, dagger-cloud for a project on GitHub, or gitlab-ci for one on GitLab")
 	var telemetryServices []string
 	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
 		telemetryServices = []string{}
@@ -113,7 +117,7 @@ func run(args []string, out io.Writer) error {
 	name := flags.String("name", "", "this machine's name as a client; the default is its host name")
 	slots := flags.Int("slots", 2, "the sessions this client runs at once")
 	configFile := flags.String("config", "", "the configuration file to validate")
-	issue := flags.String("issue", "", "a GitHub issue URL to hand in as the brief")
+	issue := flags.String("issue", "", "a GitHub or GitLab issue URL to hand in as the brief")
 	var positional []string
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
@@ -203,7 +207,11 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  base %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.CI)
+				host := data.Host
+				if host == "" {
+					host = flow.GitHubHost
+				}
+				line := fmt.Sprintf("%s  %s  %s  host %s  base %s  ci %s", s.ID, s.Name, data.Upstream, host, data.BaseBranch, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
@@ -227,14 +235,14 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "Project %s: ci %s, telemetry services %s.\n", changed.Name, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
-			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
+		if err := need(3, "project add <name> <owner/repo or GitLab group/subgroup/project> [--host github|gitlab] [--fork repository] [--base main] [--id p_...] [--ci none|dagger-cloud|gitlab-ci]"); err != nil || positional[0] != "add" {
+			return errors.Join(err, errors.New("usage: osmia project add <name> <repository> | osmia project set <project> | osmia project list"))
 		}
 		if len(positional) > 3 {
 			return server.ErrProjectCheckout
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, CI: *projectCI}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, Host: *projectHost, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
@@ -247,15 +255,15 @@ func run(args []string, out io.Writer) error {
 		var err error
 		switch {
 		case *issue != "":
-			ref, err := issues.Parse(*issue)
+			cfg, err := config.Load(*root)
 			if err != nil {
 				return err
 			}
-			fetched, err := issues.GitHub{Token: os.Getenv("GITHUB_TOKEN")}.Fetch(ctx, ref)
+			fetched, closes, err := fetchIssue(ctx, *issue, cfg.GitLab.BaseURL)
 			if err != nil {
 				return err
 			}
-			text = []byte(fetched + "\nThis work closes " + ref.URL() + ".\n")
+			text = []byte(fetched + "\nThis work closes " + closes + ".\n")
 		case *brief == "":
 			return errors.New("handin needs --brief <file> or --issue <url>")
 		case *brief == "-":
@@ -373,6 +381,40 @@ func serviceGitHub() (pulls.GitHub, error) {
 	return github, os.Unsetenv("GITHUB_TOKEN")
 }
 
+// serviceGitLab reads the optional GitLab credential the way serviceGitHub
+// reads GitHub's: it registers the token for redaction and unsets it from the
+// environment, so no session inherits it. An empty token means GitLab support
+// is unavailable; GitHub keeps working.
+func serviceGitLab() (string, error) {
+	token := os.Getenv("GITLAB_TOKEN")
+	if token == "" {
+		return "", nil
+	}
+	redact.Register(token)
+	return token, os.Unsetenv("GITLAB_TOKEN")
+}
+
+// fetchIssue renders the issue at raw to Markdown and returns its canonical
+// URL, dispatching by host: a github.com URL goes to the GitHub client with
+// GITHUB_TOKEN, and any other issue URL is parsed against the configured
+// GitLab base URL and fetched through the GitLab client with GITLAB_TOKEN. When
+// neither host parses the URL, the message for the host the URL names is
+// returned.
+func fetchIssue(ctx context.Context, raw, gitlabBase string) (string, string, error) {
+	if ref, err := issues.Parse(raw); err == nil {
+		text, err := issues.GitHub{Token: os.Getenv("GITHUB_TOKEN")}.Fetch(ctx, ref)
+		return text, ref.URL(), err
+	} else if u, uerr := url.Parse(raw); uerr == nil && u.Host == "github.com" {
+		return "", "", err
+	}
+	ref, err := issues.ParseGitLab(raw, gitlabBase)
+	if err != nil {
+		return "", "", err
+	}
+	text, err := issues.GitLab{BaseURL: gitlabBase, Token: os.Getenv("GITLAB_TOKEN")}.Fetch(ctx, ref)
+	return text, ref.URL(), err
+}
+
 func serve(ctx context.Context, root string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -383,6 +425,10 @@ func serve(ctx context.Context, root string) error {
 		return err
 	}
 	github, err := serviceGitHub()
+	if err != nil {
+		return err
+	}
+	gitlabToken, err := serviceGitLab()
 	if err != nil {
 		return err
 	}
@@ -404,10 +450,25 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Log: log,
-		GitHost:  workspace.Host{Token: github.Token},
-		Issues:   issues.GitHub{Token: github.Token},
-		Statuses: map[string]flow.Statuses{checks.CI: ci}})
+	gitHosts := map[string]workspace.Host{flow.GitHubHost: {Token: github.Token}}
+	pullsByHost := map[string]pulls.Client{flow.GitHubHost: github}
+	issuesByHost := map[string]flow.Issues{}
+	if github.Token != "" {
+		issuesByHost[flow.GitHubHost] = issues.GitHub{Token: github.Token}
+	}
+	statusesByName := map[string]flow.Statuses{checks.CI: ci}
+	if gitlabToken != "" {
+		base := cfg.GitLab.BaseURL
+		gitHosts[flow.GitLabHost] = workspace.Host{BaseURL: base, Token: gitlabToken, User: workspace.GitLabUser}
+		pullsByHost[flow.GitLabHost] = pulls.GitLab{BaseURL: base, Token: gitlabToken}
+		issuesByHost[flow.GitLabHost] = issues.GitLab{BaseURL: base, Token: gitlabToken}
+		statusesByName[checks.GitLabCI] = checks.GitLabStatuses{BaseURL: base, Token: gitlabToken, LogReads: cfg.GitLab.LogReads}
+	}
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Log: log,
+		GitHosts: gitHosts,
+		Pulls:    pullsByHost,
+		Issues:   issuesByHost,
+		Statuses: statusesByName})
 	if err != nil {
 		return err
 	}
@@ -611,6 +672,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
 	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
+	optional(os.Getenv("GITLAB_TOKEN") != "", "GITLAB_TOKEN", "no GitLab project can be registered and existing ones wait untouched until it is set; GitHub projects still work")
 	optional(found("dagger"), "dagger on PATH", "builder engine access and trace reads need Dagger")
 	if cfg != nil {
 		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")
