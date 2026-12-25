@@ -252,9 +252,11 @@ of its own in `TMPDIR`.
 
 A session's environment is built from names. Under `confined` and `none` it
 holds `PATH`, `HOME`, the agent's own credential variables when they are set,
-and the variables `env` lists. Both providers refuse version control variables
-such as `GITHUB_TOKEN` in `env`. Git sessions start with system and global
-Git configuration disabled.
+and the variables `env` lists. An entry that ends in `*` lists every variable
+with that prefix. Both providers refuse version control variables such as
+`GITHUB_TOKEN` and `GITLAB_TOKEN` in `env`, and any pattern that matches one,
+such as `GITLAB_*`. Git sessions start with system and global Git
+configuration disabled.
 
 `none` is for a machine where the agents are already trusted with everything
 on it. Nothing selects it for you. While any machine runs it, the page shows

@@ -514,10 +514,37 @@ func TestAGitTurnCannotStartWithoutItsRepository(t *testing.T) {
 }
 
 func TestGitGrantsCannotAddHostCredentialsToTheEnvironment(t *testing.T) {
-	for _, provider := range []string{config.SandboxConfined, config.SandboxNone} {
-		for _, name := range []string{"GITHUB_TOKEN", "GIT_*", "SSH_AUTH_SOCK"} {
-			if _, err := New(t.TempDir(), config.Sandbox{Provider: provider, Env: []string{name}}, nil); err == nil {
-				t.Errorf("%s accepted %s", provider, name)
+	const secret = "glpat-secret"
+	t.Setenv("GITLAB_TOKEN", secret)
+	for _, sandbox := range []config.Sandbox{
+		{Provider: config.SandboxConfined},
+		{Provider: config.SandboxNone},
+		{Provider: config.SandboxSbx, BuilderHost: "native"},
+	} {
+		start := func(name string) error {
+			cfg := sandbox
+			cfg.Env = []string{"GOPATH", name}
+			_, err := New(t.TempDir(), cfg, nil)
+			return err
+		}
+		for _, name := range []string{"GITHUB_TOKEN", "GITHUB_*", "GIT_*", "SSH_AUTH_SOCK", "G*", "*", "GITLAB-TOKEN"} {
+			if err := start(name); err == nil {
+				t.Errorf("%s accepted %s", sandbox.Provider, name)
+			}
+		}
+		for _, name := range []string{"GITLAB_TOKEN", "GITLAB_*", "GITL*", "GITLAB_TOKEN*"} {
+			err := start(name)
+			if err == nil {
+				t.Errorf("%s accepted %s", sandbox.Provider, name)
+				continue
+			}
+			if message := err.Error(); !strings.HasPrefix(message, "sandbox.env: "+name+" ") || !strings.Contains(message, "GitLab delivery credential") || strings.Contains(message, secret) {
+				t.Errorf("%s refused %s with %q", sandbox.Provider, name, message)
+			}
+		}
+		for _, name := range []string{"GITLAB_HOST", "GITLAB_H*", "GITLAB_TOKEN_FILE", "GITLAB_TOKEN_*"} {
+			if err := start(name); err != nil {
+				t.Errorf("%s refused %s: %v", sandbox.Provider, name, err)
 			}
 		}
 	}
