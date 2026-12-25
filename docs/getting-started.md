@@ -9,8 +9,9 @@ what it gives you, what you run without, and how to tell it is on.
 The factory needs Git, one agent (Claude Code or Codex, with an account for
 it) and a GitHub token. Nothing else has to be installed or signed up for.
 
-Four parts have a provider you choose. Each default works without an outside
-service. For setup instructions, see [Sandbox](#sandbox),
+Four parts have a provider you choose. The sandbox, CI and web defaults need no
+outside service. The repository host is always an outside service, GitHub by
+default. For setup instructions, see [Sandbox](#sandbox),
 [Checks and CI](#checks-and-ci), [Web](#web) and [GitLab](#gitlab).
 
 | Part | It starts on | You can choose instead | Chosen |

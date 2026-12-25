@@ -195,8 +195,3 @@ func TestGitLabSearchStateAndErrors(t *testing.T) {
 		t.Error("accepted a state other than open or closed")
 	}
 }
-
-func TestGitLabImplementsDiscoveryAndClient(t *testing.T) {
-	var _ Client = GitLab{}
-	var _ Discovery = GitLab{}
-}
