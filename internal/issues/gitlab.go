@@ -70,6 +70,17 @@ func gitlabIssuePath(repository string, number int) string {
 
 func (g GitLab) repository(ref Ref) string { return ref.Owner + "/" + ref.Repo }
 
+// Hosted is an optional issue-client capability: it reports the GitLab web base
+// URL the client addresses, so a Ref built for a read carries that host and
+// renders its canonical URL against the GitLab instance rather than github.com.
+// The GitHub client does not implement it, and an unset Ref.Host means github.com.
+type Hosted interface {
+	IssueHost() string
+}
+
+// IssueHost reports the GitLab web base this client addresses.
+func (g GitLab) IssueHost() string { return g.BaseURL }
+
 // Fetch returns the title and body of an issue as a Markdown brief, matching the
 // GitHub client (which renders the title and body, not the discussion).
 func (g GitLab) Fetch(ctx context.Context, ref Ref) (string, error) {

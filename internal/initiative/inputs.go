@@ -203,7 +203,14 @@ func (run *activation) issue(ctx context.Context, in query) ([]observation, erro
 	// A GitLab project path may nest groups: Owner takes the first segment and
 	// Repo the rest, so Owner+"/"+Repo is the full namespaced path.
 	owner, repo, _ := strings.Cut(run.project.Upstream, "/")
-	report, err := client.Read(ctx, issues.Ref{Owner: owner, Repo: repo, Number: in.Number})
+	ref := issues.Ref{Owner: owner, Repo: repo, Number: in.Number}
+	// A GitLab client carries the configured GitLab base; use it as the Ref host
+	// so the canonical issue URL points at that instance, not github.com. GitHub
+	// clients do not expose a host, leaving github.com as the default shape.
+	if hosted, ok := client.(issues.Hosted); ok {
+		ref.Host = hosted.IssueHost()
+	}
+	report, err := client.Read(ctx, ref)
 	if err != nil {
 		return nil, err
 	}

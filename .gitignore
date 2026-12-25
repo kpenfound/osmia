@@ -4,3 +4,6 @@
 
 # Local agent worktrees
 /.claude/worktrees/
+
+# Compiled osmia binary (build output, not source)
+/osmia
