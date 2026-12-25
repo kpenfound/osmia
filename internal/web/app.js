@@ -2353,6 +2353,27 @@ function projectHosts(data) {
   return Object.values(board.builder_hosts || {}).filter((host) => data.builder_hosts?.some((h) => sameHost(host, h)));
 }
 
+const repositoryHosts = {
+  github: {
+    name: "GitHub",
+    upstream: { label: "Upstream repository", placeholder: "owner/repo…", hint: "" },
+    fork: { label: "Fork, when you deliver through one", placeholder: "you/repo…", hint: "" },
+    ci: ["none", "dagger-cloud"],
+    ciHint: "Wait for Dagger Cloud statuses on the pushed commit, or skip the wait with none.",
+  },
+  gitlab: {
+    name: "GitLab",
+    upstream: { label: "Upstream project path", placeholder: "group/subgroup/project…", hint: "The full namespace/project path, with every nested group." },
+    fork: { label: "Fork project path, when you deliver through one", placeholder: "you/project…", hint: "A fork can sit in nested groups too." },
+    ci: ["none", "gitlab-ci"],
+    ciHint: "Wait for GitLab pipeline and commit statuses on the pushed commit, or skip the wait with none.",
+  },
+};
+
+function hostOf(data) {
+  return data.host || "github";
+}
+
 function projectForm(project, close) {
   const data = project?.data || {};
   const active = project && subjects("workstream").some((ws) => ws.project === project.id);
@@ -2363,13 +2384,14 @@ function projectForm(project, close) {
     return input;
   };
   const name = field("name", "Name", "widgets…");
-  const upstream = field("upstream", "Upstream repository", "owner/repo…", data.upstream);
-  const fork = field("fork", "Fork, when you deliver through one", "you/repo…", data.fork);
+  const upstream = field("upstream", "", "", data.upstream);
+  const fork = field("fork", "", "", data.fork);
   const base = field("base", "Base branch", "main…", data.base_branch);
   const telemetry = field("telemetry_services", "Telemetry services, one per line", "checkout…", data.telemetry_services?.join("\n"));
   const setting = (key, options, value) => el("select", { name: key, autocomplete: "off", "aria-describedby": id + "-" + key + "-hint" },
     options.map(([v, text]) => el("option", { value: v, text, selected: value === v, translate: "no" })));
-  const ci = setting("ci", [["none", "none"], ["dagger-cloud", "dagger-cloud"]], data.ci);
+  const host = setting("host", Object.entries(repositoryHosts).map(([v, { name }]) => [v, name]), hostOf(data));
+  const ci = setting("ci", []);
   const delivery = setting("delivery", [["", "Pull request"], ["jev", "Jev"]], data.delivery);
   if (active) {
     fork.setAttribute("disabled", "");
@@ -2378,6 +2400,38 @@ function projectForm(project, close) {
   }
   const row = (label, control, hint) => el("div", { class: "project-setting" }, el("label", {}, label, control),
     el("p", { class: "hint", id: control.getAttribute("aria-describedby"), text: hint }));
+  const ciRow = row("CI on push", ci);
+  const hostState = el("div", { class: "meta host-state", role: "status" });
+  async function readHostState() {
+    if (host.value !== "gitlab") {
+      hostState.replaceChildren();
+      return;
+    }
+    const health = await call("GET", "/health").catch(() => null);
+    if (host.value !== "gitlab") return;
+    const credentialed = health?.components?.delivery?.split(", ");
+    if (credentialed?.includes("gitlab")) {
+      hostState.replaceChildren();
+      return;
+    }
+    const [word, help] = credentialed
+      ? ["Not configured", "GitLab needs GITLAB_TOKEN. Set it for the service, then restart the service."]
+      : ["Not known", "GitLab needs GITLAB_TOKEN set for the service. The page could not read whether it is, but you can still try."];
+    hostState.replaceChildren(el("ftl-badge", { variant: "yellow", text: word }), el("span", { text: help }));
+  }
+  function fitHost(chosen) {
+    const fit = repositoryHosts[host.value];
+    for (const [input, words] of [[upstream, fit.upstream], [fork, fit.fork]]) {
+      for (const [key, text] of Object.entries(words)) input.setAttribute(key, text);
+    }
+    const names = !data.ci || fit.ci.includes(data.ci) ? fit.ci : [...fit.ci, data.ci];
+    ci.replaceChildren(...names.map((name) => el("option", { value: name, text: name, translate: "no" })));
+    ci.value = names.includes(chosen) ? chosen : "none";
+    ciRow.querySelector(".hint").textContent = fit.ciHint;
+    readHostState();
+  }
+  fitHost(data.ci);
+  host.addEventListener("change", () => fitHost(ci.value));
   const hosts = el("div", { class: "project-setting", role: "group", "aria-label": "Builder environments" });
   let choices = [];
   let displayed;
@@ -2431,14 +2485,16 @@ function projectForm(project, close) {
         const saved = await call("PATCH", "/projects/" + id, { ...settings, if_updated: project.updated });
         close(saved);
       } else {
-        await call("POST", "/projects", { name: name.value.trim(), upstream: upstream.value.trim(), ...settings });
+        await call("POST", "/projects", { name: name.value.trim(), host: host.value, upstream: upstream.value.trim(), ...settings });
         for (const input of [name, upstream, fork, base, telemetry]) input.value = "";
-        ci.selectedIndex = delivery.selectedIndex = 0;
+        host.selectedIndex = delivery.selectedIndex = 0;
+        fitHost();
         for (const { box } of choices) box.checked = false;
       }
       await refresh();
     } catch (e) {
       error.textContent = e.message;
+      readHostState();
     } finally {
       if (cancel) cancel.disabled = false;
       else save.textContent = "Register project";
@@ -2446,9 +2502,11 @@ function projectForm(project, close) {
     }
   });
   const node = el("ftl-panel", { class: "form", heading: project?.name || "Register a project", variant: "sunken" },
-    project ? el("div", { class: "pairs" }, pair("Identifier", id, true), pair("Upstream", data.upstream, true)) : [name, upstream],
+    project
+      ? [el("div", { class: "pairs" }, pair("Identifier", id, true), pair("Repository host", repositoryHosts[host.value].name), pair("Upstream", data.upstream, true)), hostState]
+      : [name, row("Repository host", host, "Where the repository lives. This cannot change after registration."), hostState, upstream],
     active && el("p", { class: "hint", text: "Finish active work before changing the fork, base branch or delivery." }),
-    fork, base, row("CI on push", ci, "Wait for Dagger Cloud statuses on the pushed commit, or skip the wait with none."),
+    fork, base, ciRow,
     row("Delivery", delivery, "Jev may land on the base branch without a fork. Forks always use pull requests."),
     hosts, telemetry, error, cancel, save);
   return { node, updateHosts };
@@ -2472,7 +2530,7 @@ function projectsView() {
       focusDrawn(form.node.querySelector("ftl-input:not([disabled]), select"));
     });
     section.replaceChildren(el("ftl-panel", { heading: p.name }, edit, el("div", { class: "pairs" },
-      projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
+      projectStorage(p.data.storage), pair("Identifier", p.id, true), pair("Repository host", repositoryHosts[hostOf(p.data)].name), pair("Upstream", p.data.upstream, true), pair("Fork", p.data.fork, true), pair("Base branch", p.data.base_branch, true),
       pair("Delivery", p.data.delivery === "jev" && !p.data.fork ? "Jev may land on the base branch" : "pull request"),
       pair("CI on push", p.data.ci === "none" ? "none (no wait for CI)" : p.data.ci),
       pair("Builder environments", [board.sandbox || "Default sandbox", ...projectHosts(p.data).map(hostLabel)].join(", ")),
