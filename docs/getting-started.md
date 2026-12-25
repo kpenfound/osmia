@@ -81,7 +81,8 @@ GitLab support is optional and additive: set `GITLAB_TOKEN` only if you
 register GitLab projects. Create the token with GitLab's `api` scope, which
 covers both the API and Git over HTTPS. The service uses it to read each
 upstream and fork, push branches, open and update merge requests, and read
-pipeline statuses, issues and the feedback on the upstream's merge requests.
+pipeline statuses, CI jobs, issues and the feedback on the upstream's merge
+requests. It reads job logs only for the projects you allow.
 The token's user needs the Developer role on the project the service pushes to
 and, when you deliver through a fork, the Reporter role on a private upstream
 ([GitLab token access](configuration.md#gitlab-token-access)).
@@ -342,7 +343,21 @@ A GitLab project gets what a GitHub project gets, through GitLab instead:
   the upstream's issues;
 - the advocate reads feedback on the upstream's 10 most recently updated merge
   requests, including closed and merged ones;
-- `gitlab-ci` reads pipeline and commit statuses.
+- `gitlab-ci` reads pipeline and commit statuses;
+- the team lists the CI jobs of a pushed commit and, for a project you add to
+  `gitlab.log_reads`, reads the log of a failed one.
+
+Job logs differ from Dagger Cloud's test logs. GitLab keeps one log for a job, so
+the team gets the end of the whole job's log and not one test's output. Reading
+logs is off until you list the project's upstream and restart the service:
+
+```toml
+[gitlab]
+log_reads = ["group/subgroup/widgets"]
+```
+
+[Reading verification evidence](configuration.md#reading-verification-evidence)
+says what is returned and which role the token's user needs.
 
 Merge request feedback differs from GitHub's because GitLab records it
 differently:

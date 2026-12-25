@@ -23,6 +23,7 @@ import (
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/fleet"
 	"github.com/kpenfound/osmia/internal/flow"
+	"github.com/kpenfound/osmia/internal/gitlab"
 	"github.com/kpenfound/osmia/internal/initiative"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/openapi"
@@ -660,12 +661,9 @@ var ErrProjectCheckout = &badInput{"project registration no longer takes a check
 
 var repositoryName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_.-]{1,100}$`)
 
-var gitlabPath = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)+$`)
-
 func checkRepository(host, field, name string) error {
 	if host == flow.GitLabHost {
-		segments := strings.Split(name, "/")
-		if !gitlabPath.MatchString(name) || slices.Contains(segments, ".") || slices.Contains(segments, "..") || strings.HasSuffix(strings.ToLower(name), ".git") {
+		if !gitlab.ProjectPath(name) {
 			return &badInput{field + " must be a namespace/project path, such as group/subgroup/project"}
 		}
 		return nil

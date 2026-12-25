@@ -11,13 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/redact"
 )
 
 var traceCommand = regexp.MustCompile(`\bdagger trace ([0-9a-f]{32})\b`)
 
-// Evidence lists commit checks or reads one test from the trace linked by a check.
-func (p PullStatuses) Evidence(ctx context.Context, repository, commit, check, test string) (string, error) {
+// Evidence lists the checks on the upstream repository's commit or reads one
+// test from the trace linked by a check.
+func (p PullStatuses) Evidence(ctx context.Context, pushed flow.PushedCommit, check, test string) (string, error) {
+	repository, commit := pushed.Upstream, pushed.Commit
 	statuses, err := p.Reader.CommitStatuses(ctx, repository, commit)
 	if err != nil {
 		return "", err

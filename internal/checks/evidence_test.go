@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/pulls"
 )
 
@@ -50,7 +51,7 @@ printf "TestUpload: missing offset. %s" "$DAGGER_CLOUD_TOKEN"
 			}))
 			defer server.Close()
 			reader := PullStatuses{Reader: pulls.GitHub{BaseURL: server.URL, HTTP: server.Client(), Token: "github"}, TraceToken: tc.token}
-			got, err := reader.Evidence(t.Context(), "acme/widgets", "abc", "build", "TestUpload")
+			got, err := reader.Evidence(t.Context(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc"}, "build", "TestUpload")
 			if (err == nil) != tc.allowed || strings.Contains(got, secret) || strings.Contains(got, "missing offset") != tc.allowed {
 				t.Fatalf("evidence %q, error %v", got, err)
 			}

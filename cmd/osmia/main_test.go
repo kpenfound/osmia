@@ -304,6 +304,31 @@ func TestTheGitLabBaseURLIsAnInstanceWideSettingThatDefaultsToGitLabDotCom(t *te
 	}
 }
 
+func TestGitLabLogReadsAreOffUntilAProjectIsListed(t *testing.T) {
+	load := func(text string) (*config.Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return config.LoadFile(path)
+	}
+	for text, want := range map[string][]string{
+		"":                               nil,
+		"[dagger]\ntrace_reads = true\n": nil,
+		"[gitlab]\nlog_reads = [\"group/subgroup/widgets\", \"Group/gadgets\"]\n": {"group/subgroup/widgets", "Group/gadgets"},
+	} {
+		if cfg, err := load(text); err != nil || !slices.Equal(cfg.GitLab.LogReads, want) {
+			t.Errorf("%q loads as %+v, %v", text, cfg, err)
+		}
+	}
+	for _, entry := range []string{"", "widgets", "https://gitlab.com/group/widgets", "gitlab.com:group/widgets", "group/widgets.git", "/group/widgets", "group/widgets/", "group/../widgets", "group/*"} {
+		if _, err := load("[gitlab]\nlog_reads = [\"group/gadgets\", \"" + entry + "\"]\n"); err == nil || !strings.Contains(err.Error(), "gitlab.log_reads must list upstream project paths") {
+			t.Errorf("an entry of %q answered %v", entry, err)
+		}
+	}
+}
+
 func TestTheServiceReadsAndUnsetsItsGitLabToken(t *testing.T) {
 	const token = "private-gitlab-token"
 	t.Setenv("GITLAB_TOKEN", token)

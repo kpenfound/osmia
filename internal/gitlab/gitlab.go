@@ -1,14 +1,25 @@
-// Package gitlab sends the GitLab clients' authenticated requests. The merge
-// request, issue and CI status clients share it, so one rule keeps the GitLab
-// token at the configured GitLab.
+// Package gitlab holds what every part that speaks to GitLab shares. It sends
+// the clients' authenticated requests, so one rule keeps the GitLab token at the
+// configured GitLab, and it knows the form of a project's path.
 package gitlab
 
 import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 )
+
+var projectPath = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)+$`)
+
+// ProjectPath reports whether name has the form of a project's full path, such
+// as group/subgroup/project, without a host or a .git suffix.
+func ProjectPath(name string) bool {
+	segments := strings.Split(name, "/")
+	return projectPath.MatchString(name) && !slices.Contains(segments, ".") && !slices.Contains(segments, "..") && !strings.HasSuffix(strings.ToLower(name), ".git")
+}
 
 // ErrRedirect is a redirect that Do refused to follow. It names no address,
 // because a server chooses what a redirect's address holds.

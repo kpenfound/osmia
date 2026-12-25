@@ -462,7 +462,7 @@ func serve(ctx context.Context, root string) error {
 		gitHosts[flow.GitLabHost] = workspace.Host{BaseURL: base, Token: gitlabToken, User: workspace.GitLabUser}
 		pullsByHost[flow.GitLabHost] = pulls.GitLab{BaseURL: base, Token: gitlabToken}
 		issuesByHost[flow.GitLabHost] = issues.GitLab{BaseURL: base, Token: gitlabToken}
-		statusesByName[checks.GitLabCI] = checks.GitLabStatuses{BaseURL: base, Token: gitlabToken}
+		statusesByName[checks.GitLabCI] = checks.GitLabStatuses{BaseURL: base, Token: gitlabToken, LogReads: cfg.GitLab.LogReads}
 	}
 	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Log: log,
 		GitHosts: gitHosts,

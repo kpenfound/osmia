@@ -70,10 +70,10 @@ what the builder says it tested.
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
 | [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. Each route carries its contract: operation identifier, parameters, request body and success responses, with a named type for every JSON body. `server.BuildOpenAPI` turns a route list into the OpenAPI document. |
 | [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
-| [checks](../internal/checks) | Builder engine discovery, Dagger Cloud's commit statuses on GitHub, GitLab pipeline and commit statuses, and trace evidence. |
+| [checks](../internal/checks) | Builder engine discovery, Dagger Cloud's commit statuses on GitHub, GitLab pipeline and commit statuses, and the evidence the team reads about them: Dagger Cloud test traces and GitLab job logs. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests and merge requests, reviews, issue searches and discussions through the GitHub and GitLab APIs, and GitHub commit statuses. |
-| [gitlab](../internal/gitlab) | Sending the GitLab clients' requests, and refusing a redirect that would take the token away from the configured GitLab. |
+| [gitlab](../internal/gitlab) | Sending the GitLab clients' requests, refusing a redirect that would take the token away from the configured GitLab, and the form of a project's path. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` template of the `sbx` sandbox. |
 

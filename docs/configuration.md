@@ -50,7 +50,8 @@ write = []                 # confined: further paths a session may write, such a
 env = []                   # confined and none: further variables a session is started with
 
 [dagger]
-trace_reads = false        # let the team read test logs for verified CI statuses
+trace_reads = false        # let the team read test logs for verified CI statuses,
+                           # in every project whose CI is dagger-cloud
 builders = false           # give sbx builders access to the CLI-managed Dagger engine
 docker_host = ""           # override DOCKER_HOST for this service or client
 
@@ -106,6 +107,9 @@ base_url = "https://gitlab.com" # instance-wide GitLab base URL every GitLab
                                 # project uses; a self-managed instance instead
                                 # of gitlab.com. GitLab is off, and GitLab
                                 # projects wait, until GITLAB_TOKEN is set
+log_reads = []                  # upstream paths of the projects whose failed
+                                # job logs the team may read, such as
+                                # ["group/subgroup/widgets"]
 ```
 
 ## GitLab
@@ -123,8 +127,15 @@ empty value is refused too; leave the setting out to use the default.
 Because one `GITLAB_TOKEN` serves every GitLab project, a single instance talks
 to one GitLab deployment, so this base URL is set once for the whole service.
 
+`gitlab.log_reads` lists the projects whose failed CI job logs the team may
+read ([Reading verification evidence](#reading-verification-evidence)). It is
+empty by default, so no log is read. Each entry is the full path of a project's
+upstream, such as `group/subgroup/widgets`, in any letter case. It covers jobs
+in the project's fork too. The service refuses to start on an entry that is not
+such a path, for example a URL. Restart the service after a change.
+
 Osmia sends the token only to that address. When GitLab redirects a merge
-request, review, issue or CI status request to another scheme, host or port,
+request, review, issue, CI status or job log request to another scheme, host or port,
 Osmia refuses the redirect and the request fails with an error that says so.
 Redirects within the address are followed. Git fetches and pushes for a GitLab
 project follow no redirects, so set `gitlab.base_url` to the address the
@@ -155,8 +166,14 @@ The token can do only what its user's role in each project allows
 
 | Project | Role | What the service does there |
 | --- | --- | --- |
-| The one it pushes to: the fork when set, the upstream otherwise | Developer | Fetches, pushes the feature branch, opens and updates the merge request, and reads pipeline and commit statuses. |
-| A private upstream, when a fork is set | Reporter | Fetches, and reads issues, commit statuses and merge requests. |
+| The one it pushes to: the fork when set, the upstream otherwise | Developer | Fetches, pushes the feature branch, opens and updates the merge request, and reads pipeline and commit statuses, jobs and job logs. |
+| A private upstream, when a fork is set | Reporter | Fetches, and reads issues, commit statuses, jobs, job logs and merge requests. |
+
+Job logs are read only for a project in `gitlab.log_reads`, and the `api` scope
+already covers them. GitLab shows the log of a job that ran with
+[debug logging](https://docs.gitlab.com/ci/variables/variables_troubleshooting/)
+only to a user with the Developer role or higher in the project it ran in, so
+such a job in the upstream needs that role there.
 
 The advocate's `reviews` input reads the upstream's merge requests with their
 discussions, reviewers and approvals. It writes nothing, and needs no more than
@@ -319,14 +336,47 @@ fi
 
 ### Reading verification evidence
 
-`check_evidence` lists CI statuses for pushes recorded on a member of the
-requesting team. Set `dagger.trace_reads = true` on the service to allow
-a named test's log from a Dagger Cloud check. The service needs the
-released Dagger v1.0.0 CLI and `DAGGER_CLOUD_TOKEN`. It verifies
-the GitHub status author and repository, runs `dagger trace` itself and
-returns a redacted excerpt of at most 64 KiB. Only enable it where the
-team may read CI logs. Secret filtering cannot identify all private data.
-The token is removed from the environment before sessions start.
+`check_evidence` lists the CI checks on pushes recorded on a member of the
+requesting team. Listing needs no setting. Reading a log does, because a log can
+hold private data. Only enable log reads where the team may read CI logs: secret
+filtering cannot identify all private data.
+
+| Project's CI | What is listed | What a log read returns | Turned on by |
+| --- | --- | --- | --- |
+| `dagger-cloud` | The commit's statuses on GitHub | One named test's output from a Dagger Cloud check | `dagger.trace_reads = true`, for every `dagger-cloud` project of the service. It needs `DAGGER_CLOUD_TOKEN`. |
+| `gitlab-ci` | The commit's jobs and statuses on GitLab, in the project's fork and upstream | The end of a failed job's whole log | The project's upstream in `gitlab.log_reads`, for that project alone |
+
+Neither setting turns on the other. Both are read when the service starts, so
+restart it after a change. A log read returns at most 64 KiB, with known secrets
+and text shaped like a credential removed, and says when it is an excerpt.
+
+**Dagger Cloud.** The service verifies the GitHub status author and repository,
+and runs `dagger trace` itself, which needs the released Dagger v1.0.0 CLI.
+`DAGGER_CLOUD_TOKEN` is removed from the environment before sessions start.
+
+**GitLab.** The list gives each job's name, state, id, project and link, with
+failing jobs first. The team names a failed or canceled job by its name or id.
+When the same name failed in both the fork and the upstream, only the id will do.
+When a name ran in several of a project's pipelines for the commit, only its
+newest job is listed.
+
+GitLab keeps one log for a job and none for a single test, so the team gets the
+job's log even when it names a test, and the reply says so. It is the end of the
+log, because a job fails at its end. Terminal colours are removed. A check that
+an outside service or a trigger job reports has no job log on GitLab. A log that
+was erased, is missing or is empty, a refused token and a missing permission each
+give a reason. So does a log over 128 MiB, or one that cannot be read within 30
+seconds.
+
+To turn it on, list the upstream and restart the service:
+
+```toml
+[gitlab]
+log_reads = ["group/subgroup/widgets"]
+```
+
+The `api` scope covers these reads. [GitLab token access](#gitlab-token-access)
+gives the roles, including the one a job with debug logging needs.
 
 ## What each budget does
 
@@ -452,7 +502,7 @@ The turn types are `initiative`, `design`,
 | Variable | Use |
 | --- | --- |
 | `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
-| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses, issues, and the reviews and comments on the upstream's merge requests for the advocate. Grant it the `api` scope, read access to each upstream and fork, including the upstream's merge requests with their discussions, reviewers and approvals, and push access as above ([GitLab token access](#gitlab-token-access)). Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
+| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses, CI jobs, the logs of failed jobs in projects that `gitlab.log_reads` lists, issues, and the reviews and comments on the upstream's merge requests for the advocate. Grant it the `api` scope, read access to each upstream and fork, including the upstream's merge requests with their discussions, reviewers and approvals, and push access as above ([GitLab token access](#gitlab-token-access)). Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
