@@ -21,10 +21,10 @@ import (
 
 type missingCI struct{ f *factory }
 
-func (ci missingCI) Statuses(_ context.Context, _, commit string) (flow.CheckResult, error) {
+func (ci missingCI) Statuses(_ context.Context, asked flow.PushedCommit) (flow.CheckResult, error) {
 	f := ci.f
-	if pushed := git(f.t, "-C", f.upstream, "rev-parse", f.host.pull(1).Head); commit != pushed {
-		f.t.Errorf("CI asked about %s, pushed %s", commit, pushed)
+	if want := (flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: git(f.t, "-C", f.upstream, "rev-parse", f.host.pull(1).Head)}); asked != want {
+		f.t.Errorf("CI asked about %+v, pushed %+v", asked, want)
 	}
 	return flow.CheckResult{State: "none"}, nil
 }

@@ -636,7 +636,7 @@ func (f *Factory) registerDelivery() {
 		if !ok {
 			return CheckResult{State: "none"}, nil
 		}
-		result, err := statuses.Statuses(ctx, project.Upstream, in.Commit)
+		result, err := statuses.Statuses(ctx, PushedCommit{Repository: headRepository(project), Upstream: project.Upstream, Commit: in.Commit})
 		if err != nil {
 			return nil, err
 		}

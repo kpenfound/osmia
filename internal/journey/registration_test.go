@@ -1,11 +1,13 @@
 package journey
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kpenfound/osmia/internal/flow"
@@ -91,6 +93,22 @@ func TestRegistrationRequiresGitHubNamesAndABaseBranchAndRefusesCheckouts(t *tes
 	}
 }
 
+type askedCI struct {
+	pushed atomic.Pointer[flow.PushedCommit]
+}
+
+func (ci *askedCI) Statuses(_ context.Context, pushed flow.PushedCommit) (flow.CheckResult, error) {
+	ci.pushed.Store(&pushed)
+	return flow.CheckResult{State: "passed"}, nil
+}
+
+func (ci *askedCI) last() flow.PushedCommit {
+	if pushed := ci.pushed.Load(); pushed != nil {
+		return *pushed
+	}
+	return flow.PushedCommit{}
+}
+
 func TestAProjectInNestedGitLabGroupsDeliversFromItsForkToItsUpstream(t *testing.T) {
 	for _, tc := range []struct{ name, upstream, fork string }{
 		{"the fork ends with the upstream path", "group/subgroup/widgets", "me/group/subgroup/widgets"},
@@ -105,7 +123,8 @@ func TestAProjectInNestedGitLabGroupsDeliversFromItsForkToItsUpstream(t *testing
 			blob := gitWithInput(t, "widgets\n", "-C", upstream, "hash-object", "-w", "--stdin")
 			tree := gitWithInput(t, "100644 blob "+blob+"\tREADME\n", "-C", upstream, "mktree")
 			git(t, "-C", upstream, "update-ref", "HEAD", git(t, "-C", upstream, "commit-tree", tree, "-m", "Widgets"))
-			f.gitlab = &gitlab{git: workspace.Host{BaseURL: remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: statuses{}}
+			ci := &askedCI{}
+			f.gitlab = &gitlab{git: workspace.Host{BaseURL: remotes}, host: &host{pulls: map[int]*pulls.PullRequest{}}, ci: ci}
 			f.start(journeyConfig(nil))
 			registered := mustSubject(t, f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "widgets", ProjectData: flow.ProjectData{Host: flow.GitLabHost, Upstream: tc.upstream, Fork: tc.fork, BaseBranch: "main", CI: gitlabCI}}, http.StatusCreated))
 			if data := projectData(t, registered); data.Upstream != tc.upstream || data.Fork != tc.fork {
@@ -126,6 +145,9 @@ func TestAProjectInNestedGitLabGroupsDeliversFromItsForkToItsUpstream(t *testing
 			pr := f.gitlab.host.pull(1)
 			if pr.HeadRepository != tc.fork || !strings.Contains(pr.URL, "/"+tc.upstream+"/") {
 				t.Errorf("merge request: %+v", pr)
+			}
+			if asked, want := ci.last(), (flow.PushedCommit{Repository: tc.fork, Upstream: tc.upstream, Commit: git(t, "-C", fork, "rev-parse", pr.Head)}); asked != want {
+				t.Errorf("CI was asked about %+v, want %+v", asked, want)
 			}
 			if branches := git(t, "-C", fork, "branch", "--format=%(refname:short)"); branches != pr.Head {
 				t.Errorf("fork branches: %s, want %s", branches, pr.Head)

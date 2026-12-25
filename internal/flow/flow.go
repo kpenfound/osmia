@@ -300,9 +300,19 @@ type Kind interface {
 	After(r *store.Reader, workstream store.Subject) ([]string, error)
 }
 
-// Statuses reads the check statuses a repository host holds for a commit.
+// PushedCommit is a delivered commit whose checks are read. Repository is
+// where it was pushed, the project's fork when it has one, and Upstream is the
+// repository its pull request targets. They are equal without a fork.
+type PushedCommit struct {
+	Repository string
+	Upstream   string
+	Commit     string
+}
+
+// Statuses reads the check statuses a repository host holds for a pushed
+// commit. A host may run a fork's checks in either repository.
 type Statuses interface {
-	Statuses(ctx context.Context, repository, commit string) (CheckResult, error)
+	Statuses(ctx context.Context, pushed PushedCommit) (CheckResult, error)
 }
 
 // Issues is a repository host's issue boundary: Fetch renders an issue to

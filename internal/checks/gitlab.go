@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,11 +21,11 @@ import (
 // GitLab counterpart to CI (dagger-cloud) for GitHub.
 const GitLabCI = "gitlab-ci"
 
-// GitLabStatuses reads a commit's checks from a GitLab project's pipeline and
-// commit statuses. BaseURL is the instance-wide GitLab base URL, whose web and
-// REST API share a host; Token authenticates as a GitLab personal access
-// token. It is a distinct flow.Statuses implementation and shares no code with
-// PullStatuses, which reads GitHub.
+// GitLabStatuses reads a pushed commit's checks from the pipeline and commit
+// statuses of the GitLab projects it can run in. BaseURL is the instance-wide
+// GitLab base URL, whose web and REST API share a host; Token authenticates as
+// a GitLab personal access token. It is a distinct flow.Statuses implementation
+// and shares no code with PullStatuses, which reads GitHub.
 type GitLabStatuses struct {
 	BaseURL string // defaults to https://gitlab.com
 	Token   string
@@ -46,49 +46,79 @@ type gitlabCommitStatus struct {
 	PipelineID   int64  `json:"pipeline_id"`
 }
 
-// Statuses reports none while GitLab has posted no status for the commit,
-// pending while any posted status is not yet in a terminal state, and passed
-// or failed once every status has settled. A failing status (failed or
-// canceled, unless the job allows failure) names a failing context in the
-// result's Failed list, matching the state semantics the dagger-cloud GitHub
-// reader produces.
-func (g GitLabStatuses) Statuses(ctx context.Context, repository, commit string) (flow.CheckResult, error) {
-	statuses, err := g.commitStatuses(ctx, repository, commit)
-	if err != nil {
-		return flow.CheckResult{}, err
+// errGitLabNotFound is GitLab's answer for a commit the project does not have.
+var errGitLabNotFound = errors.New("GitLab answered 404")
+
+// Statuses combines the statuses of the project the commit was pushed to and,
+// when it differs, of the upstream project, because GitLab runs a fork's merge
+// request pipeline in either. It reports none while neither holds a status,
+// pending while any status is not yet in a terminal state, and passed or failed
+// once every status has settled. A status in one project never replaces one of
+// the same name in the other. A failing status (failed or canceled, unless the
+// job allows failure) names a failing context in the result's Failed list, and
+// the result then links to a failing pipeline. A commit that only one project
+// has is read from that one; a commit that no project has is an error.
+func (g GitLabStatuses) Statuses(ctx context.Context, pushed flow.PushedCommit) (flow.CheckResult, error) {
+	repositories := []string{pushed.Repository}
+	if !strings.EqualFold(pushed.Repository, pushed.Upstream) {
+		repositories = append(repositories, pushed.Upstream)
 	}
-	if len(statuses) == 0 {
-		return flow.CheckResult{State: "none"}, nil
-	}
-	pending := false
+	var found, pending bool
 	var failed []string
-	var pipeline int64
-	for _, s := range statuses {
-		if s.PipelineID > pipeline {
-			pipeline = s.PipelineID
+	var latest, failing gitlabPipeline
+	var unknown []error
+	for _, repository := range repositories {
+		statuses, err := g.commitStatuses(ctx, repository, pushed.Commit)
+		if errors.Is(err, errGitLabNotFound) {
+			unknown = append(unknown, err)
+			continue
 		}
-		switch s.Status {
-		case "failed", "canceled":
-			if !s.AllowFailure {
-				failed = append(failed, s.Name)
+		if err != nil {
+			return flow.CheckResult{}, err
+		}
+		for _, s := range statuses {
+			found = true
+			pipeline := gitlabPipeline{repository, s.PipelineID}
+			latest = latest.later(pipeline)
+			switch s.Status {
+			case "failed", "canceled":
+				if !s.AllowFailure {
+					failed = append(failed, s.Name)
+					failing = failing.later(pipeline)
+				}
+			case "success", "skipped", "manual":
+			default:
+				pending = true
 			}
-		case "success", "skipped", "manual":
-			// A terminal state that does not fail the pipeline; nothing to wait for.
-		default:
-			// created, waiting_for_resource, preparing, pending, running,
-			// scheduled or anything unrecognised: not settled yet.
-			pending = true
 		}
 	}
-	if pending {
+	switch {
+	case len(unknown) == len(repositories):
+		return flow.CheckResult{}, errors.Join(unknown...)
+	case !found:
+		return flow.CheckResult{State: "none"}, nil
+	case pending:
 		return flow.CheckResult{State: "pending"}, nil
+	case len(failed) > 0:
+		slices.Sort(failed)
+		return flow.CheckResult{State: "failed", Failed: slices.Compact(failed), URL: g.pipelineURL(failing)}, nil
 	}
-	sort.Strings(failed)
-	result := flow.CheckResult{State: "passed", URL: g.pipelineURL(repository, pipeline)}
-	if len(failed) > 0 {
-		result.State, result.Failed = "failed", failed
+	return flow.CheckResult{State: "passed", URL: g.pipelineURL(latest)}, nil
+}
+
+// gitlabPipeline is a pipeline and the project it ran in. GitLab numbers
+// pipelines across the whole instance, so a larger id is a later pipeline
+// whatever its project.
+type gitlabPipeline struct {
+	repository string
+	id         int64
+}
+
+func (p gitlabPipeline) later(other gitlabPipeline) gitlabPipeline {
+	if other.id > p.id {
+		return other
 	}
-	return result, nil
+	return p
 }
 
 const (
@@ -129,13 +159,13 @@ func (g GitLabStatuses) commitStatuses(ctx context.Context, repository, commit s
 	return nil, fmt.Errorf("read the GitLab statuses of %s@%s: more than %d pages", repository, commit, gitlabMaxStatusPages)
 }
 
-// pipelineURL is the web URL of the commit's pipeline, the overall link the
-// final review shows, or empty when no status named a pipeline.
-func (g GitLabStatuses) pipelineURL(repository string, pipeline int64) string {
-	if pipeline == 0 {
+// pipelineURL is the pipeline's web URL, the overall link the final review
+// shows, or empty when no status named a pipeline.
+func (g GitLabStatuses) pipelineURL(p gitlabPipeline) string {
+	if p.id == 0 {
 		return ""
 	}
-	return g.base() + "/" + repository + "/-/pipelines/" + strconv.FormatInt(pipeline, 10)
+	return g.base() + "/" + p.repository + "/-/pipelines/" + strconv.FormatInt(p.id, 10)
 }
 
 func (g GitLabStatuses) base() string {
@@ -175,6 +205,9 @@ func (g GitLabStatuses) send(ctx context.Context, method, path string, out any) 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, gitlabMaxErrorBody))
+		if resp.StatusCode == http.StatusNotFound {
+			return resp.StatusCode, errGitLabNotFound
+		}
 		return resp.StatusCode, fmt.Errorf("GitLab answered %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, gitlabMaxResponse+1))

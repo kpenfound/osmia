@@ -55,10 +55,11 @@ type PullStatuses struct {
 
 func failing(state string) bool { return state == "failure" || state == "error" }
 
-// Statuses reports none while Dagger Cloud has posted nothing, pending while
-// its run is not complete, and passed or failed once it is.
-func (p PullStatuses) Statuses(ctx context.Context, repository, commit string) (flow.CheckResult, error) {
-	read, err := p.Reader.CommitStatuses(ctx, repository, commit)
+// Statuses reports none while Dagger Cloud has posted nothing on the upstream
+// repository, pending while its run is not complete, and passed or failed once
+// it is.
+func (p PullStatuses) Statuses(ctx context.Context, pushed flow.PushedCommit) (flow.CheckResult, error) {
+	read, err := p.Reader.CommitStatuses(ctx, pushed.Upstream, pushed.Commit)
 	if err != nil {
 		return flow.CheckResult{}, err
 	}

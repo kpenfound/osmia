@@ -210,7 +210,7 @@ const provider = "scripted"
 
 type statuses struct{}
 
-func (statuses) Statuses(context.Context, string, string) (flow.CheckResult, error) {
+func (statuses) Statuses(context.Context, flow.PushedCommit) (flow.CheckResult, error) {
 	return flow.CheckResult{State: "passed"}, nil
 }
 

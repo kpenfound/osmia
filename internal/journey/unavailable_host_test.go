@@ -56,7 +56,7 @@ func (s *gitServer) requests() []string {
 
 type pipeline struct{ passed atomic.Bool }
 
-func (p *pipeline) Statuses(context.Context, string, string) (flow.CheckResult, error) {
+func (p *pipeline) Statuses(context.Context, flow.PushedCommit) (flow.CheckResult, error) {
 	if p.passed.Load() {
 		return flow.CheckResult{State: "passed"}, nil
 	}

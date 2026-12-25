@@ -488,7 +488,7 @@ offer the GitLab host or `gitlab-ci`; use the CLI or the API for those.
 | --- | --- | --- |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
-| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. It needs `GITLAB_TOKEN` set. |
+| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. For a project with a fork it reads both the fork and the upstream project, because GitLab may run the pipeline in either. It needs `GITLAB_TOKEN` set. |
 
 `osmia project add <name> <owner/repo>` registers a repository. On GitLab the
 repository is a `namespace/project` path, which may nest groups.

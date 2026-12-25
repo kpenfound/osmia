@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/pulls"
 )
 
 // gitlabStatus renders one entry of the commit statuses response.
@@ -53,7 +56,7 @@ func TestGitLabStatusesReportNoneWhenNothingIsPosted(t *testing.T) {
 	t.Parallel()
 	var requests []string
 	g := gitlabStatusFake(t, nil, 100, &requests)
-	result, err := g.Statuses(context.Background(), "acme/widgets", "abc123")
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +76,7 @@ func TestGitLabStatusesReportPendingWhileAPipelineRuns(t *testing.T) {
 		gitlabStatus(2, "test", "running", "", false, 42),
 		gitlabStatus(3, "deploy", "created", "", false, 42),
 	}, 100, &requests)
-	result, err := g.Statuses(context.Background(), "acme/widgets", "abc123")
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +93,7 @@ func TestGitLabStatusesReportPassedWhenEverythingSettles(t *testing.T) {
 		gitlabStatus(2, "lint", "skipped", "", false, 42),
 		gitlabStatus(3, "optional", "failed", "", true, 42), // allowed failure does not fail the pipeline
 	}, 100, &requests)
-	result, err := g.Statuses(context.Background(), "acme/widgets", "abc123")
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +114,7 @@ func TestGitLabStatusesReportFailedAndNameFailingContexts(t *testing.T) {
 		gitlabStatus(3, "integration", "canceled", "", false, 42),
 		gitlabStatus(4, "optional", "failed", "", true, 42), // allowed failure is not reported
 	}, 100, &requests)
-	result, err := g.Statuses(context.Background(), "acme/widgets", "abc123")
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +136,7 @@ func TestGitLabStatusesFollowEveryPageAndKeepTheLatestPerContext(t *testing.T) {
 	entries = append(entries, gitlabStatus(5, "check/230", "failed", "", false, 7))
 	var requests []string
 	g := gitlabStatusFake(t, entries, gitlabStatusPageSize, &requests)
-	result, err := g.Statuses(context.Background(), "acme/widgets", "abc123")
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +152,7 @@ func TestGitLabStatusesFailWithoutLeakingTheToken(t *testing.T) {
 	t.Parallel()
 	var requests []string
 	g := gitlabStatusFake(t, nil, 100, &requests)
-	_, err := g.Statuses(context.Background(), "acme/widgets", "missing")
+	_, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "missing"})
 	if err == nil || !strings.Contains(err.Error(), "GitLab answered 404") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("an unknown commit: %v", err)
 	}
@@ -161,7 +164,7 @@ func TestGitLabStatusesAreLoggedAsReads(t *testing.T) {
 	g := gitlabStatusFake(t, []string{gitlabStatus(1, "build", "success", "", false, 1)}, 100, &requests)
 	var buf bytes.Buffer
 	ctx := ghlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
-	if _, err := g.Statuses(ctx, "acme/widgets", "abc123"); err != nil {
+	if _, err := g.Statuses(ctx, flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"}); err != nil {
 		t.Fatal(err)
 	}
 	var record struct {
@@ -177,6 +180,123 @@ func TestGitLabStatusesAreLoggedAsReads(t *testing.T) {
 	}
 	if record.Action != "gitlab.statuses" || record.Access != ghlog.Read || record.Method != http.MethodGet || record.Status != http.StatusOK || record.Repository != "acme/widgets" {
 		t.Fatalf("record %+v", record)
+	}
+}
+
+func TestGitLabStatusesLinkAFailureToItsOwnPipeline(t *testing.T) {
+	t.Parallel()
+	var requests []string
+	g := gitlabStatusFake(t, []string{
+		gitlabStatus(1, "unit", "failed", "", false, 42),
+		gitlabStatus(2, "deploy", "success", "", false, 43),
+	}, 100, &requests)
+	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := g.base() + "/acme/widgets/-/pipelines/42"; result.State != "failed" || result.URL != want || len(requests) != 1 {
+		t.Fatalf("result %+v from %v, want the link %s", result, requests, want)
+	}
+}
+
+type gitlabAnswer struct {
+	code    int
+	entries []string
+}
+
+func TestGitLabStatusesOfAForkedProjectCombineBothProjects(t *testing.T) {
+	t.Parallel()
+	const fork, upstream = "me/team/widgets", "group/widgets"
+	unknown, empty := gitlabAnswer{code: http.StatusNotFound}, gitlabAnswer{code: http.StatusOK}
+	holding := func(entries ...string) gitlabAnswer { return gitlabAnswer{http.StatusOK, entries} }
+	passed := func(pipeline int) string { return gitlabStatus(pipeline*10, "unit", "success", "", false, pipeline) }
+	failed := func(name string, pipeline int) string {
+		return gitlabStatus(pipeline*10+1, name, "failed", "", false, pipeline)
+	}
+	running := func(pipeline int) string { return gitlabStatus(pipeline*10+2, "slow", "running", "", false, pipeline) }
+	for _, tc := range []struct {
+		name           string
+		fork, upstream gitlabAnswer
+		state          string
+		failed         []string
+		link           string
+		errors         []string
+	}{
+		{name: "pending in the fork, unknown upstream", fork: holding(passed(7), running(7)), upstream: unknown, state: "pending"},
+		{name: "passed in the fork, unknown upstream", fork: holding(passed(7)), upstream: unknown, state: "passed", link: fork + "/-/pipelines/7"},
+		{name: "failed in the fork, unknown upstream", fork: holding(failed("unit", 7)), upstream: unknown, state: "failed", failed: []string{"unit"}, link: fork + "/-/pipelines/7"},
+		{name: "pending in the fork, nothing upstream", fork: holding(running(7)), upstream: empty, state: "pending"},
+		{name: "passed in the fork, nothing upstream", fork: holding(passed(7)), upstream: empty, state: "passed", link: fork + "/-/pipelines/7"},
+		{name: "failed in the fork, nothing upstream", fork: holding(failed("unit", 7)), upstream: empty, state: "failed", failed: []string{"unit"}, link: fork + "/-/pipelines/7"},
+		{name: "passed upstream, nothing in the fork", fork: empty, upstream: holding(passed(8)), state: "passed", link: upstream + "/-/pipelines/8"},
+		{name: "failed upstream, unknown in the fork", fork: unknown, upstream: holding(failed("unit", 8)), state: "failed", failed: []string{"unit"}, link: upstream + "/-/pipelines/8"},
+		{name: "passed in both", fork: holding(passed(7)), upstream: holding(passed(8)), state: "passed", link: upstream + "/-/pipelines/8"},
+		{name: "a later pass upstream does not hide the fork's failure", fork: holding(failed("unit", 7)), upstream: holding(passed(8)), state: "failed", failed: []string{"unit"}, link: fork + "/-/pipelines/7"},
+		{name: "a later pass in the fork does not hide the upstream failure", fork: holding(passed(9)), upstream: holding(failed("unit", 8)), state: "failed", failed: []string{"unit"}, link: upstream + "/-/pipelines/8"},
+		{name: "failed in both", fork: holding(failed("unit", 9), failed("lint", 9)), upstream: holding(failed("unit", 8)), state: "failed", failed: []string{"lint", "unit"}, link: fork + "/-/pipelines/9"},
+		{name: "failed in the fork, pending upstream", fork: holding(failed("unit", 7)), upstream: holding(running(8)), state: "pending"},
+		{name: "pending in the fork, passed upstream", fork: holding(running(7)), upstream: holding(passed(8)), state: "pending"},
+		{name: "nothing in either", fork: empty, upstream: empty, state: "none"},
+		{name: "unknown upstream, nothing in the fork", fork: empty, upstream: unknown, state: "none"},
+		{name: "unknown in both", fork: unknown, upstream: unknown, errors: []string{fork, upstream, "GitLab answered 404"}},
+		{name: "refused upstream", fork: holding(passed(7)), upstream: gitlabAnswer{code: http.StatusForbidden}, errors: []string{upstream, "GitLab answered 403"}},
+		{name: "broken fork", fork: gitlabAnswer{code: http.StatusInternalServerError}, upstream: holding(passed(8)), errors: []string{fork, "GitLab answered 500"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				answer, ok := map[string]gitlabAnswer{
+					"/api/v4/projects/me%2Fteam%2Fwidgets/repository/commits/abc123/statuses": tc.fork,
+					"/api/v4/projects/group%2Fwidgets/repository/commits/abc123/statuses":     tc.upstream,
+				}[r.URL.EscapedPath()]
+				if !ok {
+					t.Errorf("request for %s", r.URL)
+					answer.code = http.StatusBadRequest
+				}
+				w.WriteHeader(answer.code)
+				fmt.Fprintf(w, "[%s]", strings.Join(answer.entries, ","))
+			}))
+			t.Cleanup(server.Close)
+			g := GitLabStatuses{BaseURL: server.URL, Token: "secret", HTTP: server.Client()}
+			result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: fork, Upstream: upstream, Commit: "abc123"})
+			if len(tc.errors) != 0 {
+				if err == nil {
+					t.Fatalf("result %+v, want an error", result)
+				}
+				for _, want := range tc.errors {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q lacks %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			url := ""
+			if tc.link != "" {
+				url = server.URL + "/" + tc.link
+			}
+			if result.State != tc.state || !slices.Equal(result.Failed, tc.failed) || result.URL != url {
+				t.Fatalf("result %+v, want %s, failed %v, url %q", result, tc.state, tc.failed, url)
+			}
+		})
+	}
+}
+
+type upstreamReader struct{ asked []string }
+
+func (r *upstreamReader) CommitStatuses(_ context.Context, repository, commit string) (pulls.CommitStatuses, error) {
+	r.asked = append(r.asked, repository+"@"+commit)
+	return pulls.CommitStatuses{Statuses: []pulls.CommitStatus{{Context: loadContext, State: "success"}, {Context: runContext, State: "success"}}}, nil
+}
+
+func TestPullStatusesReadTheUpstreamRepositoryOfAFork(t *testing.T) {
+	t.Parallel()
+	reader := &upstreamReader{}
+	result, err := PullStatuses{Reader: reader}.Statuses(context.Background(), flow.PushedCommit{Repository: "me/widgets", Upstream: "acme/widgets", Commit: "abc123"})
+	if err != nil || result.State != "passed" || !slices.Equal(reader.asked, []string{"acme/widgets@abc123"}) {
+		t.Fatalf("result %+v, %v from %v", result, err, reader.asked)
 	}
 }
 

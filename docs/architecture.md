@@ -114,7 +114,7 @@ provider.
 | Part | Chosen by | Interface | Providers | Where the choice is made |
 | --- | --- | --- | --- | --- |
 | Sandbox | `sandbox.provider` per machine, plus an optional `sandbox.builder_host` for authorized builder assignments | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
-| CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud` | `flow.Factory.Statuses` |
+| CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud`, `gitlab-ci` | `flow.Factory.Statuses` |
 | Web | `research.provider` | `turns.Research` | `agent`, `exa` | `research.New` |
 
 `osmia serve` registers CI readers by name. `flow.Factory.Settle` accepts
