@@ -289,6 +289,58 @@ func TestGitLabCloseWithCommentCommentsOnceAndClosesOnlyAnOpenRequest(t *testing
 	}
 }
 
+func TestGitLabReportsAMergeInProgressAsOpenUntilItSettles(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		state, want string
+		merged      bool
+	}{
+		{"opened", "open", false},
+		{"locked", "open", false},
+		{"merged", "closed", true},
+		{"closed", "closed", false},
+	} {
+		server := gitlabServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v4/projects/acme/widgets" {
+				io.WriteString(w, `{"id": 42}`)
+				return
+			}
+			fmt.Fprintf(w, `[{"iid": 7, "state": %q, "title": "T", "source_branch": "osmia/w", "source_project_id": 42}]`, test.state)
+		})
+		found, err := GitLab{BaseURL: server.URL, Token: "secret", HTTP: server.Client()}.Find(t.Context(), "acme/widgets", "acme/widgets", "osmia/w")
+		server.Close()
+		if err != nil || len(found) != 1 || found[0].State != test.want || found[0].Merged != test.merged {
+			t.Errorf("a %s merge request was found as %+v, %v", test.state, found, err)
+		}
+	}
+}
+
+func TestGitLabLeavesAMergeInProgressAlone(t *testing.T) {
+	t.Parallel()
+	for name, dispose := range map[string]func(context.Context, GitLab) (PullRequest, error){
+		"close": func(ctx context.Context, g GitLab) (PullRequest, error) { return g.Close(ctx, "acme/widgets", 7) },
+		"draft": func(ctx context.Context, g GitLab) (PullRequest, error) { return g.Draft(ctx, "acme/widgets", 7) },
+		"close with comment": func(ctx context.Context, g GitLab) (PullRequest, error) {
+			return g.CloseWithComment(ctx, "acme/widgets", 7, "landed abc")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := gitlabServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v4/projects/acme/widgets/merge_requests/7" {
+					t.Errorf("a locked merge request received %s %s", r.Method, r.URL.Path)
+				}
+				io.WriteString(w, `{"iid": 7, "state": "locked", "title": "T"}`)
+			})
+			defer server.Close()
+			pr, err := dispose(t.Context(), GitLab{BaseURL: server.URL, Token: "secret", HTTP: server.Client()})
+			if err != nil || pr.State != "open" || pr.Merged || pr.Draft {
+				t.Fatalf("a locked merge request was left as %+v, %v", pr, err)
+			}
+		})
+	}
+}
+
 func TestGitLabCredentialedOnlyWithAToken(t *testing.T) {
 	t.Parallel()
 	none, tokened := GitLab{}, GitLab{Token: "secret"}

@@ -75,13 +75,16 @@ func stripDraft(title string) string {
 func (m gitlabMR) draft() bool { return m.Draft || m.WorkInProgress }
 
 func (m gitlabMR) state() string {
-	if m.State == "opened" {
+	switch m.State {
+	case "opened", "locked":
 		return "open"
 	}
 	return "closed"
 }
 
-// pull maps a GitLab merge request onto the host-neutral PullRequest. A GitLab
+// pull maps a GitLab merge request onto the host-neutral PullRequest. GitLab
+// reports a merge request as locked while its merge is running, so a locked one
+// is open until GitLab reports how the merge settled. A GitLab
 // merge request has no field naming its source project's path, so Find passes
 // the head repository it already holds; the lifecycle methods that address a
 // merge request by its number leave it empty, as the delivery flow does not
@@ -219,7 +222,8 @@ func (g GitLab) get(ctx context.Context, repository string, number int) (gitlabM
 }
 
 // Close closes an unmerged merge request. A merged or already-closed merge
-// request is left alone, so a retry after a lost response changes nothing.
+// request is left alone, so a retry after a lost response changes nothing. One
+// that GitLab is merging is also left alone, and is returned as open.
 func (g GitLab) Close(ctx context.Context, repository string, number int) (PullRequest, error) {
 	current, err := g.get(ctx, repository, number)
 	if err != nil {
@@ -234,7 +238,8 @@ func (g GitLab) Close(ctx context.Context, repository string, number int) (PullR
 }
 
 // Draft returns an open merge request to a draft by adding the draft marker to
-// its title. A merged, closed or already-draft merge request is left alone.
+// its title. A merged, closed or already-draft merge request is left alone, as is
+// one that GitLab is merging.
 func (g GitLab) Draft(ctx context.Context, repository string, number int) (PullRequest, error) {
 	current, err := g.get(ctx, repository, number)
 	if err != nil {
@@ -256,7 +261,8 @@ type gitlabNote struct {
 // CloseWithComment comments on and closes an open merge request. It leaves a
 // merged or already-closed merge request alone, and posts the comment only
 // once: a note with the same body already on the merge request is not posted
-// again, so a retry after a lost response or a restart adds nothing.
+// again, so a retry after a lost response or a restart adds nothing. A merge
+// request that GitLab is merging is also left alone, and is returned as open.
 func (g GitLab) CloseWithComment(ctx context.Context, repository string, number int, comment string) (PullRequest, error) {
 	current, err := g.get(ctx, repository, number)
 	if err != nil {

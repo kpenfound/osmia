@@ -310,6 +310,9 @@ func TestHandInIssueDispatchesByHost(t *testing.T) {
 	if _, _, err := fetchIssue(t.Context(), "https://gitlab.example.com/group/sub/project/-/merge_requests/1", "https://gitlab.example.com"); err == nil || !strings.Contains(err.Error(), "gitlab.example.com/NAMESPACE/PROJECT/-/issues") {
 		t.Errorf("a GitLab host URL dispatched to %v", err)
 	}
+	if _, _, err := fetchIssue(t.Context(), "https://gitlab.example.com/groups/group/-/work_items/1", "https://gitlab.example.com"); err == nil || !strings.Contains(err.Error(), "gitlab.example.com/NAMESPACE/PROJECT/-/work_items/NUMBER") {
+		t.Errorf("a group's work item answered %v", err)
+	}
 }
 
 func TestTheServiceKeepsItsGitHubTokenOutOfBuilderSessions(t *testing.T) {

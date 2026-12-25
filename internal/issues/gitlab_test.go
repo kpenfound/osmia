@@ -46,6 +46,57 @@ func TestParseGitLab(t *testing.T) {
 	}
 }
 
+func TestParseGitLabReadsBothIssueLinkForms(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		base, project string
+		want          Ref
+	}{
+		{"", "https://gitlab.com/acme/shop", Ref{Owner: "acme", Repo: "shop", Number: 42, Host: "https://gitlab.com"}},
+		{"https://gitlab.com", "https://gitlab.com/group/sub/proj", Ref{Owner: "group", Repo: "sub/proj", Number: 42, Host: "https://gitlab.com"}},
+		{"https://git.example.com", "https://git.example.com/group/sub/proj", Ref{Owner: "group", Repo: "sub/proj", Number: 42, Host: "https://git.example.com"}},
+		{"https://git.example.com/base/", "https://git.example.com/base/acme/shop", Ref{Owner: "acme", Repo: "shop", Number: 42, Host: "https://git.example.com/base"}},
+		{"https://git.example.com/base", "https://git.example.com/base/group/sub/proj", Ref{Owner: "group", Repo: "sub/proj", Number: 42, Host: "https://git.example.com/base"}},
+	} {
+		for _, form := range []string{"issues", "work_items"} {
+			raw := test.project + "/-/" + form + "/42"
+			ref, err := ParseGitLab(raw, test.base)
+			if err != nil || ref != test.want || ref.URL() != test.project+"/-/issues/42" {
+				t.Errorf("%s against %q gave %+v, %q, %v", raw, test.base, ref, ref.URL(), err)
+			}
+		}
+	}
+}
+
+func TestParseGitLabRefusesOtherWorkItemLinks(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ base, path string }{
+		{"https://gitlab.com", "/groups/acme/-/work_items/1"},
+		{"https://gitlab.com", "/groups/acme/sub/-/work_items/1"},
+		{"https://git.example.com/base", "/groups/acme/-/work_items/1"},
+		{"https://gitlab.com", "/a/-/work_items/1"},
+		{"https://gitlab.com", "/a/b/work_items/1"},
+		{"https://gitlab.com", "/a/b/-/work_items/1?x=1"},
+		{"https://gitlab.com", "/a/b/-/work_items/1#note_2"},
+		{"https://gitlab.com", "/../b/-/work_items/1"},
+		{"https://gitlab.com", "/a/b/-/merge_requests/1"},
+	} {
+		_, err := ParseGitLab(test.base+test.path, test.base)
+		want := "issue URL must be " + test.base + "/NAMESPACE/PROJECT/-/issues/NUMBER or " + test.base + "/NAMESPACE/PROJECT/-/work_items/NUMBER"
+		if err == nil || err.Error() != want {
+			t.Errorf("%s%s answered %v", test.base, test.path, err)
+		}
+	}
+	for _, number := range []string{"0", "01", "x", "", "1/", "1/-/issues/2"} {
+		if ref, err := ParseGitLab("https://gitlab.com/a/b/-/work_items/"+number, ""); err == nil {
+			t.Errorf("work item number %q gave %+v", number, ref)
+		}
+	}
+	if _, err := ParseGitLab("https://gitlab.com/a/b/-/work_items/1", "https://git.example.com"); err == nil {
+		t.Error("accepted a work item on a host other than the configured base")
+	}
+}
+
 func gitlabIssueJSON(iid int, state string) string {
 	n := strconv.Itoa(iid)
 	return `{"iid":` + n + `,"title":"Timeout","description":"Fails on reload","state":"` + state + `",
