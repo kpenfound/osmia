@@ -19,15 +19,25 @@ import (
 	"github.com/kpenfound/osmia/internal/ghlog"
 )
 
-// Ref names one issue.
+// Ref names one issue. Host, when set, is the GitLab web base URL (such as
+// https://gitlab.com or a self-managed instance) the issue lives on; an empty
+// Host means GitHub (github.com). Host governs both the canonical URL shape and
+// the repository path: a GitLab project path may nest groups, so Owner holds
+// the first path segment and Repo the rest, and Owner+"/"+Repo is the full
+// namespaced project path.
 type Ref struct {
 	Owner, Repo string
 	Number      int
+	Host        string
 }
 
-// URL returns the canonical web address of the issue.
+// URL returns the canonical web address of the issue, on github.com for a
+// GitHub reference or against the GitLab base URL for a GitLab one.
 func (r Ref) URL() string {
-	return fmt.Sprintf("https://github.com/%s/%s/issues/%d", r.Owner, r.Repo, r.Number)
+	if r.Host == "" {
+		return fmt.Sprintf("https://github.com/%s/%s/issues/%d", r.Owner, r.Repo, r.Number)
+	}
+	return fmt.Sprintf("%s/%s/%s/-/issues/%d", strings.TrimSuffix(r.Host, "/"), r.Owner, r.Repo, r.Number)
 }
 
 var name = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
@@ -47,6 +57,53 @@ func Parse(raw string) (Ref, error) {
 		return Ref{}, errors.New("issue URL must end with a positive issue number")
 	}
 	return Ref{Owner: parts[1], Repo: parts[2], Number: n}, nil
+}
+
+// ParseGitLab accepts a GitLab issue URL against baseURL (the GitLab web base,
+// defaulting to https://gitlab.com), of the form
+// <baseURL>/NAMESPACE/PROJECT/-/issues/NUMBER, where NAMESPACE/PROJECT may nest
+// groups. The returned reference carries baseURL as its Host, so its canonical
+// URL points back to the same GitLab instance.
+func ParseGitLab(raw, baseURL string) (Ref, error) {
+	if baseURL == "" {
+		baseURL = "https://gitlab.com"
+	}
+	baseURL = strings.TrimSuffix(baseURL, "/")
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return Ref{}, errors.New("GitLab base URL must be an https URL")
+	}
+	invalid := fmt.Errorf("issue URL must be %s/NAMESPACE/PROJECT/-/issues/NUMBER", baseURL)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != base.Host || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return Ref{}, invalid
+	}
+	path := u.Path
+	if prefix := strings.TrimSuffix(base.Path, "/"); prefix != "" {
+		if !strings.HasPrefix(path, prefix+"/") {
+			return Ref{}, invalid
+		}
+		path = strings.TrimPrefix(path, prefix)
+	}
+	project, number, found := strings.Cut(strings.TrimPrefix(path, "/"), "/-/issues/")
+	if !found {
+		return Ref{}, invalid
+	}
+	segments := strings.Split(project, "/")
+	if len(segments) < 2 {
+		return Ref{}, invalid
+	}
+	for _, segment := range segments {
+		if !name.MatchString(segment) || segment == "." || segment == ".." {
+			return Ref{}, invalid
+		}
+	}
+	n, err := strconv.Atoi(number)
+	if err != nil || n < 1 || strconv.Itoa(n) != number {
+		return Ref{}, errors.New("issue URL must end with a positive issue number")
+	}
+	owner, repo, _ := strings.Cut(project, "/")
+	return Ref{Owner: owner, Repo: repo, Number: n, Host: baseURL}, nil
 }
 
 // Client returns an issue's text as Markdown: its title as a heading, then its
