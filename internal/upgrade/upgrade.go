@@ -262,7 +262,7 @@ func (rec *record) install(target string, save func() error) error {
 }
 
 func (rec *record) transfer(ctx context.Context, f *flow.Factory, id string, p flow.ProjectData) error {
-	git := f.GitHost.Project(f.Root, id, p.Upstream, p.Fork)
+	git := f.GitHostOf(p).Project(f.Root, id, p.Upstream, p.Fork)
 	target := git.Repository
 	work, err := discover(ctx, f, id)
 	if err != nil {

@@ -194,6 +194,35 @@ func TestAProjectChoosesItsCIWhenRegisteredAndAfterwards(t *testing.T) {
 	f.request(http.MethodPatch, "/projects/nothing", server.ProjectSettings{CI: provider}, http.StatusNotFound)
 }
 
+func TestAProjectChoosesItsRepositoryHostWhenRegistered(t *testing.T) {
+	f := newFactory(t, nil)
+	created := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "gadgets", ProjectData: flow.ProjectData{Upstream: "acme/gadgets", BaseBranch: "main"}}, http.StatusCreated)
+	var gadgets store.Subject
+	if err := json.Unmarshal(created, &gadgets); err != nil {
+		t.Fatal(err)
+	}
+	if data := projectData(t, gadgets); data.Host != flow.GitHubHost {
+		t.Fatalf("a project registered without a host got host %q, not github", data.Host)
+	}
+	explicit := f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "cogs", ProjectData: flow.ProjectData{Upstream: "acme/cogs", BaseBranch: "main", Host: flow.GitHubHost}}, http.StatusCreated)
+	if data := projectData(t, mustSubject(t, explicit)); data.Host != flow.GitHubHost {
+		t.Fatalf("an explicit github host did not survive registration: %q", data.Host)
+	}
+	refused := string(f.request(http.MethodPost, "/projects", server.ProjectRequest{Name: "sprockets", ProjectData: flow.ProjectData{Upstream: "acme/sprockets", BaseBranch: "main", Host: flow.GitLabHost}}, http.StatusConflict))
+	if !strings.Contains(refused, "host is github") {
+		t.Fatalf("an unrecognised host was not refused with the valid choices: %s", refused)
+	}
+}
+
+func mustSubject(t *testing.T, body []byte) store.Subject {
+	t.Helper()
+	var s store.Subject
+	if err := json.Unmarshal(body, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestAProjectThatNamesNoCIIsGivenTheOneTheServiceAdopts(t *testing.T) {
 	f := newFactory(t, nil)
 	err := f.server.Store.Update(context.Background(), func(tx *store.Tx) error {

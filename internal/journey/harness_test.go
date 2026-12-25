@@ -370,14 +370,16 @@ func journeyConfig(tune func(*config.Config)) *config.Config {
 func (f *factory) start(cfg *config.Config) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	options := server.Options{Root: f.root, GitHost: f.gitHost, Config: cfg, Sessions: f.agents, Pulls: f.host, Statuses: map[string]flow.Statuses{provider: statuses{}},
+	options := server.Options{Root: f.root, GitHosts: map[string]workspace.Host{flow.GitHubHost: f.gitHost}, Config: cfg, Sessions: f.agents, Pulls: map[string]pulls.Client{flow.GitHubHost: f.host}, Statuses: map[string]flow.Statuses{provider: statuses{}},
 		Sign: f.sign,
 		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
 	}
 	options.HTTP = f.http
-	options.Issues = f.issues
+	if f.issues.Token != "" {
+		options.Issues = map[string]flow.Issues{flow.GitHubHost: f.issues}
+	}
 	options.Now = f.now
 	srv, err := server.New(ctx, options)
 	if err != nil {

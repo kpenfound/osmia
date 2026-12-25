@@ -42,8 +42,8 @@ import (
 const usage = `osmia runs a personal software factory.
 
   osmia serve                               run the service
-  osmia project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...]
-                                            [--ci none|dagger-cloud]
+  osmia project add <name> <owner/repo> [--host github|gitlab] [--fork owner/repo] [--base main]
+                                            [--id p_...] [--ci none|dagger-cloud]
   osmia project set <project> [--ci none|dagger-cloud]
                               [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
@@ -99,6 +99,7 @@ func run(args []string, out io.Writer) error {
 	fork := flags.String("fork", "", "the fork to deliver through, as owner/repo")
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
+	projectHost := flags.String("host", "", "the repository host: github (default) or gitlab")
 	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
 	var telemetryServices []string
 	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
@@ -203,7 +204,11 @@ func run(args []string, out io.Writer) error {
 				}
 				var data flow.ProjectData
 				json.Unmarshal(s.Data, &data)
-				line := fmt.Sprintf("%s  %s  %s  base %s  ci %s", s.ID, s.Name, data.Upstream, data.BaseBranch, data.CI)
+				host := data.Host
+				if host == "" {
+					host = flow.GitHubHost
+				}
+				line := fmt.Sprintf("%s  %s  %s  host %s  base %s  ci %s", s.ID, s.Name, data.Upstream, host, data.BaseBranch, data.CI)
 				if data.Fork != "" {
 					line += "  fork " + data.Fork
 				}
@@ -227,14 +232,14 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "Project %s: ci %s, telemetry services %s.\n", changed.Name, data.CI, serviceNames(data.TelemetryServices))
 			return nil
 		}
-		if err := need(3, "project add <name> <owner/repo> [--fork owner/repo] [--base main] [--id p_...] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
+		if err := need(3, "project add <name> <owner/repo> [--host github|gitlab] [--fork owner/repo] [--base main] [--id p_...] [--ci none|dagger-cloud]"); err != nil || positional[0] != "add" {
 			return errors.Join(err, errors.New("usage: osmia project add <name> <owner/repo> | osmia project set <project> | osmia project list"))
 		}
 		if len(positional) > 3 {
 			return server.ErrProjectCheckout
 		}
 		var created store.Subject
-		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, CI: *projectCI}}, &created); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/projects", server.ProjectRequest{Name: positional[1], ID: *projectID, ProjectData: flow.ProjectData{Upstream: positional[2], Fork: *fork, BaseBranch: *base, Host: *projectHost, CI: *projectCI}}, &created); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Registered project %s as %s.\n", created.Name, created.ID)
@@ -404,9 +409,16 @@ func serve(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Pulls: github, Log: log,
-		GitHost:  workspace.Host{Token: github.Token},
-		Issues:   issues.GitHub{Token: github.Token},
+	gitHosts := map[string]workspace.Host{flow.GitHubHost: {Token: github.Token}}
+	pullsByHost := map[string]pulls.Client{flow.GitHubHost: github}
+	issuesByHost := map[string]flow.Issues{}
+	if github.Token != "" {
+		issuesByHost[flow.GitHubHost] = issues.GitHub{Token: github.Token}
+	}
+	srv, err := server.New(ctx, server.Options{Root: root, Config: cfg, Sessions: sandboxes, Log: log,
+		GitHosts: gitHosts,
+		Pulls:    pullsByHost,
+		Issues:   issuesByHost,
 		Statuses: map[string]flow.Statuses{checks.CI: ci}})
 	if err != nil {
 		return err

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/flow"
-	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/memory"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
@@ -26,15 +25,17 @@ type reviewReader interface {
 type service struct {
 	factory *flow.Factory
 	traces  traces.Reader
-	issues  issues.GitHub
 	reviews reviewReader
 }
 
-// Register binds the initiative turn to the advocate role and the project's readers.
-func Register(factory *flow.Factory, telemetry traces.Reader, github issues.GitHub) {
-	svc := service{factory: factory, traces: telemetry, issues: github}
-	if pulls.Credentialed(factory.Pulls) {
-		svc.reviews, _ = factory.Pulls.(reviewReader)
+// Register binds the initiative turn to the advocate role and the project's
+// readers. The advocate's issue search and read resolve per project from the
+// factory's issue boundary, while its pull-request reviews reader resolves for
+// GitHub.
+func Register(factory *flow.Factory, telemetry traces.Reader) {
+	svc := service{factory: factory, traces: telemetry}
+	if github := factory.Pulls[flow.GitHubHost]; pulls.Credentialed(github) {
+		svc.reviews, _ = github.(reviewReader)
 	}
 	factory.Turns.Register(turns.Type{Name: "initiative", Role: "advocate", Outcome: true, Started: svc.start, Prepare: svc.prepare, Failure: failure})
 	factory.WhenTurnEnds("initiative", func(tx *store.Tx, turn store.Turn) error {
@@ -74,8 +75,8 @@ func (svc service) unavailable(input string, project flow.ProjectData) string {
 			return err.Error()
 		}
 	case "issues":
-		if svc.issues.Token == "" {
-			return "GitHub issues need a service credential"
+		if _, ok := svc.factory.IssuesOf(project); !ok {
+			return "issues need a service credential"
 		}
 	case "reviews":
 		if svc.reviews == nil {

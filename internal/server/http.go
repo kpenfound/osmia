@@ -548,9 +548,15 @@ func (s *Server) components() Components {
 		}
 	}
 	list := func(names map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(names)), ", ") }
+	delivery := map[string]bool{}
+	for host, client := range s.Flow.Pulls {
+		if pulls.Credentialed(client) {
+			delivery[host] = true
+		}
+	}
 	return Components{
 		CI:        provided(len(ci) != 0, list(ci)),
-		Delivery:  provided(pulls.Credentialed(s.Flow.Pulls), "github"),
+		Delivery:  provided(len(delivery) != 0, list(delivery)),
 		Dictation: provided(c.Transcribe.URL != "", "on"),
 		Jev:       provided(s.Decider.Enabled(), "on"),
 		Memory:    provided(c.Hearsay.URL != "" && c.Hearsay.TokenEnv != "", "hearsay"),

@@ -182,12 +182,16 @@ func (run *activation) read(ctx context.Context, name string, in query) ([]obser
 }
 
 func (run *activation) issue(ctx context.Context, in query) ([]observation, error) {
+	client, ok := run.factory.IssuesOf(run.project)
+	if !ok {
+		return nil, errors.New("issues need a service credential")
+	}
 	var out []observation
 	if in.Number == 0 {
 		if in.State != "open" && in.State != "closed" {
 			return nil, refused("search by open or closed state, or give an issue number")
 		}
-		matches, err := run.issues.Search(ctx, run.project.Upstream, in.Text, in.State)
+		matches, err := client.Search(ctx, run.project.Upstream, in.Text, in.State)
 		if err != nil {
 			return nil, err
 		}
@@ -196,8 +200,10 @@ func (run *activation) issue(ctx context.Context, in query) ([]observation, erro
 		}
 		return out, nil
 	}
+	// A GitLab project path may nest groups: Owner takes the first segment and
+	// Repo the rest, so Owner+"/"+Repo is the full namespaced path.
 	owner, repo, _ := strings.Cut(run.project.Upstream, "/")
-	report, err := run.issues.Read(ctx, issues.Ref{Owner: owner, Repo: repo, Number: in.Number})
+	report, err := client.Read(ctx, issues.Ref{Owner: owner, Repo: repo, Number: in.Number})
 	if err != nil {
 		return nil, err
 	}

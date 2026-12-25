@@ -1286,6 +1286,9 @@
           "fork": {
             "type": "string"
           },
+          "host": {
+            "type": "string"
+          },
           "storage": {
             "$ref": "#/components/schemas/ProjectStorage"
           },
@@ -1380,6 +1383,9 @@
             "type": "string"
           },
           "fork": {
+            "type": "string"
+          },
+          "host": {
             "type": "string"
           },
           "id": {
