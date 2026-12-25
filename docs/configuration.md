@@ -100,7 +100,35 @@ endpoint = ""              # an OTLP/HTTP collector's base URL
 
 [notify]
 webhook = ""
+
+[gitlab]
+base_url = "https://gitlab.com" # instance-wide GitLab base URL every GitLab
+                                # project uses; a self-managed instance instead
+                                # of gitlab.com. GitLab is off until GITLAB_TOKEN
+                                # is set
 ```
+
+## GitLab
+
+GitLab support is optional and additive: one instance serves GitHub and GitLab
+projects at once, and each project selects its host ([Projects](#projects)).
+A project lives on GitHub unless it is registered with the GitLab host, so
+every existing project keeps working with no change.
+
+`gitlab.base_url` is the instance-wide GitLab base URL every GitLab project
+uses. It defaults to `https://gitlab.com`; set it to a self-managed GitLab
+instance to use that instead. It must be an `https` URL without credentials,
+query or fragment, or the service refuses to start and names the setting.
+Because one `GITLAB_TOKEN` serves every GitLab project, a single instance talks
+to one GitLab deployment, so this base URL is set once for the whole service.
+
+Set the credential in `GITLAB_TOKEN` in the service's environment, mirroring
+`GITHUB_TOKEN` ([Environment](#environment)). The service reads it at startup,
+registers it for redaction and removes it from its environment so no session
+inherits it. With `GITLAB_TOKEN` unset, GitLab support is unavailable — GitLab
+projects cannot be pushed, reviewed or delivered — while GitHub keeps working.
+`osmia doctor` reports `GITLAB_TOKEN` as an optional capability beside the
+required `GITHUB_TOKEN`.
 
 ## Reading application spans
 
@@ -383,6 +411,7 @@ The turn types are `initiative`, `design`,
 | Variable | Use |
 | --- | --- |
 | `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
+| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses. Grant it read access to each upstream and fork and push access as above. Unset, GitLab support is off and GitHub still works ([GitLab](#gitlab)). |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |
@@ -434,8 +463,8 @@ the service runs without is `off`.
 | Part | Values | Set by |
 | --- | --- | --- |
 | `sandbox` | `confined`, `sbx`, `none` | `sandbox.provider` of the service's machine. `GET /v1/clients` gives each connected client's. |
-| `ci` | `dagger-cloud`, `off` | Each project's `ci`. `off` when no project names one. |
-| `delivery` | `github`, `off` | `GITHUB_TOKEN`. |
+| `ci` | `dagger-cloud`, `gitlab-ci`, `off` | Each project's `ci`. `off` when no project names one. |
+| `delivery` | `github`, `gitlab`, or both, `off` | Each host a token credentials: `GITHUB_TOKEN` for `github`, `GITLAB_TOKEN` for `gitlab`. |
 | `web` | `agent`, `exa` | `research.provider`. |
 | `jev` | `on`, `off` | Jev's API key. |
 | `memory` | `hearsay`, `off` | `[hearsay]`. |
@@ -445,17 +474,19 @@ the service runs without is `off`.
 
 ## Projects
 
-In the web Projects view, use the **Register a project** form. Choose
-`dagger-cloud` for **CI on push** to wait for statuses on the pushed commit.
-The default is `none`. A blank base branch uses `main`. Builders choose and
-run targeted checks independently of CI.
+In the web Projects view, use the **Register a project** form for a GitHub
+repository. Choose `dagger-cloud` for **CI on push** to wait for statuses on
+the pushed commit. The default is `none`. A blank base branch uses `main`.
+Builders choose and run targeted checks independently of CI. The form does not
+offer the GitLab host or `gitlab-ci`; use the CLI or the API for those.
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `ci` | `none`, the default | Skip the wait for statuses on the pushed commit. |
 | | `dagger-cloud` | The service waits for Dagger Cloud statuses on the pushed commit before final review or reuse of the direct review. When none arrives within `poll.checks_grace`, a decision asks whether to keep waiting or continue without them. |
+| | `gitlab-ci` | For a GitLab project, the service waits for GitLab pipeline and commit statuses on the pushed commit, reporting none, pending, passed or failed as `dagger-cloud` does for GitHub. It needs `GITLAB_TOKEN` set. |
 
-`osmia project add <name> <owner/repo>` registers a GitHub repository.
+`osmia project add <name> <owner/repo>` registers a repository.
 Add `--fork owner/repo` when you deliver through a fork and `--base` for a
 base branch other than `main`. Use `--ci` to set CI on push.
 
@@ -463,8 +494,21 @@ base branch other than `main`. Use `--ci` to set CI on push.
 osmia project add widgets acme/widgets --ci dagger-cloud
 ```
 
+A project's repository host is chosen at registration with `--host`: `github`,
+the default, or `gitlab`. `--host gitlab` needs `GITLAB_TOKEN` set and uses the
+instance-wide `gitlab.base_url` ([GitLab](#gitlab)); an unknown value is refused
+with a message naming the valid choices, as an unknown `ci` is. A project
+registered with no host is a GitHub project and behaves exactly as before. The
+host is a registration-time choice: it is not changed by `osmia project set`.
+
+```sh
+osmia project add widgets acme/widgets --host gitlab
+```
+
 `POST /v1/projects` requires `name`, `upstream` and `base_branch`. Use
-`owner/repository` names for `upstream` and the optional `fork`. Set
+`owner/repository` names for `upstream` and the optional `fork`; on GitLab these
+are `namespace/project` paths, which may nest groups. The optional `host`
+selects the repository host (`github` by default, or `gitlab`). Set
 `delivery` to `"jev"` to let a workstream land on the base branch of a
 project without a fork.
 
@@ -506,7 +550,8 @@ clears the mapping. Omitting the field keeps it. A project without a mapping
 cannot read any spans.
 
 `osmia project list` and the Projects view show every project's identifier,
-upstream, fork, base branch, CI and telemetry services.
+upstream, fork, base branch, CI and telemetry services. `osmia project list`
+also shows the repository host.
 
 `--id` registers the project under an identifier it already has. Hearsay
 holds a project's memory under its identifier, so a project registered again
