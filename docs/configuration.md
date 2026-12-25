@@ -104,8 +104,8 @@ webhook = ""
 [gitlab]
 base_url = "https://gitlab.com" # instance-wide GitLab base URL every GitLab
                                 # project uses; a self-managed instance instead
-                                # of gitlab.com. GitLab is off until GITLAB_TOKEN
-                                # is set
+                                # of gitlab.com. GitLab is off, and GitLab
+                                # projects wait, until GITLAB_TOKEN is set
 ```
 
 ## GitLab
@@ -125,8 +125,12 @@ to one GitLab deployment, so this base URL is set once for the whole service.
 Set the credential in `GITLAB_TOKEN` in the service's environment, mirroring
 `GITHUB_TOKEN` ([Environment](#environment)). The service reads it at startup,
 registers it for redaction and removes it from its environment so no session
-inherits it. With `GITLAB_TOKEN` unset, GitLab support is unavailable — GitLab
-projects cannot be pushed, reviewed or delivered — while GitHub keeps working.
+inherits it. With `GITLAB_TOKEN` unset, no GitLab project can be registered,
+and GitHub keeps working. GitLab projects that are already registered wait
+untouched until the service starts with the token set again: Osmia leaves their
+repositories, remotes and workspaces alone, sends no request for them, and holds
+their work and any work that reads them without spending retries. The service
+logs each waiting project and its host at startup.
 `osmia doctor` reports `GITLAB_TOKEN` as an optional capability beside the
 required `GITHUB_TOKEN`.
 
@@ -411,7 +415,7 @@ The turn types are `initiative`, `design`,
 | Variable | Use |
 | --- | --- |
 | `GITHUB_TOKEN` | Git uses this token over HTTPS. Grant read access to each upstream and fork, including private repositories, and push access to the fork when set or to the upstream otherwise. The service also needs to open and update pull requests and read check statuses. Without a token, public fetches can still work and nothing is pushed. |
-| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses. Grant it read access to each upstream and fork and push access as above. Unset, GitLab support is off and GitHub still works ([GitLab](#gitlab)). |
+| `GITLAB_TOKEN` | Optional. The same for projects that select the GitLab host: Git uses it over HTTPS against `gitlab.base_url`, and the service opens and updates merge requests and reads pipeline statuses. Grant it read access to each upstream and fork and push access as above. Unset, GitLab support is off, existing GitLab projects wait untouched until it is set again, and GitHub still works ([GitLab](#gitlab)). |
 | The variable `jev.api_key_env` names | Jev's API key. |
 | The variable `research.api_key_env` names, `EXA_API_KEY` by default | The Exa API key behind `web_search` and `web_read`, read when `research.provider` is `exa`. |
 | The variable `telemetry_read.database_env` names | ClickHouse database for application spans. |

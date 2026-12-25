@@ -189,48 +189,64 @@ func (s *Scheduler) sweep(ctx context.Context) {
 
 func watch(action string) bool { return strings.HasPrefix(action, "watch-") }
 
-func storageHolds(r *store.Reader) (map[string]bool, error) {
-	held := map[string]bool{}
+func (s *Scheduler) holds(r *store.Reader) (held, siblings map[string]bool, err error) {
+	held, siblings = map[string]bool{}, map[string]bool{}
 	projects, err := r.ByKind(string(machine.Project))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, project := range projects {
 		var data flow.ProjectData
 		if err := project.Decode(&data); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if data.Storage.Held() {
+		if s.Flow.RepositoryUnavailable(data) != nil {
 			held[project.ID] = true
 		}
 	}
 	if len(held) == 0 {
-		return held, nil
+		return held, siblings, nil
 	}
 	waits := func(id string) bool { return held[id] }
 	groups, err := r.ByKind(string(machine.Workgroup))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, s := range groups {
+	for _, subject := range groups {
 		var group flow.WorkgroupData
-		if err := s.Decode(&group); err != nil {
-			return nil, err
+		if err := subject.Decode(&group); err != nil {
+			return nil, nil, err
 		}
-		held[s.ID] = slices.ContainsFunc(group.References, waits)
+		held[subject.ID] = slices.ContainsFunc(group.References, waits)
+	}
+	workstreams, err := r.ByKind(string(machine.Workstream))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, subject := range workstreams {
+		if !held[subject.Project] {
+			continue
+		}
+		data, err := flow.Workstream(subject)
+		if err != nil {
+			return nil, nil, err
+		}
+		if data.Head != "" {
+			siblings[subject.Workgroup] = true
+		}
 	}
 	designs, err := r.ByKind(string(machine.Design))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, s := range designs {
+	for _, subject := range designs {
 		var design flow.DesignData
-		if err := s.Decode(&design); err != nil {
-			return nil, err
+		if err := subject.Decode(&design); err != nil {
+			return nil, nil, err
 		}
-		held[s.ID] = slices.ContainsFunc(design.Projects, waits) || slices.ContainsFunc(design.Opened, waits)
+		held[subject.ID] = slices.ContainsFunc(design.Projects, waits) || slices.ContainsFunc(design.Opened, waits)
 	}
-	return held, nil
+	return held, siblings, nil
 }
 
 func (s *Scheduler) pass(ctx context.Context) error {
@@ -242,6 +258,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		hosts      = map[string]store.BuilderHost{}
 		denied     = map[string]bool{}
 		held       map[string]bool
+		siblings   map[string]bool
 	)
 	err := s.Store.View(ctx, func(r *store.Reader) (err error) {
 		if turnsNow, err = r.ActiveTurns(); err != nil {
@@ -253,7 +270,7 @@ func (s *Scheduler) pass(ctx context.Context) error {
 		if operations, err = r.ActiveOperations(); err != nil {
 			return err
 		}
-		if held, err = storageHolds(r); err != nil {
+		if held, siblings, err = s.holds(r); err != nil {
 			return err
 		}
 		for _, turn := range turnsNow {
@@ -342,6 +359,9 @@ func (s *Scheduler) pass(ctx context.Context) error {
 	limit := s.Limit()
 	for _, turn := range turnsNow {
 		if held[turn.Project] || turn.Type == "design" && held[turn.Subject] || turn.Workstream != "" && held[turn.Workgroup] {
+			continue
+		}
+		if siblings[turn.Workgroup] && (turn.Type == "investigate" || s.Turns.Types[turn.Type].UsesGit()) {
 			continue
 		}
 		if turn.State != store.TurnQueued || blocked[turn.ID] || threads[lane(turn)] || turn.NotBefore.After(s.Now()) {

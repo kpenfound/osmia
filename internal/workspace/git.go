@@ -26,7 +26,10 @@ import (
 
 // Git provides worktrees under Directory backed by the Git directory Repository.
 type Git struct {
-	Unavailable    bool
+	// Unavailable is why the project's repository may not be used now. When it
+	// is set, every command is refused with it before anything is created,
+	// changed or fetched.
+	Unavailable    error
 	Repository     string
 	Directory      string
 	host           Host
@@ -1348,6 +1351,9 @@ func (g *Git) runInRaw(ctx context.Context, dir string, extra []string, args ...
 }
 
 func (g *Git) runInput(ctx context.Context, dir string, extra []string, input io.Reader, args ...string) (string, error) {
+	if g.Unavailable != nil {
+		return "", g.Unavailable
+	}
 	if g.upstream != "" && !g.ready.Load() {
 		if err := g.Setup(ctx); err != nil {
 			return "", err

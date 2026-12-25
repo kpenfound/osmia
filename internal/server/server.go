@@ -177,6 +177,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
+	if err := s.logWaitingProjects(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
 	if err := s.loadPause(ctx); err != nil {
 		st.Close()
 		return nil, err
@@ -192,6 +196,25 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		}
 	})
 	return s, nil
+}
+
+func (s *Server) logWaitingProjects(ctx context.Context) error {
+	return s.Store.View(ctx, func(r *store.Reader) error {
+		projects, err := r.ByKind(string(machine.Project))
+		if err != nil {
+			return err
+		}
+		for _, project := range projects {
+			var data flow.ProjectData
+			if err := project.Decode(&data); err != nil {
+				return err
+			}
+			if _, err := s.Flow.GitHostOf(data); err != nil {
+				s.log.Warn("project waits for its repository host", "project", project.ID, "name", project.Name, "host", data.Host, "error", err.Error())
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Server) retireFlakeFixes(tx *store.Tx) error {

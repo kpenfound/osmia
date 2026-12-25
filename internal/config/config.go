@@ -64,8 +64,8 @@ type Config struct {
 // instance-wide GitLab base URL every GitLab client uses — gitlab.com by
 // default, or a self-managed instance. A single instance serves one GitLab
 // deployment, so this is set once for the whole service. The credential is
-// read from GITLAB_TOKEN; with it unset, GitLab support is unavailable and
-// GitHub still works.
+// read from GITLAB_TOKEN; with it unset, existing GitLab projects wait
+// untouched until it is set again and GitHub still works.
 type GitLab struct {
 	BaseURL string `toml:"base_url" json:"base_url,omitempty"`
 }

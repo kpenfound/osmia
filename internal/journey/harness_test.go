@@ -141,11 +141,13 @@ func call(t *testing.T, req turns.Request, name string, input any) string {
 type host struct {
 	mu    sync.Mutex
 	pulls map[int]*pulls.PullRequest
+	asked []string
 }
 
-func (h *host) Find(_ context.Context, _, headRepository, branch string) ([]pulls.PullRequest, error) {
+func (h *host) Find(_ context.Context, repository, headRepository, branch string) ([]pulls.PullRequest, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.asked = append(h.asked, repository, headRepository)
 	var out []pulls.PullRequest
 	for _, pr := range h.pulls {
 		if pr.Head == branch && pr.HeadRepository == headRepository {
@@ -194,6 +196,16 @@ func (h *host) merge(number int) {
 	h.pulls[number].State, h.pulls[number].Merged = "closed", true
 }
 
+// gitlab is a second repository host, beside the GitHub one every factory
+// has: where its projects' repositories are, their merge requests and their CI.
+type gitlab struct {
+	git  workspace.Host
+	host *host
+	ci   flow.Statuses
+}
+
+const gitlabCI = "scripted-gitlab"
+
 const provider = "scripted"
 
 type statuses struct{}
@@ -240,6 +252,8 @@ type factory struct {
 	upstream string
 	remotes  string
 	gitHost  workspace.Host
+	gitlab   *gitlab
+	log      io.Writer
 	sign     flow.Signer
 	url      string
 	server   *server.Server
@@ -372,9 +386,14 @@ func (f *factory) start(cfg *config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	options := server.Options{Root: f.root, GitHosts: map[string]workspace.Host{flow.GitHubHost: f.gitHost}, Config: cfg, Sessions: f.agents, Pulls: map[string]pulls.Client{flow.GitHubHost: f.host}, Statuses: map[string]flow.Statuses{provider: statuses{}},
 		Sign: f.sign,
-		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
+		Log:  slog.New(slog.NewTextHandler(cmp.Or(f.log, io.Discard), nil)), Tick: 10 * time.Millisecond, Sweep: cmp.Or(f.sweep, 60*time.Millisecond)}
 	if f.jev != nil {
 		options.Jev = f.jev
+	}
+	if f.gitlab != nil {
+		options.GitHosts[flow.GitLabHost] = f.gitlab.git
+		options.Pulls[flow.GitLabHost] = f.gitlab.host
+		options.Statuses[gitlabCI] = f.gitlab.ci
 	}
 	options.HTTP = f.http
 	if f.issues.Token != "" {

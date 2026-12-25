@@ -62,7 +62,8 @@ func (f *Factory) registerStuck() {
 // session directories of deleted turns. In a
 // project's workspace directory it removes only directories named for a
 // workstream or a unit, so the scratch directories of a running Git
-// operation stay. It
+// operation stay. It leaves alone the workspaces and repository of a project
+// that is unavailable. It
 // runs at start and after deletions, so a crash between a deletion and its
 // cleanup leaves nothing behind for long.
 func (f *Factory) Sweep(ctx context.Context) error {
@@ -135,7 +136,7 @@ func (f *Factory) Sweep(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
-		if data.Storage.Held() {
+		if f.RepositoryUnavailable(data) != nil {
 			continue
 		}
 		git := f.Git(p.ID, data)

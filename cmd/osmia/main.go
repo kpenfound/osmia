@@ -670,7 +670,7 @@ func doctor(ctx context.Context, root string, out io.Writer) error {
 	report(err == nil, "configuration in "+root, fmt.Sprint(err))
 	report(found("git"), "git on PATH", "install Git; the service owns every commit, rebase and push")
 	report(os.Getenv("GITHUB_TOKEN") != "", "GITHUB_TOKEN", "set it; without it nothing is pushed and no pull request is opened")
-	optional(os.Getenv("GITLAB_TOKEN") != "", "GITLAB_TOKEN", "GitLab projects cannot be pushed, reviewed or delivered; GitHub projects still work")
+	optional(os.Getenv("GITLAB_TOKEN") != "", "GITLAB_TOKEN", "no GitLab project can be registered and existing ones wait untouched until it is set; GitHub projects still work")
 	optional(found("dagger"), "dagger on PATH", "builder engine access and trace reads need Dagger")
 	if cfg != nil {
 		optional(decide.NewJudge(cfg.Jev, nil) != nil, "Jev API key", "every decision goes to the manager or to you")

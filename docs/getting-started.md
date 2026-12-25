@@ -79,9 +79,9 @@ export GITLAB_TOKEN=...
 GitLab support is optional and additive: set `GITLAB_TOKEN` only if you
 register GitLab projects. Grant it the same access on GitLab that the GitHub
 token has on GitHub — read each upstream and fork, push branches, open and
-update merge requests and read pipeline statuses. Without it, GitLab projects
-cannot be pushed, reviewed or delivered, while GitHub projects keep working as
-before. See [GitLab](#gitlab) for the base-URL setting and how a project
+update merge requests and read pipeline statuses. Without it, no GitLab project
+can be registered and existing ones wait untouched until you start the service
+with the token again, while GitHub projects keep working as before. See [GitLab](#gitlab) for the base-URL setting and how a project
 selects the GitLab host.
 
 **A Git identity that signs.** Delivery signs every commit as you, and refuses
@@ -298,8 +298,10 @@ service does not start when the key is missing.
 GitLab support is optional and sits beside GitHub: one running instance serves
 GitHub and GitLab projects at the same time, and each project chooses its host.
 Turn it on by setting `GITLAB_TOKEN` in the service's environment before you
-start it (step 3). With the token unset, GitLab projects cannot be registered,
-pushed, reviewed or delivered, and GitHub projects are unaffected.
+start it (step 3). With the token unset, GitLab projects cannot be registered
+and GitHub projects are unaffected. If you restart the service without the
+token, existing GitLab projects wait untouched: their repositories stay as they
+are and their work resumes when the service starts with the token set again.
 
 The GitLab base URL is an instance-wide setting, `gitlab.base_url`, that
 defaults to `https://gitlab.com`. Point it at a self-managed GitLab instance to

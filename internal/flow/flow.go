@@ -8,6 +8,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -596,8 +597,36 @@ func host(p ProjectData) string {
 	return p.Host
 }
 
+// HostUnavailable reports a project whose repository host this service has no
+// configuration for.
+type HostUnavailable struct{ Host string }
+
+func (e *HostUnavailable) Error() string {
+	return fmt.Sprintf("the repository host %s is not configured", e.Host)
+}
+
 // GitHostOf resolves the git push/fetch host for a project's repository host.
-func (f *Factory) GitHostOf(p ProjectData) workspace.Host { return f.GitHosts[host(p)] }
+// GitHub is always available. Any other host without an entry is refused with
+// a HostUnavailable.
+func (f *Factory) GitHostOf(p ProjectData) (workspace.Host, error) {
+	name := host(p)
+	h, ok := f.GitHosts[name]
+	if !ok && name != GitHubHost {
+		return h, &HostUnavailable{Host: name}
+	}
+	return h, nil
+}
+
+// RepositoryUnavailable is why a project's repository may not be used now, or
+// nil: its storage is being upgraded or needs repair, or its repository host is
+// not configured. Work that needs the repository waits until it is nil.
+func (f *Factory) RepositoryUnavailable(p ProjectData) error {
+	if p.Storage.Held() {
+		return errors.New("project storage is being upgraded")
+	}
+	_, err := f.GitHostOf(p)
+	return err
+}
 
 // PullsOf resolves the pull/merge-request client for a project's repository
 // host, or nil when its host has none.
@@ -609,10 +638,12 @@ func (f *Factory) IssuesOf(p ProjectData) (Issues, bool) {
 	return client, ok
 }
 
-// Git returns the workspace provider of a project.
+// Git returns the workspace provider of a project. It refuses every command
+// while the project's repository is unavailable.
 func (f *Factory) Git(projectID string, p ProjectData) *workspace.Git {
-	git := f.GitHostOf(p).Project(f.Root, projectID, p.Upstream, p.Fork)
-	git.Unavailable = p.Storage.Held()
+	h, _ := f.GitHostOf(p)
+	git := h.Project(f.Root, projectID, p.Upstream, p.Fork)
+	git.Unavailable = f.RepositoryUnavailable(p)
 	return git
 }
 

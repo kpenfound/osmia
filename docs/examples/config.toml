@@ -57,7 +57,8 @@ provider = "agent"
 #
 # To register a GitLab project instead, add --host gitlab and set GITLAB_TOKEN
 # in the service's environment. One instance serves GitHub and GitLab projects
-# side by side; with GITLAB_TOKEN unset, GitLab is off and GitHub still works.
+# side by side; with GITLAB_TOKEN unset, existing GitLab projects wait untouched
+# until it is set again and GitHub still works.
 #   osmia project add <name> <namespace/project> --host gitlab
 # The GitLab base URL defaults to gitlab.com; set [gitlab].base_url below for a
 # self-managed instance.
@@ -102,7 +103,8 @@ agent = "claude"
 # which parts are on.
 
 # A self-managed GitLab instance; the default is https://gitlab.com. GitLab is
-# off until GITLAB_TOKEN is set, whatever this holds.
+# off, and existing GitLab projects wait untouched, until GITLAB_TOKEN is set,
+# whatever this holds.
 # [gitlab]
 # base_url = "https://gitlab.example.com"
 
