@@ -140,7 +140,6 @@ func TestAdvocateReadsIssueThroughTheProjectHost(t *testing.T) {
 			if got := ref.URL(); got != tc.wantURL {
 				t.Errorf("canonical URL = %q, want %q", got, tc.wantURL)
 			}
-			// One observation for the issue, then one per comment.
 			if len(out) != 2 {
 				t.Fatalf("observations = %d, want 2 (issue + comment)", len(out))
 			}

@@ -45,7 +45,6 @@ type gitlabCommitStatus struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	Status       string `json:"status"`
-	TargetURL    string `json:"target_url"`
 	AllowFailure bool   `json:"allow_failure"`
 	PipelineID   int64  `json:"pipeline_id"`
 }

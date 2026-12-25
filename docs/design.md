@@ -333,7 +333,7 @@ A role on a workstream is one durable conversation. Every session starts fresh, 
 
 ### 7.1 Sandboxes and backends
 
-Three parts of the factory have providers you choose: the sandbox, a project's CI, and web access. Each has a default that needs no outside service, and each choice shows in `GET /v1/health` and on the page. Jev, Hearsay, telemetry, dictation and notifications are on or off.
+Four parts of the factory have providers you choose: the sandbox, a project's repository host, its CI, and web access. The sandbox, CI and web access each have a default that needs no outside service, and each of those choices shows in `GET /v1/health` and on the page. The repository host is always an outside service: GitHub by default, or the configured GitLab. The page shows each project's host, and health lists the hosts the service has a token for. Jev, Hearsay, telemetry, dictation and notifications are on or off.
 
 A session receives its view, its skills, its scoped MCP endpoint and an environment that names what it may hold. What else it can reach is the sandbox's to say. Each machine that runs sessions chooses one in `sandbox.provider`:
 
@@ -399,7 +399,7 @@ The Projects view, `osmia project list` and project data show whether storage is
 
 Projects retain historical flaky runs, their timestamps, workstream and unit names, selection notes and failure evidence. Stored output can include both attempts in full or a compact excerpt of the failure.
 
-**Pushed-commit CI.** The project's `ci` setting controls the wait for statuses on the pushed commit before final review or reuse of the direct verdict. `dagger-cloud` reads Dagger Cloud's statuses. The default, `none`, skips the wait.
+**Pushed-commit CI.** The project's `ci` setting controls the wait for statuses on the pushed commit before final review or reuse of the direct verdict. `dagger-cloud` reads Dagger Cloud's statuses from GitHub, for a project on GitHub. `gitlab-ci` reads pipeline and commit statuses from GitLab, for a project on GitLab. With a fork it reads both the fork and the upstream project, because GitLab may run the pipeline in either. The default, `none`, skips the wait.
 
 ### 7.5 Scheduling
 
@@ -508,7 +508,7 @@ The board holds only current state, so its size follows the amount of live work 
 ## 12. Security
 
 - The service alone commits, rebases, signs and pushes project history. Agent Git access is for disposable repositories only (section 7.3). They contain no service configuration, signing material, remotes or linked-worktree metadata.
-- Git reaches GitHub over HTTPS. Osmia passes `GITHUB_TOKEN` to individual Git network commands. It needs read access to the upstream and any fork, including private repositories, and push access to the fork when configured or to the upstream otherwise. Credentials stay out of remote URLs, repositories and views. Git never prompts for them.
+- Git reaches a project's repository host over HTTPS: GitHub, or the GitLab instance at `gitlab.base_url`. Osmia passes that host's token, `GITHUB_TOKEN` or `GITLAB_TOKEN`, to individual Git network commands. The token needs read access to the upstream and any fork, including private repositories, and push access to the fork when configured or to the upstream otherwise. Credentials stay out of remote URLs, repositories and views. Git never prompts for them. `GITLAB_TOKEN` goes only to the configured GitLab address: Git commands for a GitLab project follow no redirects, and GitLab API requests refuse a redirect to another scheme, host or port.
 - Delivery signs each commit using the Git identity and signing key configured for the service user. Git needs `user.name`, `user.email`, `user.signingKey` and the appropriate `gpg.format`. The signing program must work without prompting.
 - A session's environment holds the bearer token of its own tool endpoint, which is valid for that session only, and what the sandbox adds by name: under `confined` and `none`, `PATH`, `HOME`, the agent's own credential variables and the variables `sandbox.env` lists. The service grants no version control credential variable. Git sessions start with system and global Git configuration disabled.
 - Under `confined`, sessions have network access and access to the granted paths. Under `sbx`, executable stand-ins work by name only. Neither Osmia nor agentcore can withhold credentials an operator-configured `sbx` proxy injects. Keep delivery credentials out of that proxy. `none` enforces nothing. A session can read the service user's keys and push from Osmia's repository.

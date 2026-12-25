@@ -99,7 +99,6 @@ func TestGitLabCreatesDraftAndRetargetsAcrossAFork(t *testing.T) {
 	if created["target_project_id"] != float64(1) {
 		t.Fatalf("a fork's merge request must name the target project id, got %v", created["target_project_id"])
 	}
-	// Update preserves the draft marker so retargeting a draft does not ready it.
 	pr, err = g.Update(context.Background(), "acme/widgets", 10, Update{Base: "release", Title: "Ready", Body: "Approved"})
 	if err != nil || pr.Base != "release" || pr.Title != "Ready" {
 		t.Fatalf("update %+v: %v", pr, err)
@@ -272,20 +271,17 @@ func TestGitLabCloseWithCommentCommentsOnceAndClosesOnlyAnOpenRequest(t *testing
 	g := GitLab{BaseURL: server.URL, Token: "secret", HTTP: server.Client()}
 	ctx := context.Background()
 
-	// A comment already on the merge request is not posted again.
 	notes = append(notes, "landed abc")
 	pr, err := g.CloseWithComment(ctx, "acme/widgets", 7, "landed abc")
 	if err != nil || pr.State != "closed" || posts != 0 || puts != 1 {
-		t.Fatalf("closed %+v: %v after %d posts and %d closes", pr, err, posts, puts)
+		t.Fatalf("closing with a comment already posted gave %+v: %v after %d posts and %d closes", pr, err, posts, puts)
 	}
-	// A closed merge request is left alone.
 	if _, err := g.CloseWithComment(ctx, "acme/widgets", 7, "landed abc"); err != nil || posts != 0 || puts != 1 {
 		t.Fatalf("a closed merge request was written: %v after %d posts and %d closes", err, posts, puts)
 	}
-	// With no matching note, the comment is posted exactly once before closing.
 	state, notes = "opened", nil
 	if _, err := g.CloseWithComment(ctx, "acme/widgets", 7, "landed abc"); err != nil || posts != 1 || puts != 2 || len(notes) != 1 || notes[0] != "landed abc" {
-		t.Fatalf("%v after %d posts and %d closes: %v", err, posts, puts, notes)
+		t.Fatalf("closing with a new comment: %v after %d posts and %d closes: %v", err, posts, puts, notes)
 	}
 }
 
@@ -368,7 +364,6 @@ func TestGitLabErrorsKeepGitLabsExplanationWithoutLeakingTheToken(t *testing.T) 
 	})
 	defer server.Close()
 	g := GitLab{BaseURL: server.URL, Token: "secret", HTTP: server.Client()}
-	// Find resolves the head project first; make it the same path so the list is reached.
 	_, err := g.Create(context.Background(), "acme/forbidden", New{HeadRepository: "acme/forbidden", Head: "osmia/w", Base: "main", Title: "T"})
 	if err == nil || !strings.Contains(err.Error(), "GitLab answered 403: 403 Forbidden") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("a refused token: %v", err)

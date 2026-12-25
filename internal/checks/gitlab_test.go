@@ -91,7 +91,7 @@ func TestGitLabStatusesReportPassedWhenEverythingSettles(t *testing.T) {
 	g := gitlabStatusFake(t, []string{
 		gitlabStatus(1, "build", "success", "", false, 42),
 		gitlabStatus(2, "lint", "skipped", "", false, 42),
-		gitlabStatus(3, "optional", "failed", "", true, 42), // allowed failure does not fail the pipeline
+		gitlabStatus(3, "allowed to fail", "failed", "", true, 42),
 	}, 100, &requests)
 	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
@@ -112,7 +112,7 @@ func TestGitLabStatusesReportFailedAndNameFailingContexts(t *testing.T) {
 		gitlabStatus(1, "build", "success", "", false, 42),
 		gitlabStatus(2, "unit", "failed", "https://gitlab.example/job/2", false, 42),
 		gitlabStatus(3, "integration", "canceled", "", false, 42),
-		gitlabStatus(4, "optional", "failed", "", true, 42), // allowed failure is not reported
+		gitlabStatus(4, "allowed to fail", "failed", "", true, 42),
 	}, 100, &requests)
 	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})
 	if err != nil {
@@ -132,8 +132,8 @@ func TestGitLabStatusesFollowEveryPageAndKeepTheLatestPerContext(t *testing.T) {
 	for i := 1; i <= 230; i++ {
 		entries = append(entries, gitlabStatus(i, fmt.Sprintf("check/%03d", i), "success", "", false, 7))
 	}
-	// A stale earlier posting of check/230 that must lose to the id-230 success.
-	entries = append(entries, gitlabStatus(5, "check/230", "failed", "", false, 7))
+	staleFailure := gitlabStatus(5, "check/230", "failed", "", false, 7)
+	entries = append(entries, staleFailure)
 	var requests []string
 	g := gitlabStatusFake(t, entries, gitlabStatusPageSize, &requests)
 	result, err := g.Statuses(context.Background(), flow.PushedCommit{Repository: "acme/widgets", Upstream: "acme/widgets", Commit: "abc123"})

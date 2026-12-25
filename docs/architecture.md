@@ -70,7 +70,7 @@ what the builder says it tested.
 | [scheduler](../internal/scheduler) | The one readiness check, capacity, running turns and operations, restart recovery and the timers of the stuck policy. |
 | [server](../internal/server) | Composition, the board that reads are served from, and the API listed in `server.Routes`. Each route carries its contract: operation identifier, parameters, request body and success responses, with a named type for every JSON body. `server.BuildOpenAPI` turns a route list into the OpenAPI document. |
 | [openapi](../internal/openapi) | Building an OpenAPI 3.1 document from described operations and the Go types their bodies encode and decode. It knows nothing about `server.Routes`. |
-| [checks](../internal/checks) | Builder engine discovery, Dagger Cloud commit statuses and trace evidence. |
+| [checks](../internal/checks) | Builder engine discovery, Dagger Cloud's commit statuses on GitHub, GitLab pipeline and commit statuses, and trace evidence. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests and merge requests, reviews, issue searches and discussions through the GitHub and GitLab APIs, and GitHub commit statuses. |
 | [gitlab](../internal/gitlab) | Sending the GitLab clients' requests, and refusing a redirect that would take the token away from the configured GitLab. |
@@ -108,18 +108,24 @@ and stored bodies are read from a read-only connection one page at a time.
 
 ## Providers
 
-Three parts have more than one provider. Each is chosen in one place and
-reached through one interface, and nothing outside that place names a
-provider.
+Four parts have more than one provider. Each is chosen in one place and
+reached through the interfaces listed here. Nothing outside that place names a
+sandbox, CI or web provider. The repository host is also named where GitHub and
+GitLab differ, such as the form of a project's path and the wording of the
+advocate's tools.
 
 | Part | Chosen by | Interface | Providers | Where the choice is made |
 | --- | --- | --- | --- | --- |
 | Sandbox | `sandbox.provider` per machine, plus an optional `sandbox.builder_host` for authorized builder assignments | `turns.Sessions` | `confined`, `sbx`, `none` | `sessions.New` |
+| Repository host | the project's `host`, at registration | `workspace.Host` for Git, `pulls.Client`, `flow.Issues` | `github`, `gitlab` | `flow.Factory.GitHosts`, `Pulls` and `Issues` |
 | CI | the project's `ci` | `flow.Statuses` | `none`, `dagger-cloud`, `gitlab-ci` | `flow.Factory.Statuses` |
 | Web | `research.provider` | `turns.Research` | `agent`, `exa` | `research.New` |
 
-`osmia serve` registers CI readers by name. `flow.Factory.Settle` accepts
-`none` or a registered name.
+`osmia serve` registers repository hosts and CI readers by name. GitHub is
+always available. GitLab and its CI reader are registered when `GITLAB_TOKEN`
+is set. `flow.Factory.Settle` accepts an available host, and `none` or a
+registered CI reader that reads from that host. It does not judge a stored
+project's CI again until that setting changes.
 
 ## The agent boundary
 

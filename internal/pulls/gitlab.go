@@ -39,22 +39,18 @@ type GitLab struct {
 func (g GitLab) Credentialed() bool { return g.Token != "" }
 
 type gitlabMR struct {
-	IID             int     `json:"iid"`
-	ID              int     `json:"id"`
-	WebURL          string  `json:"web_url"`
-	State           string  `json:"state"` // opened, closed, merged or locked
-	MergedAt        *string `json:"merged_at"`
-	MergeCommitSHA  string  `json:"merge_commit_sha"`
-	SquashCommitSHA string  `json:"squash_commit_sha"`
-	Draft           bool    `json:"draft"`
-	WorkInProgress  bool    `json:"work_in_progress"`
-	Title           string  `json:"title"`
-	Description     string  `json:"description"`
-	SourceBranch    string  `json:"source_branch"`
-	TargetBranch    string  `json:"target_branch"`
-	SHA             string  `json:"sha"`
-	SourceProjectID int     `json:"source_project_id"`
-	TargetProjectID int     `json:"target_project_id"`
+	IID             int    `json:"iid"`
+	WebURL          string `json:"web_url"`
+	State           string `json:"state"` // opened, closed, merged or locked
+	MergeCommitSHA  string `json:"merge_commit_sha"`
+	Draft           bool   `json:"draft"`
+	WorkInProgress  bool   `json:"work_in_progress"`
+	Title           string `json:"title"`
+	Description     string `json:"description"`
+	SourceBranch    string `json:"source_branch"`
+	TargetBranch    string `json:"target_branch"`
+	SHA             string `json:"sha"`
+	SourceProjectID int    `json:"source_project_id"`
 }
 
 // draftPrefix matches the title prefix GitLab reads as a draft marker, in any

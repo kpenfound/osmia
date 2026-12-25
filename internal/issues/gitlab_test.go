@@ -40,7 +40,6 @@ func TestParseGitLab(t *testing.T) {
 			t.Errorf("%q accepted", raw)
 		}
 	}
-	// A different self-managed host than the one configured is rejected.
 	if _, err := ParseGitLab("https://gitlab.com/a/b/-/issues/1", "https://git.example.com"); err == nil {
 		t.Error("accepted a URL on a host other than the configured base")
 	}

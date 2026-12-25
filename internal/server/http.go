@@ -502,8 +502,9 @@ type Components struct {
 	// project chooses. It lists every one the registered projects name, and
 	// is "off" when none names one.
 	CI string `json:"ci"`
-	// Delivery is "github" when a token lets the service push and open pull
-	// requests.
+	// Delivery lists every repository host whose token lets the service push
+	// and open pull requests or merge requests: "github", "gitlab" or
+	// "github, gitlab". It is "off" when no host has a token.
 	Delivery string `json:"delivery"`
 	// Dictation is "on" when a transcription service is configured.
 	Dictation string `json:"dictation"`

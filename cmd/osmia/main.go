@@ -47,7 +47,7 @@ const usage = `osmia runs a personal software factory.
                                             [--id p_...] [--ci none|dagger-cloud|gitlab-ci]
                                             a repository is owner/repo on GitHub and
                                             group/subgroup/project on GitLab
-  osmia project set <project> [--ci none|dagger-cloud]
+  osmia project set <project> [--ci none|dagger-cloud|gitlab-ci]
                               [--telemetry-services name,name | --telemetry-services ""]
   osmia project list                        show every project, its identifier and its settings
   osmia handin <project>... --brief <file> | --issue <url> [--direct] [--skip-debate] [--kind feature]
@@ -103,7 +103,7 @@ func run(args []string, out io.Writer) error {
 	projectID := flags.String("id", "", "register the project under an identifier it already has, as p_...")
 	base := flags.String("base", "main", "the upstream base branch")
 	projectHost := flags.String("host", "", "the repository host: github (default) or gitlab")
-	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, or a CI service such as dagger-cloud")
+	projectCI := flags.String("ci", "", "the CI a project's final review waits for: none, dagger-cloud for a project on GitHub, or gitlab-ci for one on GitLab")
 	var telemetryServices []string
 	flags.Func("telemetry-services", "comma-separated service names, or an empty string to clear the mapping", func(value string) error {
 		telemetryServices = []string{}
