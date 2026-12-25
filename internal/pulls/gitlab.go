@@ -289,13 +289,18 @@ func (g GitLab) CloseWithComment(ctx context.Context, repository string, number 
 }
 
 func (g GitLab) do(ctx context.Context, action, access, repository, method, path string, in any, want int, out any) error {
-	start := time.Now()
-	status, err := g.send(ctx, method, path, in, want, out)
-	ghlog.Log(ctx, start, ghlog.Entry{Action: action, Access: access, Repository: repository, Method: method, Path: path, Status: status, NoResponse: status == 0, Err: err})
+	_, err := g.exchange(ctx, action, access, repository, method, path, in, want, out)
 	return err
 }
 
-func (g GitLab) send(ctx context.Context, method, path string, in any, want int, out any) (status int, err error) {
+func (g GitLab) exchange(ctx context.Context, action, access, repository, method, path string, in any, want int, out any) (http.Header, error) {
+	start := time.Now()
+	status, header, err := g.send(ctx, method, path, in, want, out)
+	ghlog.Log(ctx, start, ghlog.Entry{Action: action, Access: access, Repository: repository, Method: method, Path: path, Status: status, NoResponse: status == 0, Err: err})
+	return header, err
+}
+
+func (g GitLab) send(ctx context.Context, method, path string, in any, want int, out any) (status int, header http.Header, err error) {
 	base := g.BaseURL
 	if base == "" {
 		base = "https://gitlab.com"
@@ -304,13 +309,13 @@ func (g GitLab) send(ctx context.Context, method, path string, in any, want int,
 	if in != nil {
 		data, err := json.Marshal(in)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		reader = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(base, "/")+"/api/v4"+path, reader)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if in != nil {
@@ -325,21 +330,21 @@ func (g GitLab) send(ctx context.Context, method, path string, in any, want int,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, errTransport
+		return 0, nil, errTransport
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
 	if status != want {
-		return status, gitlabStatusError(resp)
+		return status, nil, gitlabStatusError(resp)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
 	if err != nil || len(data) > MaxResponse {
-		return status, &ResponseError{Status: status, Message: "unreadable or oversized response"}
+		return status, nil, &ResponseError{Status: status, Message: "unreadable or oversized response"}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return status, &ResponseError{Status: status, Message: "invalid response"}
+		return status, nil, &ResponseError{Status: status, Message: "invalid response"}
 	}
-	return status, nil
+	return status, resp.Header, nil
 }
 
 func gitlabStatusError(resp *http.Response) *ResponseError {

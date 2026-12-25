@@ -15,6 +15,7 @@ import (
 	"github.com/kpenfound/osmia/internal/core"
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/issues"
+	"github.com/kpenfound/osmia/internal/kinds/feature"
 	"github.com/kpenfound/osmia/internal/machine"
 	"github.com/kpenfound/osmia/internal/pulls"
 	"github.com/kpenfound/osmia/internal/store"
@@ -57,12 +58,42 @@ func (run session) Run(_ context.Context, request turns.Request) (turns.Result, 
 }
 
 type activated struct {
-	prompt  string
-	replies map[string]string
-	events  []store.Event
+	prompt       string
+	descriptions map[string]string
+	replies      map[string]string
+	events       []store.Event
 }
 
+type caller func(name, arguments string) (string, error)
+
 func activate(t *testing.T, host string, clients map[string]pulls.Client) activated {
+	t.Helper()
+	replies := map[string]string{}
+	result := converse(t, host, clients, nil, func(call caller) error {
+		for _, step := range [][2]string{
+			{"reviews", `{}`},
+			{"issues", `{"state":"open"}`},
+			{"finish", `{"outcome":"nothing-actionable","reason":"No faults","findings":"Uploads completed"}`},
+		} {
+			reply, err := call(step[0], step[1])
+			if err != nil {
+				return fmt.Errorf("%s: %w", step[0], err)
+			}
+			replies[step[0]] = reply
+		}
+		return nil
+	})
+	result.replies = replies
+	if !strings.Contains(result.prompt, "- issues: available\n") || !strings.Contains(result.replies["issues"], "Lost chunk") {
+		t.Errorf("issues: %s\n%s", result.replies["issues"], result.prompt)
+	}
+	if last := result.events[len(result.events)-1]; !strings.Contains(string(last.Body), `"nothing-actionable"`) {
+		t.Errorf("the activation ended with %s: %s", last.Body, last.Summary)
+	}
+	return result
+}
+
+func converse(t *testing.T, host string, clients map[string]pulls.Client, earlier []store.Suggestion, script func(caller) error) activated {
 	t.Helper()
 	ctx, root, remotes := t.Context(), t.TempDir(), t.TempDir()
 	upstream := filepath.Join(remotes, "acme", "widgets.git")
@@ -89,6 +120,7 @@ func activate(t *testing.T, host string, clients map[string]pulls.Client) activa
 			flow.GitHubHost: &fakeIssues{summaries: []issues.Summary{{Number: 1, Title: "Lost chunk"}}},
 			flow.GitLabHost: &fakeIssues{summaries: []issues.Summary{{Number: 1, Title: "Lost chunk"}}},
 		}})
+	feature.Register(factory)
 	Register(factory, traces.Reader{})
 
 	name, concern, interval := "Reliability", "Protect uploads", "1h"
@@ -98,6 +130,11 @@ func activate(t *testing.T, host string, clients map[string]pulls.Client) activa
 		if _, err := tx.Create(store.Subject{ID: "p_widgets", Kind: string(machine.Project), Project: "p_widgets", Name: "widgets", State: "active"},
 			flow.ProjectData{Host: host, Upstream: "acme/widgets", BaseBranch: "main"}); err != nil {
 			return err
+		}
+		for _, suggestion := range earlier {
+			if err := tx.InsertSuggestion(suggestion); err != nil {
+				return err
+			}
 		}
 		def, err := Create(tx, "widgets", Settings{Name: &name, Concern: &concern, Interval: &interval, Inputs: []string{"reviews", "issues"}})
 		if err != nil {
@@ -114,26 +151,19 @@ func activate(t *testing.T, host string, clients map[string]pulls.Client) activa
 		t.Fatal(err)
 	}
 
-	result := activated{replies: map[string]string{}}
-	arguments := map[string]string{
-		"reviews": `{}`,
-		"issues":  `{"state":"open"}`,
-		"finish":  `{"outcome":"nothing-actionable","reason":"No faults","findings":"Uploads completed"}`,
-	}
+	result := activated{descriptions: map[string]string{}}
 	if err := runner.Run(ctx, turn, session(func(request turns.Request) error {
 		result.prompt = request.Prompt
-		for _, name := range []string{"reviews", "issues", "finish"} {
+		for _, tool := range request.Tools {
+			result.descriptions[tool.Name] = tool.Description
+		}
+		return script(func(name, arguments string) (string, error) {
 			index := slices.IndexFunc(request.Tools, func(tool turns.Tool) bool { return tool.Name == name })
 			if index < 0 {
-				return fmt.Errorf("the advocate has no %s tool", name)
+				return "", fmt.Errorf("the advocate has no %s tool", name)
 			}
-			reply, err := request.Tools[index].Call(ctx, json.RawMessage(arguments[name]))
-			if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			result.replies[name] = reply
-		}
-		return nil
+			return request.Tools[index].Call(ctx, json.RawMessage(arguments))
+		})
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +172,6 @@ func activate(t *testing.T, host string, clients map[string]pulls.Client) activa
 		return err
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(result.prompt, "- issues: available\n") || !strings.Contains(result.replies["issues"], "Lost chunk") {
-		t.Errorf("issues: %s\n%s", result.replies["issues"], result.prompt)
-	}
-	if last := result.events[len(result.events)-1]; !strings.Contains(string(last.Body), `"nothing-actionable"`) {
-		t.Errorf("the activation ended with %s: %s", last.Body, last.Summary)
 	}
 	return result
 }

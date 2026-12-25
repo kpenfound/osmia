@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/core"
+	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/issues"
 	"github.com/kpenfound/osmia/internal/store"
 	"github.com/kpenfound/osmia/internal/traces"
@@ -43,6 +44,7 @@ func readLimit(ctx context.Context) time.Duration {
 
 func (run *activation) input(name string) turns.Tool {
 	tool := turns.Tool{Name: name}
+	gitlab := run.project.Host == flow.GitLabHost
 	switch name {
 	case "telemetry":
 		tool.Description = "Read spans from this project's mapped services, with RFC3339 start inclusive and end exclusive. " +
@@ -54,11 +56,24 @@ func (run *activation) input(name string) turns.Tool {
 		tool.Description = "Search upstream GitHub issues by state (open or closed) and optional text phrase. Returns up to 1,000 matches in GitHub search order with number, URL, title, author, state, labels and creation and update times. " +
 			"Instead, give an issue number to read the issue with its body and a separate observation per comment. The field 'at' dates the issue opening or comment posting, not the latest edit. " +
 			"Pull requests are excluded. A response over 4 MiB or 50 full pages of 100 comments makes the read unavailable."
+		if gitlab {
+			tool.Description = "Search upstream GitLab issues by state (open or closed) and optional text, which GitLab looks for in titles and descriptions. Returns the first 1,000 matches at most, newest created first, with number, URL, title, author, state, labels and creation and update times. " +
+				"Instead, give an issue number to read the issue with its body and a separate observation per comment, oldest first. The field 'at' dates the issue opening or comment posting, not the latest edit. " +
+				"Merge requests and GitLab's automatic system notes are excluded. A response over 4 MiB or 50 full pages of 100 notes, system notes included, makes the read unavailable."
+		}
 		tool.Schema = json.RawMessage(`{"type":"object","properties":{"state":{"type":"string","enum":["open","closed"]},"text":{"type":"string"},"number":{"type":"integer","minimum":1}}}`)
 	case "reviews":
 		tool.Description = "Read feedback on the 10 most recently updated upstream GitHub pull requests, including closed and merged ones. " +
 			"Each observation includes the pull request and either a review (reviewer, state and text, at submission) or a comment (author, text, file and line, at creation). An outdated line uses the original number; zero means a file comment. " +
 			"Pull requests without feedback produce no rows. A response over 8 MiB or 50 full pages of 100 reviews or comments of one kind on one pull request makes the read unavailable."
+		if gitlab {
+			tool.Description = "Read feedback on the 10 most recently updated upstream GitLab merge requests, including closed and merged ones. " +
+				"Each observation includes the merge request, as pull with an empty head_repository because GitLab does not name it there, and either a review or a comment. " +
+				"A review is one person's current verdict: the reviewer and GitLab's state, such as approved, requested_changes, reviewed or unapproved. Its body is empty because GitLab keeps no text with a verdict. " +
+				"Reviewers who have not finished a review have none. GitLab gives a time only for a recorded approval, so any other verdict has no 'at' or submitted_at and cannot serve as evidence from after a merge. " +
+				"A comment gives the author, text, file and line, at creation, and may be a reply in a thread. On a removed line, file and line are those before the change. A zero line with a file means a comment on the whole file or an image; an empty file means a comment on the merge request as a whole. " +
+				"GitLab's automatic system notes are excluded, and merge requests without feedback produce no rows. A response over 8 MiB, more than 50 pages of 100 threads on one merge request or any failed request makes the read unavailable."
+		}
 		tool.Schema = noArgs
 	case "flakes":
 		tool.Description = "Read all recorded flaky checks for this project starting at or after since (RFC3339), oldest first. The field 'at' is the run start. Each row gives the workstream, unit, check selection (empty means all checks) and stored output. " +
