@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -18,8 +19,11 @@ const (
 )
 
 // Host supplies a repository host's credential and the remote URL prefix.
-// An empty BaseURL uses GitHub over HTTPS. User is the HTTPS basic-auth
-// username paired with Token; an empty User uses GitHubUser.
+// User is the HTTPS basic-auth username paired with Token; an empty User uses
+// GitHubUser. An empty BaseURL uses the public instance User belongs to over
+// HTTPS: gitlab.com for GitLabUser and github.com otherwise. Git follows no
+// redirect for a GitLabUser host, because it would send Token to the address
+// the redirect names.
 type Host struct {
 	BaseURL string
 	Token   string
@@ -32,6 +36,9 @@ func (h Host) Project(root, id, upstream, fork string) *Git {
 	h.BaseURL = strings.TrimRight(h.BaseURL, "/")
 	if h.BaseURL == "" {
 		h.BaseURL = "https://github.com"
+		if h.User == GitLabUser {
+			h.BaseURL = "https://gitlab.com"
+		}
 	}
 	return &Git{
 		Repository: filepath.Join(root, "repositories", id+".git"),
@@ -145,13 +152,19 @@ func (g *Git) networkEnvironment(ctx context.Context) ([]string, error) {
 	if g.upstream != "" {
 		env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	}
-	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=")
-	if g.host.Token == "" {
-		return append(env, "GIT_CONFIG_COUNT=1"), nil
+	settings := [][2]string{{"credential.helper", ""}}
+	if g.host.Token != "" {
+		settings = append(settings, [2]string{"http." + g.host.BaseURL + "/.extraHeader", "Authorization: Basic " + g.host.basicAuth()})
 	}
-	return append(env, "GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_KEY_1=http."+g.host.BaseURL+"/.extraHeader",
-		"GIT_CONFIG_VALUE_1=Authorization: Basic "+g.host.basicAuth()), nil
+	if g.host.User == GitLabUser {
+		settings = append(settings, [2]string{"http." + g.host.BaseURL + "/.followRedirects", "false"})
+	}
+	env = append(env, "GIT_ASKPASS=", "GIT_CONFIG_COUNT="+strconv.Itoa(len(settings)))
+	for i, setting := range settings {
+		n := strconv.Itoa(i)
+		env = append(env, "GIT_CONFIG_KEY_"+n+"="+setting[0], "GIT_CONFIG_VALUE_"+n+"="+setting[1])
+	}
+	return env, nil
 }
 
 // Keep protects a recorded commit from garbage collection after a branch

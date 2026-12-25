@@ -118,9 +118,17 @@ every existing project keeps working with no change.
 `gitlab.base_url` is the instance-wide GitLab base URL every GitLab project
 uses. It defaults to `https://gitlab.com`; set it to a self-managed GitLab
 instance to use that instead. It must be an `https` URL without credentials,
-query or fragment, or the service refuses to start and names the setting.
+query or fragment, or the service refuses to start and names the setting. An
+empty value is refused too; leave the setting out to use the default.
 Because one `GITLAB_TOKEN` serves every GitLab project, a single instance talks
 to one GitLab deployment, so this base URL is set once for the whole service.
+
+Osmia sends the token only to that address. When GitLab redirects a merge
+request, review, issue or CI status request to another scheme, host or port,
+Osmia refuses the redirect and the request fails with an error that says so.
+Redirects within the address are followed. Git fetches and pushes for a GitLab
+project follow no redirects, so set `gitlab.base_url` to the address the
+instance itself answers on, not to one that redirects to it.
 
 Set the credential in `GITLAB_TOKEN` in the service's environment, mirroring
 `GITHUB_TOKEN` ([Environment](#environment)). The service reads it at startup,

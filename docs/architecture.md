@@ -73,6 +73,7 @@ what the builder says it tested.
 | [checks](../internal/checks) | Builder engine discovery, Dagger Cloud commit statuses and trace evidence. |
 | [workspace](../internal/workspace) | Service-owned Git: worktrees, snapshots, squashes, replays, signing and pushes. |
 | [pulls](../internal/pulls), [issues](../internal/issues) | Pull requests and merge requests, reviews, issue searches and discussions through the GitHub and GitLab APIs, and GitHub commit statuses. |
+| [gitlab](../internal/gitlab) | Sending the GitLab clients' requests, and refusing a redirect that would take the token away from the configured GitLab. |
 | [config](../internal/config) | The configuration file. |
 | [sandbox](../internal/sandbox) | Building and checking the `osmia:latest` template of the `sbx` sandbox. |
 

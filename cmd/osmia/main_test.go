@@ -265,6 +265,16 @@ func TestTheGitLabBaseURLIsAnInstanceWideSettingThatDefaultsToGitLabDotCom(t *te
 	if err := run([]string{"config", "validate", "--config", bad}, &out); err == nil || !strings.Contains(err.Error(), refused) {
 		t.Errorf("validating a non-HTTPS GitLab base URL answered %v", err)
 	}
+
+	empty := write(t.TempDir(), "[gitlab]\nbase_url = \"\"\n")
+	if err := run([]string{"config", "validate", "--config", empty}, &out); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Errorf("validating an empty GitLab base URL answered %v", err)
+	}
+
+	table := write(t.TempDir(), "[gitlab]\n")
+	if cfg, err := config.LoadFile(table); err != nil || cfg.GitLab.BaseURL != "https://gitlab.com" {
+		t.Errorf("a gitlab table without a base URL loads as %+v (%v)", cfg, err)
+	}
 }
 
 func TestTheServiceReadsAndUnsetsItsGitLabToken(t *testing.T) {

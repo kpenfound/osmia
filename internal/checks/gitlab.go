@@ -15,6 +15,7 @@ import (
 
 	"github.com/kpenfound/osmia/internal/flow"
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/gitlab"
 )
 
 // GitLabCI is the name a project chooses GitLab's pipeline statuses with, the
@@ -194,11 +195,10 @@ func (g GitLabStatuses) send(ctx context.Context, method, path string, out any) 
 	if g.Token != "" {
 		req.Header.Set("PRIVATE-TOKEN", g.Token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	resp, err := gitlab.Do(g.HTTP, req)
+	if errors.Is(err, gitlab.ErrRedirect) {
+		return 0, err
 	}
-	resp, err := client.Do(req)
 	if err != nil {
 		return 0, errors.New("request failed")
 	}

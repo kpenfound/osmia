@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/gitlab"
 )
 
 // GitLab reads issues through the GitLab REST API (v4). Token, when set, is sent
@@ -183,11 +185,10 @@ func (g GitLab) get(ctx context.Context, action, repository, path, target string
 	if g.Token != "" {
 		req.Header.Set("PRIVATE-TOKEN", g.Token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	resp, err := gitlab.Do(g.HTTP, req)
+	if errors.Is(err, gitlab.ErrRedirect) {
+		return fmt.Errorf("%s: %w", target, err)
 	}
-	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s: request failed", target)
 	}

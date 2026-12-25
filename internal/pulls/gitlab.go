@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kpenfound/osmia/internal/ghlog"
+	"github.com/kpenfound/osmia/internal/gitlab"
 )
 
 // GitLab finds, opens and updates merge requests through the GitLab REST API
@@ -324,11 +326,10 @@ func (g GitLab) send(ctx context.Context, method, path string, in any, want int,
 	if g.Token != "" {
 		req.Header.Set("PRIVATE-TOKEN", g.Token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	resp, err := gitlab.Do(g.HTTP, req)
+	if errors.Is(err, gitlab.ErrRedirect) {
+		return 0, nil, err
 	}
-	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, errTransport
 	}

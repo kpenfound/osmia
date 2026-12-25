@@ -407,11 +407,9 @@ func (c *Config) validate(path string) error {
 	if !slices.Contains(Researchers, c.Research.Provider) {
 		return fail("research.provider", "must be agent or exa")
 	}
-	if c.GitLab.BaseURL != "" {
-		base, err := url.Parse(c.GitLab.BaseURL)
-		if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
-			return fail("gitlab.base_url", "must be an https URL without credentials, query or fragment")
-		}
+	base, err := url.Parse(c.GitLab.BaseURL)
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		return fail("gitlab.base_url", "must be an https URL without credentials, query or fragment")
 	}
 	if c.Hearsay.URL != "" && (c.Hearsay.Source == "" || c.Hearsay.TokenEnv == "") {
 		return fail("hearsay", "needs token_env and source with url")
