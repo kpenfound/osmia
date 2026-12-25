@@ -165,7 +165,8 @@ func (run *activation) read(ctx context.Context, name string, in query) ([]obser
 	case "issues":
 		return run.issue(ctx, in)
 	case "reviews":
-		pulls, err := run.reviews.RecentReviews(ctx, run.project.Upstream)
+		reader, _ := run.reviews(run.project)
+		pulls, err := reader.RecentReviews(ctx, run.project.Upstream)
 		if err != nil {
 			return nil, err
 		}

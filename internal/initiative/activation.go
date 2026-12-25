@@ -1,6 +1,7 @@
 package initiative
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,18 +26,13 @@ type reviewReader interface {
 type service struct {
 	factory *flow.Factory
 	traces  traces.Reader
-	reviews reviewReader
 }
 
 // Register binds the initiative turn to the advocate role and the project's
-// readers. The advocate's issue search and read resolve per project from the
-// factory's issue boundary, while its pull-request reviews reader resolves for
-// GitHub.
+// readers. The advocate's issues and reviews are read only through the clients
+// of the project's own repository host.
 func Register(factory *flow.Factory, telemetry traces.Reader) {
 	svc := service{factory: factory, traces: telemetry}
-	if github := factory.Pulls[flow.GitHubHost]; pulls.Credentialed(github) {
-		svc.reviews, _ = github.(reviewReader)
-	}
 	factory.Turns.Register(turns.Type{Name: "initiative", Role: "advocate", Outcome: true, Started: svc.start, Prepare: svc.prepare, Failure: failure})
 	factory.WhenTurnEnds("initiative", func(tx *store.Tx, turn store.Turn) error {
 		var result conclusion
@@ -79,11 +75,26 @@ func (svc service) unavailable(input string, project flow.ProjectData) string {
 			return "issues need a service credential"
 		}
 	case "reviews":
-		if svc.reviews == nil {
-			return "GitHub reviews need a credentialed reader"
-		}
+		_, why := svc.reviews(project)
+		return why
 	}
 	return ""
+}
+
+func (svc service) reviews(project flow.ProjectData) (reviewReader, string) {
+	host := cmp.Or(project.Host, flow.GitHubHost)
+	client := svc.factory.PullsOf(project)
+	reader, reads := client.(reviewReader)
+	switch {
+	case reads && pulls.Credentialed(client):
+		return reader, ""
+	case host == flow.GitHubHost:
+		return nil, "GitHub reviews need a credentialed reader"
+	case client != nil && !reads:
+		return nil, fmt.Sprintf("reading reviews from the repository host %s is not supported", host)
+	default:
+		return nil, fmt.Sprintf("the repository host %s has no credentialed client to read reviews with", host)
+	}
 }
 
 func (svc service) start(tx *store.Tx, turn *store.Turn) error {
