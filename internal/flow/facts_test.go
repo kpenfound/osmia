@@ -55,7 +55,10 @@ func TestTheRunningFactoryAlwaysNamesBothHostsAndWhatEachCanDo(t *testing.T) {
 }
 
 func TestABuildIsDescribedOnlyByWhatIsKnownOfIt(t *testing.T) {
-	const unstamped = "an unstamped build, which is not a known release. "
+	const (
+		unstamped = "an unstamped build, which is not a known release. "
+		noVersion = "a build with no release version, which is not a known release. "
+	)
 	for _, tc := range []struct{ name, version, commit, revision, modified, want string }{
 		{"stamped", "v0.1.0", "abc123", "", "", "`v0.1.0`, built from commit `abc123`."},
 		{"stamped in a checkout with changes", "v0.1.0", "abc123", "def456", "true", "`v0.1.0`, built from commit `abc123`."},
@@ -64,6 +67,8 @@ func TestABuildIsDescribedOnlyByWhatIsKnownOfIt(t *testing.T) {
 		{"unstamped with changes", "dev", "", "def456", "true", unstamped + "It was built from commit `def456` with uncommitted changes, so that commit is not all of its source."},
 		{"unstamped with changes unrecorded", "dev", "", "def456", "", unstamped + "It was built from commit `def456`. Whether there were uncommitted changes is unknown."},
 		{"unstamped with no record", "dev", "", "", "", unstamped + "The source it was built from is unknown."},
+		{"commit stamped without a version", "dev", "abc123", "", "", noVersion + "It was built from commit `abc123`. Whether there were uncommitted changes is unknown."},
+		{"commit stamped without a version in a checkout with changes", "dev", "abc123", "def456", "true", noVersion + "It was built from commit `def456` with uncommitted changes, so that commit is not all of its source."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := describeBuild(tc.version, tc.commit, tc.revision, tc.modified); got != tc.want {

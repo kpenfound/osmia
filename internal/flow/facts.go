@@ -80,16 +80,22 @@ func describeBuild(version, commit, revision, modified string) string {
 		}
 		return fmt.Sprintf("`%s`, built from commit `%s`.", version, commit)
 	}
-	const unstamped = "an unstamped build, which is not a known release. "
+	build := "an unstamped build, which is not a known release. "
+	if commit != "" {
+		build = "a build with no release version, which is not a known release. "
+	}
 	if revision == "" {
-		return unstamped + "The source it was built from is unknown."
+		revision, modified = commit, ""
+	}
+	if revision == "" {
+		return build + "The source it was built from is unknown."
 	}
 	switch modified {
 	case "true":
-		return unstamped + fmt.Sprintf("It was built from commit `%s` with uncommitted changes, so that commit is not all of its source.", revision)
+		return build + fmt.Sprintf("It was built from commit `%s` with uncommitted changes, so that commit is not all of its source.", revision)
 	case "false":
-		return unstamped + fmt.Sprintf("It was built from commit `%s` with no uncommitted changes.", revision)
+		return build + fmt.Sprintf("It was built from commit `%s` with no uncommitted changes.", revision)
 	default:
-		return unstamped + fmt.Sprintf("It was built from commit `%s`. Whether there were uncommitted changes is unknown.", revision)
+		return build + fmt.Sprintf("It was built from commit `%s`. Whether there were uncommitted changes is unknown.", revision)
 	}
 }
